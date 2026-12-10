@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -68,6 +69,10 @@ type addReq struct {
 	After     []afterWire `json:"after,omitempty"`
 	// Parent 는 부모다(addparent.go). 비면 키째 빠진다 - 부모 없는 등록의 본문(곧 멱등 키)이 이 칸 전과 같다.
 	Parent *parentWire `json:"parent,omitempty"`
+	// Decision · Lines 는 카드 칸이다(cardwire.go). 하나라도 있으면 Client.Write 가 전용 경로(…/card)로 보낸다. 비면 키째 빠진다 - 칸 없는
+	// 등록의 본문(곧 멱등 키)이 이 칸 전과 같다.
+	Decision *board.DecisionInput `json:"decision,omitempty"`
+	Lines    *board.LinesInput    `json:"lines,omitempty"`
 }
 
 type claimReq struct {
@@ -88,6 +93,9 @@ type followupReq struct {
 	// Project 는 이 후속이 만들어질 프로젝트다. 비면 키째 빠진다 — 옛 서버가 받아도
 	// 지금까지와 같은 요청이다(afterWire.Project 와 같은 규율).
 	Project string `json:"project,omitempty"`
+	// Decision · Lines 는 이 후속의 카드 칸이다. 후속 하나라도 있으면 마무리 전체가 전용 경로(…/finish/card)로 간다(cardwire.go).
+	Decision *board.DecisionInput `json:"decision,omitempty"`
+	Lines    *board.LinesInput    `json:"lines,omitempty"`
 }
 
 type finishReq struct {
@@ -331,6 +339,10 @@ type amendReq struct {
 	Body      *string   `json:"body"`
 	Paths     *[]string `json:"paths"`
 	Reason    string    `json:"reason"`
+	// Decision · Lines 는 카드 칸이다(전용 경로 …/amend/card). 이 둘은 위 셋과 달리 omitempty 다 - 「칸 없음」이 곧 옛 경로의 요청이고,
+	// 「줄 지움」은 Lines 안의 키 포인터(빈 배열)가 나른다.
+	Decision *board.DecisionInput `json:"decision,omitempty"`
+	Lines    *board.LinesInput    `json:"lines,omitempty"`
 }
 
 // conditionalAmendPath 는 POST /api/v1/items/{id}/amend/conditional 의 경로다(조건부 개정 - fd attach --backfill 전용). 이 경로를 모르는 옛

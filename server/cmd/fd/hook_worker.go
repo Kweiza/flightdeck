@@ -99,7 +99,8 @@ func WorkerCardFooter(ids []string, readme string) string {
 	first := ids[0]
 	return "\n\n## 보드 카드 닫기 (훅이 붙임, 카드 " + strings.Join(ids, ", ") + ")\n" +
 		"fd 항목을 pick · finish 하지 않는다. 일이 **완전히 끝난 마지막 보고**의 끝에 아래 중 하나를 그대로 쓴다(중간 보고에는 쓰지 않는다). 조정 세션의 훅이 이 줄을 읽어 카드를 닫는다.\n" +
-		"- 끝남: 줄 `FD_FINISH " + first + "` (버리면 `FD_FINISH " + first + " dropped`), 다음 줄부터 finish 본문(카드 본문 규약 줄: 무엇을 했나 · `커밋: <sha>` · `파일: <절대 경로>` 등, 정본 " + readme + "), 후속이 있으면 `FD_FOLLOWUPS [{\"id\":\"…\",\"title\":\"…\",\"body\":\"…\",\"blocks\":\"…\"}]` 한 줄(카드가 되는 것은 blocks 가 " + strings.Join(FollowupBlockKinds, "|") + " 인 것뿐, 그 밖 잔손질·확인은 blocks 없이 적으면 미룬 목록 한 줄로 간다), 마지막 줄 `FD_END`.\n" +
+		"- 끝남: 줄 `FD_FINISH " + first + "` (버리면 `FD_FINISH " + first + " dropped`), 다음 줄부터 finish 본문(카드 본문 규약 줄: 무엇을 했나 · `커밋: <sha>` · `파일: <절대 경로>` 등, 정본 " + readme + "), 후속이 있으면 `FD_FOLLOWUPS [{\"id\":\"…\",\"title\":\"…\",\"body\":\"…\",\"blocks\":\"…\"}]` 한 줄(카드가 되는 것은 blocks 가 " + strings.Join(FollowupBlockKinds, "|") + " 인 것 또는 decision 이 있는 것뿐, 그 밖 잔손질·확인은 blocks 없이 적으면 미룬 목록 한 줄로 간다), 마지막 줄 `FD_END`.\n" +
+		"- 사람에게 고르게 할 후속은 본문에 질문 · 보기를 손으로 쓰지 말고 객체에 `\"decision\":{\"question\":\"…\",\"background\":\"…\",\"options\":[{\"name\":\"A\",\"body\":\"…\"},{\"name\":\"B\",\"body\":\"…\"}],\"recommend\":{\"name\":\"A\",\"why\":\"…\"}}` 를 싣는다(서버가 꼴을 짓고, 손으로 쓴 결정 꼴은 거절한다). 사람 · 미리보기 · 링크 · 커밋 줄은 `\"lines\":{\"human\":[\"…\"]}`.\n" +
 		"- 담당자에게 고르게 돌림(선택 카드를 다 썼을 때): 줄 `FD_OWNER " + first + "`.\n" +
 		"- 막힘: 줄 `FD_BLOCKED " + first + " <사유 한 줄>`.\n"
 }
@@ -548,7 +549,8 @@ func SplitWorkerFollowups(item, raw string, attachOn bool) (cards string, deferr
 		}
 		blocks, _ := o["blocks"].(string)
 		delete(o, "blocks")
-		if followupBlocks(blocks) {
+		// 고를 일(decision)이 있는 후속은 blocks 와 무관하게 카드다 - 사람에게 고르게 하는 것 자체가 카드의 일이다(소유자 결정).
+		if _, dec := o["decision"]; dec || followupBlocks(blocks) {
 			if id, _ := o["id"].(string); strings.TrimSpace(id) == "" {
 				o["id"] = item + "-fu" + strconv.Itoa(len(keep)+1)
 			}
@@ -560,7 +562,12 @@ func SplitWorkerFollowups(item, raw string, attachOn bool) (cards string, deferr
 		if strings.TrimSpace(title) == "" {
 			title, _ = o["id"].(string)
 		}
-		if line := followupLine(title, body, attachOn); line != "" {
+		line := followupLine(title, body, attachOn)
+		// lines 만 있는 미룬 후속은 그 줄을 지어 붙인다(사라지지 않게). 못 읽으면 원문 JSON 을 그대로 붙인다.
+		if lj, ok := o["lines"]; ok {
+			line = strings.TrimSpace(line + "\n" + deferredLines(lj))
+		}
+		if line != "" {
 			deferred = append(deferred, line)
 		}
 	}
@@ -574,6 +581,19 @@ func SplitWorkerFollowups(item, raw string, attachOn bool) (cards string, deferr
 		return raw, deferred
 	}
 	return strings.TrimSpace(b.String()), deferred
+}
+
+// deferredLines 는 미룬 후속의 lines 칸을 규약 줄로 짓는다(board.Compose - 카드 본문과 같은 꼴). 칸 꼴이 아니면 원문 JSON 한 줄이다.
+func deferredLines(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	var l board.LinesInput
+	if decodeStrict(string(raw), &l) != nil {
+		return "lines: " + string(raw)
+	}
+	return board.Compose("", board.CardFields{Lines: &l})
 }
 
 // followupLine 은 미룬 후속 한 줄이다: 「제목: 본문」(200 룬). ★ 본문이 여러 줄이거나 첨부 규약 줄(그림 · 영상 · 파일)을 품으면 제목
@@ -667,11 +687,14 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 	}
 	var results []string
 	failed := false
-	add := func(r string, ok bool) {
+	// addLogged 는 결과 줄(systemMessage)과 로그 줄을 따로 받는다 - finish 거절의 결과 줄은 서버 문구(규약 문제의 글 메아리)를 싣고,
+	// 로그 파일에는 코드 · 개수 · 밑이름만 남긴다.
+	addLogged := func(r, logged string, ok bool) {
 		results = append(results, r)
 		failed = failed || !ok
-		logLine(r)
+		logLine(logged)
 	}
+	add := func(r string, ok bool) { addLogged(r, r, ok) }
 	release := func() {}
 	// 훅이 작업자 종료를 막지 않게, 그러나 조용히 묻히지 않게: 터져도 그때까지의 결과와 함께 알린다
 	defer func() {
@@ -782,25 +805,21 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 		if !allowed(item) {
 			continue
 		}
-		call((*App).runPick, "", item) // 이미 쥐었으면 거절돼도 괜찮다, 닫힘 여부는 finish 결과가 정한다
-		// 꼬리표는 finish 앞에서 뗀다: 서버는 끝난 항목의 꼬리표를 고치지 않는다(400)
-		labelNote, _ := unlabel(item)
-		args := []string{item, "--body", "-", "--outcome", outcome}
+		w := workerFinish{Root: root, Project: a.TargetProject(""), CCSession: strings.TrimSpace(p.SessionID), Item: item,
+			Outcome: outcome, Body: body, Followups: follow, CardRoute: followupsCarryCard(follow)}
 		if outcome == "dropped" {
-			args = append(args, "--close-reason", "작업자 보고")
+			w.CloseReason = "작업자 보고"
 		}
-		if follow != "" {
-			args = append(args, "--followups", follow)
-		}
-		code, o := call((*App).runFinish, body, args...)
-		if code == 0 {
+		r := a.runWorkerFinish(ctx, w, sess)
+		if r.OK {
 			a.forgetWorkerCard(p.SessionID, launch.ToolUseID, item)
-			add(item+": finish "+outcome+" 완료", true)
+			add(item+": finish "+outcome+" 완료"+r.LabelNote, true)
 			if len(deferred) > 0 {
 				add(a.sinkDeferred(call, item, deferred))
 			}
 		} else {
-			add(item+": finish "+outcome+" 실패 "+runeHead(o, 300)+labelNote, false)
+			shown, logged := a.workerFinishFailure(m[0], w, r)
+			addLogged(shown, logged, false)
 		}
 		// 첨부 결과(밑이름 · 사유만 - 결과 줄은 로그 · systemMessage 로 간다)
 		if t := attachTailOf(a.cli.takeAttach(), false); t != "" {

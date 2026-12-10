@@ -135,12 +135,12 @@ curl -s localhost:7420/healthz
 | `board` | 지금 누가 무엇을 쥐고 있나 |
 | `pick` | 인자 없으면 추천만 한다. `item_id` 를 주면 선점, `leave` 를 주면 반납 |
 | `note` | 판단을 남긴다 — `decision` `handoff` `blocked` `ask` `rejected` `not-done` `verified` `draft` |
-| `add` | 큐 항목을 만든다. id 가 그대로 브랜치 이름이 된다. `parent` 로 부모 카드 밑에 만든다 |
+| `add` | 큐 항목을 만든다. id 가 그대로 브랜치 이름이 된다. `parent` 로 부모 카드 밑에 만든다. 고를 일은 `decision` 칸(서버가 꼴을 짓는다) |
 | `finish` | 판단 + 후속 등록 + 종료 + 반납을 한 트랜잭션으로 |
 | `land` | 랜딩 레인(또는 이름 붙인 자원)의 줄에 선다 / 보고하고 반납한다 |
 | `alloc` | 원자 발번 — 개정 차수 같은 논리 카운터 |
 | `label` | 표시용 꼬리표 |
-| `amend` | 항목의 제목·본문·경로를 고친다. 옛 값은 개정 이력에 남는다 |
+| `amend` | 항목의 제목·본문·경로 · 결정(`decision`) · 규약 줄(`lines`)을 고친다. 옛 값은 개정 이력에 남는다 |
 | `show` | 항목 하나를 읽는다 — 닫힌 항목도 된다. 부모 · 자식 n/m 도 낸다 |
 
 ### 터미널에서 — `fd`
@@ -157,6 +157,9 @@ fd agent status                   # fd agent 가 도는지 · 서비스 · 판 �
 fd doctor                         # 이 머신과 서버의 상태를 실제로 잰다
 fd attach ./shot.png --item <id>  # 파일 하나를 첨부로 올리고 att: 줄을 낸다(아래 「이 기기에서 올리기」)
 fd observe                        # 이 저장소의 기기 관측을 한 번 올린다(--status 로 상태, --on · --off 로 자동 관측 켜고 끄기 - 기본 꺼짐)
+fd add --id pick-x --title "고르기" --decision @decision.json   # 사람에게 고르게 할 카드(서버가 질문 · 보기 · 선택: 줄을 짓는다)
+fd amend pick-x --lines '{"human":["보드에서 고른다"]}' --reason "사람 줄"   # 규약 줄만 갈아 끼움([] 면 지움)
+fd hook worker-replay <…/fd-worker-close.rejected/<이름>.replay.json>   # 서버가 거절한 작업자 finish 를 고쳐 다시 보낸다
 ```
 
 ### 부모 카드(서브태스크)
@@ -449,6 +452,8 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
 사람이 큐를 칸반으로 보고 그 자리에서 답하는 웹 보드(파이썬 표준 라이브러리 한 파일, 호스트 프로세스).
 열은 꼬리표(`status:running` · `status:human` · `status:human-done` · `status:human-ask`, 옛 이름 `status:owner*` 도 읽는다)로 갈리고, 카드는 본문의
 규약 줄(`미리보기:` · `그림:` · `커밋:` · `사람:` · `선택:` …)로 그려진다. 세션은 그 규약을 MCP 안내문 한 줄로 받는다.
+**카드 규약은 서버가 짓고 판정한다** - 결정과 사람 · 미리보기 · 링크 · 커밋 줄은 `decision` · `lines` 칸으로 보내고, 손으로 새로 쓴 결정 꼴 ·
+어긋난 줄 · 정본 밖 `status:` 꼬리표는 400 `card_convention` 으로 거절된다(보장하는 것은 결과 형식이다).
 설치 · 설정 · 규약 전문은 [board/README.ko.md](board/README.ko.md).
 
 **서버 보드.** 서버도 같은 칸반을 뿌리(`/`)에 낸다 - 설치할 것 없이 서버 주소를 브라우저로 열면 로그인 뒤 뜬다. 열 넷(대기 · 사람 차례 ·

@@ -260,6 +260,10 @@ type Client struct {
 	// observe 는 요청 전 동기 관측 자리다(App.wireClient 가 꽂는다 - nil 이면 없다). Write 맨 앞에서 부른다 - 아웃박스 재생(Flush)은 Write 를
 	// 안 지나므로 관측하지 않는다.
 	observe func(ctx context.Context, cmd, path string, body any)
+	// lastWrite 는 이 클라이언트의 마지막 쓰기 결과다(Write 가 끝날 때 적는다). 작업자 닫기 훅이 CLI 동사를 프로세스 안에서 부른 뒤 그 쓰기의
+	// 결과(뗀 꼬리표 · 확정 거절인가)를 출력 글이 아니라 값으로 읽는 자리다(fdCallW). 다른 소비자는 없다. Session 과 같이 순차 사용 전제다
+	// (Client 는 값으로 복사되므로 잠금 · 원자 값을 두지 않는다).
+	lastWrite *writeRecord
 }
 
 // newClient 는 클라이언트를 조립한다.
@@ -544,13 +548,20 @@ func (c *Client) Write(ctx context.Context, cmd, path string, body any) (WriteRe
 	}
 	body, pw, err := c.attachPrepare(ctx, cmd, path, body)
 	if err != nil {
+		c.lastWrite = &writeRecord{Cmd: cmd, Err: err}
 		return WriteResult{}, err
 	}
-	res, err := c.post(ctx, cmd, path, body, pw)
+	// 카드 칸이 있는 쓰기는 전용 경로로만 간다(cardwire.go) - 칸을 모르는 옛 서버에서 404 = 쓰기 0 이다.
+	route := cardRoute(path, body)
+	res, err := c.post(ctx, cmd, route, body, pw)
+	if err != nil && route != path {
+		err = c.cardRouteFailure(ctx, err)
+	}
 	if pw != nil {
 		pw.finish(res, err)
 		res.Attach = pw.report
 	}
+	c.lastWrite = &writeRecord{Cmd: cmd, Body: res.Body, Sent: res.Sent, Err: err}
 	return res, err
 }
 
@@ -790,6 +801,9 @@ type healthzResponse struct {
 	Build buildinfo.Coord `json:"build"`
 	// ItemParent 는 서버가 등록의 parent 를 아는가다(능력 표지). 옛 서버는 칸이 없어 거짓으로 온다 - addparent.go 가 그때 보내지 않는다.
 	ItemParent bool `json:"item_parent"`
+	// CardFields 는 서버가 카드 칸(decision · lines)의 전용 경로를 받는가다(능력 표지). **안내 문구에만 쓴다** - 쓰기 여부는 전용 경로의
+	// 응답 자신이 정한다(확인과 쓰기 사이에 서버가 바뀌어도 404 = 쓰기 0, cardwire.go).
+	CardFields bool `json:"card_fields"`
 	// PickOpenChildren 은 서버가 열린 자식이 있는 부모의 새 선점을 거절하는가다(능력 표지 - 진단용). 집은 응답의 경고는 이 칸이 아니라
 	// 그 선점 응답 자신의 표지로 판정한다(pickcaveat.go - 따로 읽으면 두 요청 사이 배포로 다른 서버를 잰다).
 	PickOpenChildren bool `json:"pick_open_children"`

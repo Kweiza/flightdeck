@@ -218,6 +218,10 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 			log.Error("훅 이름이 없다", "error", "fd hook <"+strings.Join(HookNames, "|")+">")
 			return 0 // ★ fail-open. 인자가 틀려도 세션을 막지 않는다
 		}
+		// worker-replay 는 훅이 아니라 사람이 부르는 복구 명령이다(종료 코드가 결과 - 훅의 fail-open 이 아니다, hook_worker_replay.go).
+		if args[1] == "worker-replay" {
+			return app.runWorkerReplay(ctx, args[2:], stdout)
+		}
 		return app.runHook(ctx, args[1], stdin, stdout)
 	case "attach":
 		return app.runAttach(ctx, args[1:], stdout)

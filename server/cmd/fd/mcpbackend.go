@@ -320,9 +320,6 @@ func (b *mcpBackend) Note(ctx context.Context, in service.NoteInput) (service.No
 }
 
 func (b *mcpBackend) AddItem(ctx context.Context, in service.AddItemInput) (service.AddItemResult, error) {
-	if in.Card != nil {
-		return service.AddItemResult{}, cardFieldsNotWired("add")
-	}
 	if in.Parent != nil {
 		if err := b.app.requireItemParent(ctx); err != nil {
 			return service.AddItemResult{}, &service.RefusedError{What: "add", Reason: err.Error()}
@@ -334,7 +331,7 @@ func (b *mcpBackend) AddItem(ctx context.Context, in service.AddItemInput) (serv
 		Project: in.Project, SessionID: in.SessionID, ID: in.ID,
 		Title: in.Title, Body: in.Body, Paths: in.Paths, Labels: in.Labels,
 		After: toAfterWire(in.After), Parent: toParentWire(in.Parent),
-	})
+	}.withCard(in.Card))
 	// ★ 값이 없는 실패만 여기서 끝난다. 같은 키의 201 재생(DegradedReplay)은 첫 응답 본문과 표식이 **함께** 온다(b.write) - 본문을
 	//   버리면 부모 확인 · parent_flattened_from 이 재생에서 사라진다(첫 201 에 부모가 없었어도 확인 없이 성공으로 접힌다).
 	if raw == nil {
@@ -349,18 +346,13 @@ func (b *mcpBackend) AddItem(ctx context.Context, in service.AddItemInput) (serv
 
 func (b *mcpBackend) Finish(ctx context.Context, in service.FinishInput) (service.FinishResult, error) {
 	var r service.FinishResult
-	for _, f := range in.Followups {
-		if f.Card != nil {
-			return r, cardFieldsNotWired("finish")
-		}
-	}
 	fs := make([]followupReq, 0, len(in.Followups))
 	for _, f := range in.Followups {
 		fs = append(fs, followupReq{
 			ID: f.ID, Title: f.Title, Body: f.Body,
 			Paths: f.Paths, Labels: f.Labels, After: toAfterWire(f.After),
 			Project: f.Project,
-		})
+		}.withCard(f.Card))
 	}
 	// ★ 공유 상태를 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절을 보라.
 	b.app.cli.Session = in.SessionID
@@ -528,16 +520,13 @@ func (b *mcpBackend) SetLabels(ctx context.Context, in service.LabelInput) (serv
 // 적용된다. 이 백엔드도 (label·note·add·finish·land·pick 과 같이) `b.app.cli.Session` 을
 // 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절이 그 안전 조건이다.
 func (b *mcpBackend) AmendItem(ctx context.Context, in service.AmendInput) (service.AmendResult, error) {
-	if in.Card != nil {
-		return service.AmendResult{}, cardFieldsNotWired(CmdAmend)
-	}
 	b.app.cli.Session = in.SessionID
 	var res service.AmendResult
 	raw, err := b.write(ctx, CmdAmend, amendPath(in.ItemID), amendReq{
 		Project: in.Project, SessionID: in.SessionID,
 		Title: in.Title, Body: in.Body, Paths: in.Paths,
 		Reason: in.Reason,
-	})
+	}.withCard(in.Card))
 	if err != nil {
 		return res, err
 	}
@@ -592,11 +581,4 @@ func toLinkWire(in []model.JudgmentLink) []linkWire {
 		out = append(out, linkWire{TargetKind: l.TargetKind, TargetID: l.TargetID})
 	}
 	return out
-}
-
-// cardFieldsNotWired 는 카드 칸(decision · lines)을 아직 REST 전용 경로로 보내지 못하는 이 백엔드의 거절이다 - 칸을 옛 경로에 실으면
-// 서버가 card_fields_route 로 거절하고, 칸을 버리고 보내면 결정 없는 카드가 생긴다. 아무것도 안 보낸다.
-func cardFieldsNotWired(what string) error {
-	return &service.RefusedError{What: what, Reason: "이 클라이언트는 decision · lines 칸을 아직 못 보낸다 - 아무것도 안 보냈다",
-		Guidance: "본문(body)만으로 보내거나 fd 플러그인을 올려라(/fd-update)."}
 }

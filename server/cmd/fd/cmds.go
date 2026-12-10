@@ -456,6 +456,8 @@ func (a *App) runAdd(ctx context.Context, args []string, out io.Writer) int {
 	session := fs.String("cc-session", "", "Claude Code 세션 id")
 	parentID := fs.String("parent", "", "부모 카드 id(원장에 있어야 한다 - 그 카드에 부모가 있으면 그 뿌리 밑으로 편다)")
 	parentProject := fs.String("parent-project", "", "부모가 다른 프로젝트(워크스페이스 멤버)의 것일 때만. 비면 이 항목과 같은 프로젝트")
+	decision := fs.String("decision", "", decisionFlagHelp)
+	lines := fs.String("lines", "", linesFlagHelp)
 	var paths, labels, afterItems, afterSHAs stringList
 	fs.Var(&paths, "path", "이 항목이 만질 경로")
 	fs.Var(&labels, "label", "표시용 라벨")
@@ -474,6 +476,11 @@ func (a *App) runAdd(ctx context.Context, args []string, out io.Writer) int {
 	parent, why := parentFlags(fs, *parentID, *parentProject)
 	if why != "" {
 		fmt.Fprintln(out, why)
+		return 2
+	}
+	dec, lin, cerr := parseCardFlags(flagsSet(fs), *decision, *lines)
+	if cerr != nil {
+		fmt.Fprintln(out, "만들지 않았다(쓰기 0): "+cerr.Error())
 		return 2
 	}
 	var after []afterWire
@@ -508,6 +515,7 @@ func (a *App) runAdd(ctx context.Context, args []string, out io.Writer) int {
 	res, err := a.cli.Write(ctx, "add", "/api/v1/items", addReq{
 		Project: target, SessionID: sess, ID: *id, Title: *title, Body: text,
 		Paths: paths, Labels: labels, After: after, Parent: toParentWire(parent),
+		Decision: dec, Lines: lin,
 	})
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("항목을 못 만들었다", err, nil))
@@ -1913,20 +1921,12 @@ func legacyBinLeftovers(dirs []string) []legacyBin {
 // 파일을 못 읽으면 **빈 목록으로 접지 않고 오류를 낸다.** 접으면 경로 오타 하나로
 // 후속을 잃은 채 항목이 닫힌다 — 깨진 JSON 과 정확히 같은 종류의 침묵이다.
 func parseFollowups(raw string) ([]followupReq, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if strings.TrimSpace(raw) == "" {
 		return nil, nil
 	}
-	if path, ok := strings.CutPrefix(raw, "@"); ok {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("후속 파일을 못 읽었다: %w", err)
-		}
-		// 빈 파일은 "후속 없음"이 아니다 — `@` 를 준 것은 무언가를 실으려던 것이다.
-		// 조용히 없음으로 접으면 그 의도가 화면 어디에도 안 남는다.
-		if raw = strings.TrimSpace(string(b)); raw == "" {
-			return nil, fmt.Errorf("후속 파일이 비어 있다: %s", path)
-		}
+	raw, err := readArgValue(raw, "후속")
+	if err != nil {
+		return nil, err
 	}
 	var out []followupReq
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
@@ -2270,7 +2270,7 @@ func (a *App) runLabel(ctx context.Context, args []string, out io.Writer) int {
 	return 0
 }
 
-const amendHelp = "fd amend <item-id> --title <제목> --body <본문> --path <경로> --reason <사유>"
+const amendHelp = "fd amend <item-id> --title <제목> --body <본문> --path <경로> --decision <JSON|@파일> --lines <JSON|@파일> --reason <사유>"
 
 // runAmend 는 `fd amend` 다.
 //
@@ -2286,6 +2286,8 @@ func (a *App) runAmend(ctx context.Context, args []string, out io.Writer) int {
 	var paths stringList
 	fs.Var(&paths, "path", "새 경로(반복 지정 가능). **한 번이라도 주면 목록 전체를 이것으로 바꾼다**")
 	reason := fs.String("reason", "", "왜 고치나(필수). 개정 이력에 남는다")
+	decision := fs.String("decision", "", decisionFlagHelp+". --body 와 함께면 body 는 자유 본문, 없으면 지금 본문의 결정만 갈아 끼운다")
+	lines := fs.String("lines", "", linesFlagHelp)
 	session := fs.String("cc-session", "", "Claude Code 세션 id")
 	itemID, rest := TakeFirstPositional(args)
 	if err := fs.Parse(rest); err != nil {
@@ -2333,8 +2335,14 @@ func (a *App) runAmend(ctx context.Context, args []string, out io.Writer) int {
 
 	// ★ 빈 요청과 빈 사유를 **여기서** 막는다. 서버도 거절하지만 그 왕복은 오프라인에서
 	//   미도달 오류가 되어 사용자에게 "서버에 못 닿았다"로 보인다 — 실제 원인은 인자다.
-	if req.Title == nil && req.Body == nil && req.Paths == nil {
-		fmt.Fprintln(out, "고칠 축을 하나는 줘라 — --title·--body·--path 중 하나 이상:")
+	dec, lin, cerr := parseCardFlags(given, *decision, *lines)
+	if cerr != nil {
+		fmt.Fprintln(out, "고치지 않았다(쓰기 0): "+cerr.Error())
+		return 2
+	}
+	req.Decision, req.Lines = dec, lin
+	if req.Title == nil && req.Body == nil && req.Paths == nil && !req.hasCardFields() {
+		fmt.Fprintln(out, "고칠 축을 하나는 줘라 — --title·--body·--path·--decision·--lines 중 하나 이상:")
 		fmt.Fprintln(out, "  "+amendHelp)
 		return 2
 	}

@@ -148,12 +148,12 @@ There are four to remember: claim (`pick`) · record (`note`) · close (`finish`
 | `board` | Who holds what right now |
 | `pick` | No arguments: recommend only. `item_id`: claim. `leave`: release |
 | `note` | Record a judgment — `decision` `handoff` `blocked` `ask` `rejected` `not-done` `verified` `draft` |
-| `add` | Create a queue item. The id becomes the branch name. `parent` creates it under a parent card |
+| `add` | Create a queue item. The id becomes the branch name. `parent` creates it under a parent card. A choice goes in the `decision` field (the server builds the form) |
 | `finish` | Judgment + followups + close + release, in one transaction |
 | `land` | Queue for the landing lane (or a named resource) / report and release |
 | `alloc` | Atomic counter — for logical sequence numbers such as revision counts |
 | `label` | Display-only tags |
-| `amend` | Fix an item's title, body or paths. Old values stay in the revision history |
+| `amend` | Fix an item's title, body, paths, decision (`decision`) or convention lines (`lines`). Old values stay in the revision history |
 | `show` | Read one item — closed ones too. Also shows parent and child n/m |
 
 ### From the terminal — `fd`
@@ -170,6 +170,9 @@ fd agent status                   # whether fd agent runs · service · version 
 fd doctor                         # actually measure this machine and the server
 fd attach ./shot.png --item <id>  # upload one file as an attachment and print its att: line ("Uploading from this device" below)
 fd observe                        # upload this repository's device observation once (--status for state, --on · --off to turn automatic observation on and off - off by default)
+fd add --id pick-x --title "choose" --decision @decision.json   # a card for a person to choose (the server builds question · options · 선택: line)
+fd amend pick-x --lines '{"human":["choose on the board"]}' --reason "person line"   # replace only the convention lines ([] removes)
+fd hook worker-replay <…/fd-worker-close.rejected/<name>.replay.json>   # resend a worker finish the server refused, after fixing it
 ```
 
 ### Parent cards (subtasks)
@@ -530,7 +533,10 @@ Every parameter and the habits that go with them are in the [Tool reference](doc
 A web board where a person sees the queue as a kanban and answers on the spot (one Python stdlib file, a host process).
 Columns come from labels (`status:running` · `status:human` · `status:human-done` · `status:human-ask`; the old names `status:owner*` are still read); cards are drawn from
 convention lines in the body (`미리보기:` · `그림:` · `커밋:` · `사람:` · `선택:` …). Sessions receive the convention as one line
-of the MCP instructions. Install, configuration and the full convention: [board/README.md](board/README.md).
+of the MCP instructions. **The server builds and checks the card convention** - decisions and person · preview · link · commit
+lines go through the `decision` · `lines` fields, and a hand-written new decision form, a malformed line or a non-canonical `status:`
+label is refused with 400 `card_convention` (what it guarantees is the form of the result).
+Install, configuration and the full convention: [board/README.md](board/README.md).
 
 **Server board.** The server serves the same kanban at its root (`/`) - nothing to install; open the server address in a
 browser and it appears after you sign in. Four columns (waiting · human turn · running · done); each card shows a status slot and the wait (human turn) or age

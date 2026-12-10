@@ -86,7 +86,7 @@ func projectArg() map[string]any {
 		"오타가 조용히 새 프로젝트를 만드는 것을 막는다")
 }
 
-// decisionSchema 는 결정 카드 칸이다 - 서버가 머리 · (추천) · 선택: 줄을 짓는다(손으로 결정 꼴을 쓰면 거절). 꼴은 board/README 「결정 카드」.
+// decisionSchema 는 결정 카드 칸이다 - 서버가 머리 · (추천) · 선택: 줄을 짓는다(손으로 결정 꼴을 쓰면 거절). 꼴은 board/README 「카드 본문 규약」의 「쓰는 법」.
 func decisionSchema() map[string]any {
 	return obj(map[string]any{
 		"question":   str("무엇을 고르나"),

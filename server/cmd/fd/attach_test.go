@@ -156,7 +156,8 @@ func TestAttachCCProvesTheSession(t *testing.T) {
 // 요청이 둘 밖으로 새면 빨강이다. 예외는 사유와 함께 적는다.
 func TestBodyWireTypesAreAttachBodied(t *testing.T) {
 	except := map[string]string{
-		"followupReq": "finishReq.mapBodies 가 Followups[i].Body 를 함께 바꾼다",
+		"followupReq":  "finishReq.mapBodies 가 Followups[i].Body 를 함께 바꾼다",
+		"workerFinish": "쓰기 요청이 아니라 복구 파일(.replay.json)의 꼴이다 - 보낼 때는 runFinish 가 finishReq 로 지어 첨부 바꾸기를 지난다",
 	}
 	fset := token.NewFileSet()
 	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)

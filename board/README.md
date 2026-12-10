@@ -15,7 +15,64 @@ The line prefixes stay Korean (`미리보기:` …) because the board parses the
 
 ## Card body convention
 
-Workers and coordinators write these lines in an fd item body. A line anywhere in the body is recognised by its
+**The server builds and checks it.** Decisions (question · background · options · recommendation · the `선택:` line) and the
+person · preview · link · commit lines are sent as structured fields (`decision` · `lines`), and the server builds the canonical
+body. It writes only after reading the built body back with the board parser and confirming that the requested decision,
+options and lines show as asked. A card body or `status:` label that breaks the convention is refused with 400 `card_convention`
+(each problem comes with where, why and how to fix it). What the server guarantees is the **form of the result** (not who wrote it -
+identical bytes cannot tell). Judgment bodies (note · finish body) are not checked - the board draws only attachment lines from
+judgments, so a decision belongs in the card body (the decision field).
+
+### How to write
+
+- **Decision = the `decision` field.** A newly hand-written `### 질문` · `### 보기:` · `선택:` is refused even when exact
+  (`decision_handwritten`, with what the server read returned as JSON). 2-9 options, up to 6 judges.
+
+      {"question": "what has to be decided, and why now",
+       "background": "current state · numbers · comparison · what is blocked",
+       "options": [{"name": "Option A", "body": "what changes / upsides / downsides · risk / revenue / reversible / work"},
+                   {"name": "Option B", "body": "..."}],
+       "recommend": {"name": "Option B", "why": "which option and why"},
+       "judges": [{"judge": "Claude", "pick": "Option B", "why": "one line"}, {"judge": "Codex", "pick": "Option A", "why": "one line"}]}
+
+- **Person · preview · link · commit = the `lines` field.** `{"human": ["what · where · button"], "preview": ["https://..."],
+  "link": [{"name": "console", "url": "https://..."}], "commit": ["<sha>"]}`. Leave a key out to keep those lines; `[]` removes them all.
+- **Image · video · file = body lines** as they are (`그림: /absolute/path.png`) - the device-side attachment rewrites body lines into server references.
+- Where: CLI `fd add|amend --decision <JSON|@file> --lines <JSON|@file>`, the MCP `add` · `amend` `decision` · `lines` arguments,
+  the `decision` · `lines` keys of a `finish` follow-up object, and the `FD_FOLLOWUPS` objects of a worker's closing lines (below).
+  `add` may carry `decision` without `body`. `amend` with `body` treats body as the free text; fields alone replace only the current
+  decision · lines (if the current decision is hand-written: `amend_needs_body`). Writes with fields go only to the dedicated routes
+  (`POST /api/v1/items/card` · `…/{id}/amend/card` · `…/{id}/finish/card`) - an older server that does not know them writes nothing and
+  the client says `card_fields_unsupported` (upgrade the server). The client never re-sends the fields on the old route.
+- To remove a decision, send the whole body without the decision block as the `amend` body. An amend that re-sends the currently
+  stored decision block byte for byte is accepted (old clients fixing only the title or free text).
+
+Error codes (`problems[].code` of 400 `card_convention`):
+
+| Code | Meaning |
+|---|---|
+| `decision_handwritten` | hand-written decision form (new or changed) - use the decision field |
+| `decision_twice` | the decision field together with a decision form in the free body |
+| `decision_missing` · `decision_options_count` | empty text field · option count (2-9) |
+| `decision_option_name` · `decision_option_dup` · `decision_option_prefix` | option name (one line · no outer spaces · no `\|` · no trailing 「(추천)」 · 80 chars) · duplicate · prefix of another |
+| `decision_recommend` · `decision_judge` | recommended name not an option · judge line form |
+| `decision_content_line` · `decision_content_fence` · `decision_content_judge` | heading · convention line · unclosed fence · judge-like line inside a text field |
+| `choice_without_decision` · `choice_twice` | `선택:` without a decision · more than one |
+| `line_preview` · `line_link` · `line_commit` · `line_human_empty` | line value form |
+| `line_media_value` · `line_media_ext` | image · video · file line value · extension |
+| `line_legacy_owner` | old `소유자:` - use `사람:` |
+| `line_value_next_line` · `line_near_miss` | head without a value (swallows the next line) · look-alike (full-width colon · list marker · bold) |
+| `lines_value` · `lines_count` | lines field value · 32 per key |
+| `free_fence_open` | unclosed code fence in the free body (swallows the decision after it) |
+| `label_status` · `label_status_case` | non-canonical `status:` label · differs only in case |
+| `amend_needs_body` · `followup_link_fields` | fields alone over a hand-written decision · fields or body on a linking follow-up |
+
+Others: 400 `card_fields_route` (fields on an old route), 400 `backfill_not_media_only` (a conditional amend that is not an
+attachment value swap), 500 `card_compose_failed` (the server's built body did not read back - a server defect).
+
+### Line table
+
+Workers and coordinators write these lines in an fd item body (decision · person · preview · link · commit go through the fields above - the server writes them in this form). A line anywhere in the body is recognised by its
 prefix, and one kind may appear several times. They are read by `directives_of()` in `board.py` and by its Go
 counterpart `DirectivesOf` in `server/internal/board`. One table (`server/internal/board/testdata/cards.json`) checks
 that both give the same answers - change the convention there and in both together.
@@ -32,14 +89,14 @@ that both give the same answers - change the convention there and in both togeth
 
 `할 일:` stays a task-description line head, not a person's step (the board does not highlight it). The old line head `소유자:` reads the same as `사람:`.
 
-**When a person has to choose**, do not leave just a `선택:` line. Write all four parts:
+**When a person has to choose**, do not leave just a `선택:` line. Fill all four parts in the `decision` field (the server builds the form below):
 1. Question: what has to be decided, in one or two sentences, and why now.
 2. Background: the current state · measured numbers · what the comparison points do · what is blocked until it is decided.
 3. One paragraph per option: what changes, upsides, downsides and risks, revenue impact, whether it can be undone, the work it takes.
 4. Recommendation: which option and why; if the two judges (Claude · Codex) disagreed, both.
 Then the `선택:` line (option names equal to those in 3., the recommended one ending in 「(추천)」).
 
-The board recognises these headings and shows a "decision" block at the top of the detail (question panel, folded
+Below is **the form the server builds** (for reference - writing it by hand is refused). The board recognises these headings and shows a "decision" block at the top of the detail (question panel, folded
 background, a card and a choose button per option, recommended border and ribbon, judges side by side), and on the
 list card the first line of the question and a "추천: name" chip.
 
@@ -52,15 +109,17 @@ list card the first line of the question and a "추천: name" chip.
     ### 보기: Option B (추천)
     ...
     ### 추천
+    → Option B
     Which option and why.
-    Claude: (the option that judge picked, and why)
+    Claude: (the option that judge picked) - (why)
     Codex: (same form)
     선택: Option A | Option B (추천)
 
 - Headings are literally `###`. A card is a decision card only with `### 질문` and at least one `### 보기:`
-  (otherwise the old form: a row of `선택:` buttons). Lines starting with `질문: text` · `배경:` · `추천: text` read as the
-  same headings, and a `- name: text` list under a `보기:` line is one option per item (indented lines continue it).
-  New cards use the `###` form above. Each section runs until the next `##` · `###` heading;
+  (otherwise the old form: a row of `선택:` buttons). **Old cards, read only:** lines starting with `질문: text` · `배경:` · `추천: text` read as the
+  same headings, and a `- name: text` list under a `보기:` line is one option per item (indented lines continue it). They are read
+  to draw old cards in the ledger; writing them new is refused. The first line `→ name` of the recommendation is the server's
+  recommendation mark (so a name never reads as a line head). Each section runs until the next `##` · `###` heading;
   convention lines inside it are taken out of the section text (they show in their own place). Section text is Markdown.
 - Names after `### 보기:` and in the `선택:` line are matched with a trailing 「(추천)」 removed. An option with no match has no button.
   The recommendation mark may sit on either side.
@@ -236,6 +295,14 @@ When a coordinating session launches and collects a worker (sub-agent), two plug
   Cards handed over later with SendMessage are not recorded for that launch and are not closed on stop (the coordinator closes them by hand).
 - On stop (`SubagentStop`, `fd hook worker-close`): reads the worker's last message.
   `FD_FINISH <id> [done|dropped]` then lines up to `FD_END` are the finish body (an `FD_FOLLOWUPS [...]` line inside adds followups). Only followup objects whose `"blocks"` field is one of `money|data|privacy|security|loss|deploy|owner` become items. String followups and objects without blocks create no item: they go into the finish body as "deferred followups" lines and, when `FD_FOLLOWUP_SINK` names an item id, into one not-done judgment on that item (this keeps per-worker polish items from swelling the queue far beyond the real work),
+  A follow-up a person has to choose carries `"decision": {…}` (the form under "How to write") - it becomes a card even without `blocks`.
+  A non-card follow-up with only `lines` gets those lines (`사람:` etc.) built under its deferred line.
+  If the server refuses the finish (for example a hand-written decision in a follow-up), the item stays open, and the `status:running`
+  set at launch is put back only if this hook **actually removed** it and the refusal is definite (4xx); when the outcome is unknown
+  (response lost) it is left alone and the line says so. The worker's original report (`.report.txt`) and the request actually sent
+  (`.replay.json` - body with deferred follow-ups, follow-ups after the split, drop reason) are kept with mode 0600 in the settings
+  folder's `hooks/fd-worker-close.rejected/` (named by the first 12 hex of the item id's sha256 plus UTC time). After fixing
+  `.replay.json`, `fd hook worker-replay <that file>` sends the same request again. The log file gets only codes, counts and file base names.
   `FD_OWNER <id>` removes `status:running` and sends `status:owner` (the server stores `status:human` and picks the assignee), `FD_BLOCKED <id> <reason>` removes `status:running` and records a blocked judgment.
   It closes only cards **this session's launch hook labelled for the call that launched this worker (`toolUseId` in the `.meta.json` next to the worker transcript)**
   (records in `hooks/fd-worker-cards/` under the config folder, one 0600 file per launch; closed cards drop out). If the meta cannot be read or has `parentAgentId` (a worker launched by a worker), nothing is closed. Ids must match `^[A-Za-z0-9][A-Za-z0-9._/-]*$`. Anything else is refused and reported.

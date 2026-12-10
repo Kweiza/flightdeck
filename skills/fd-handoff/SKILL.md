@@ -20,7 +20,7 @@ finish(
 )
 ```
 
-Call it without `body` and it tells you **right there** what to write. What a person should see (preview · image · commit · the assignee's step · choices) goes in kanban convention lines (`미리보기:` · `그림:` · `커밋:` · `사람:` · `선택:`, `board/README.md`).
+Call it without `body` and it tells you **right there** what to write. What a person should see (preview · image · commit · the assignee's step) goes in kanban convention lines (`미리보기:` · `그림:` · `커밋:` · `사람:`, `board/README.md`). Options a person has to choose are not written by hand: send them in the `decision` field of a follow-up or amend (the server builds the question · options · `선택:` line, and a hand-written decision form is refused).
 
 ## The four for `body`
 

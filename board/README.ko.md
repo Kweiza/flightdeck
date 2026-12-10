@@ -13,7 +13,60 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 
 ## 카드 본문 규약
 
-작업자 · 조정자는 fd 항목 본문에 아래 줄을 쓴다. 본문 안 아무 곳의 줄을 접두어로 알아보고, 한 종류를 여러 줄 써도 된다.
+**서버가 짓고 판정한다.** 결정(질문 · 배경 · 보기 · 추천 · `선택:` 줄)과 사람 · 미리보기 · 링크 · 커밋 줄은 구조화 칸(`decision` · `lines`)으로
+보내고 서버가 정본 본문을 짓는다. 서버는 지은 본문을 보드 파서로 다시 읽어 요청한 결정 · 보기 · 줄이 그대로 보이는지 맞댄 뒤에만 쓴다.
+어긋난 카드 본문 · `status:` 꼬리표 쓰기는 400 `card_convention` 으로 거절된다(무엇이 어디서 왜 틀렸고 어떻게 고치는지가 곳마다 온다).
+서버가 보장하는 것은 **결과 형식**이다(누가 썼는지가 아니다 - 같은 바이트면 가를 수 없다). 판단 본문(note · finish 본문)은 판정하지 않는다 -
+보드가 판단에서 그리는 것은 첨부 줄뿐이라, 결정은 카드 본문(decision 칸)에 둔다.
+
+### 쓰는 법
+
+- **결정 = `decision` 칸.** 손으로 `### 질문` · `### 보기:` · `선택:` 을 새로 쓰면 정확해도 거절된다(`decision_handwritten`, 서버가 읽은 내용을
+  JSON 으로 돌려준다). 보기는 2~9, 판정자(`judges`)는 6까지다.
+
+      {"question": "무엇을 정해야 하나, 지금 정해야 하는 까닭",
+       "background": "지금 상태 · 잰 숫자 · 비교 대상 · 안 정하면 막히는 것",
+       "options": [{"name": "A안", "body": "바뀌는 것 / 좋은 점 / 나쁜 점 · 위험 / 수익 영향 / 되돌릴 수 있는지 / 드는 일"},
+                   {"name": "B안", "body": "..."}],
+       "recommend": {"name": "B안", "why": "어느 보기를 왜"},
+       "judges": [{"judge": "Claude", "pick": "B안", "why": "한 줄"}, {"judge": "Codex", "pick": "A안", "why": "한 줄"}]}
+
+- **사람 · 미리보기 · 링크 · 커밋 = `lines` 칸.** `{"human": ["무엇을 · 어디서 · 버튼 이름"], "preview": ["https://..."],
+  "link": [{"name": "콘솔", "url": "https://..."}], "commit": ["<sha>"]}`. 키를 빼면 그 줄은 그대로, `[]` 이면 그 줄을 모두 지운다.
+- **그림 · 영상 · 파일 = 본문 줄** 그대로(`그림: /절대/경로.png`) - 기기 쪽 첨부가 본문 줄을 서버 참조로 바꾼다.
+- 보내는 곳: CLI `fd add|amend --decision <JSON|@파일> --lines <JSON|@파일>`, MCP `add` · `amend` 의 `decision` · `lines` 인자,
+  `finish` 후속 객체의 `decision` · `lines` 키, 작업자 닫는 줄의 `FD_FOLLOWUPS` 객체(아래 「작업자 카드 훅」). `add` 는 `body` 없이 `decision` 만도 된다.
+  `amend` 는 `body` 와 함께면 body 가 자유 본문이고, 칸만 오면 지금 본문의 결정 · 줄만 갈아 끼운다(지금 결정이 손 꼴이면 `amend_needs_body`).
+  칸 있는 쓰기는 전용 경로(`POST /api/v1/items/card` · `…/{id}/amend/card` · `…/{id}/finish/card`)로만 간다 - 그 경로를 모르는 옛 서버에서는
+  아무것도 쓰지 않고 `card_fields_unsupported`(서버를 올려라)다. 칸을 옛 경로로 바꿔 보내지 않는다.
+- 결정을 지우려면 결정 덩이 없는 본문 전체를 `amend` body 로 보낸다. 지금 저장된 결정 덩이를 바이트 그대로 다시 보내는 amend 는 받는다(제목 · 자유 본문만 고치는 옛 클라이언트).
+
+오류 코드(400 `card_convention` 의 `problems[].code`):
+
+| 코드 | 뜻 |
+|---|---|
+| `decision_handwritten` | 손으로 쓴 결정 꼴(새로 쓰거나 바꿈) - decision 칸으로 |
+| `decision_twice` | decision 칸과 자유 본문의 결정 꼴을 함께 보냄 |
+| `decision_missing` · `decision_options_count` | 빈 글 칸 · 보기 수(2~9) |
+| `decision_option_name` · `decision_option_dup` · `decision_option_prefix` | 보기 이름(한 줄 · 앞뒤 공백 · `\|` · 끝 「(추천)」 없음 · 80자) · 겹침 · 앞머리 |
+| `decision_recommend` · `decision_judge` | 추천 이름이 보기에 없음 · 판정자 줄 꼴 |
+| `decision_content_line` · `decision_content_fence` · `decision_content_judge` | 글 칸 안의 머리 · 규약 줄 · 안 닫힌 울타리 · 판정자 꼴 줄 |
+| `choice_without_decision` · `choice_twice` | 결정 없는 `선택:` · 둘 이상 |
+| `line_preview` · `line_link` · `line_commit` · `line_human_empty` | 줄 값 꼴 |
+| `line_media_value` · `line_media_ext` | 그림 · 영상 · 파일 줄 값 · 확장자 |
+| `line_legacy_owner` | 옛 `소유자:` - `사람:` 으로 |
+| `line_value_next_line` · `line_near_miss` | 값 없는 머리(다음 줄을 삼킨다) · 비슷한 꼴(전각 콜론 · 목록 머리 · 굵게) |
+| `lines_value` · `lines_count` | lines 칸 값 · 키마다 32개 |
+| `free_fence_open` | 자유 본문의 코드 울타리가 안 닫힘(뒤의 결정을 삼킨다) |
+| `label_status` · `label_status_case` | 정본 밖 `status:` 꼬리표 · 대소문자만 다름 |
+| `amend_needs_body` · `followup_link_fields` | 손 꼴 결정 위에 칸만 · 잇는 후속에 칸 · 본문 |
+
+그 밖: 400 `card_fields_route`(옛 경로에 칸), 400 `backfill_not_media_only`(조건부 개정이 첨부 값 치환이 아님),
+500 `card_compose_failed`(서버가 지은 본문이 다시 읽기와 어긋남 - 서버 결함).
+
+### 줄 표
+
+작업자 · 조정자는 fd 항목 본문에 아래 줄을 쓴다(결정 · 사람 · 미리보기 · 링크 · 커밋은 위 칸으로 - 서버가 이 꼴로 짓는다). 본문 안 아무 곳의 줄을 접두어로 알아보고, 한 종류를 여러 줄 써도 된다.
 읽는 곳은 `board.py` 의 `directives_of()` 와 그 Go 판 `server/internal/board` 의 `DirectivesOf` 다. 두 판은 표 하나
 (`server/internal/board/testdata/cards.json`)로 같은 답을 내는지 맞댄다 - 규약을 바꾸면 그 표와 두 판을 함께 고친다.
 
@@ -29,14 +82,14 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 
 `할 일:` 은 사람 몫이 아니라 작업 설명 줄 머리로 남는다(보드가 강조하지 않는다). 옛 줄 머리 `소유자:` 는 `사람:` 과 같게 읽는다.
 
-**사람에게 고르게 할 때**: `선택:` 줄만 두지 않는다. 본문에 이 네 덩어리를 다 쓴다.
+**사람에게 고르게 할 때**: `선택:` 줄만 두지 않는다. `decision` 칸에 이 네 덩어리를 다 채운다(서버가 아래 꼴로 짓는다).
 1. 질문: 무엇을 정해야 하는지 한두 문장, 지금 정해야 하는 까닭.
 2. 배경: 지금 상태 · 잰 숫자 · 비교 대상(원작 · 경쟁작 · 이전 판)은 어떻게 하는지 · 정하지 않으면 무엇이 막히는지.
 3. 보기마다 한 단락: 무엇이 바뀌는지, 좋은 점, 나쁜 점 · 위험, 돈(수익)에 미치는 영향, 되돌릴 수 있는지, 드는 일.
 4. 추천: 어느 보기를 왜, 판정자 두 의견(Claude · Codex)이 갈렸으면 둘 다.
 그 다음에 `선택:` 줄(보기 이름은 3. 의 이름과 같게, 추천 보기 이름 끝에 「(추천)」).
 
-본문은 이 꼴로 쓴다. 보드가 이 머리들을 알아보고 상세 맨 위에 「결정」 묶음(질문 판, 접는 배경, 보기마다 카드와 고르기 버튼,
+아래는 **서버가 짓는 꼴**이다(참고용 - 손으로 새로 쓰면 거절된다). 보드가 이 머리들을 알아보고 상세 맨 위에 「결정」 묶음(질문 판, 접는 배경, 보기마다 카드와 고르기 버튼,
 추천 보기 테두리 · 「추천」 띠, 판정자 의견 나란히)으로, 목록 카드에는 질문 첫 줄과 「추천: 이름」 칩으로 보인다.
 
     ### 질문
@@ -48,14 +101,16 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
     ### 보기: B안 이름 (추천)
     ...
     ### 추천
+    → B안 이름
     어느 보기를 왜.
-    Claude: (그 판정자가 고른 보기 이름과 까닭)
+    Claude: (그 판정자가 고른 보기 이름) - (까닭)
     Codex: (같은 꼴)
     선택: A안 이름 | B안 이름 (추천)
 
 - 머리는 `###` 그대로. `### 질문` 과 `### 보기:` 하나 이상이 있어야 결정 카드로 본다(없으면 옛 꼴: 상세에 `선택:` 보기 버튼 줄).
-  줄 맨 앞의 `질문: 내용` · `배경:` · `추천: 내용` 줄도 같은 머리로 읽고, `보기:` 줄 아래 `- 이름: 설명` 목록은 보기 하나씩이다
-  (들여 쓴 이음 줄은 그 보기 글). 새로 쓰는 카드는 위 `###` 꼴로 쓴다.
+  **옛 카드 읽기 전용:** 줄 맨 앞의 `질문: 내용` · `배경:` · `추천: 내용` 줄도 같은 머리로 읽고, `보기:` 줄 아래 `- 이름: 설명` 목록은 보기 하나씩이다
+  (들여 쓴 이음 줄은 그 보기 글). 원장의 옛 카드를 그리려고 읽을 뿐, 새로 쓰면 거절된다.
+  추천 절 첫 줄 `→ 이름` 은 서버가 짓는 추천 표시다(이름이 줄 머리로 읽히지 않게).
   각 절은 다음 `##` · `###` 머리까지이고, 절 안의 규약 줄(`선택:` · `그림:` 등)은 절 글에서 빠진다(제 자리에 따로 보인다). 절 글은 마크다운.
 - `### 보기:` 뒤 이름과 `선택:` 줄 보기는 끝의 「(추천)」을 뗀 채로 맞댄다. 맞는 것이 없는 보기는 버튼 없이 「고를 수 없음」.
   추천 표시는 머리나 `선택:` 줄 어느 쪽의 「(추천)」이든 된다.
@@ -223,6 +278,12 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
   SendMessage 로 새로 맡긴 카드는 그 띄우기에 기록되지 않아 끝날 때 닫히지 않는다(조정 세션이 손으로 닫는다).
 - 끝날 때(`SubagentStop`, `fd hook worker-close`): 작업자의 마지막 말에서 줄을 읽는다.
   `FD_FINISH <id> [done|dropped]` 다음 줄부터 `FD_END` 까지가 finish 본문(안에 `FD_FOLLOWUPS [...]` 한 줄을 두면 후속). 후속이 카드가 되는 것은 `"blocks"` 칸이 `money|data|privacy|security|loss|deploy|owner` 중 하나인 객체뿐이다. 문자열 후속과 blocks 가 없는 객체는 카드를 만들지 않고 finish 본문에 「미룬 후속」 줄로, 환경 변수 `FD_FOLLOWUP_SINK` 에 항목 id 가 있으면 그 항목에 not-done 판단 하나로 모인다(작업자마다 잔손질 카드가 쌓여 큐가 실제 일보다 불어나는 것을 막는다),
+  사람에게 고르게 할 후속은 객체에 `"decision": {…}`(위 「쓰는 법」 꼴)를 싣는다 - `blocks` 가 없어도 카드가 된다. `lines` 만 있고 카드가 아닌 후속은
+  미룬 줄 아래에 그 줄(`사람:` 등)을 지어 붙인다.
+  finish 가 서버에서 거절되면(예: 후속에 손으로 쓴 결정) 항목은 열린 채이고, 띄울 때 단 `status:running` 은 이 훅이 **실제로 뗐고** 거절이 확정(4xx)일 때만
+  되단다(응답을 잃은 결과 모름이면 건드리지 않고 그렇게 알린다). 작업자 보고 원문(`.report.txt`)과 실제로 보낸 요청(`.replay.json` - 미룬 후속을 붙인 본문 ·
+  나눈 뒤 후속 · 폐기 사유)이 설정 폴더 `hooks/fd-worker-close.rejected/` 에 0600 으로 남는다(이름은 항목 id 의 sha256 앞 12자 + UTC 시각).
+  `.replay.json` 을 고친 뒤 `fd hook worker-replay <그 파일>` 이 같은 요청을 그대로 다시 보낸다. 로그 파일에는 코드 · 개수 · 파일 밑이름만 남는다.
   `FD_OWNER <id>` 는 `status:running` 을 떼고 `status:owner` 를 보낸다(서버가 `status:human` 으로 적고 담당자를 정한다), `FD_BLOCKED <id> <사유>` 는 `status:running` 을 떼고 blocked 판단.
   닫는 것은 **그 작업자를 띄운 호출(작업자 기록 옆 `.meta.json` 의 `toolUseId`)에 이 세션의 띄울 때 훅이 꼬리표를 단 카드**뿐이다
   (설정 폴더의 `hooks/fd-worker-cards/` 기록, 띄우기마다 0600 파일, 닫은 카드는 빠진다). meta 를 못 읽거나 `parentAgentId` 가 있으면(작업자가 띄운 작업자) 아무것도 닫지 않는다. id 는 `^[A-Za-z0-9][A-Za-z0-9._/-]*$` 꼴만 받는다. 그 밖은 거절하고 결과 줄로 알린다.
