@@ -13,10 +13,7 @@
   ],
   "coordinators": [
    {
-    "degraded": false,
-    "name": "project_all",
-    "rung": 5,
-    "sessions": [
+    "accounts": [
      {
       "account": {
        "id": "<admin-account>",
@@ -24,50 +21,65 @@
        "name": "admin"
       },
       "account_id": "<admin-account>",
-      "derive": null,
-      "found": true,
-      "hostname": "m-a",
-      "id": "<coord-session>",
-      "in_span": null,
-      "label": "시험 세션",
-      "last_signal": null,
-      "launch_rel": "web",
-      "machine_name": "m-a",
-      "note": null,
-      "project": "cp",
-      "signals": {},
-      "state": "active"
-     }
-    ]
-   },
-   {
-    "degraded": false,
-    "name": "subproject",
-    "rung": 2,
-    "sessions": [
-     {
-      "account": {
-       "id": "<admin-account>",
-       "login": "admin",
-       "name": "admin"
-      },
-      "account_id": "<admin-account>",
-      "derive": null,
-      "found": true,
-      "hostname": "m-a",
-      "id": "<coord-session>",
-      "in_span": null,
-      "label": "시험 세션",
-      "last_signal": null,
-      "launch_rel": "web",
-      "machine_name": "m-a",
-      "note": null,
-      "project": "cp",
-      "signals": {},
-      "state": "active"
+      "name": "project_all",
+      "rung": 5,
+      "sessions": [
+       {
+        "account_id": "<admin-account>",
+        "derive": null,
+        "found": true,
+        "hostname": "m-a",
+        "id": "<coord-session>",
+        "in_span": null,
+        "label": "시험 세션",
+        "last_signal": null,
+        "launch_rel": "web",
+        "machine_name": "m-a",
+        "note": null,
+        "project": "cp",
+        "signals": {},
+        "state": "active"
+       }
+      ]
      }
     ],
-    "subproject": "web"
+    "degraded": false,
+    "rule": "coordinators"
+   },
+   {
+    "accounts": [
+     {
+      "account": {
+       "id": "<admin-account>",
+       "login": "admin",
+       "name": "admin"
+      },
+      "account_id": "<admin-account>",
+      "name": "subproject",
+      "rung": 2,
+      "sessions": [
+       {
+        "account_id": "<admin-account>",
+        "derive": null,
+        "found": true,
+        "hostname": "m-a",
+        "id": "<coord-session>",
+        "in_span": null,
+        "label": "시험 세션",
+        "last_signal": null,
+        "launch_rel": "web",
+        "machine_name": "m-a",
+        "note": null,
+        "project": "cp",
+        "signals": {},
+        "state": "active"
+       }
+      ],
+      "subproject": "web"
+     }
+    ],
+    "degraded": false,
+    "rule": "coordinators_sub"
    }
   ],
   "notes": [],

@@ -11,11 +11,13 @@
 //     증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과
 //     정의 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸, 027 - 항목의 부모 칸, 028 - 서버 보드의 저장된 보기 · 탭 순서 표 둘, 029 - 알림 · 알림 대상 표 둘, 030 - 세션의 띄움 기록 칸,
 //     031 - 원장 초인종의 기기 점유 · 기기 세션 관측 · 시도 원장 표 셋, 032 - 첨부 · 첨부 참조 표 둘, 033 - 기기 관측 표 넷, 034 - 서버 비밀 표 하나, 035 - 물은 대화의 묶음 칸 셋, 036 - 대화 관측 보존 표 하나,
-//     037 - 세션을 대화로 찾는 인덱스)은
+//     037 - 세션을 대화로 찾는 인덱스, 038 - 옛 보드의 세션 받는 곳 표 session_inbox 를 걷는다)은
 //     Postgres 에만 오른다.
 //     인덱스만 더한 증분(IndexOnly)은 이관 판 범위(ImportFloor · ImportCeiling)와 기록을 잃지 않는 내림의 바탕이다. 이관 밖의
 //     새 표만 더한 증분(NewTablesOnly)과 기존 표에 NULL 칸만 더한 증분(NewColumnsOnly)은 판 범위의 위쪽(ImportCeiling)과, 그 표가
-//     비었을 때 · 그 칸이 모두 NULL 일 때만의 내림을 받는다. 세 갈래를 고르는 자리는 AdditionOf 하나다.
+//     비었을 때 · 그 칸이 모두 NULL 일 때만의 내림을 받는다. 세 갈래를 고르는 자리는 AdditionOf 하나다. 명시 폐기 규칙에 오른 옮기는
+//     표 하나를 지우기만 한 증분(RetiredOf - 038)도 판 범위의 위쪽과 내림(그 표를 기준선 꼴 그대로 빈 채로 되살린다)을 받는다. 더하기
+//     갈래와 폐기 갈래를 고르는 자리는 ShapeOf 하나다 - 판 범위의 위쪽(ceilingOf)과 store 의 내림이 이것만 부른다.
 //
 // ★ 판(schema_version 행)을 적는 것은 이 SQL 이 아니라 이전 실행기다 — SQLite 의 schema.sql 이 판 행을 안
 // 적고 실행기가 적는 것과 같다.
@@ -114,6 +116,9 @@ var stepConversationSeen string
 //go:embed 037_session_by_conversation.sql
 var stepSessionByConversation string
 
+//go:embed 038_session_inbox_retire.sql
+var stepSessionInboxRetire string
+
 // Step 은 기준선 위 증분 하나다. 이전 실행기(store 의 pgMigrations)와 시험 원판(Latest)이 같은 목록을 싣는다.
 type Step struct {
 	To   int    // 적용 뒤의 판
@@ -142,10 +147,11 @@ var Steps = []Step{
 	{To: 35, Name: "물은 대화의 묶음 칸(띄운 cc · 알림 차례 · 시도 cc)", SQL: stepAskerBinding},
 	{To: 36, Name: "대화 관측 보존", SQL: stepConversationSeen},
 	{To: 37, Name: "세션을 대화(기계, cc)로 찾는다", SQL: stepSessionByConversation},
+	{To: 38, Name: "옛 보드의 세션 받는 곳 표를 걷는다", SQL: stepSessionInboxRetire},
 }
 
 // IndexOnly 는 증분 SQL 이 인덱스를 더하기만 하는가와, 그렇다면 더한 인덱스의 이름(적힌 순서)이다. 순수 함수다. 판 범위의 아래쪽
-// (ImportFloor)이 이것만 보고, 위쪽과 store 의 DownSteps 는 AdditionOf 를 거쳐 본다.
+// (ImportFloor)이 이것만 보고, 위쪽과 store 의 DownSteps 는 ShapeOf(그 안의 AdditionOf)를 거쳐 본다.
 //
 // ★ 이것이 판 범위 규칙의 바탕이다. 인덱스만 더한 증분은 표 · 칸 · 행을 바꾸지 않으므로 (1) 그 아래 판의 원장도 이관 · 대조가
 // 같은 모양으로 받고(ImportFloor), (2) 그 인덱스를 지우고 판 행을 지우면 기록을 잃지 않고 아래 판으로 내린다(store 의
@@ -213,7 +219,7 @@ func NewTablesOnly(sql string) ([]string, bool) {
 			continue
 		}
 		if m := createNewIndex.FindStringSubmatch(st); m != nil {
-			if !made[m[1]] {
+			if !made[m[2]] {
 				return nil, false
 			}
 			continue
@@ -237,11 +243,11 @@ func NewTablesOnly(sql string) ([]string, bool) {
 	return tables, len(tables) > 0
 }
 
-// NewTablesOnly 가 받는 문장 꼴이다. createTable 의 둘째 묶음은 여는 괄호 뒤부터 마지막 닫는 괄호 앞까지다 - 그 사이에서
-// 괄호가 닫혀 버리면(괄호 뒤에 무언가가 더 붙은 꼴) wrapped 가 거절한다.
+// NewTablesOnly 가 받는 문장 꼴이다(BaselineDDL 도 앞 둘을 쓴다). createTable 의 둘째 묶음은 여는 괄호 뒤부터 마지막 닫는 괄호 앞까지다 -
+// 그 사이에서 괄호가 닫혀 버리면(괄호 뒤에 무언가가 더 붙은 꼴) wrapped 가 거절한다. createNewIndex 의 첫 묶음은 색인 이름, 둘째는 표다.
 var (
 	createTable             = regexp.MustCompile(`(?s)^CREATE\s+TABLE\s+([a-z_][a-z0-9_]*)\s*\((.*)\)$`)
-	createNewIndex          = regexp.MustCompile(`(?s)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+[a-z_][a-z0-9_]*\s+ON\s+([a-z_][a-z0-9_]*)\s*\(`)
+	createNewIndex          = regexp.MustCompile(`(?s)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+([a-z_][a-z0-9_]*)\s+ON\s+([a-z_][a-z0-9_]*)\s*\(`)
 	createAppendOnlyTrigger = regexp.MustCompile(`(?s)^CREATE\s+TRIGGER\s+[a-z_][a-z0-9_]*\s+BEFORE\s+(?:UPDATE|DELETE|TRUNCATE)\s+ON\s+([a-z_][a-z0-9_]*)\s+FOR\s+EACH\s+(?:ROW|STATEMENT)\s+EXECUTE\s+FUNCTION\s+fd_append_only\('[^']*'\)$`)
 	grantRowAccess          = regexp.MustCompile(`(?s)^GRANT\s+SELECT\s*,\s*INSERT\s*,\s*UPDATE\s*,\s*DELETE\s+ON\s+([a-z_][a-z0-9_]*(?:\s*,\s*[a-z_][a-z0-9_]*)*)\s+TO\s+` + AppRole + `$`)
 )
@@ -356,8 +362,8 @@ type Addition struct {
 }
 
 // AdditionOf 는 증분 st 가 더하기만 한 것인가와, 그렇다면 더한 것이다. 순수 함수다. 판 범위의 위쪽(ceilingOf)과 store 의 내림
-// (DownSteps · downBody)이 **이 하나로** 고른다 - 갈래를 고르는 자리가 둘이면 한쪽만 새 갈래를 알아 「범위에는 드는데 못 내리는」
-// 판이 생긴다.
+// (DownSteps · downBody)은 이것을 바로 부르지 않고 폐기 갈래(RetiredOf)와 함께 고르는 ShapeOf 하나를 거친다 - 갈래를 고르는 자리가
+// 둘이면 한쪽만 새 갈래를 알아 「범위에는 드는데 못 내리는」 판이 생긴다.
 //
 // ★ 인덱스만 더한 증분은 어느 판이든 받는다(IndexOnly). 새 표 · 새 칸 갈래는 **이관 판 위**의 증분만 받는다: 그 표 · 칸은 SQLite
 // 원본에 없어 옮기지 않는 것인데, 이관 판 아래의 새 표 · 칸(021 의 password_reset, 022 의 담당자 칸)은 SQLite 에도 있는 옮기는
@@ -376,6 +382,95 @@ func AdditionOf(st Step) (Addition, bool) {
 		return Addition{Columns: cols, Indexes: idx}, true
 	}
 	return Addition{}, false
+}
+
+// RetiredOf 는 증분 st 가 명시 폐기 규칙(retirements)에 오른 옮기는 표 하나를 지우기만 한 것인가와, 그렇다면 그 표의 이름이다. 순수
+// 함수다. 판 범위의 위쪽(ceilingOf)과 store 의 내림은 ShapeOf 를 거쳐 이것을 본다.
+//
+// ★ 받는 꼴은 하나다: SQL 이 정확히 `DROP TABLE <표>` 한 문장이고(주석 · 빈 줄은 건너뛴다), (st.To, <표>) 가 폐기 규칙의 한 줄과 같다.
+// 다른 표를 지우거나, 같은 표라도 다른 판의 증분이거나, 문장이 하나라도 더 붙거나(다른 DROP · 권한 · 칸), IF EXISTS · CASCADE · 스키마
+// 한정 이름 · 따옴표 식별자면 아니다 - 그 꼴은 이관 카탈로그(TablesAt)와 내림(기준선 꼴로 되살리기)이 재는 것과 다른 것을 지운다.
+// ★ 왜 규칙을 이름으로 적나: 표를 지우는 증분은 행을 버린다. 「버려도 되는 표」는 SQL 꼴이 아니라 판단이라, 그 판단을 판 · 표 한 쌍으로
+// 적은 곳(retirements)에 오른 것만 받는다. LeftBehind(SQLite 원본에서 안 옮기는 엔진 · 판 표)와 다른 목록이다.
+func RetiredOf(st Step) (string, bool) {
+	stmts, ok := splitStatements(st.SQL)
+	if !ok || len(stmts) != 1 {
+		return "", false
+	}
+	m := dropTable.FindStringSubmatch(stmts[0])
+	if m == nil {
+		return "", false
+	}
+	for _, r := range retirements {
+		if r.To == st.To && r.Table == m[1] {
+			return r.Table, true
+		}
+	}
+	return "", false
+}
+
+// dropTable 은 RetiredOf 가 받는 문장 하나의 꼴이다. 이름 뒤에 아무것도 없어야 한다 - CASCADE · RESTRICT · 둘째 표가 붙으면 어긋난다.
+var dropTable = regexp.MustCompile(`^DROP\s+TABLE\s+([a-z_][a-z0-9_]*)$`)
+
+// Shape 는 판 범위의 위쪽과 store 의 내림이 받는 증분 하나의 꼴이다: 더하기만 한 것(Addition - 인덱스 · 이관 밖 새 표 · NULL 칸) 또는
+// 명시 폐기 규칙의 옮기는 표 하나를 지운 것(Retired). 둘은 함께 차지 않는다.
+type Shape struct {
+	Addition
+	// Retired 는 지운 옮기는 표다(RetiredOf). 비면 더하기 갈래다.
+	Retired string
+}
+
+// ShapeOf 는 증분 st 의 꼴이다(AdditionOf 또는 RetiredOf). 둘 다 아니면 거짓이다. 순수 함수다. 판 범위의 위쪽(ceilingOf)과 store 의 내림
+// (DownSteps · downBody)이 **이 하나로** 고른다 - 갈래를 고르는 자리가 둘이면 한쪽만 새 갈래를 알아 「범위에는 드는데 못 내리는」 판이
+// 생긴다.
+func ShapeOf(st Step) (Shape, bool) {
+	if add, ok := AdditionOf(st); ok {
+		return Shape{Addition: add}, true
+	}
+	if t, ok := RetiredOf(st); ok {
+		return Shape{Retired: t}, true
+	}
+	return Shape{}, false
+}
+
+// BaselineDDL 은 기준선(Baseline)이 표 table 을 만드는 문장들(적힌 순서, 주석을 걷은 것)과 그 문장들이 원장 스키마에 짓는 관계 이름이다:
+// `CREATE TABLE <table> ( … )` 하나와 그 표에 거는 `CREATE [UNIQUE] INDEX <이름> ON <table>( … )`. 이름은 표 · 기본키 색인(<table>_pkey -
+// Postgres 가 짓는 이름이다) · 명시 색인이다. 순수 함수다. 폐기한 표를 내림이 되살리는 자리(store 의 downBody)가 이것을 그대로 돌린다 -
+// 그 표의 꼴을 Go 나 다른 SQL 에 사본으로 두지 않는다.
+//
+// ★ 기준선에 그 표를 가리키는 다른 문장(트리거 · ALTER · COMMENT · 다른 표의 REFERENCES)이 있으면 거짓이다 - 그것을 빼고 되살리면
+// 기준선과 다른 표가 선다. 앱 역할의 권한은 기준선 끝의 `GRANT … ON ALL TABLES IN SCHEMA public` 하나라 여기 오지 않는다(되살리는 자리가
+// 그 표 하나에 같은 권한을 따로 준다).
+func BaselineDDL(table string) (stmts, names []string, ok bool) {
+	all, ok := split(Baseline, true)
+	if !ok {
+		return nil, nil, false
+	}
+	mentions := regexp.MustCompile(`\b` + regexp.QuoteMeta(table) + `\b`)
+	made := false
+	for _, st := range all {
+		if m := createTable.FindStringSubmatch(st); m != nil && m[1] == table {
+			if made || !wrapped(m[2]) {
+				return nil, nil, false
+			}
+			made = true
+			stmts = append(stmts, st)
+			names = append(names, table, table+"_pkey")
+			continue
+		}
+		if m := createNewIndex.FindStringSubmatch(st); m != nil && m[2] == table {
+			if !made {
+				return nil, nil, false
+			}
+			stmts = append(stmts, st)
+			names = append(names, m[1])
+			continue
+		}
+		if mentions.MatchString(st) {
+			return nil, nil, false
+		}
+	}
+	return stmts, names, made
 }
 
 // wrapped 는 표 몸통(여는 괄호 뒤 · 마지막 닫는 괄호 앞)에서 괄호가 따옴표 밖으로 짝이 맞고 0 아래로 안 내려가는가다.
@@ -400,7 +495,12 @@ func wrapped(body string) bool {
 
 // splitStatements 는 SQL 을 따옴표 밖의 `;` 로 가른 문장들이다(앞뒤 공백을 걷고 빈 문장은 뺀다). 따옴표 밖의 `--` 는 줄 끝까지
 // 주석으로 걷는다. 따옴표 밖의 `"` · `$` · `/*` 나 닫히지 않은 따옴표는 거짓이다 - 모르는 꼴이다.
-func splitStatements(sql string) ([]string, bool) {
+func splitStatements(sql string) ([]string, bool) { return split(sql, false) }
+
+// split 은 splitStatements 의 몸통이다. dollar 면 따옴표 밖의 `$$ … $$`(태그 없는 달러 인용 - 기준선의 함수 몸통)를 한 덩어리로 그대로
+// 싣는다(그 안의 `;` · `--` · 따옴표는 가르지 않는다). 태그 붙은 달러 인용(`$tag$`)이나 닫히지 않은 `$$` 는 거짓이다. 기준선에서 표
+// 하나의 문장을 읽는 BaselineDDL 이 dollar 로 부른다 - 증분 판정(NewTablesOnly · NewColumnsOnly · RetiredOf)은 `$` 를 받지 않는다.
+func split(sql string, dollar bool) ([]string, bool) {
 	var out []string
 	var cur strings.Builder
 	quoted := false
@@ -428,6 +528,13 @@ func splitStatements(sql string) ([]string, bool) {
 				i++
 			}
 			cur.WriteByte('\n')
+		case dollar && strings.HasPrefix(sql[i:], "$$"):
+			end := strings.Index(sql[i+2:], "$$")
+			if end < 0 {
+				return nil, false
+			}
+			cur.WriteString(sql[i : i+2+end+2])
+			i += 2 + end + 1
 		case c == '"' || c == '$' || (c == '/' && i+1 < len(sql) && sql[i+1] == '*'):
 			return nil, false
 		case c == ';':
@@ -461,9 +568,17 @@ func Fresh() string {
 // 증분도 소유 역할로 돈다. 판 행은 적지 않는다. 시험 원판(storetest)이 이것을 그대로 싣는다: 원판이 기준선에서 멈추면
 // 지금 판(SchemaVersion)을 적은 시험 DB 가 증분이 만든 것 없이 돈다.
 func Latest() string {
+	return Through(Steps[len(Steps)-1].To)
+}
+
+// Through 는 Latest 의 판 v 꼴이다: 빈 DB 하나를 기준선과 판 v 까지의 증분으로 올리는 SQL(판 행은 적지 않는다). 지금 판이 걷은
+// 표(RetiredAt)를 그 표가 있던 판의 원장에서 재는 시험이 쓴다.
+func Through(v int) string {
 	parts := []string{Baseline}
 	for _, s := range Steps {
-		parts = append(parts, s.SQL)
+		if s.To <= v {
+			parts = append(parts, s.SQL)
+		}
 	}
 	return prepared(parts...)
 }

@@ -21,24 +21,24 @@ import (
 // fd inbox - 알림 원장의 수신함(GET /api/v1/inbox?project=P&view=notifications)과 손 확인(POST /api/v1/notifications/{id}/ack).
 //
 // ★ 캐시를 쓰지 않는다(JudgeOffline 의 inbox 는 거절): 미확인은 지금 원장의 사실이라 낡은 「미확인 0」은 받은 일을 놓치게 한다.
-// ★ 옛 서버 판정은 **실제 옛 응답에만** 한다: version 이 없고 옛 InboxListing 의 inbox · legacy 배열이 있는 200(옛 서버는 view 를 모르고
-// 버린다), 또는 라우트가 없는 404(no_route · 코드 없음) · 405. 알림 표면 403(notification_forbidden)은 계정 없는 원장이라 보드 수신함을
+// ★ 옛 서버 판정은 **실제 옛 응답에만** 한다: version 이 없고 옛 받는 곳 목록의 inbox · legacy 배열이 있는 200(view 를 모르던 서버는
+// 버린다), 또는 라우트가 없는 404(no_route · 코드 없음) · 405. 알림 표면 403(notification_forbidden)은 계정 없는 원장이라 서버 보드를
 // 댄다. 그 밖의 401 · 403 · 400 · 5xx 는 상태 · 코드 그대로 낸다 - 판 차이로 숨기지 않는다. `{}` · 잘린 응답 · 칸이 빠진 판 2 는 응답
 // 형식 오류다.
 
 const inboxHelp = "fd inbox [--project P] [--json] · fd inbox ack <id>"
 
 // oldServerInbox 는 옛 서버를 만났을 때의 줄이다(종료 2).
-const oldServerInbox = "이 서버는 fd inbox 를 모른다(옛 판) - 보드 수신함(/api/inbox)을 읽어라"
+const oldServerInbox = "이 서버는 fd inbox 를 모른다(옛 판) - 서버를 올려라(/fd-update)"
 
 // unsplitInbox 는 부른 대화(for_cc)를 실었는데 응답에 가른 범위(scope)가 없을 때의 한 줄이다 - 그 서버는 수신함을 대화별로 가르지 않는
 // 옛 판이라 다른 대화의 몫도 보인다(쓰기는 서버 관문이 따로 막는다).
 const unsplitInbox = "이 서버는 수신함을 대화별로 가르지 않는다(/fd-update) - 다른 대화가 물은 카드의 답도 보인다"
 
 // accountlessInbox 는 계정 없는 원장(공용 토큰 · 무인증 - 알림 표면 403 notification_forbidden)의 줄이다(종료 2). 알림 원장은 계정의
-// 것이라 그 원장의 세션이 읽을 자리는 보드 수신함이다 - 막다른 403 한 줄로 끝내지 않는다.
+// 것이라 그 원장의 세션이 읽을 자리는 서버 보드의 카드다 - 막다른 403 한 줄로 끝내지 않는다.
 const accountlessInbox = "계정 없는 원장 - 알림 원장(fd inbox)은 계정 기기 토큰(fd login)으로만 읽는다. 사람 노트 · 돌아온 카드는 " +
-	"보드 수신함(/api/inbox)을 읽어라"
+	"서버 보드의 카드에서 읽어라"
 
 func (a *App) runInbox(ctx context.Context, args []string, out io.Writer) int {
 	if len(args) > 0 && args[0] == "ack" {
@@ -186,7 +186,7 @@ type inboxAckReq struct {
 }
 
 // inboxFailure 는 수신함 요청 실패의 줄과 종료 값이다. 라우트가 없는 404 · 405 는 옛 서버(종료 2), 알림 표면 403(notification_forbidden)은
-// 계정 없는 원장(종료 2 - 보드 수신함을 댄다), 미도달은 캐시 없이 거절, 그 밖은 상태 · 코드 그대로다.
+// 계정 없는 원장(종료 2 - 서버 보드의 카드에서 읽으라고 댄다), 미도달은 캐시 없이 거절, 그 밖은 상태 · 코드 그대로다.
 func inboxFailure(out io.Writer, head string, err error) int {
 	var ae *APIError
 	if errors.As(err, &ae) && OldServerStatus(ae) {
@@ -235,7 +235,7 @@ const (
 // ParseInboxResponse 는 수신함 응답 바이트를 가른다. 순수 함수다.
 //   - 판 2 이고 필수 칸(version · project · at · account · notifications.unacked · notifications.items · returned · human_notes)이 다
 //     있고 타입이 맞고, 미확인 수가 실린 미확인 알림 수보다 작지 않으면 새 응답이다.
-//   - version 이 없고 옛 InboxListing 의 inbox · legacy 가 둘 다 배열이면 옛 서버다(view 를 버렸다).
+//   - version 이 없고 옛 받는 곳 목록의 inbox · legacy 가 둘 다 배열이면 옛 서버다(view 를 버렸다).
 //   - 그 밖(`{}` · 잘린 응답 · 칸이 빠졌거나 null · 타입이 틀린 판 2 · 모르는 판 · unacked < 실린 수)은 형식 오류다 - 「미확인 알림 없음」으로
 //     접으면 실린 알림을 숨긴다.
 func ParseInboxResponse(raw []byte) (service.InboxNotifications, inboxVerdict) {

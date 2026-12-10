@@ -12,25 +12,31 @@ import (
 )
 
 // `fd migrate --to N`(N 이 지금 판보다 낮다)의 내림을 잠근다: 인덱스만 더한 증분, 이관 판 위의 새 표만 더한 증분, 이관 판 위의
-// NULL 칸만 더한 증분만 내리고(DownSteps), 내리면 그 인덱스 · 빈 새 표 · 모두 NULL 인 칸과 판 행만 사라지고 행은 그대로이며, 다시
-// 올리면 같은 것이 선다. 그 아래로는 거절하고 아무것도 안 바꾼다.
+// NULL 칸만 더한 증분, 명시 폐기 표 하나를 지운 증분만 내리고(DownSteps), 내리면 그 인덱스 · 빈 새 표 · 모두 NULL 인 칸과 판 행만
+// 사라지거나 폐기 표가 빈 채로 돌아오고 행은 그대로이며, 다시 올리면 같은 것이 선다. 그 아래로는 거절하고 아무것도 안 바꾼다.
 
-// 내릴 수 있는 증분은 더하기만 한 것(pg.AdditionOf - 내림 판정 downShape 가 그대로 쓴다)뿐이다. 기준선(판 18) 위의 증분 가운데
+// 내릴 수 있는 증분은 더하기만 한 것(pg.AdditionOf)과 명시 폐기 표 하나를 지운 것(pg.RetiredOf - 038 의 session_inbox)뿐이다(pg.ShapeOf -
+// 내림 판정 downShape 가 그대로 쓴다). 기준선(판 18) 위의 증분 가운데
 // 지금은 019(event_by_project_kind) · 023(event_human_turn_by_item) · 024(서브 프로젝트 표 둘) · 025(항목 고정 칸과 그 부분 색인,
 // 개정 행 고정 셈 칸 둘) · 026(세션의 띄운 자리 · 사람이 연 세션 칸) · 027(항목의 부모 칸 둘과 그 부분 색인) · 028(저장된 보기 · 탭 순서 표 둘) · 029(알림 · 알림 대상 표 둘) · 030(세션의 띄움 기록 칸
-// 셋과 그 부분 색인) · 031(기기 점유 · 기기 세션 관측 · 알림 시도 표 셋)이다. 그 사이 020(계정 · 귀속)은 표 · 칸을 더하고 옛 행에 값을 쓰며, 021(암호 재설정 링크)은 표를 더하지만
+// 셋과 그 부분 색인) · 031(기기 점유 · 기기 세션 관측 · 알림 시도 표 셋) · 032(첨부 표 둘) · 033(기기 관측 표 넷) · 034(서버 비밀 표) ·
+// 035(물은 대화의 묶음 칸 셋) · 036(대화 관측 보존 표) · 037(세션을 대화로 찾는 색인) · 038(받는 곳 표를 걷는다 - 내리면 빈 채로
+// 되살린다)이다. 그 사이 020(계정 · 귀속)은 표 · 칸을 더하고 옛 행에 값을 쓰며, 021(암호 재설정 링크)은 표를 더하지만
 // 이관 판 아래라 옮기는 표이고, 022(담당자 · 띄운 세션)는 칸을 더하지만 이관 판 아래라 옮기는 칸이므로 내리지 않는다 - 판 20
 // 원장은 19 로, 판 21 원장은 20 으로, 판 22 원장은 21 로 못 내린다. 판 31 원장은 22 까지만 내린다(그 아래는 증분 022 에서 선다).
 // 기준선은 증분이 아니라 내리지 않는다.
 func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 	var downable []int
-	var index, tables, cols []string
+	var index, tables, cols, retired []string
 	for _, m := range pgMigrations {
 		add, ok := downShape(m)
 		if !ok {
 			continue
 		}
 		downable = append(downable, m.To)
+		if add.Retired != "" {
+			retired = append(retired, fmt.Sprintf("%d %s", m.To, add.Retired))
+		}
 		index = append(index, add.Indexes...)
 		tables = append(tables, add.Tables...)
 		for _, c := range add.Columns {
@@ -47,11 +53,11 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 		"device_report", "device_session", "notification_attempt", "attachment", "attachment_ref",
 		"observation_repo", "observation_worktree", "observation_want", "observation_answer", "server_secret",
 		"conversation_seen"}
-	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37}) || !slices.Equal(index, wantIdx) ||
-		!slices.Equal(tables, wantTables) || !slices.Equal(cols, wantCols) ||
-		SchemaVersion != 37 {
-		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37] · %v · %v) - 내림 · 이관 판 범위가 바뀐다",
-			downable, index, tables, cols, SchemaVersion, wantIdx, wantCols)
+	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38}) || !slices.Equal(index, wantIdx) ||
+		!slices.Equal(tables, wantTables) || !slices.Equal(cols, wantCols) || !slices.Equal(retired, []string{"38 session_inbox"}) ||
+		SchemaVersion != 38 {
+		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 폐기 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38] · %v · "+
+			"%v · [38 session_inbox]) - 내림 · 이관 판 범위가 바뀐다", downable, index, tables, cols, retired, SchemaVersion, wantIdx, wantCols)
 	}
 
 	for _, v := range downable {

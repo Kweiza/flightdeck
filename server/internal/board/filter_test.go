@@ -96,6 +96,11 @@ func TestFilterMatchEachKey(t *testing.T) {
 		{"낱말 꼬리표", Filter{Q: []string{"api"}}, "", []string{"r1", "w1"}},
 		{"낱말의 탭 · 줄바꿈은 공백이다", Filter{Q: []string{"버튼\t눌러\n보기"}}, "", []string{"h1"}},
 		{"낱말 요약", Filter{Q: []string{"요약 d1"}}, "", []string{"d1"}},
+		// 값 하나의 낱말은 모두 들어야 맞는다(순서 · 붙어 있음 무관) - 떨어진 두 낱말(제목의 r1 · 커밋 abcr1 앞의 요약)도 찾고, 한 낱말이라도
+		// 없으면 안 맞는다. 여러 값은 그중 하나다.
+		{"낱말은 모두 · 순서 무관", Filter{Q: []string{"abcr1 제목"}}, "", []string{"r1"}},
+		{"낱말 하나라도 없으면 안 맞는다", Filter{Q: []string{"r1 없는낱말"}}, "", nil},
+		{"여러 값은 그중 하나 · 값 안은 모두", Filter{Q: []string{"h1 버튼", "d1 요약"}}, "", []string{"d1", "h1"}},
 		{"내 차례", Filter{Turn: FilterMine}, "alice", []string{"h1", "h2"}},
 		{"조합은 AND", Filter{Column: []string{ColumnHuman}, Author: []string{"alice"}, Parent: []string{FilterAny}}, "", []string{"h2"}},
 		{"조합에 맞는 카드 없음", Filter{Column: []string{ColumnDone}, Label: []string{"ui"}}, "", nil},

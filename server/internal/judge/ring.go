@@ -139,10 +139,13 @@ const (
 
 // RingByEntry 는 요청 하나가 낼 알림의 ring_by 다(API 미들웨어 한 자리가 처리기 앞에서 부른다). 순수 함수다.
 //   - 경로가 `/ui/` 로 시작하면(서버 보드의 쓰기 · 폐기) ledger 다 - 머리를 보지 않는다.
-//   - `/api/v1` 아래의 쓰기(GET · HEAD · OPTIONS 밖의 메서드)는 머리 Fd-Ring 이 `ledger` 면 ledger, 비었으면 outside, 그 밖 값이면
+//   - `/api/v1` 아래의 쓰기(GET · HEAD · OPTIONS 밖의 메서드)는 머리 Fd-Ring 이 `ledger` 이거나 비었으면 ledger, 그 밖 값(outside 포함)이면
 //     400 bad_ring(*DeviceRefusal - 처리기 전, 쓰기 0)이다. 머리가 여럿이면 부르는 쪽이 `,` 로 이어 넘긴다(한 값만 받는다).
-//   - 그 밖(조회 · 다른 경로)은 outside 다.
+//   - 그 밖(조회 · 다른 경로)은 outside 다(쓰기가 아니라 알림을 안 낸다).
 //
+// ★ 표지 없는 쓰기의 기본값은 ledger 다(표지 없이 쓰던 옛 Python 보드를 걷은 0.104 부터). 사람 대신 쓴 것은 울려야 하므로 「울리지 않음」
+// 표지는 두지 않는다 - outside 는 서버 안 호출(model.RingOf 의 기본)만의 값이다. 새 fd 는 옛 서버와 섞여도 울리게 여전히 `ledger` 를
+// 싣는다(기본값에 기대지 않는다).
 // ★ 값을 다듬지 않는다(앞뒤 공백 · 대소문자) - 새 길은 원값 그대로 맞댄다.
 func RingByEntry(method, path, header string) (string, error) {
 	if strings.HasPrefix(path, ringUIPrefix) {
@@ -152,12 +155,10 @@ func RingByEntry(method, path, header string) (string, error) {
 		return model.RingOutside, nil
 	}
 	switch header {
-	case model.RingLedger:
+	case model.RingLedger, "":
 		return model.RingLedger, nil
-	case "":
-		return model.RingOutside, nil
 	}
-	return "", &DeviceRefusal{Code: model.CodeBadRing, Reason: fmt.Sprintf("%s 머리는 %q 하나만 받는다 - 원장이 울리지 않게 하려면 머리를 빼라",
+	return "", &DeviceRefusal{Code: model.CodeBadRing, Reason: fmt.Sprintf("%s 머리는 %q 하나만 받는다(빼도 원장이 울린다) - 울리지 않게 하는 값은 없다",
 		model.HeaderRing, model.RingLedger)}
 }
 

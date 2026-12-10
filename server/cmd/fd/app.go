@@ -37,7 +37,7 @@ type App struct {
 	harness string
 	notice  string // 도구가 스스로 못 한 것. 침묵하지 않는다
 	// launch 는 이 프로세스의 띄운 자리 · 사람이 연 세션인가 관측이다(launchObservation 이 한 번 재어 둔다 - 훅 하나가 세션 열기와
-	// 받는 곳 적기에 같은 관측을 싣는다). nil 이면 아직 안 쟀다.
+	// 로컬 받는 곳 적기에 같은 관측을 싣는다). nil 이면 아직 안 쟀다.
 	launch *launchObs
 	// lang 은 훅이 세션에 넣는 글의 언어다(FD_LANG). 훅 stdout 은 JSON 계약이라
 	// 줄 단위 writer 로 못 감싸고, JSON 을 만들기 전의 글에 입힌다(hook.go).
@@ -320,7 +320,7 @@ func (a *App) OpenSession(ctx context.Context, ccSession, label string) (res ser
 }
 
 // sessionReq 는 이 App 의 좌표로 지은 세션 열기 요청이다. 띄운 자리 · attended 는 싣지 않는다: 세션 열기에 그 관측을 싣는 자리는
-// SessionStart 훅 하나이고(hookSessionStart - 배너 갈래용), 원장에 적는 자리는 받는 곳 적기다(tellInbox).
+// SessionStart 훅 하나다(hookSessionStart - 배너 갈래 · 띄움 기록).
 func (a *App) sessionReq(ccSession, label string) openReq {
 	return openReq{
 		Project: a.proj.ID, ProjectPath: a.proj.Path, MachineID: a.machine,

@@ -25,8 +25,8 @@ import (
 // 전역 잠금 아래 같은 재료를 **다시 읽고** PlanNext 를 다시 돌려 그 결과를 적는다(store.Tx.PlanAttempts). 새 planned 의 기기 깨움은 store 가
 // 커밋 뒤 신호(CommitSignal.WakePlan)로 낸다 - 이 Tx 는 계정 계획 신호를 내지 않으므로 제 신호로 다시 돌지 않는다.
 // ★ 계획은 늘 자기 Tx 다 - 사람 동작 Tx 에 끼지 않으므로 계획 실패가 그 동작을 되감지 않는다. 실패한 쌍은 로그만 남기고 다음 훑기가 다시 본다.
-// ★ 후보 사다리는 카드 상세의 「알림이 갈 칸」과 같은 재료 · 같은 판정(judge.DoorbellLadder)이다. 다른 것은 후보 한 가지뿐이다: 받는 곳
-// 행(소켓) 대신 받는 계정의 기기 세션 관측(fd agent 가 맡긴 세션 목록)이 후보를 세운다.
+// ★ 후보 사다리는 카드 상세의 「알림이 갈 칸」과 같은 재료 · 같은 판정이다 - 계정 사다리 한 벌(ladder.go 의 accountLadders)을 지난다. 후보는
+// 받는 계정의 기기 세션 관측(fd agent 가 맡긴 세션 목록)이다.
 
 // PlannerSweepEvery 는 계획기의 주기 훑기 간격이다.
 const PlannerSweepEvery = 5 * time.Minute
@@ -293,15 +293,11 @@ func (p *Planner) material(ctx context.Context, r store.Reader, k store.PairKey,
 }
 
 // deviceLadder 는 카드 (project, item) 의 받는 계정 account 몫 사다리를 in.Ladder 에 채우고 그 후보(서버 지금 now 에 살아 있는 기기 세션
-// 관측)를 낸다. bound 는 그 알림이 난 차례의 묶음이다(notification.turn - judge.NotificationAsked).
-//
-// ★ 카드 상세의 「알림이 갈 칸」(cardRoute → ladderRead)과 같은 재료다: 카드 세션 열쇠(CardSessionKeysIn) · 갈래 재료(doorbellBranches -
-// 못 읽으면 ① · ⑤ 만) · judge.DoorbellLadder 하나. 후보 범위(ladderScopeOf)는 계정 · 기기 경계(DeviceCandidatesIn) 안에서 살아 있는 세션
-// 가운데 카드 프로젝트 · 그 루트 · 카드 직접 키(띄운 · 만든 · 선점 세션) · 카드 세션의 정확한 (기계, cc) 의 합이다 - 다른 프로젝트로 간
-// 같은 세션도 ① 에 서고, 관측이 끊긴 직접 키는 보조 키를 가리지 않는다. 물은 세션 제한이면 물은 대화의 (기계, cc) 하나만 읽는다. 후보가
-// 상한을 넘으면 오류다(자르지 않는다). 카드가 지워졌으면 빈 카드다(프로젝트 칸만).
+// 관측)를 낸다 - 계정 사다리 한 벌(accountLadders)을 받는 계정 하나로 부른다. 카드 상세의 「알림이 갈 칸」(cardRoute)과 같은 재료 · 같은
+// 판정이다. bound 는 그 알림이 난 차례의 묶음이다(notification.turn - judge.NotificationAsked). 후보가 상한을 넘으면 오류다(자르지 않는다).
+// 카드가 지워졌으면 빈 카드다(프로젝트 칸만).
 // ★ 알림이 난 차례가 지금 차례가 아니면(다시 물음 · 진행 중) 사다리를 짓지 않고 in.Stop 을 세운다 - 그 알림의 초인종을 멈춘다. 물은
-// 세션 제한이면 in.Pin 을 세운다 - 고른 시도가 그 대화의 cc 를 박는다.
+// 세션 제한이면 in.Pin 을 세운다 - 고른 시도가 그 대화의 cc 를 박는다. 후보 범위는 그 알림의 제한으로 정한다(ladderScopeOf).
 func (s *Service) deviceLadder(ctx context.Context, r store.Reader, project, item, account string, now time.Time, bound *int64,
 	in *judge.PlanInput) ([]store.DeviceCandidate, error) {
 	card, keys, err := cardSessionsIn(ctx, r, project, item)
@@ -317,24 +313,12 @@ func (s *Service) deviceLadder(ctx context.Context, r store.Reader, project, ite
 		return nil, nil
 	}
 	card.Asked, in.Pin = asked, asked.Only
-	sc := ladderScopeOf(project, card, keys)
-	q := store.DeviceCandidateQuery{Account: account, Project: sc.Project, Sessions: sc.Sessions, Now: now}
-	for _, k := range sc.Keys {
-		if k.CC != "" {
-			q.Pairs = append(q.Pairs, store.MachineCC{Machine: k.Machine, CC: k.CC})
-		}
-	}
-	cands, err := store.DeviceCandidatesIn(ctx, r, q)
+	_, per, err := s.accountLadders(ctx, r, project, card, keys, []string{account}, now)
 	if err != nil {
 		return nil, err
 	}
-	lin := ladderInputOf(project, card, keys)
-	lin.Candidates = deviceLadderCandidates(cands)
-	if _, err := s.doorbellBranches(ctx, r, card, &lin); err != nil {
-		return nil, err
-	}
-	in.Ladder = judge.DoorbellLadder(lin)
-	return cands, nil
+	in.Ladder = judge.DoorbellLadder(per[0].In)
+	return per[0].Cands, nil
 }
 
 // cardSessionsIn 은 카드 (project, item) 와 그 직접 세션(띄운 · 만든 · 선점)의 원장 열쇠다 - 사다리 ① 의 재료(카드 상세 미리보기 · 계획이
@@ -361,7 +345,7 @@ type ladderScope struct {
 	Keys     []judge.CardSession
 }
 
-// ladderScopeOf 는 카드의 후보 범위다. 사다리 재료를 짓는 세 자리(Doorbell · ladderRead · deviceLadder)가 이것 하나로 범위를 정한다.
+// ladderScopeOf 는 카드의 후보 범위다. 계정 사다리 한 벌(accountLadders - 계획기 · 카드 상세 · 조정 세션 줄)이 이것 하나로 범위를 정한다.
 //   - 물은 세션 제한(card.Asked.Only): 물은 대화의 (기계, cc) 하나뿐이다(「없음」이면 빈 범위). 프로젝트 · 루트 · 카드 세션 후보는 그 차례의
 //     사다리에 서지 않으므로 읽지 않는다 - 무관한 후보가 상한(store.DoorbellCandidateMax)을 채워 받을 대화가 살아 있는데 읽기가 실패하지 않게.
 //     물은 대화는 원장 행이 아니라 묻던 대화의 cc 로 찾는다 - 그 cc 의 --resume(다른 원장 행)이 후보가 되고, rekey 로 cc 가 바뀐 같은 원장
@@ -383,39 +367,9 @@ func ladderScopeOf(project string, card store.DoorbellCard, keys []judge.CardSes
 	return sc
 }
 
-// ccs 는 범위 열쇠의 cc 다(① 의 보조 키). machine 이 비지 않으면 그 기계의 열쇠만이다 - 후보가 그 기계의 받는 곳뿐인 자리(Doorbell).
-func (sc ladderScope) ccs(machine string) []string {
-	var out []string
-	for _, k := range sc.Keys {
-		if k.CC != "" && (machine == "" || k.Machine == machine) {
-			out = append(out, k.CC)
-		}
-	}
-	return out
-}
-
 // ladderInputOf 는 카드의 사다리 재료 머리다(프로젝트 · 카드 세션 열쇠 · 물은 세션 제한). 후보 · 갈래 재료는 부른 쪽이 채운다.
 func ladderInputOf(project string, card store.DoorbellCard, keys []judge.CardSession) judge.LadderInput {
 	return judge.LadderInput{Project: project, CardSessions: keys, Asked: card.Asked}
-}
-
-// deviceLadderCandidates 는 기기 세션 후보를 사다리 입력으로 옮긴다(ladderCandidates 의 기기 관측 쪽 - 소켓 없이 닿는다).
-// attended · launch_rel 은 기기가 관측해 맡긴 값이 있으면 그것이고, 관측이 비었으면(옛 훅의 등록) 세션 행의 값이다.
-func deviceLadderCandidates(cands []store.DeviceCandidate) []judge.LadderCandidate {
-	out := make([]judge.LadderCandidate, 0, len(cands))
-	for _, c := range cands {
-		attended, launch := c.Session.Attended, c.Session.LaunchRel
-		if c.Obs.Attended != nil {
-			attended = c.Obs.Attended
-		}
-		if c.Obs.LaunchRel != nil {
-			launch = c.Obs.LaunchRel
-		}
-		out = append(out, judge.LadderCandidate{Inbox: model.SessionInbox{SessionID: c.Session.ID, CCSessionID: c.Session.CCSessionID},
-			Project: c.Session.Project, Machine: c.Session.MachineID, CC: c.Session.CCSessionID, Harness: c.Session.Harness,
-			Attended: attended, LaunchRel: launch, Observed: true})
-	}
-	return out
 }
 
 // dueEntry 는 때 더미의 항목이다.

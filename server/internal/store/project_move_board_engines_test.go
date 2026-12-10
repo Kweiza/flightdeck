@@ -13,7 +13,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// project.go · move.go · amend.go · workspace.go · conversation.go · inbox.go · deploy.go · prescribe_reach.go 와
+// project.go · move.go · amend.go · workspace.go · conversation.go · deploy.go · prescribe_reach.go 와
 // 보드가 읽는 표(선점 · 큐 판정 · 잡 · 닫힌 항목)의 업무 SQL 이 Postgres 원장에서 맞는 답을 내는지 잰다(onLedger).
 //
 // ★ Postgres 에서 실패하던 자리 셋(이동의 FK 검사 미루기 PRAGMA, 확인율 대화 키의 char(31), 대화 줄 이력의 EXISTS 를
@@ -21,8 +21,8 @@ import (
 // 자기가 안 찍는 칸의 깨진 값을 견디는 것은 아래 시험들이 따로 잠근다. 원장 되쓰기의 FK 미루기는 backup_test.go 가 잰다.
 // 첫 시험은 범위 파일의 나머지 공개 질의를 실제 호출로 한 번씩 다 지나게 한다.
 
-// TestProjectWorkspaceInboxDeploySQLRuns 는 범위 파일의 공개 질의를 한 줄거리로 부른다.
-func TestProjectWorkspaceInboxDeploySQLRuns(t *testing.T) {
+// TestProjectWorkspaceDeploySQLRuns 는 범위 파일의 공개 질의를 한 줄거리로 부른다.
+func TestProjectWorkspaceDeploySQLRuns(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
@@ -107,21 +107,6 @@ func TestProjectWorkspaceInboxDeploySQLRuns(t *testing.T) {
 		}
 		if err := s.SetWorkspaceSHA(ctx, "nope", "x"); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("없는 프로젝트의 신선도 기록이 ErrNotFound 가 아니다: %v", err)
-		}
-
-		// ── 받은편지함 · 옛 등록 판정
-		if _, err := s.PutInbox(ctx, a.ID, "/run/a.sock", "default", LaunchObs{}, at); err != nil {
-			t.Fatalf("받은편지함 등록 실패: %v", err)
-		}
-		if box, err := s.ListInbox(ctx, "p", "m1"); err != nil || len(box) != 1 || box[0].SessionID != a.ID || box[0].CCSessionID != "cc-a" {
-			t.Fatalf("받은편지함 = %+v %v", box, err)
-		}
-		live, err := s.LiveSessionsOf(ctx, "p", "m1", []LegacyAsk{{CC: "cc-a", Dir: "/w/cc-a/sub"}, {CC: "cc-x", Dir: "/w/cc-x"}})
-		if err != nil || !slices.Equal(live, []string{"cc-a"}) {
-			t.Fatalf("옛 등록 판정 = %v %v ([cc-a])", live, err)
-		}
-		if n, err := s.DropInbox(ctx, a.ID, "/run/a.sock", nil); err != nil || n != 1 {
-			t.Fatalf("받은편지함 지우기 = %d %v (1)", n, err)
 		}
 
 		// ── 개정

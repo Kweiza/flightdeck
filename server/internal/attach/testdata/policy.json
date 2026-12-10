@@ -1,0 +1,165 @@
+{
+ "about": "첨부 최종 판정(적힌 경로 · 실경로 둘 다 거절 규칙, 실경로 뿌리 판정, 내용 머리)의 금 표. 옛 Python 보드의 file_policy 답(두 파이썬 판이 같았다)을 찍은 것이고, 이제 Go 판이 정본이다. 경로의 첫 마디 root 는 허가한 뿌리, outside 는 뿌리 밖 폴더다. links 는 at 자리에 to 를 가리키는 기호 링크를 짓는다. blobs 는 at 자리에 base64 내용을 그대로 쓴다(이름은 평범한데 내용 머리가 개인 키인 파일 - UTF-16 · 512 경계 걸침 · 512 뒤 시작). Go 가 더 닫힌 갈래(끝 마디 기호 링크 · 하드 링크 · 스크래치 cc · 크기)는 넣지 않는다(설계 14절).",
+ "root_files": [
+  "a.png",
+  ".hidden/a.png",
+  "sub/API_Key.png",
+  "keyboard/a.png",
+  "noext",
+  "a.pem.png",
+  "x/a.MP4",
+  "x/notes.md",
+  ".claude/w.png",
+  "deep/credentials/b.png",
+  "스크린샷.png",
+  "a.tar.gz",
+  ".cache/in.png",
+  "ok/b.webm",
+  "id_rsa.txt",
+  "ID-Ed25519.md",
+  "prod.env.json",
+  "cert.pem.txt",
+  "environment.md"
+ ],
+ "outside_files": [
+  "o.png"
+ ],
+ "links": [
+  {
+   "at": "root/vis",
+   "to": "root/.cache"
+  },
+  {
+   "at": "root/up",
+   "to": "outside"
+  }
+ ],
+ "blobs": [
+  {
+   "at": "root/x/renamed.md",
+   "base64": "LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0tLQpNSUlFCg=="
+  },
+  {
+   "at": "root/x/wide.txt",
+   "base64": "//4tAC0ALQAtAC0AQgBFAEcASQBOACAATwBQAEUATgBTAFMASAAgAFAAUgBJAFYAQQBUAEUAIABLAEUAWQAtAC0ALQAtAC0ACgA="
+  },
+  {
+   "at": "root/x/straddle.txt",
+   "base64": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEtLS0tLUJFR0lOIFBSSVZBVEUgS0VZLS0tLS0K"
+  },
+  {
+   "at": "root/x/late.txt",
+   "base64": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEtLS0tLUJFR0lOIFBSSVZBVEUgS0VZLS0tLS0K"
+  }
+ ],
+ "cases": [
+  {
+   "path": "root/a.png",
+   "allowed": true
+  },
+  {
+   "path": "root/.hidden/a.png",
+   "allowed": false
+  },
+  {
+   "path": "root/sub/API_Key.png",
+   "allowed": false
+  },
+  {
+   "path": "root/keyboard/a.png",
+   "allowed": false
+  },
+  {
+   "path": "root/noext",
+   "allowed": false
+  },
+  {
+   "path": "root/a.pem.png",
+   "allowed": false
+  },
+  {
+   "path": "root/x/a.MP4",
+   "allowed": true
+  },
+  {
+   "path": "root/x/notes.md",
+   "allowed": true
+  },
+  {
+   "path": "root/.claude/w.png",
+   "allowed": true
+  },
+  {
+   "path": "root/deep/credentials/b.png",
+   "allowed": false
+  },
+  {
+   "path": "root/스크린샷.png",
+   "allowed": true
+  },
+  {
+   "path": "root/a.tar.gz",
+   "allowed": false
+  },
+  {
+   "path": "root/.cache/in.png",
+   "allowed": false
+  },
+  {
+   "path": "root/ok/b.webm",
+   "allowed": true
+  },
+  {
+   "path": "root/id_rsa.txt",
+   "allowed": false
+  },
+  {
+   "path": "root/ID-Ed25519.md",
+   "allowed": false
+  },
+  {
+   "path": "root/prod.env.json",
+   "allowed": false
+  },
+  {
+   "path": "root/cert.pem.txt",
+   "allowed": false
+  },
+  {
+   "path": "root/environment.md",
+   "allowed": true
+  },
+  {
+   "path": "root/vis/in.png",
+   "allowed": false
+  },
+  {
+   "path": "root/up/o.png",
+   "allowed": false
+  },
+  {
+   "path": "outside/o.png",
+   "allowed": false
+  },
+  {
+   "path": "root/x/../a.png",
+   "allowed": true
+  },
+  {
+   "path": "root/x/renamed.md",
+   "allowed": false
+  },
+  {
+   "path": "root/x/wide.txt",
+   "allowed": false
+  },
+  {
+   "path": "root/x/straddle.txt",
+   "allowed": false
+  },
+  {
+   "path": "root/x/late.txt",
+   "allowed": true
+  }
+ ]
+}

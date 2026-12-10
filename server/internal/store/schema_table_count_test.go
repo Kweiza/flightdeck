@@ -18,14 +18,26 @@ import (
 var declaredTableRe = regexp.MustCompile(
 	`(?im)^\s*CREATE\s+(VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
 
-// pgDeclaredTables 는 PG 사다리(준비 + 001_baseline.sql + 기준선 위 증분)가 선언하는 표 이름을 정렬해 낸다.
+// pgDeclaredTables 는 PG 사다리(준비 + 001_baseline.sql + 기준선 위 증분)가 선언하는 표 이름에서 증분이 명시 폐기 규칙으로 걷은 표
+// (pg.RetiredOf - 038 의 session_inbox)를 뺀 것을 정렬해 낸다. 걷은 표는 꼴 판정(RetiredOf)이 증분 SQL 에서 읽는다 - 규칙 밖의
+// DROP TABLE 은 여기서 안 빠지므로 실제로 깐 DB 를 세는 시험(TestPGLiveSchemaMatchesTheDeclaredList)과 갈려 빨갛다.
 func pgDeclaredTables(t *testing.T) []string {
 	t.Helper()
 	sources := map[string]string{"pg/bootstrap.sql": pg.Bootstrap, "pg/001_baseline.sql": pg.Baseline}
+	var retired []string
 	for _, st := range pg.Steps {
 		sources["pg 증분 "+st.Name] = st.SQL
+		if name, ok := pg.RetiredOf(st); ok {
+			retired = append(retired, name)
+		}
 	}
-	return declaredIn(t, sources)
+	declared := declaredIn(t, sources)
+	for _, name := range retired {
+		if !slices.Contains(declared, name) {
+			t.Fatalf("증분이 걷은 표 %s 를 사다리가 선언하지 않았다", name)
+		}
+	}
+	return slices.DeleteFunc(declared, func(n string) bool { return slices.Contains(retired, n) })
 }
 
 // declaredIn 은 SQL 묶음(이름 → 본문)이 선언하는 표 이름을 정렬해 낸다.
@@ -100,7 +112,7 @@ var wantTables = []string{
 	"schema_version", // SQLite 에서는 CREATE TABLE IF NOT EXISTS — 순진한 패턴이 놓치는 그 한 줄
 	"server_secret",  // 증분 034 - 서버 비밀(화면 탑재 이름의 꼬리)
 	"session",
-	"session_inbox", // SQLite 증분 018, 세션이 받는 곳(board/README 「세션에 알림」)
+	// session_inbox(SQLite 증분 018, 옛 보드의 세션 받는 곳)는 증분 038 이 걷었다 - 선언은 기준선에 남고 pgDeclaredTables 가 뺀다.
 	"session_workspace",
 	"signal",
 	"snapshot",
@@ -116,7 +128,8 @@ var wantTables = []string{
 // 이름 목록을 통째로 못박는다(수만 세지 않는다). 표 하나를 지우고 하나를 더하면
 // 수는 그대로인데 데이터 모델은 달라지고, 그 변경이 리뷰에서 안 보이면 안 된다.
 //
-// PG 사다리의 선언 = wantTables(48). DESIGN 「데이터 모델」 절의 「테이블 N개」가 이 수다.
+// PG 사다리의 선언(48)에서 증분이 걷은 표(1 - 038 의 session_inbox)를 뺀 것 = wantTables(47). DESIGN 「데이터 모델」 절의 「테이블 N개」가
+// 이 수다.
 func TestDeclaredTablesMatchDesign(t *testing.T) {
 	if got := pgDeclaredTables(t); !slices.Equal(got, wantTables) {
 		t.Errorf("선언한 표가 %d개다 — 이 시험은 %d개를 안다.\n"+

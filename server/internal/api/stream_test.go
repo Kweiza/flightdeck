@@ -335,7 +335,7 @@ func TestDeviceStreamWire(t *testing.T) {
 
 	n2 := f.ring(t, f.kim, "c2")
 	got := kim.next(t, "새 알림", 2*time.Second)
-	wantN := fmt.Sprintf("id: %d\ndata: {\"id\":%d,\"kind\":\"notify\",\"project\":%q,\"item\":\"c2\",\"ring_by\":\"outside\"}\n", n2, n2, testProject)
+	wantN := fmt.Sprintf("id: %d\ndata: {\"id\":%d,\"kind\":\"notify\",\"project\":%q,\"item\":\"c2\",\"ring_by\":\"ledger\"}\n", n2, n2, testProject)
 	if got.raw != wantN {
 		t.Fatalf("notify = %q\n기대 %q", got.raw, wantN)
 	}

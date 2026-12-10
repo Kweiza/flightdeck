@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/pg"
 	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
 
@@ -84,6 +85,22 @@ func TestMigrateImportSQLiteSurface(t *testing.T) {
 	for _, out := range outs {
 		if strings.Contains(out, dsn) || strings.Contains(out, name) || strings.Contains(out, u.Host) {
 			t.Fatalf("출력에 접속 URL 조각이 실렸다:\n%s", out)
+		}
+	}
+}
+
+// TestTransferReportSaysTheOmittedTable 은 대상의 판이 걷은 표(의도적 누락)를 사람 보고가 한 줄로 말하는가다 - 대조표에 없는 표가
+// 보고에서 조용히 사라지면 「다 맞다」로 읽힌다. 대조표가 있을 때 · 없을 때(예행) 둘 다.
+func TestTransferReportSaysTheOmittedTable(t *testing.T) {
+	om := []store.OmittedTable{{Table: "session_inbox", Since: 38, Rows: 2}}
+	for _, rep := range []store.TransferReport{
+		{From: "src", To: "dst", Omitted: om},
+		{From: "src", To: "dst", Omitted: om, Tables: []pg.TableCheck{{Table: "item", Source: 1, Target: 1}}},
+	} {
+		var b strings.Builder
+		printTransferReport(&b, "대조", rep)
+		if !strings.Contains(b.String(), "의도적 누락: session_inbox - 대상 판 38 이 걷은 표라 옮기지도 맞대지도 않는다(원본 2 행)") {
+			t.Errorf("의도적 누락 줄이 없다:\n%s", b.String())
 		}
 	}
 }

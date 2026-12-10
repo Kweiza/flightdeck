@@ -442,8 +442,8 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	// 이 프로세스의 후속 쓰기가 정상 프로젝트로 간다). 그 채택이 일어났는지는 여기서
 	// **호출 전 값을 남겨 뒀다가** 비교해야만 안다 — a.proj.ID 는 그 함수가 직접 고친다.
 	requestedProject := a.proj.ID
-	// 이 프로세스의 띄운 자리 · attended 관측을 싣는다(SessionStart 만 - launchObservation). 서버는 저장하지 않고 응답의 배너 갈래만
-	// 짓는다 - 관측을 원장에 적는 것은 아래 받는 곳 적기(소켓과 한 Tx)다.
+	// 이 프로세스의 띄운 자리 · attended 관측을 싣는다(SessionStart 만 - launchObservation). 서버는 세션 행에 저장하지 않고 응답의 배너
+	// 갈래 · 띄움 기록만 짓는다 - 사다리의 관측은 아래 로컬 받는 곳 적기를 fd agent 가 기기 세션 관측으로 올린 것이다.
 	req := a.sessionReq(cc, "")
 	obs := a.launchObservation(ctx)
 	req.LaunchRel, req.Attended = obs.Rel, obs.Attended
@@ -469,11 +469,10 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 		}
 	}
 
-	// 받는 곳(보드 초인종의 배달 주소)을 그 카드에 적는다. 캐시로 연 카드는 서버가 안 닿으니 건너뛴다(inbox.go).
-	told := inboxSkipped
+	// 받는 곳(보드 알림의 배달 주소)을 이 기기의 상태 폴더에 적는다. 캐시로 연 카드는 서버가 새로 확인한 세션이 아니니 건너뛴다(inbox.go).
+	recv := recvSkipped
 	if err == nil && !stale {
-		told = a.tellInbox(ctx, in.SessionID, mode)
-		a.registerReceiver(ctx, turn, regEventStart, in.SessionID, mode)
+		recv = a.registerReceiver(ctx, turn, regEventStart, in.SessionID, mode)
 	}
 
 	// 비콘에 이번 cc 와 그 카드를 적어 둔다. 다음 전환에서 이 값이 rekey 의 대상이 된다.
@@ -517,7 +516,7 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	//   그대로 소음이 된다 — 워크스페이스 한 줄은 RenderBoard 의 배너가 이미 낸다.
 	// 배너 첫 줄의 조정 역할: 이 프로세스가 조정 세션이고(로컬 관측) 이번 열기가 띄운 자리를 서버에서 갈래로 받았을 때만(캐시 아님).
 	if _, why := coordinatorSkip(a.env, a.harness); why == "" && err == nil && !stale {
-		in.FirstLineTail = coordinatorBannerTail(res.Launch, told)
+		in.FirstLineTail = coordinatorBannerTail(res.Launch, recv)
 	}
 
 	v, boardBanner, fresh, berr := a.Board(ctx, in.SessionID, BoardQuery{})
@@ -638,7 +637,6 @@ func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) 
 	//   워크트리의 행일 수 있다 - 그 행에 이 cwd 기준 관측과 소켓을 적으면 짝이 어긋난다. 다음 프롬프트가 다시 적는다.
 	if fresh {
 		mode := a.modeOnce(ctx, p)
-		defer a.tellInbox(ctx, sess, mode)
 		defer a.registerReceiver(ctx, turn, regEventPrompt, sess, mode)
 	}
 	notes, err := a.recentNotes(ctx)

@@ -12,9 +12,9 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// TestNotificationRoutes 는 알림 표면(GET/POST /api/v1/notifications · 새 수신함 view=notifications)을 잰다: 계정 기기 토큰만 받고
+// TestNotificationRoutes 는 알림 표면(GET/POST /api/v1/notifications · 수신함 /api/v1/inbox)을 잰다: 계정 기기 토큰만 받고
 // (공용 토큰은 질의 · 경로를 보기 전에 403 notification_forbidden), 내 계정의 알림만 보이며(남의 알림 · 꼴이 틀린 번호는 404), 손 확인은
-// 두 번째부터 unchanged, 수신함 표지는 옛 축과 안 섞인다.
+// 두 번째부터 unchanged. 수신함의 질의 계약 전부는 inbox_contract_test.go 가 잰다.
 func TestNotificationRoutes(t *testing.T) {
 	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
 	admin := e.bootstrapOn("admin").AccountID
@@ -57,7 +57,7 @@ func TestNotificationRoutes(t *testing.T) {
 	}
 	for route := range registeredRoutes(t) {
 		// 고르기는 인가 미들웨어와 같은 판정(NotifySurface) 하나다 - 접두를 따로 적으면 새 표면(기기 스트림 등)이 감사에서 빠진다.
-		if _, path, _ := strings.Cut(route, " "); NotifySurface("/api/v1"+path, "") && !covered[route] {
+		if _, path, _ := strings.Cut(route, " "); NotifySurface("/api/v1"+path) && !covered[route] {
 			t.Errorf("알림 라우트 %s 가 공용 토큰 403 표에 없다 - 인가(requireNotifications)를 지나는지 여기서 재라", route)
 		}
 	}
@@ -138,18 +138,12 @@ func TestNotificationRoutes(t *testing.T) {
 	if inbox["version"] != float64(2) || inbox["account"] != "admin" {
 		t.Fatalf("새 수신함 = %v", inbox)
 	}
-	for _, q := range []string{"view=other", "view=notifications&machine=m-a", "view=notifications&item=card",
-		"view=notifications&legacy=x", "view=notifications&view=notifications"} {
-		if w := e.do(http.MethodGet, "/api/v1/inbox?project="+testProject+"&"+q, nil, adm); w.Code != http.StatusBadRequest ||
-			!strings.Contains(w.Body.String(), "bad_view") {
-			t.Fatalf("%s = %d %s", q, w.Code, w.Body.String())
-		}
-	}
 }
 
 // 알림 표면의 인가는 멱등 · 본문 · 세부 질의 검사보다 먼저다(P6): 계정 없는 주체(공용 토큰)는 키 없는 쓰기 · 상한 넘는 본문 · 섞인 view ·
 // 깨진 질의에도 400 · 413 이 아니라 403 notification_forbidden 을 받는다(무엇이 틀렸는지보다 「이 표면은 너의 것이 아니다」가 먼저).
-// 표지 없는 /api/v1/inbox 는 옛 수신함 그대로 그 인가를 안 탄다. 계정 기기의 같은 깨진 질의는 400 bad_query 다(P12 - 엄격 해석).
+// 수신함(/api/v1/inbox)은 표지 · 질의와 무관하게 이 인가를 먼저 탄다(옛 인자의 410 · 깨진 질의의 400 도 그 뒤다). 계정 기기의 같은 깨진
+// 질의는 400 bad_query 다(P12 - 엄격 해석).
 func TestNotificationGateComesFirst(t *testing.T) {
 	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
 	admin := e.bootstrapOn("admin").AccountID
@@ -167,6 +161,9 @@ func TestNotificationGateComesFirst(t *testing.T) {
 		{"섞인 view", http.MethodGet, "/api/v1/inbox?project=" + testProject + "&view=notifications&machine=m-a", nil, nil},
 		{"모르는 view", http.MethodGet, "/api/v1/inbox?project=" + testProject + "&view=other", nil, nil},
 		{"이스케이프한 view 키", http.MethodGet, "/api/v1/inbox?project=" + testProject + "&%76iew=notifications", nil, nil},
+		{"표지 없는 수신함", http.MethodGet, "/api/v1/inbox?project=" + testProject, nil, nil},
+		{"옛 받는 곳 조회", http.MethodGet, "/api/v1/inbox?project=" + testProject + "&machine=m1", nil, nil},
+		{"깨진 수신함 질의", http.MethodGet, "/api/v1/inbox?project=%zz&item=x", nil, nil},
 		{"깨진 질의", http.MethodGet, "/api/v1/notifications?project=%zz", nil, nil},
 		{"겹친 질의", http.MethodGet, "/api/v1/notifications?before=1&before=2", nil, nil},
 		{"이스케이프한 경로", http.MethodGet, "/api/v1/%6Eotifications", nil, nil},
@@ -175,9 +172,6 @@ func TestNotificationGateComesFirst(t *testing.T) {
 		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "notification_forbidden") {
 			t.Errorf("공용 토큰 %s(%s %s) = %d %s", c.name, c.method, c.path, w.Code, clipBody(w.Body.String()))
 		}
-	}
-	if w := e.do(http.MethodGet, "/api/v1/inbox?project="+testProject+"&machine=m1", nil, shared); w.Code != http.StatusOK {
-		t.Fatalf("표지 없는 옛 수신함 = %d %s", w.Code, w.Body.String())
 	}
 	for _, q := range []string{"project=%zz", "before=1&before=2", "project=a&project=b", "before=x", "limit=1&limit=2"} {
 		if w := e.do(http.MethodGet, "/api/v1/notifications?"+q, nil, adm); w.Code != http.StatusBadRequest ||
@@ -267,32 +261,29 @@ func TestReplayAuthorizedClosesTxLedgerSuccess(t *testing.T) {
 	}
 }
 
-// NotifySurface 는 알림 관문이 걸 표면이다(P6): /api/v1/notifications 아래 전부(이스케이프한 마디도 mux 와 같이 푼다)와 view 키가 있는
-// /api/v1/inbox(키를 이스케이프해도 · 깨진 질의여도 찾는다). 표지 없는 수신함과 이웃 경로는 아니다.
+// NotifySurface 는 알림 관문이 걸 표면이다(P6): /api/v1/notifications 아래 전부(이스케이프한 마디도 mux 와 같이 푼다) · 기기 스트림 ·
+// /api/v1/inbox(질의와 무관하게). 이웃 경로는 아니다.
 func TestNotifySurface(t *testing.T) {
 	for _, c := range []struct {
-		path, query string
-		want        bool
+		path string
+		want bool
 	}{
-		{"/api/v1/notifications", "", true},
-		{"/api/v1/notifications/12/ack", "", true},
-		{"/api/v1/%6Eotifications", "", true},
-		{"/api/v1/inbox", "project=p&view=notifications", true},
-		{"/api/v1/inbox", "project=p&%76iew=notifications", true},
-		{"/api/v1/inbox", "project=%zz&view", true},
-		{"/api/v1/inbox", "project=p;view=x", true},
-		{"/api/v1/inbox", "project=p&machine=m", false},
-		{"/api/v1/inbox", "views=1&preview=2", false},
-		{"/api/v1/inboxes", "view=notifications", false},
-		{"/api/v1/notificationsX", "", false},
-		{"/api/v2/notifications", "", false},
-		{"/api/v1/stream", "", true},
-		{"/api/v1/%73tream", "", true},
-		{"/api/v1/stream/x", "", false},
-		{"/api/v1/streams", "", false},
+		{"/api/v1/notifications", true},
+		{"/api/v1/notifications/12/ack", true},
+		{"/api/v1/%6Eotifications", true},
+		{"/api/v1/inbox", true}, // 표지 · 옛 인자 · 깨진 질의 모두 - 질의는 안 본다
+		{"/api/v1/%69nbox", true},
+		{"/api/v1/inboxes", false},
+		{"/api/v1/inbox/x", false},
+		{"/api/v1/notificationsX", false},
+		{"/api/v2/notifications", false},
+		{"/api/v1/stream", true},
+		{"/api/v1/%73tream", true},
+		{"/api/v1/stream/x", false},
+		{"/api/v1/streams", false},
 	} {
-		if got := NotifySurface(c.path, c.query); got != c.want {
-			t.Errorf("NotifySurface(%q, %q) = %v, want %v", c.path, c.query, got, c.want)
+		if got := NotifySurface(c.path); got != c.want {
+			t.Errorf("NotifySurface(%q) = %v, want %v", c.path, got, c.want)
 		}
 	}
 }

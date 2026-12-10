@@ -7,11 +7,11 @@ import (
 	"github.com/kweiza/flightdeck/internal/attachname"
 )
 
-// 거절 규칙은 board/board.py 의 file_denied 를 옮긴 **한 벌**이다(표와 판정 순서가 같다). 확장자 · 뿌리 몫은 여기, 조각의 숨김 · 비밀 꼴
-// 판정은 attachname.Parts(서버와 함께 쓰는 순수 꾸러미)다. 대조 시험(deny_py_test.go)이 그 파이썬 함수를 같은 말뭉치에 돌려 판정 글을
-// 맞댄다 - 한쪽을 고치면 다른 쪽도 고친다. 내용 머리 판정은 blob.SecretHead 다.
+// 거절 규칙은 Go 판이 정본이다(표와 판정 순서). 확장자 · 뿌리 몫은 여기, 조각의 숨김 · 비밀 꼴 판정은 attachname.Parts(서버와 기기가
+// 함께 쓰는 순수 꾸러미)다. 옛 Python 보드의 같은 규칙에서 옮겨 왔고, 그때의 답은 금 표 testdata/deny.json 이 잠근다(deny_golden_test.go)
+// - 판정을 바꾸면 표의 기대값을 함께 고친다. 내용 머리 판정은 blob.SecretHead 다.
 
-// TextTypes · MediaTypes 는 board.py TEXT_TYPES · MEDIA_TYPES 의 확장자다(값 형식은 보드 몫이라 여기서는 이름만 쓴다).
+// TextTypes · MediaTypes 는 보여 줄 수 있는 확장자다(값 형식은 보드 몫이라 여기서는 이름만 쓴다).
 var (
 	TextTypes = []string{".md", ".markdown", ".log", ".txt", ".json", ".jsonl", ".csv", ".gd", ".py", ".sh", ".toml", ".yaml", ".yml",
 		".ts", ".tscn"}
@@ -40,7 +40,7 @@ func pyExt(path string) string {
 	return base[i+dot:]
 }
 
-// SortPrefixes 는 뿌리 접두 목록을 board.py roots_of 처럼 길이 내림차순으로 줄 세운다(같은 길이는 글자 순 - 판정에는 영향 없다).
+// SortPrefixes 는 뿌리 접두 목록을 길이 내림차순으로 줄 세운다(같은 길이는 글자 순 - 판정에는 영향 없다).
 func SortPrefixes(ps []string) []string {
 	out := append([]string(nil), ps...)
 	sort.SliceStable(out, func(i, j int) bool {
@@ -52,7 +52,7 @@ func SortPrefixes(ps []string) []string {
 	return out
 }
 
-// Denied 는 board.py file_denied(path) 다: 거절이면 사유 글, 통과면 빈 글. 순수 함수다. prefixes 는 뿌리 꼴들이다 - 뿌리 자체의
+// Denied 는 경로 하나의 거절 판정이다: 거절이면 사유 글, 통과면 빈 글. 순수 함수다. prefixes 는 뿌리 꼴들이다 - 뿌리 자체의
 // 조각(우리가 정한 값)은 안 보고 그 아래 조각만 본다. 겹친 뿌리면 맞은 뿌리**마다** 따로 재고 하나라도 거절이면 거절이다(위 뿌리 기준도 -
 // 맞은 뿌리가 없으면 전체 경로로 잰다, 닫힌 쪽). 사유는 prefixes 순서로 처음 거절한 것이다.
 func Denied(path string, prefixes []string) string {

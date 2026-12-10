@@ -125,10 +125,10 @@ func TestBaselineRefusesTheWritesItMust(t *testing.T) {
 			pass("INSERT INTO landing_queue(project, session_id, enqueued_at) VALUES ('p', 's1', " + at + ")"),
 			counted("SELECT count(*) FROM landing_queue WHERE session_id = 's1' AND left_at IS NULL", 1),
 		}},
-		{"그 밖의 유니크(세션 3중키 · 받는 곳 소켓)", []step{
+		// 받는 곳(session_inbox)의 소켓 유일 · 빈 소켓 CHECK · FK 는 증분 038 이 그 표를 걷었다 - 내림이 되살린 표에서 잰다(store 의
+		// session_inbox_retire_test.go).
+		{"그 밖의 유니크(세션 3중키)", []step{
 			reject(unique, "INSERT INTO session(id, project, machine_id, worktree, cc_session_id, opened_at) VALUES ('s3', 'p', 'm', '/w1', 'c1', "+at+")"),
-			pass("INSERT INTO session_inbox(session_id, machine_id, socket, mode, seen_at) VALUES ('s1', 'm', '/sock', '', " + at + ")"),
-			reject(unique, "INSERT INTO session_inbox(session_id, machine_id, socket, mode, seen_at) VALUES ('s2', 'm', '/sock', '', "+at+")"),
 		}},
 		{"셋 · 둘 중 정확히 하나(num_nonnulls)", []step{
 			pass("INSERT INTO item_after(project, item_id, dep_item) VALUES ('p', 'i1', 'i2')"),
@@ -205,8 +205,6 @@ func TestBaselineRefusesTheWritesItMust(t *testing.T) {
 			[]step{
 				reject(check, "INSERT INTO item_revision(project, item_id, rev, at, title, body, paths, reason) VALUES ('p', 'i1', 2, "+at+", 't', 'b', '[]', '')"),
 				pass("INSERT INTO item_revision(project, item_id, rev, at, title, body, paths, reason) VALUES ('p', 'i1', 2, " + at + ", 't', 'b', '[]', 'r')"),
-				reject(check, "INSERT INTO session_inbox(session_id, machine_id, socket, mode, seen_at) VALUES ('s1', 'm', '', '', "+at+")"),
-				pass("INSERT INTO session_inbox(session_id, machine_id, socket, mode, seen_at) VALUES ('s1', 'm', 's', '', " + at + ")"),
 			},
 		)},
 		// 키에 길이 제한이 없다. PG 는 키의 지문을 기본키로 두어 B-tree 항목 상한을 비켜 간다.

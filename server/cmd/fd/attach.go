@@ -32,8 +32,8 @@ import (
 // 올리기는 internal/attach 가, 전송은 Client.send 가, 허용 뿌리 재료(세션 cc · 서버 항목 attach_roots)는 App 이 댄다.
 
 const (
-	// attachSwitchEnv 는 자동 첨부 스위치다. 켜는 값(attachSwitch)일 때만 바꾼다 - 기본(꺼짐)은 오늘과 같은 바이트를 보낸다. 옛 Python 보드는
-	// att: 줄을 못 그리고, 묶인 저장소가 비어 저장소 파일 줄은 「못 올림」이 되어 경로가 본문에서 사라진다 - 그 둘이 풀린 뒤에 기본을 켠다.
+	// attachSwitchEnv 는 자동 첨부 스위치다. 켜는 값(attachSwitch)일 때만 바꾼다 - 기본(꺼짐)은 오늘과 같은 바이트를 보낸다. 묶인
+	// 저장소가 비어 저장소 파일 줄은 「못 올림」이 되어 경로가 본문에서 사라진다 - 그것이 풀린 뒤에 기본을 켠다.
 	attachSwitchEnv = "FD_ATTACH"
 	// attachTimeoutEnv 는 한 쓰기의 올리기 전체 예산이다(기본 120초 - 훅 기한 안에서는 그보다 짧아진다).
 	attachTimeoutEnv = "FD_ATTACH_TIMEOUT"

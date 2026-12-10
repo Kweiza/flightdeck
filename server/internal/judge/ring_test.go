@@ -53,7 +53,7 @@ func TestRingByEntry(t *testing.T) {
 					want = model.RingLedger
 				case p.cls == api && m.write && !h.ok:
 					want, wantErr = "", true
-				case p.cls == api && m.write && h.h == "ledger":
+				case p.cls == api && m.write: // 표지 없는 쓰기도 ledger 다(Python 보드를 걷은 판부터 - 「울리지 않음」 표지는 없다)
 					want = model.RingLedger
 				}
 				if got != want || (err != nil) != wantErr {

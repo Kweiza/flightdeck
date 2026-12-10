@@ -1,19 +1,16 @@
 // Package board 는 칸반 카드의 판정이다 - 카드 본문 규약 줄, 결정 카드 꼴, 고른 보기, 열, 사람 차례 묶음, 카드 요약. 순수 함수만
 // 둔다(원장 · 네트워크 · 시계 없음). 규약의 정본은 board/README.ko.md 「카드 본문 규약」 이다.
 //
-// ★ 이 패키지는 board/board.py 의 같은 이름 함수(directives_of · decision_of · chosen_of · column_of · owner_state_of ·
-// summary_of · card_of)와 **같은 답**을 낸다. 두 판을 잇는 것은 표 하나(testdata/cards.json)다: Go 시험(board_test.go)과
-// Python 시험(board/test_card_table.py)이 같은 파일을 읽어 같은 기대값과 맞댄다. 판정을 고치면 그 표를 고치고 두 판을 함께
-// 고친다.
+// ★ 이 패키지가 판정의 정본이다(0.104 에서 걷은 옛 Python 보드의 같은 이름 함수에서 옮겨 왔다). 기대값은 표 하나(testdata/cards.json)이고
+// Go 시험(board_test.go)이 맞댄다. 판정을 고치면 그 표를 함께 고친다.
 //
-// ★ 지금 이 패키지를 쓰는 곳은 MCP show(사람 차례 줄 - Column · HumanState)와 store 의 판단 출처 판정(NoteMark)뿐이다. 보드
-// 화면은 아직 board.py 가 같은 판정의 Python 판으로 읽는다 - board.py 를 이 패키지로 갈아 끼우면 표의 Python 쪽만 빠진다.
+// ★ 쓰는 곳은 서버 보드(service 의 칸반 · 상세 · 진행)와 MCP show(사람 차례 줄 - Column · HumanState), store 의 판단 출처 판정(NoteMark)이다.
 //
 // ★ 꼬리표 이름(사람 셋 · status:running, 옛 철자)은 judge 의 표(CanonStatus · HumanStatuses · StatusRunning)만 쓴다. 여기서
 // 이름을 다시 적지 않는다.
 //
-// ★ JSON 칸 이름은 board.py 가 화면(index.html)에 내는 이름 그대로다(owner · owner_state · 열 owner 등 옛 낱말 포함) - 화면이
-// 그 이름을 읽는다. 바꾸려면 화면과 함께 바꾼다.
+// ★ JSON 칸 이름은 옛 보드가 화면에 내던 이름 그대로다(owner · owner_state · 열 owner 등 옛 낱말 포함) - 서버 보드 화면이 그 이름을
+// 읽는다. 바꾸려면 화면과 함께 바꾼다.
 package board
 
 import (
@@ -27,8 +24,6 @@ type Bases struct {
 	// CommitURL 이 이것으로 짓고, 모르는 꼴 · 모르는 호스트 · 빈 값이면 링크가 빈다(sha 글자만). 원문은 화면에 안 나간다 - userinfo ·
 	// 토큰이 들 수 있다(CommitURL 은 부분으로 주소를 다시 짓는다).
 	Repo string `json:"repo"`
-	// Preview 는 그 프로젝트의 미리보기 주소다. 상대 미리보기 줄(? / # 로 시작)을 여기에 붙인다.
-	Preview string `json:"preview"`
 }
 
 // Link 는 `링크: 이름 | https://…` 한 줄이다.
@@ -46,7 +41,7 @@ type Commit struct {
 // Directives 는 본문의 규약 줄을 종류별로 모은 것이다. 한 종류를 여러 줄 써도 된다. 칸은 언제나 빈 목록이지 null 이 아니다.
 type Directives struct {
 	Previews       []string `json:"previews"`        // 미리보기: 전체 URL
-	PreviewMissing []string `json:"preview_missing"` // 미리보기: 전체 URL 을 못 만든 원문(상대 주소인데 기본 주소가 없다 등)
+	PreviewMissing []string `json:"preview_missing"` // 미리보기: 전체 URL(http · https)이 아닌 원문(스킴이 빠졌거나 주소 뒤만 적은 줄)
 	Images         []string `json:"images"`          // 그림:
 	Videos         []string `json:"videos"`          // 영상:
 	Files          []string `json:"files"`           // 파일:
@@ -81,9 +76,10 @@ func directivesOf(bl *bodyLines, b Bases) (Directives, []directiveHit) {
 		key, val := dl.key, dl.val(bl.body)
 		h := directiveHit{key: key, first: dl.first, last: dl.last, drawn: true}
 		switch key {
-		case "미리보기": // 전체 주소를 못 지은 값도 미리보기 자리에 까닭과 함께 그려진다
-			if u := PreviewURL(val, b.Preview); u != "" {
-				d.Previews = append(d.Previews, u)
+		case "미리보기":
+			// 전체 주소만 읽는다. 주소 뒤만 적은 줄(? · / · # 머리)을 붙일 프로젝트 미리보기 주소는 원장에 없다 - 까닭 자리로 간다.
+			if isHTTP(val) {
+				d.Previews = append(d.Previews, val)
 			} else {
 				d.PreviewMissing = append(d.PreviewMissing, val)
 			}
@@ -183,28 +179,4 @@ func shasOf(s string) []string {
 		i = j
 	}
 	return out
-}
-
-// PreviewURL 은 미리보기 줄 값을 전체 URL 로 만든다. 못 만들면 빈 글이다. 순수 함수다.
-// 주소 뒤 쿼리 · 경로 · 조각(? / # 로 시작)만 적었으면 base(그 프로젝트 미리보기 주소)에 붙인다.
-//
-// 붙이기는 net/url(RFC 3986)이다. 표의 꼴(쿼리 · 절대 경로 · 조각)에서는 Python urljoin 과 같고, 표 밖의 꼴에서는 갈릴 수
-// 있다: 경로 · 조각 안의 공백과 역슬래시(Go 는 %20 · %5C 로 바꾸고 Python 은 그대로 둔다), 빈 `?`, 비 ASCII 경로, 잘못된 `%`,
-// 제어 문자. 남는 판은 이쪽이다.
-func PreviewURL(val, base string) string {
-	if isHTTP(val) {
-		return val
-	}
-	if !strings.HasPrefix(val, "?") && !strings.HasPrefix(val, "/") && !strings.HasPrefix(val, "#") || !isHTTP(base) {
-		return ""
-	}
-	bu, err := url.Parse(base)
-	if err != nil {
-		return ""
-	}
-	ref, err := url.Parse(val)
-	if err != nil {
-		return ""
-	}
-	return bu.ResolveReference(ref).String()
 }

@@ -1,5 +1,5 @@
 {
- "about": "칸반 카드 판정 표 하나. Go(server/internal/board/board_test.go)와 Python(board/test_card_table.py)이 같은 기대값과 맞댄다. body 는 줄 목록이고 \\n 으로 잇는다. 판정을 고치면 여기 기대값을 고치고 두 판을 함께 고친다.",
+ "about": "칸반 카드 판정 표 하나. Go 판(server/internal/board/board_test.go)이 정본이고 이 표가 그 기대값이다(옛 Python 보드가 같은 표를 함께 맞대던 때의 답이다). body 는 줄 목록이고 \\n 으로 잇는다. 판정을 고치면 여기 기대값을 함께 고친다.",
  "directives": [
   {
    "name": "모든 줄 머리",
@@ -15,8 +15,7 @@
     "미리보기: 상대주소"
    ],
    "bases": {
-    "repo": "https://github.com/o/r",
-    "preview": ""
+    "repo": "https://github.com/o/r"
    },
    "want": {
     "previews": [
@@ -60,75 +59,24 @@
    }
   },
   {
-   "name": "상대 미리보기는 기본 주소에 붙는다",
+   "name": "주소 뒤만 적은 미리보기(? · / · # 머리)는 짓지 않고 까닭 자리로",
    "body": [
     "미리보기: ?run=r1&step=2",
     "미리보기: /play/?x=1",
-    "미리보기: #t"
-   ],
-   "bases": {
-    "repo": "",
-    "preview": "https://p.ts.net:9/game/"
-   },
-   "want": {
-    "previews": [
-     "https://p.ts.net:9/game/?run=r1&step=2",
-     "https://p.ts.net:9/play/?x=1",
-     "https://p.ts.net:9/game/#t"
-    ],
-    "preview_missing": [],
-    "images": [],
-    "videos": [],
-    "files": [],
-    "links": [],
-    "commits": [],
-    "owner": [],
-    "choices": []
-   }
-  },
-  {
-   "name": "기본 주소가 없으면 상대 미리보기는 까닭 자리로",
-   "body": [
-    "미리보기: ?run=r1&step=2",
-    "미리보기: /play/?x=1",
-    "미리보기: #t"
-   ],
-   "bases": {
-    "repo": "",
-    "preview": ""
-   },
-   "want": {
-    "previews": [],
-    "preview_missing": [
-     "?run=r1&step=2",
-     "/play/?x=1",
-     "#t"
-    ],
-    "images": [],
-    "videos": [],
-    "files": [],
-    "links": [],
-    "commits": [],
-    "owner": [],
-    "choices": []
-   }
-  },
-  {
-   "name": "기본 주소가 http 가 아니면 상대 미리보기를 안 붙인다",
-   "body": [
-    "미리보기: ?a=1",
+    "미리보기: #t",
     "미리보기: http://h/x"
    ],
    "bases": {
-    "repo": "",
-    "preview": "p.ts.net/"
+    "repo": ""
    },
    "want": {
     "previews": [
      "http://h/x"
     ],
     "preview_missing": [
-     "?a=1"
+     "?run=r1&step=2",
+     "/play/?x=1",
+     "#t"
     ],
     "images": [],
     "videos": [],
@@ -148,8 +96,7 @@
     ""
    ],
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "previews": [],
@@ -176,8 +123,7 @@
     "링크: 이름 | https://e/ | 꼬리"
    ],
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "previews": [],
@@ -211,8 +157,7 @@
     "커밋: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
    ],
    "bases": {
-    "repo": "https://github.com/o/r",
-    "preview": ""
+    "repo": "https://github.com/o/r"
    },
    "want": {
     "previews": [],
@@ -253,8 +198,7 @@
     "커밋: abc1234"
    ],
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "previews": [],
@@ -285,8 +229,7 @@
     ""
    ],
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "previews": [],
@@ -317,8 +260,7 @@
     "다음 단락"
    ],
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "previews": [],
@@ -343,8 +285,7 @@
     "선택:   C"
    ],
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "previews": [],
@@ -369,8 +310,7 @@
     "그림: /보임.png"
    ],
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "previews": [],
@@ -391,8 +331,7 @@
    "name": "빈 본문",
    "body": [],
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "previews": [],
@@ -414,8 +353,7 @@
     "선택: A\u001f| \u001fB"
    ],
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "previews": [],
@@ -2603,8 +2541,7 @@
    },
    "claimed": false,
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "id": "x",
@@ -2685,8 +2622,7 @@
    },
    "claimed": false,
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "id": "y",
@@ -2735,8 +2671,7 @@
    },
    "claimed": true,
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "id": "x",
@@ -2784,8 +2719,7 @@
    },
    "claimed": true,
    "bases": {
-    "repo": "https://github.com/o/r",
-    "preview": ""
+    "repo": "https://github.com/o/r"
    },
    "want": {
     "id": "z",
@@ -2832,8 +2766,7 @@
    },
    "claimed": false,
    "bases": {
-    "repo": "https://github.com/o/r",
-    "preview": ""
+    "repo": "https://github.com/o/r"
    },
    "want": {
     "id": "z",
@@ -2877,8 +2810,7 @@
    },
    "claimed": false,
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "id": "w",

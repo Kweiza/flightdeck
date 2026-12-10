@@ -371,11 +371,11 @@ func TestDeviceAndSessionCredentials(t *testing.T) {
 	for _, mode := range []Mode{ModeTransition, ModeAccounts} {
 		g := NewGate(mode, "shared-secret", dir, func() time.Time { return now })
 		d := g.Authenticate(ctx, Request{Authorization: "Bearer " + dev})
-		if !d.OK || d.Principal != (Principal{Kind: KindDevice, AccountID: "a1", Role: RoleMember, MachineID: "m1", DeviceToken: Hash(dev), Mode: mode, Bearer: true}) {
+		if !d.OK || d.Principal != (Principal{Kind: KindDevice, AccountID: "a1", Role: RoleMember, MachineID: "m1", DeviceToken: Hash(dev), Bearer: true}) {
 			t.Errorf("%s: 기기 토큰 %+v", mode, d)
 		}
 		d = g.Authenticate(ctx, Request{SessionCookie: ses, ScreenPath: true})
-		if !d.OK || d.Principal != (Principal{Kind: KindWeb, AccountID: "a1", Role: RoleAdmin, WebSession: Hash(ses), ExpiresAt: t0.Add(time.Hour), Screen: true, Mode: mode}) {
+		if !d.OK || d.Principal != (Principal{Kind: KindWeb, AccountID: "a1", Role: RoleAdmin, WebSession: Hash(ses), ExpiresAt: t0.Add(time.Hour), Screen: true}) {
 			t.Errorf("%s: 세션 쿠키 %+v", mode, d)
 		}
 	}

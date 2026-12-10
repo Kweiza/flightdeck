@@ -16,13 +16,13 @@ const (
 	ActNote   = "note"   // 조정자에게 댓글을 남긴다
 )
 
-// 사람 노트의 글 머리다. 보드(board.py)와 서버(service.HumanAct)가 같은 꼴로 쓰고, 이 꾸러미가 같은 꼴로 다시 읽는다. 제목은
+// 사람 노트의 글 머리다. 서버(service.HumanAct)가 이 꼴로 쓰고, 이 꾸러미가 같은 꼴로 다시 읽는다(옛 보드가 남긴 노트도 같은 꼴이다). 제목은
 // NoteTitle 로 NoteMark 를 붙인 꼴이다.
 const (
 	DoneText     = "소유자: 했어"
 	MovePrefix   = "소유자: 옮김 -> "
 	CommentTitle = "소유자 댓글"
-	// choiceTitleRunes 는 고르기 노트 제목에 싣는 보기 글자의 상한이다(board.py 의 choice[:80] 과 같은 코드 포인트 수).
+	// choiceTitleRunes 는 고르기 노트 제목에 싣는 보기 글자의 상한이다(코드 포인트 수 - 옛 보드가 남긴 노트와 같은 자름).
 	choiceTitleRunes = 80
 )
 
@@ -119,7 +119,7 @@ type LabelMove struct {
 }
 
 // MoveLabels 는 사람이 카드를 열 to 로 옮길 때의 꼬리표 계획이다. 끝남(닫기는 조정자가 커밋과 함께)이나 모르는 열은 nil 이다. 순수
-// 함수다. board.py 의 move_labels 와 같은 답이다(cards.json 표가 맞댄다).
+// 함수다. Go 판이 정본이고 그 답은 cards.json 표가 잠근다.
 func MoveLabels(to string) *LabelMove {
 	others := func(keep string) []string {
 		return slices.DeleteFunc(slices.Clone(statusLabels), func(l string) bool { return l == keep })
@@ -137,7 +137,7 @@ func MoveLabels(to string) *LabelMove {
 
 // Delta 는 지금 꼬리표 labels(두 철자) 위에서 실제로 바뀌는 몫이다: 이미 붙은 더하기와 안 붙은 빼기를 뺀다. 순수 함수다. 둘 다 비면
 // 옮겨도 바뀔 것이 없다(쓰기 0). 같은 열로 옮기는 것이 옛 철자를 새 철자로 고쳐 쓰는 쓰기가 되지 않게 붙은 것은 철자와 무관하게
-// 「있다」로 잰다(board.py 의 act_move 와 같은 답).
+// 「있다」로 잰다.
 func (m LabelMove) Delta(labels []string) LabelMove {
 	set := canonSet(labels)
 	out := LabelMove{Add: []string{}, Rm: []string{}}

@@ -36,7 +36,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 37
+const SchemaVersion = 38
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -884,7 +884,8 @@ func (t *Tx) Reader() Reader { return t.tx }
 //	   끝난 뒤에만 뜬다. 이 파일의 Open 은 **어떤 적용도 하지 않는다.**
 //	② 기동 전 DB 백업 — PlanMigration 이 판정하고 판올림 전 덤프(pg_dump -Fc)를 뜬다(backupPG).
 //	③ 롤백 명령 — `fd migrate --rollback` 이 판올림 전 덤프 중 최신으로 되돌린다(rollbackPG).
-//	   더하기만 한 판(인덱스 · 빈 새 표 · 모두 NULL 인 새 칸)은 `fd migrate --to N` 이 기록을 잃지 않고 내린다(DownSteps).
+//	   더하기만 한 판(인덱스 · 빈 새 표 · 모두 NULL 인 새 칸)은 `fd migrate --to N` 이 기록을 잃지 않고 내린다(DownSteps). 명시 폐기
+//	   규칙의 표를 걷은 판(038)도 같은 명령이 내린다 - 그 표를 기준선 꼴 그대로 빈 채로 되살린다(걷을 때 버린 행은 안 돌아온다).
 //
 // **적용을 기동에 남겼던 옛 판단과 그것이 뒤집힌 경위.** 근거는 한 문장이었다: "적용을 떼면
 // 모든 명령(fail-open 훅 4종 포함)이 '스키마가 아직 안 올라간 DB' 를 만나는 새 경로가 생기고,
@@ -1244,12 +1245,13 @@ func upgradePreflight(ctx context.Context, q dbtx, plan MigrationPlan, dbVersion
 // DownSteps 는 from 판에서 to 판으로 내릴 증분을 내리는 순서(위 판부터)로 고른다. 순수 함수다. `fd migrate --to N`(N 이 지금
 // 판보다 낮다)의 판정이다.
 //
-// ★ 더하기만 한 증분(pg.AdditionOf - 인덱스만 · 이관 판 위의 새 표만 · 이관 판 위의 기존 표에 NULL 칸만)만 내린다. 인덱스를 지우고
-// 판 행을 지우면 표 · 칸 · 행이 그대로라 기록을 하나도 잃지 않는다 - 판올림 전 사본으로 덮는 `fd migrate --rollback` 이 그 사본 뒤의
-// 기록을 잃는 것과 다르다. 새 표는 **그 표가 모두 비었을 때만**, 새 칸은 **그 칸이 모두 NULL 이고 그 증분이 만들지 않은 것이 칸에
-// 걸려 있지 않을 때만** 지운다 - 그 판정은 내림 트랜잭션 안에서 표를 잠근 뒤에 한다(downBody). 내림 SQL 은 따로 적지 않고 올림
-// SQL 에서 읽는다(pg.AdditionOf). 하나라도 다른 증분이 끼거나 증분 목록에 없는 판(기준선)에 닿으면 아무것도 안 바꾸고 사유를 담아
-// 거절한다 - 일부만 내려 두는 일이 없다.
+// ★ 더하기만 한 증분(pg.AdditionOf - 인덱스만 · 이관 판 위의 새 표만 · 이관 판 위의 기존 표에 NULL 칸만)과 명시 폐기 규칙의 표 하나를
+// 지운 증분(pg.RetiredOf)만 내린다 - 고르는 자리는 pg.ShapeOf 하나다(downShape). 인덱스를 지우고 판 행을 지우면 표 · 칸 · 행이 그대로라
+// 기록을 하나도 잃지 않는다 - 판올림 전 사본으로 덮는 `fd migrate --rollback` 이 그 사본 뒤의 기록을 잃는 것과 다르다. 새 표는 **그 표가
+// 모두 비었을 때만**, 새 칸은 **그 칸이 모두 NULL 이고 그 증분이 만들지 않은 것이 칸에 걸려 있지 않을 때만** 지운다. 폐기한 표는 **원장
+// 스키마에 그 이름이 없을 때만** 기준선 꼴 그대로 빈 채로 되살린다(올림이 버린 행은 덧없는 관측이라 돌려놓을 것이 없다). 그 판정은 내림
+// 트랜잭션 안에서 표를 잠근 뒤에 한다(downBody). 내림 SQL 은 따로 적지 않고 올림 SQL · 기준선에서 읽는다(pg.ShapeOf · pg.BaselineDDL).
+// 하나라도 다른 증분이 끼거나 증분 목록에 없는 판(기준선)에 닿으면 아무것도 안 바꾸고 사유를 담아 거절한다 - 일부만 내려 두는 일이 없다.
 func DownSteps(from, to int, avail []Migration) ([]Migration, error) {
 	if to >= from {
 		return nil, fmt.Errorf("내림은 더 낮은 판으로만 간다(%d→%d)", from, to)
@@ -1265,8 +1267,9 @@ func DownSteps(from, to int, avail []Migration) ([]Migration, error) {
 			return nil, fmt.Errorf("%d→%d 로 내릴 길이 없다 - 판 %d 은 증분이 아니다(기준선은 내리지 않는다)", from, to, v)
 		}
 		if _, ok := downShape(m); !ok {
-			return nil, fmt.Errorf("%d→%d 로 내리지 않는다 - 증분 %d(%s)는 인덱스 · 이관 밖의 새 표 · 기존 표의 NULL 칸만 더한 것이 아니라 "+
-				"내리면 기록이나 모양을 잃는다. 그 판은 판올림 전 사본으로만 되돌린다: `fd migrate --rollback`(그 사본 뒤에 쓴 기록을 잃는다)",
+			return nil, fmt.Errorf("%d→%d 로 내리지 않는다 - 증분 %d(%s)는 인덱스 · 이관 밖의 새 표 · 기존 표의 NULL 칸만 더한 것이 아니라(명시 "+
+				"폐기 규칙의 표 하나만 지운 것도 아니다) 내리면 기록이나 모양을 잃는다. 그 판은 판올림 전 사본으로만 되돌린다: `fd migrate --rollback`"+
+				"(그 사본 뒤에 쓴 기록을 잃는다)",
 				from, to, v, m.Name)
 		}
 		out = append(out, m)
@@ -1274,10 +1277,11 @@ func DownSteps(from, to int, avail []Migration) ([]Migration, error) {
 	return out, nil
 }
 
-// downShape 는 증분 m 을 내릴 때 지울 것이다(pg.AdditionOf - 인덱스 · 새 표 · 새 칸과 그 위 부분 색인). 더하기만 한 증분이 아니면
-// ok 가 거짓이다. 순수 함수다 - 판정(DownSteps)과 실행(downBody)이 이 하나로 고른다.
-func downShape(m Migration) (pg.Addition, bool) {
-	return pg.AdditionOf(pg.Step{To: m.To, Name: m.Name, SQL: m.SQL})
+// downShape 는 증분 m 을 내릴 때 지울 것(pg.AdditionOf - 인덱스 · 새 표 · 새 칸과 그 위 부분 색인)이나 되살릴 폐기 표(pg.RetiredOf)다.
+// 둘 다 아니면 ok 가 거짓이다. 순수 함수다 - 판정(DownSteps)과 실행(downBody)이 이 하나로, 판 범위의 위쪽(pg.ImportCeiling)과 같은
+// pg.ShapeOf 로 고른다.
+func downShape(m Migration) (pg.Shape, bool) {
+	return pg.ShapeOf(pg.Step{To: m.To, Name: m.Name, SQL: m.SQL})
 }
 
 // migrateDown 은 from 판의 원장을 run.target 판으로 내린다(DownSteps). **내릴 단 전부가 트랜잭션 하나다** - 단 하나라도 거절하거나
@@ -1285,8 +1289,8 @@ func downShape(m Migration) (pg.Addition, bool) {
 //
 // ★ 왜 단마다 나누지 않나: 단마다 커밋하면 25→22 에서 25 단(칸 지우기)이 커밋된 뒤 24 단이 거절해 판 24 에 선다 - 「거절하면 아무것도
 // 안 바꾼다」가 거짓이 되고, 미리 재 두어도 재기와 지우기 사이의 실패(DROP 이 종속 객체에 걸린다 등)는 못 막는다.
-// ★ 판올림 전 백업을 뜨지 않는다. 지우는 것이 인덱스 · 빈 새 표 · 모두 NULL 인 새 칸뿐이라 잃을 것이 없고, 다시 올리면(판올림) 같은
-// 것을 다시 만든다.
+// ★ 판올림 전 백업을 뜨지 않는다. 지우는 것이 인덱스 · 빈 새 표 · 모두 NULL 인 새 칸뿐이고 되살리는 것이 빈 폐기 표뿐이라 잃을 것이
+// 없고, 다시 올리면(판올림) 같은 것을 다시 만들거나 지운다.
 func (s *Store) migrateDown(ctx context.Context, sess *migrateSession, from int, run migrateRun) error {
 	steps, err := DownSteps(from, run.target, run.steps)
 	if err != nil {
@@ -1294,7 +1298,8 @@ func (s *Store) migrateDown(ctx context.Context, sess *migrateSession, from int,
 			"path", s.path, "db_version", from, "target", run.target, "error", err.Error())
 		return fmt.Errorf("스키마 거절: %w", err)
 	}
-	s.log.Info("내림 시작(인덱스 · 빈 새 표 · 모두 NULL 인 새 칸만 지운다, 한 트랜잭션)", "path", s.path, "from", from, "to", run.target)
+	s.log.Info("내림 시작(인덱스 · 빈 새 표 · 모두 NULL 인 새 칸만 지우고 폐기한 표는 빈 채로 되살린다, 한 트랜잭션)",
+		"path", s.path, "from", from, "to", run.target)
 	if err := s.sessionTx(ctx, sess, fmt.Sprintf("%d→%d 내림", from, run.target), func(ctx context.Context, tx *txConn) error {
 		return downBody(ctx, tx, from, steps)
 	}); err != nil {
@@ -1306,15 +1311,15 @@ func (s *Store) migrateDown(ctx context.Context, sess *migrateSession, from int,
 	return nil
 }
 
-// downStep 은 내릴 증분 하나와 그 증분이 더한 것이다.
+// downStep 은 내릴 증분 하나와 그 꼴(더한 것 · 지운 폐기 표)이다.
 type downStep struct {
 	m   Migration
-	add pg.Addition
+	add pg.Shape
 }
 
 // downBody 는 내림 트랜잭션 안의 일이다: 판을 다시 재고 → (소유 역할로) 지울 표 · 칸이 걸린 표를 이름 순서로 한 번에 잠그고 → 단
 // 전부를 위 판부터 재고(downRefusal) → 하나라도 거절이면 아무것도 안 바꾸고 단마다 사유를 대고 거절하고 → 아니면 단마다 위 판부터
-// 그 증분이 더한 것을 거꾸로 지우고 판 행을 지운다.
+// 그 증분이 더한 것을 거꾸로 지우거나 지운 폐기 표를 되살리고(restoreRetired) 판 행을 지운다.
 //
 // ★ 재기는 ACCESS EXCLUSIVE 잠금 뒤다. 실행기 세션이 전역 잠금을 쥐어 업무 쓰기는 이미 서 있지만(applyStep 의 ★), 그 잠금을 안
 // 거치는 쓰기(옛 바이너리 · 손 SQL)가 끼어도 재고 지우는 사이에 행 · 값이 들어오지 못한다. 잠그는 순서는 표 이름 순서 하나다.
@@ -1429,6 +1434,9 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 		if err := dropAddition(ctx, tx, d); err != nil {
 			return err
 		}
+		if err := restoreRetired(ctx, tx, d.add.Retired); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+tx.dialect().versionTable()+` WHERE version = ?`, d.m.To); err != nil {
 			return fmt.Errorf("판 %d 기록을 지우지 못했다: %w", d.m.To, err)
 		}
@@ -1520,10 +1528,10 @@ var notificationLoss = downLoss{What: "알림 · 받는 계정 · 확인 · 전�
 // downRefusal 은 잠근 뒤 증분 하나를 내리면 무엇을 잃는가다. 빈 글이면 잃을 것이 없다. 새 표 갈래는 행이 있는 표, 새 칸 갈래는
 // 값이 있는 칸과 그 증분이 만들지 않은 채 칸에 걸린 것을 댄다. 어느 갈래든 지울 인덱스가 그 증분이 만든 꼴이 아니면(없거나 · 다른
 // 표 · 다른 칸 · 다른 부분 WHERE) 댄다 - 이름만 보고 지우면 같은 이름으로 다시 만든 남의 인덱스를 지운다. 칸 갈래는 그 증분이 단 CHECK
-// 이름이 칸의 표에 다른 꼴로 있어도 댄다(addedCheckRefusal).
+// 이름이 칸의 표에 다른 꼴로 있어도 댄다(addedCheckRefusal). 폐기 갈래는 되살릴 이름이 원장 스키마에 이미 있으면 댄다(retiredRefusal).
 func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 	var why []string
-	for _, shape := range []func(context.Context, *txConn, downStep) (string, error){addedIndexRefusal, addedCheckRefusal} {
+	for _, shape := range []func(context.Context, *txConn, downStep) (string, error){addedIndexRefusal, addedCheckRefusal, retiredRefusal} {
 		w, err := shape(ctx, tx, d)
 		if err != nil {
 			return "", err
@@ -1734,6 +1742,76 @@ func volatileShapeRefusal(ctx context.Context, tx *txConn, d downStep, table str
 			d.m.Name, table, got), nil
 	}
 	return "", nil
+}
+
+// retiredRefusal 은 폐기 증분 d 를 내릴 때 되살릴 이름이 원장 스키마에 이미 있는 것의 사유다(없으면 빈 글 - 더하기 갈래도 빈 글).
+// 이름은 그 표 · 기본키 색인 · 기준선이 그 표에 거는 색인이고(pg.BaselineDDL), 관계(pg_class - 표 · 뷰 · 색인 · 시퀀스 무엇이든)와 형
+// (pg_type - 표 이름은 같은 이름의 행 형을 함께 짓는다)으로 찾는다. 잠근 뒤에 잰다.
+//
+// ★ 왜 미리 재나: 이름이 부딪히면 CREATE 가 실패해 통째로 되감기긴 하지만 사유 없는 Postgres 오류만 남고, 기본키 색인 이름은 부딪혀도
+// Postgres 가 다른 이름(…_pkey1)을 지어 말없이 기준선과 다른 표가 선다. 남이 같은 이름으로 만든 것을 덮지도 지우지도 않는다 - 거절한다.
+// ★ 원장 스키마만 본다(ledgerSchema). search_path 앞 스키마의 동명 표는 되살리기가 건드리지 않으므로 막지 않는다(restoreRetired).
+func retiredRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
+	if d.add.Retired == "" {
+		return "", nil
+	}
+	_, names, ok := pg.BaselineDDL(d.add.Retired)
+	if !ok {
+		return fmt.Sprintf("증분 %d(%s)가 지운 표 %s 의 기준선 꼴을 이 판이 못 읽는다", d.m.To, d.m.Name, d.add.Retired), nil
+	}
+	var taken []string
+	for _, n := range names {
+		var kind string
+		err := tx.QueryRowContext(ctx, `SELECT c.relkind::text FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
+			WHERE s.nspname = ? AND c.relname = ?`, ledgerSchema, n).Scan(&kind)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return "", fmt.Errorf("이름 %s 가 원장에 있는지 재지 못했다: %w", n, err)
+		default:
+			taken = append(taken, fmt.Sprintf("%s(relkind %s)", n, kind))
+		}
+	}
+	var types int64
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pg_type t JOIN pg_namespace s ON s.oid = t.typnamespace
+		WHERE s.nspname = ? AND t.typname = ?`, ledgerSchema, d.add.Retired).Scan(&types); err != nil {
+		return "", fmt.Errorf("형 %s 가 원장에 있는지 재지 못했다: %w", d.add.Retired, err)
+	}
+	if types > 0 && len(taken) == 0 {
+		taken = append(taken, d.add.Retired+"(형)")
+	}
+	if len(taken) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("증분 %d(%s)가 지운 표 %s 를 되살릴 이름이 원장 스키마(%s)에 이미 있다(%s) - 남이 만든 것을 덮지 않는다. 그 이름을 "+
+		"비우고 다시 내려라", d.m.To, d.m.Name, d.add.Retired, ledgerSchema, strings.Join(taken, " · ")), nil
+}
+
+// restoreRetired 는 폐기 증분이 지운 표 table 을 기준선의 꼴 그대로 빈 채로 되살린다(table 이 비면 할 일이 없다). 기준선의 그 표 문장
+// (pg.BaselineDDL - 사본을 두지 않는다)을 소유 역할로 돌려(downBody 가 이미 바꿔 탔다) 주인 · FK · CHECK · 유일 색인이 기준선과 같고, 앱
+// 역할에 기준선과 같은 행 권한(SELECT · INSERT · UPDATE · DELETE)을 같은 트랜잭션에서 준다. 「이름이 이미 있음」은 잠근 뒤의 재기
+// (retiredRefusal)가 먼저 거절했다.
+//
+// ★ 기준선 문장은 이름만 적는다(`CREATE TABLE session_inbox (… REFERENCES session(id) …)`). 그래서 이름 찾기가 원장 스키마에 묶인 뒤에
+// 돌린다 - downBody 가 Tx 첫머리에서 묶는다(engine.ledgerPin - 판올림 증분과 같은 묶음). 안 묶으면 search_path 앞 스키마에 표가 생기거나
+// 그 스키마의 동명 표를 FK 가 가리킨다. 권한은 원장 스키마로 한정한 이름에 준다(inLedger).
+func restoreRetired(ctx context.Context, tx *txConn, table string) error {
+	if table == "" {
+		return nil
+	}
+	stmts, _, ok := pg.BaselineDDL(table)
+	if !ok {
+		return fmt.Errorf("폐기 표 %s 의 기준선 꼴을 읽지 못했다", table)
+	}
+	for _, q := range stmts {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("폐기 표 %s 를 되살리지 못했다: %w", table, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "GRANT SELECT, INSERT, UPDATE, DELETE ON "+inLedger(table)+" TO "+pg.AppRole); err != nil {
+		return fmt.Errorf("되살린 표 %s 에 앱 역할 권한을 주지 못했다: %w", table, err)
+	}
+	return nil
 }
 
 // ledgerSchema 는 원장 객체가 사는 스키마다. 내림의 재기 · 잠금 · 지우기가 이 하나로 같은 객체를 가리킨다(inLedger).

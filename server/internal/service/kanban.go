@@ -17,11 +17,11 @@ import (
 // 그대로 낸다. 쓰기는 없다 - 화면의 사람 동작은 HumanAct 한 길이다(다음 판의 /ui/* 쓰기).
 //
 // ★ 열 · 표지 · 카드 본문 판정은 internal/board 의 순수 함수(CardOf · MarkOf · ViewOf · PeopleOf · MyTurn) 그대로다 - MCP show/board 와
-//   Python 보드가 같은 함수 · 같은 표로 맞댄다. 여기서 판정을 새로 짓지 않는다.
+//   같은 함수 · 같은 표다. 여기서 판정을 새로 짓지 않는다.
 // ★ 열람: 세션 없는 화면 요청이라 GateTargetProject(세션 없음) - GET /api/v1/dashboard.json · items/{id} 와 같은 문턱이다. 질의는 관문이
 //   돌려준 프로젝트의 행만 읽는다.
 
-// 끝남 열에 싣는 장 수다(Python 보드의 「30장씩 더 보기」 · done 상한과 같다).
+// 끝남 열에 싣는 장 수다(걷은 옛 Python 보드의 「30장씩 더 보기」 · done 상한을 이었다).
 const (
 	KanbanDoneStep = 30
 	KanbanDoneMax  = 500

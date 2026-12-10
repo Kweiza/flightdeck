@@ -3,20 +3,18 @@ package judge
 import (
 	"slices"
 	"strings"
-
-	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// 받는 세션 사다리 - 보드가 소유자 동작을 카드 하나에 대해 알릴 때 **어느 조정 세션부터** 울릴지다(board/README 「세션에 알림」).
-// 순수 함수 하나(DoorbellLadder)이고, 재료는 service.DoorbellRoute 가 읽기 스냅숏 하나에서 모은다. 서버는 사다리 전체를 한 번에 내고,
-// 걷는 것(한 칸에 하나도 못 넣으면 다음 칸)은 받는 쪽이다.
+// 받는 세션 사다리 - 알림 하나를 받는 계정마다 **어느 조정 세션부터** 울릴지다(board/README 「세션에 알림」).
+// 순수 함수 하나(DoorbellLadder)이고, 재료는 service 의 계정 사다리 읽기(accountLadders)가 읽기 스냅숏 하나에서 받는 계정마다 모은다 - 원장
+// 초인종의 계획기와 보드의 「알림이 갈 칸」 · 조정 세션 줄이 그 한 함수를 지난다.
 //
-// 칸은 위에서부터 ① 카드(그 카드를 띄웠거나 만들었거나 지금 쥔 세션 - 카드 세션마다 그 원장 세션 id 의 받는 곳이 살아 있으면 그것만,
-// 없을 때만 같은 기계 · cc 의 받는 곳) ② 카드 서브
+// 칸은 위에서부터 ① 카드(그 카드를 띄웠거나 만들었거나 지금 쥔 세션 - 카드 세션마다 그 원장 세션 id 의 후보가 살아 있으면 그것만,
+// 없을 때만 같은 기계 · cc 의 후보) ② 카드 서브
 // 프로젝트(그 범위 안에서 띄운 세션) ③ 프로젝트(어느 서브 프로젝트 범위에도 안 드는 자리에서 띄운 세션) ④ 워크스페이스 루트(카드
 // 프로젝트가 명부 멤버면 루트 프로젝트의 ③ 몫) ⑤ 프로젝트 전체(그 프로젝트의 조정 세션 전부 - 예전 규칙)다.
 //
-// ★ 후보는 조정 세션만이다(CoordinatorWhy, 기존 등록 행). 옛 판이 남긴 codex · attended=false 행은 어느 칸에도 안 선다.
+// ★ 후보는 조정 세션만이다(CoordinatorWhy, 기존 등록 - fd agent 가 맡긴 관측). codex · attended=false 로 관측된 세션은 어느 칸에도 안 선다.
 // ★ 띄운 자리를 모르는 세션(launch_rel NULL - 옛 플러그인 · 관측 실패)은 위치의 증거가 없다: ②③④ 에 안 서고, 직접 관계가 입증된
 // ① 과 예전 규칙 ⑤ 에만 선다(LaunchBranch 의 known). NULL 을 ③ 으로 올리면 위치를 아는 후보보다 미상 후보가 먼저 울린다.
 // ★ 갈래 재료(정의 · 명부)를 못 읽었으면(BranchesKnown 거짓) ②③④ 를 판정하지 않는다 - 재료 없이도 서는 ① 과 ⑤ 만 낸다. 「서브
@@ -50,8 +48,8 @@ var RungNames = map[int]string{
 
 // CardSession 은 카드에 직접 묶인 세션 하나다(띄운 · 만든 · 지금 선점): 원장 세션 id 와 그 행의 열쇠(기계 · cc).
 //
-// ★ ① 은 세션마다 **직접 키(ID) 먼저**다. 그 id 의 받는 곳이 유효(닫히지 않음 · 조정 판정 통과 · 소켓 있음)하면 그것만 ① 이고, 없을
-// 때만 보조 키(Machine, CC)로 옮겨 간 받는 곳을 찾는다 - 받는 곳은 프롬프트를 친 cwd 의 세션 행으로 옮겨 다니고 --resume 은 같은 cc 의
+// ★ ① 은 세션마다 **직접 키(ID) 먼저**다. 그 id 의 후보가 유효(닫히지 않음 · 조정 판정 통과 · 살아 있는 관측)하면 그것만 ① 이고, 없을
+// 때만 보조 키(Machine, CC)로 옮겨 간 후보를 찾는다 - 받는 곳은 프롬프트를 친 cwd 의 세션 행으로 옮겨 다니고 --resume 은 같은 cc 의
 // 새 프로세스다. 직접 키가 살아 있는데 보조 키로 넓히면 같은 기계의 다른 프로젝트에서 같은 cc 로 다시 연 세션까지 카드 알림을 받는다.
 type CardSession struct {
 	ID      string
@@ -59,20 +57,23 @@ type CardSession struct {
 	CC      string
 }
 
-// LadderCandidate 는 받는 곳이 적힌 세션 하나다(그 기계의 닫히지 않은 세션). Inbox 가 응답에 그대로 나간다.
-//
-// ★ Observed 는 소켓 없이 닿는 후보다 - 원장 초인종의 계획은 받는 곳 행이 아니라 기기 세션 관측(fd agent 가 맡긴 세션 목록)에서 후보를
-// 짓는다. 소켓은 그 기기의 로컬 등록에만 있고(원장에 안 온다) 닿음은 관측이 말한다. 그때 Inbox 는 세션 id · cc 만 싣고 Attended ·
-// LaunchRel 은 관측의 값이다. 칸 판정은 받는 곳 후보와 같은 한 벌이다.
+// RungSession 은 사다리 칸에 선 세션 하나다: 원장 세션 id 와 그 세션의 지금 cc. 소켓 · 권한 모드는 싣지 않는다 - 받는 곳(소켓)은 그 기기의
+// 로컬 등록에만 있고 원장에 오지 않는다(fd agent 가 그 기기에서 잇는다).
+type RungSession struct {
+	SessionID   string `json:"session_id"`
+	CCSessionID string `json:"cc_session_id"`
+}
+
+// LadderCandidate 는 받는 세션 후보 하나다: 받는 계정의 기기가 fd agent 로 「살아 있음」을 맡긴 닫히지 않은 세션(store.DeviceCandidatesIn).
+// 닿음은 그 관측이 말한다. Attended · LaunchRel 은 그 관측의 값이다(nil 이면 모른다).
 type LadderCandidate struct {
-	Inbox     model.SessionInbox
+	Session   RungSession
 	Project   string
 	Machine   string
 	CC        string
 	Harness   string
 	Attended  *bool
 	LaunchRel *string
-	Observed  bool
 }
 
 // LadderInput 은 사다리 재료다.
@@ -95,23 +96,22 @@ type LadderInput struct {
 
 // Rung 은 사다리 한 칸이다. Subproject 는 ② 일 때만 그 서브 프로젝트 이름이다. Sessions 는 세션 id 순이고 비지 않는다.
 type Rung struct {
-	Rung       int                  `json:"rung"`
-	Name       string               `json:"name"`
-	Subproject string               `json:"subproject,omitempty"`
-	Sessions   []model.SessionInbox `json:"sessions"`
+	Rung       int           `json:"rung"`
+	Name       string        `json:"name"`
+	Subproject string        `json:"subproject,omitempty"`
+	Sessions   []RungSession `json:"sessions"`
 }
 
 // DoorbellLadder 는 받는 세션 사다리다. 순수 함수다. 후보가 선 칸만 번호 순으로 낸다(빈 결과는 빈 배열 - 「후보 없음」을 확정한 것).
 func DoorbellLadder(in LadderInput) []Rung {
 	cands := make([]LadderCandidate, 0, len(in.Candidates))
 	for _, c := range in.Candidates {
-		v := CoordinatorWhy(CoordinatorInput{Source: CoordRegistered, Harness: c.Harness, Attended: c.Attended,
-			HasSocket: c.Inbox.Socket != "" || c.Observed})
+		v := CoordinatorWhy(CoordinatorInput{Source: CoordRegistered, Harness: c.Harness, Attended: c.Attended, HasSocket: true})
 		if v.OK() {
 			cands = append(cands, c)
 		}
 	}
-	slices.SortFunc(cands, func(a, b LadderCandidate) int { return strings.Compare(a.Inbox.SessionID, b.Inbox.SessionID) })
+	slices.SortFunc(cands, func(a, b LadderCandidate) int { return strings.Compare(a.Session.SessionID, b.Session.SessionID) })
 
 	if in.Asked.Only {
 		if in.Asked.Asker == nil {
@@ -130,7 +130,7 @@ func DoorbellLadder(in LadderInput) []Rung {
 	at := func(r int, c LadderCandidate) bool {
 		switch r {
 		case RungCard:
-			return card[c.Inbox.SessionID]
+			return card[c.Session.SessionID]
 		case RungSubproject:
 			if sub == "" || c.Project != in.Project {
 				return false
@@ -158,16 +158,16 @@ func DoorbellLadder(in LadderInput) []Rung {
 	out := []Rung{}
 	placed := map[string]bool{}
 	for r := RungCard; r <= RungProjectAll; r++ {
-		rung := Rung{Rung: r, Name: RungNames[r], Sessions: []model.SessionInbox{}}
+		rung := Rung{Rung: r, Name: RungNames[r], Sessions: []RungSession{}}
 		if r == RungSubproject {
 			rung.Subproject = sub
 		}
 		for _, c := range cands {
-			if placed[c.Inbox.SessionID] || !at(r, c) {
+			if placed[c.Session.SessionID] || !at(r, c) {
 				continue
 			}
-			placed[c.Inbox.SessionID] = true
-			rung.Sessions = append(rung.Sessions, c.Inbox)
+			placed[c.Session.SessionID] = true
+			rung.Sessions = append(rung.Sessions, c.Session)
 		}
 		if len(rung.Sessions) > 0 {
 			out = append(out, rung)
@@ -190,10 +190,10 @@ func askerLadder(a CardSession, cands []LadderCandidate) []Rung {
 		}
 	}
 	pick := cardRung([]CardSession{a}, same)
-	rung := Rung{Rung: RungCard, Name: RungNames[RungCard], Sessions: []model.SessionInbox{}}
+	rung := Rung{Rung: RungCard, Name: RungNames[RungCard], Sessions: []RungSession{}}
 	for _, c := range same {
-		if pick[c.Inbox.SessionID] {
-			rung.Sessions = append(rung.Sessions, c.Inbox)
+		if pick[c.Session.SessionID] {
+			rung.Sessions = append(rung.Sessions, c.Session)
 		}
 	}
 	if len(rung.Sessions) == 0 {
@@ -202,7 +202,7 @@ func askerLadder(a CardSession, cands []LadderCandidate) []Rung {
 	return []Rung{rung}
 }
 
-// AskedLimit 은 카드 하나의 물은 세션 제한이다(사다리 · 계획 · 옛 등록 답이 같은 값을 읽는다).
+// AskedLimit 은 카드 하나의 물은 세션 제한이다(원장 계획과 보드의 사다리 화면이 같은 값을 읽는다).
 //   - Only 거짓: 제한 없음 - 위 다섯 칸 그대로다(차례 밖 카드 · 물은 세션 기록이 없는 옛 차례 · 진행 중 카드).
 //   - Only 참 · Asker 있음: 그 대화(기계 · cc)의 한 칸이거나 빈 사다리다.
 //   - Only 참 · Asker nil: 「물은 세션 없음」 - 늘 빈 사다리다(세션 없는 쓰기 · 조정 세션을 못 정한 쓰기가 연 차례).
@@ -272,7 +272,7 @@ func AskerOf(writer, dispatcher *TurnSession, authMachine string) *CardSession {
 func cardRung(sessions []CardSession, cands []LadderCandidate) map[string]bool {
 	live := make(map[string]bool, len(cands))
 	for _, c := range cands {
-		live[c.Inbox.SessionID] = true
+		live[c.Session.SessionID] = true
 	}
 	out := map[string]bool{}
 	for _, cs := range sessions {
@@ -282,7 +282,7 @@ func cardRung(sessions []CardSession, cands []LadderCandidate) map[string]bool {
 		}
 		for _, c := range cands {
 			if cs.SameLedgerConversation(c.conversation()) {
-				out[c.Inbox.SessionID] = true
+				out[c.Session.SessionID] = true
 			}
 		}
 	}

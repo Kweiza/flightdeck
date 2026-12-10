@@ -428,26 +428,6 @@ func TestPGEventInsertWaitsForBusinessTx(t *testing.T) {
 // 트랜잭션 밖이던 쓰기 · 패닉 - 전역 잠금을 비켜 가지 않는다
 // ─────────────────────────────────────────────────────────────────────────────
 
-// TestPGDropInboxWaitsForTheGlobalLock 은 받는 곳 지우기가 전역 잠금을 쥔 쓰기가 끝날 때까지 기다리는지 잰다.
-// 트랜잭션 밖에서 곧장 지우면, 같은 행을 적으려고 잠금을 쥔 쓰기가 그 행을 만지기 전에 삭제가 먼저 커밋된다.
-func TestPGDropInboxWaitsForTheGlobalLock(t *testing.T) {
-	s := newPGStore(t, lockTimeout)
-	ctx := context.Background()
-	a := hold(t, s.Tx, nil)
-	done := make(chan error, 1)
-	go func() {
-		_, err := s.DropInbox(ctx, "s1", "/s/1", nil)
-		done <- err
-	}()
-	if finished, err := finishedOr(t, "지우기가 끝나거나 잠금을 기다린다", done, advisoryWaiter(t, s)); finished {
-		t.Fatalf("전역 잠금을 쥔 쓰기가 도는 동안 DropInbox 가 끝났다(%v) - 쓰기 줄을 비켜 간다", err)
-	}
-	a.finish(t)
-	if err := <-done; err != nil {
-		t.Fatalf("DropInbox: %v", err)
-	}
-}
-
 // TestPGPanicInTxReleasesTheLock 은 클로저가 패닉한 트랜잭션이 연결과 전역 잠금을 남기지 않는지 잰다.
 // 커밋도 롤백도 못 하고 빠지면, 끝나지 않는 ctx 에서는 잠금이 영영 남아 뒤 쓰기가 전부 lock_timeout 으로 죽는다.
 func TestPGPanicInTxReleasesTheLock(t *testing.T) {

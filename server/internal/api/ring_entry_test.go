@@ -15,7 +15,7 @@ import (
 )
 
 // ringEntrances 는 원장 알림(store 의 Tx.Notify)에 닿는 처리기 전부다 - 호출 그래프 감사가 이 표와 양쪽으로 맞댄다. 참은 /api/v1 쓰기다
-// (머리 Fd-Ring 이 ledger 면 ledger, 없으면 outside, 그 밖 값이면 처리기 전 400). 거짓은 서버 보드 쓰기다(늘 ledger - 원장이 계획하고 fd agent 가
+// (머리 Fd-Ring 이 ledger 거나 없으면 ledger, 그 밖 값(outside 포함)이면 처리기 전 400). 거짓은 서버 보드 쓰기다(늘 ledger - 원장이 계획하고 fd agent 가
 // 울린다). 새 처리기가 알림에 닿으면 감사가 빨개진다 - 그 처리기가 누구의 발송인지 정해 이 표에 올린다.
 var ringEntrances = map[string]bool{
 	"POST /api/v1/items":                  true, // 세션 없는 새 카드
@@ -57,8 +57,8 @@ type ringFire struct {
 	fire func(t *testing.T, n int, ring []reqOpt) (item, kind string)
 }
 
-// TestRingEntryHandlers 는 원장 발송 표지가 입구에서 정해져 알림 행까지 가는지 잰다: 입구 표 × 표지(REST 는 머리 ledger → ledger · 없음 →
-// outside, 서버 보드는 늘 ledger), 모르는 머리는 처리기 전 400 bad_ring 에 쓰기 0, 서버 보드의 마지막 자식 폐기는 부모 알림 1 · 같은 요청 재생과
+// TestRingEntryHandlers 는 원장 발송 표지가 입구에서 정해져 알림 행까지 가는지 잰다(전환 뒤 행렬): 입구 표 × 표지(REST 는 머리 ledger · 없음
+// 둘 다 ledger - 머리 없이 쓰던 옛 보드를 걷었다, 서버 보드는 늘 ledger), 그 밖 머리(outside 포함)는 처리기 전 400 bad_ring 에 쓰기 0, 서버 보드의 마지막 자식 폐기는 부모 알림 1 · 같은 요청 재생과
 // 다시 폐기는 0, 그리고 표 밖 처리기가 알림에 닿지 않는지(호출 그래프 감사).
 func TestRingEntryHandlers(t *testing.T) {
 	t.Run("호출 그래프 감사", func(t *testing.T) {
@@ -113,14 +113,13 @@ func TestRingEntryHandlers(t *testing.T) {
 	t.Run("판정 표", func(t *testing.T) {
 		for pat, rest := range ringEntrances {
 			method, path := ringEntrancePath(pat)
-			want := map[string]string{"": model.RingOutside, model.RingLedger: model.RingLedger}
-			if !rest {
-				want[""] = model.RingLedger
-			}
-			for header, w := range want {
-				if got, err := judge.RingByEntry(method, path, header); err != nil || got != w {
-					t.Errorf("%s · 머리 %q = %q, %v - %s 여야 한다", pat, header, got, err, w)
+			for _, header := range []string{"", model.RingLedger} {
+				if got, err := judge.RingByEntry(method, path, header); err != nil || got != model.RingLedger {
+					t.Errorf("%s · 머리 %q = %q, %v - ledger 여야 한다", pat, header, got, err)
 				}
+			}
+			if _, err := judge.RingByEntry(method, path, model.RingOutside); rest && err == nil {
+				t.Errorf("%s · 머리 outside 를 받았다 - 울리지 않게 하는 값은 없다(400 bad_ring)", pat)
 			}
 		}
 	})
@@ -286,10 +285,10 @@ func TestRingEntryHandlers(t *testing.T) {
 			cases = []struct {
 				ring []reqOpt
 				want string
-			}{{[]reqOpt{ringLedger()}, model.RingLedger}, {nil, model.RingOutside}}
+			}{{[]reqOpt{ringLedger()}, model.RingLedger}, {nil, model.RingLedger}}
 		}
 		for n, c := range cases {
-			t.Run(fmt.Sprintf("%s · %s", pat, c.want), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s · 머리 %d개", pat, len(c.ring)), func(t *testing.T) {
 				f := fires[pat]
 				if f.prep != nil {
 					f.prep(t, n)

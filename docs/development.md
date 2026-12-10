@@ -16,7 +16,7 @@ The repository root is the plugin root (what `${CLAUDE_PLUGIN_ROOT}` points at).
 | `bin/fd` | Shell launcher. Builds `server/` on first use and caches it under `~/.cache/flightdeck/bin` |
 | `hooks/hooks.json` · `.mcp.json` | Claude Code hook wiring and the MCP server (`fd mcp`) |
 | `skills/` | The 4 skills |
-| `board/` | Owner kanban board (`board.py` · `index.html` · `install.sh`). Its tests `test_board.py` run under `go test ./cmd/fd` |
+| `board/` | The canonical kanban card body convention (`README.ko.md`). The board screen is served by the server (`server/internal/web`) |
 | `server/` | One Go module — server, CLI, MCP and hooks are **one binary** |
 | `compose.yaml` | Ledger database (Postgres 17), one-shot schema apply, login accounts, server and daily dump. The ledger is Postgres |
 | `compose.postgres.yaml` · `deploy/` | An empty override (kept so an old selection file's `COMPOSE_FILE` line still resolves) and the image (`Dockerfile`) that bakes in the ledger layer's scripts and access rules (`db-roles.sh`, `db-backup.sh`, `pg_hba.conf`). `deploypg_test.go` checks it against the rendered compose config, `deployhba_test.go` against a real Postgres started from that image, and `readmeproc_test.go` runs the README's move procedures (upgrade, stopped before switching on) against a stand-in docker |

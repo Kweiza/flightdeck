@@ -25,14 +25,8 @@ func TestCoordinatorWhyTable(t *testing.T) {
 		{"local unattended", CoordinatorInput{CoordLocal, claude, bp(false), true}, CoordUnattended, ""},
 		{"local attended nil", CoordinatorInput{CoordLocal, claude, nil, true}, CoordUnattended, ""},
 		{"local no socket", CoordinatorInput{CoordLocal, claude, bp(true), false}, CoordNoSocket, ""},
-		// 첫 등록 요청: 미상은 호환 예외(이름이 붙는다), 알려진 비-Claude · false 는 예외로 살리지 않는다.
-		{"first ok", CoordinatorInput{CoordFirstPut, claude, bp(true), true}, "", ""},
-		{"first harness unknown", CoordinatorInput{CoordFirstPut, "", bp(true), true}, "", CoordCompatFirstPut},
-		{"first attended unknown", CoordinatorInput{CoordFirstPut, claude, nil, true}, "", CoordCompatFirstPut},
-		{"first codex", CoordinatorInput{CoordFirstPut, codex, nil, true}, CoordNotClaude, ""},
-		{"first unattended", CoordinatorInput{CoordFirstPut, "", bp(false), true}, CoordUnattended, ""},
-		{"first no socket", CoordinatorInput{CoordFirstPut, claude, bp(true), false}, CoordNoSocket, ""},
-		// 기존 등록 행: 같은 규칙, 예외 이름만 다르다.
+		// 기기 세션 관측(사다리 후보): 미상은 호환 예외(이름이 붙는다), 알려진 비-Claude · false 는 예외로 살리지 않는다. 9 는 걷힌 옛
+		// 출처 자리(첫 등록 요청)의 값이라도 닫힌 쪽이다.
 		{"row ok", CoordinatorInput{CoordRegistered, claude, bp(true), true}, "", ""},
 		{"row legacy", CoordinatorInput{CoordRegistered, "", nil, true}, "", CoordCompatRegistered},
 		{"row codex", CoordinatorInput{CoordRegistered, codex, bp(true), true}, CoordNotClaude, ""},

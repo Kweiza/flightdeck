@@ -3,22 +3,18 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store/pg"
 )
 
 // 증분 026(세션의 띄운 자리 launch_rel · 사람이 연 세션 attended)을 잠근다: 더하는 것이 칸 둘 · launch_rel 의 CHECK 하나뿐이고, 내림은
 // 두 칸이 모두 NULL 일 때만(자동으로 비우지 않는다) 한 트랜잭션으로 지우며, 이관 · 대조는 판 26 대상의 칸이 증분이 만든 모양 그대로
-// 모두 NULL 인지를 잰다. 쓰는 길(setSessionLaunch - 받는 곳 적기 안)은 두 칸을 통째 갈음하고 다시 읽은 행을 돌려주며, 원장 백업 · 복원은 NULL · "" · false 를
-// 가른다.
+// 모두 NULL 인지를 잰다. 두 칸을 쓰던 유일한 길(받는 곳 적기)은 걷었다 - 이제 쓰는 자리가 없고 옛 값이 굳어 남는다. 원장 백업 ·
+// 복원은 그 값의 NULL · "" · false 를 가른다.
 
 func boolp(b bool) *bool { return &b }
 
@@ -210,85 +206,6 @@ func TestImportAndVerifyCheckLaunchColumns(t *testing.T) {
 			}
 		})
 	}
-}
-
-// setSessionLaunch 는 두 칸을 통째 갈음하고 같은 Tx 에서 다시 읽은 행을 돌려준다: nil 은 NULL 로 적고, "" · false 는 값이며
-// (NULL 과 다르다), 다시 읽은 세션 · 세션 목록 · 3중키 조회가 같은 값을 낸다. 없는 세션은 ErrNotFound 이고 원장이 안 바뀐다. 증분
-// 026 의 CHECK 가 마지막 방어다 - 정규형 검사를 건너뛴 값은 23514 로 트랜잭션째 선다.
-func TestSetSessionLaunchReplacesBoth(t *testing.T) {
-	onLedger(t, func(t *testing.T, s *Store) {
-		ctx := context.Background()
-		seed(t, s, "p")
-		sess := mustSession(t, s, "p", "cc-1")
-		if sess.LaunchRel != nil || sess.Attended != nil {
-			t.Fatalf("새 세션의 두 칸이 NULL 이 아니다: %v %v", sess.LaunchRel, sess.Attended)
-		}
-		set := func(rel *string, att *bool) model.Session {
-			t.Helper()
-			var out model.Session
-			if err := s.Tx(ctx, func(tx *Tx) error {
-				var err error
-				out, err = tx.setSessionLaunch(sess.ID, rel, att)
-				return err
-			}); err != nil {
-				t.Fatalf("setSessionLaunch(%v, %v): %v", rel, att, err)
-			}
-			return out
-		}
-		same := func(label string, got model.Session, rel *string, att *bool) {
-			t.Helper()
-			if !reflect.DeepEqual(got.LaunchRel, rel) || !reflect.DeepEqual(got.Attended, att) {
-				t.Fatalf("%s: 돌려준 행 %v %v(기대 %v %v)", label, got.LaunchRel, got.Attended, rel, att)
-			}
-			read, err := s.GetSession(ctx, sess.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			found, err := s.FindSession(ctx, "m1", "/w/cc-1", "cc-1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, x := range []model.Session{read, found} {
-				if !reflect.DeepEqual(x, got) {
-					t.Fatalf("%s: 다시 읽은 행이 돌려준 행과 다르다:\n돌려줌 %+v\n읽음 %+v", label, got, x)
-				}
-			}
-		}
-		same("둘 다 NULL", set(nil, nil), nil, nil)
-		same("뿌리 · 거짓", set(strp(""), boolp(false)), strp(""), boolp(false))
-		same("nil 은 NULL 로 갈음한다", set(nil, nil), nil, nil)
-		same("하위 경로만 - attended 는 NULL", set(strp("board/src"), nil), strp("board/src"), nil)
-		same("참만 - launch_rel 은 NULL", set(nil, boolp(true)), nil, boolp(true))
-		same("같은 값", set(strp("board/src"), boolp(true)), strp("board/src"), boolp(true))
-		// OpenSessionAs 의 재개는 두 칸을 안 건드린다(선언 칸이 아니다).
-		again, created, err := s.OpenSessionAs(ctx, "p", "m1", "/w/cc-1", "cc-1", "새 라벨", "claude", sess.OpenedAt)
-		if err != nil || created {
-			t.Fatalf("재개: %v %v", created, err)
-		}
-		same("재개 뒤", again, strp("board/src"), boolp(true))
-
-		before := launchCells(t, s)
-		err = s.Tx(ctx, func(tx *Tx) error {
-			_, err := tx.setSessionLaunch("없는-세션", strp("a"), boolp(true))
-			return err
-		})
-		if !errors.Is(err, ErrNotFound) {
-			t.Fatalf("없는 세션: %v(기대 ErrNotFound)", err)
-		}
-		for _, bad := range []string{"a//b", "/abs", "a/", "a\nb"} {
-			err = s.Tx(ctx, func(tx *Tx) error {
-				_, err := tx.setSessionLaunch(sess.ID, strp(bad), boolp(false))
-				return err
-			})
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "session_launch_rel_shape" {
-				t.Fatalf("CHECK 밖 값 %q: %v(기대 23514 session_launch_rel_shape)", bad, err)
-			}
-		}
-		if got := launchCells(t, s); !slices.Equal(got, before) {
-			t.Fatalf("거절한 쓰기 뒤 세션 칸이 %q → %q", before, got)
-		}
-	})
 }
 
 // 원장 백업 · 복원은 두 칸의 NULL · "" · false · 값을 가른다: 세 세션(NULL/NULL, ""/false, 하위 경로/true)을 읽어 빈 원장에 되쓰면

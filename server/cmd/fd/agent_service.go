@@ -134,7 +134,7 @@ func agentStateRefusal(get func(string) (string, bool), home string) error {
 
 var svcLabelShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 
-// defaultAgentLabel 은 기본 라벨이다: launchd 는 com.<사용자>.flightdeck-agent(보드 com.<사용자>.flightdeck-board 와 한 무리), systemd 는
+// defaultAgentLabel 은 기본 라벨이다: launchd 는 com.<사용자>.flightdeck-agent(걷은 옛 보드의 com.<사용자>.flightdeck-board 와 한 무리였다), systemd 는
 // flightdeck-agent. 상태 해시가 있으면 끝에 -<해시>. 사용자 이름의 꼴 밖 글자는 - 로 접는다.
 func defaultAgentLabel(goos, user, suffix string) string {
 	l := "flightdeck-agent"

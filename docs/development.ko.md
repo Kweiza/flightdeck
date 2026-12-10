@@ -16,7 +16,7 @@
 | `bin/fd` | 셸 런처. 첫 호출에 `server/` 를 빌드해 `~/.cache/flightdeck/bin` 에 캐시한다 |
 | `hooks/hooks.json` · `.mcp.json` | Claude Code 훅 배선과 MCP 서버(`fd mcp`) |
 | `skills/` | 스킬 4개 |
-| `board/` | 소유자 칸반 보드(`board.py` · `index.html` · `install.sh`). 시험 `test_board.py` 는 `go test ./cmd/fd` 가 돌린다 |
+| `board/` | 칸반 카드 본문 규약의 정본(`README.ko.md`). 보드 화면은 서버가 낸다(`server/internal/web`) |
 | `server/` | Go 모듈 하나 — 서버 · CLI · MCP · 훅이 **한 바이너리**다 |
 | `compose.yaml` | 원장 DB(Postgres 17) · 스키마 적용 one-shot · 접속 계정 · 서버 · 매일 덤프. 원장은 Postgres 다 |
 | `compose.postgres.yaml` · `deploy/` | 빈 덮개(옛 선택 파일의 `COMPOSE_FILE` 줄이 그대로 풀리게 남긴다)와, 원장 겹의 스크립트 · 접속 규칙(`db-roles.sh` · `db-backup.sh` · `pg_hba.conf`)을 구운 이미지(`Dockerfile`). 시험 `deploypg_test.go` 가 렌더한 compose 설정으로, `deployhba_test.go` 가 그 이미지로 띄운 실제 Postgres 로, `readmeproc_test.go` 가 README 의 이관 절차(업그레이드 · 켜기 전에 섰을 때)를 대역 docker 로 잰다 |

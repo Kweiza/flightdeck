@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"time"
 
@@ -133,28 +132,6 @@ func (t *Tx) OpenSessionAs(project, machineID, worktree, ccSessionID, label, har
 			clip(project, 64), clip(machineID, 64), clip(worktree, 200))
 	}
 	return s, true, nil
-}
-
-// setSessionLaunch 는 세션 id 의 띄운 자리(launch_rel)와 사람이 연 세션인가(attended)를 **두 칸 통째로** 갈음하고(nil 은 NULL), 같은
-// 트랜잭션에서 다시 읽은 세션 행을 돌려준다. 값이 지금과 같으면 쓰지 않는다. 없는 세션은 ErrNotFound 다.
-//
-// ★ 부르는 자리는 받는 곳 적기(PutInbox) 하나다 - 두 칸은 그 행의 소켓을 분류하는 관측이라 소켓과 한 Tx 에서만 쓴다(세션 열기는
-// 받아도 저장하지 않는다). 생략 · 관측 실패를 어떤 값으로 갈음할지는 PutInbox 가 정해 넘긴다.
-// ★ rel 은 부르는 쪽이 정규형 검사(judge.CanonicalLaunchRel)를 지난 값만 넘긴다. 증분 026 의 CHECK 가 마지막 방어다 - 그것에 걸리면
-// 저장층 오류로 트랜잭션이 선다.
-func (t *Tx) setSessionLaunch(id string, rel *string, attended *bool) (model.Session, error) {
-	cur, err := getSession(t.ctx, t.tx, id)
-	if err != nil {
-		return model.Session{}, err
-	}
-	if reflect.DeepEqual(cur.LaunchRel, rel) && reflect.DeepEqual(cur.Attended, attended) {
-		return cur, nil
-	}
-	if _, err := t.tx.ExecContext(t.ctx, `UPDATE session SET launch_rel = ?, attended = ? WHERE id = ?`,
-		rel, attended, id); err != nil { // nil 포인터는 NULL 이다(원장 복원의 되쓰기와 같다)
-		return model.Session{}, fmt.Errorf("세션 띄운 자리 갱신 실패(id=%q): %w", clip(id, 64), err)
-	}
-	return getSession(t.ctx, t.tx, id)
 }
 
 // MarkLaunched 는 세션 id 의 띄움 기록(증분 030 - launched_at · launched_rel · launched_attended)을 덮는다. 없는 세션은 ErrNotFound 다.

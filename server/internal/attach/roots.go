@@ -58,7 +58,7 @@ type zone struct {
 	ok    *root
 }
 
-// formsOf 는 board.py roots_of 의 접두 꼴이다: 적힌 꼴 · 실경로 · `/private/` 로 시작하면 그것을 뗀 꼴.
+// formsOf 는 뿌리 하나의 접두 꼴이다: 적힌 꼴 · 실경로 · `/private/` 로 시작하면 그것을 뗀 꼴.
 func formsOf(given, real string) []string {
 	set := map[string]bool{given: true, real: true}
 	for _, p := range []string{given, real} {

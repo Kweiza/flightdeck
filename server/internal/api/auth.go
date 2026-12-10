@@ -98,6 +98,7 @@ const (
 // (web), REST(/api/v1/projects/…)와 겹치지 않는다.
 //
 // ★ 옛 대시보드(screen.DashboardPath)도 화면이다 - 새 보드(GET /)가 그 자리를 받는 동안 옮겨 둔 자리다(ui-progress 가 걷는다).
+// 걷은 로컬 보드의 책갈피(screen.BoardBookmarkPath)도 같다 - 브라우저가 여는 옛 링크를 보드로 넘기는 GET 하나다.
 //
 // ★ 입력은 **이스케이프된** 경로(r.URL.EscapedPath()) 하나다. 정확 목록 · 접두는 푼 꼴로, 갈래 주소는 라우터처럼 이스케이프된 꼴의
 // 마디로 잰다(screenRoute) - 두 꼴을 부르는 쪽이 따로 넘기면 짝이 어긋날 자리가 생긴다. 못 푸는 경로는 화면이 아니다(쿠키 0).
@@ -107,7 +108,7 @@ func JudgeScreenPath(escaped string) bool {
 		return false
 	}
 	switch path {
-	case "/", "/events", screen.DashboardPath, DeviceVerifyPath, AdminPath:
+	case "/", "/events", screen.DashboardPath, screen.BoardBookmarkPath, DeviceVerifyPath, AdminPath:
 		return true
 	}
 	return screenRoute(path, escaped)

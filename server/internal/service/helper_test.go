@@ -135,3 +135,6 @@ func countRows(t *testing.T, st *store.Store, q string, args ...any) int {
 }
 
 func ctx() context.Context { return context.Background() }
+
+// strp 는 글 v 의 포인터다(띄운 자리 · 선택 칸처럼 nil 과 빈 글을 가르는 칸에 쓴다).
+func strp(v string) *string { return &v }

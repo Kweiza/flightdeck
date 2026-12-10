@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
-	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 진행 화면(Progress · Judgments)의 원장 축을 잰다 - 옛 대시보드의 「지금」 · 큐 표의 종료 선언 · 판단 검색 시험을 서비스 응답으로
@@ -119,27 +119,39 @@ func TestJudgmentsMarkSupersededAndKeepThem(t *testing.T) {
 
 // TestProgressCoordinatorSharesTheTreeFacts - 조정 세션 줄의 세션 사실은 진행 묶음과 같은 한 벌이다: 창 안 조정 세션은 창 안(in_span) ·
 // git 파생 · 최근 판단을 싣고, 창 밖 조정 세션은 창 밖이다. 따로 지으면 창 안 세션이 조정 줄에서만 「안 읽음(창 밖)」으로 그려진다.
+// 조정 세션은 세션 열기가 띄움 관측을 실어 띄움 기록을 남기고(받는 계정), fd agent 가 그 세션을 관측해 맡긴다(받는 세션 후보).
 func TestProgressCoordinatorSharesTheTreeFacts(t *testing.T) {
 	now := time.Now().UTC()
 	clock := now
 	s, st := newSvcWithClock(t, func() time.Time { return clock })
 	repo := newRepo(t)
 	yes := true
-	coord := openSession(t, s, "p", repo, repo, "cc-coord", "조정").Session
-	if _, err := st.PutInbox(ctx(), coord.ID, "/s/coord", "default", store.LaunchObs{Observed: true, Rel: strp(""), Attended: &yes}, now); err != nil {
+	open, err := s.OpenSession(ctx(), OpenSessionInput{Project: "p", ProjectPath: repo, MachineID: "m1", Hostname: "testhost", Worktree: repo,
+		CCSessionID: "cc-coord", Label: "조정", Harness: model.HarnessClaude, LaunchRel: strp(""), Attended: &yes})
+	if err != nil {
 		t.Fatal(err)
 	}
+	coord := open.Session
+	bindDevice(t, st, "alice", "m1", "th-1")
+	agent := newAgentObs(s, "alice", "m1", "th-1")
+	agent.put(t, map[string]*string{coord.ID: strp("")})
 	if _, err := s.Note(ctx(), NoteInput{Project: "p", SessionID: coord.ID, Kind: model.JudgmentDecision, Title: "조정 판단", Body: "본문"}); err != nil {
 		t.Fatal(err)
+	}
+	line := func(v ProgressView) []ProgressCoordSession {
+		t.Helper()
+		c := v.Coordinator
+		if c == nil || c.Rule != judge.RuleCoordinators || len(c.Accounts) != 1 || c.Accounts[0].AccountID != "alice" ||
+			c.Accounts[0].Rung != judge.RungProject || len(c.Accounts[0].Sessions) != 1 || c.Accounts[0].Sessions[0].ID != coord.ID {
+			t.Fatalf("조정 세션 줄 = %+v · 실패 %v - alice 한 계정의 프로젝트 칸(3)에 그 세션 하나여야 한다", c, v.Failures)
+		}
+		return c.Accounts[0].Sessions
 	}
 	v, err := s.Progress(ctx(), "p")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Coordinator == nil || v.Coordinator.Rung != 3 || len(v.Coordinator.Sessions) != 1 {
-		t.Fatalf("조정 세션 줄 = %+v - 프로젝트 칸(3)에 세션 하나여야 한다", v.Coordinator)
-	}
-	f := v.Coordinator.Sessions[0].ProgressSessionFacts
+	f := line(v)[0].ProgressSessionFacts
 	if f.Window == nil || !*f.Window || f.Derive == nil || f.Note == nil || f.Note.Title != "조정 판단" {
 		t.Errorf("창 안 조정 세션 = %+v - 진행 묶음과 같은 사실(창 안 · 파생 · 최근 판단)이어야 한다", f)
 	}
@@ -155,15 +167,14 @@ func TestProgressCoordinatorSharesTheTreeFacts(t *testing.T) {
 		t.Errorf("묶음의 같은 세션 = %+v, 조정 줄 = %+v - 한 벌이어야 한다", tree, f)
 	}
 
-	clock = now.Add(48 * time.Hour) // 창 밖으로 - 받는 곳은 남아 있다
+	// 창(기본 2시간) 밖으로 - 띄움 기록(24시간)은 남고 fd agent 는 그 세션을 계속 관측한다(신호는 없다).
+	clock = now.Add(3 * time.Hour)
+	agent.put(t, map[string]*string{coord.ID: strp("")})
 	v, err = s.Progress(ctx(), "p")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Coordinator == nil || len(v.Coordinator.Sessions) != 1 {
-		t.Fatalf("창 밖 조정 세션 줄 = %+v", v.Coordinator)
-	}
-	if f := v.Coordinator.Sessions[0].ProgressSessionFacts; f.Window == nil || *f.Window || f.Derive != nil || !f.Found {
+	if f := line(v)[0].ProgressSessionFacts; f.Window == nil || *f.Window || f.Derive != nil || !f.Found {
 		t.Errorf("창 밖 조정 세션 = %+v - 행은 있고 창 밖 · git 안 읽음이어야 한다", f)
 	}
 }

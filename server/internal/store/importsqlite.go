@@ -32,6 +32,10 @@ import (
 // ★ 대조가 트랜잭션 **안**에 있다. 어긋나면 커밋하지 않는다 - 옮긴 원장이 원본과 다른 채로 남는 길이 없다. 커밋 뒤의
 // 대조는 `fd migrate verify` 가 같은 함수(checkTarget · verdict)로 다시 한다.
 //
+// ★ 원본 쪽은 이관 카탈로그(pg.Tables - SQLite 판 22 의 모양) 전부를 훑는다. 대상 쪽(빈 대상 재기 · 옮기기 · 순번 · 대조)은 대상의 실제
+// 판이 갖는 표(pg.TablesAt)만 다룬다 - 그 판이 일부러 지운 표(pg.RetiredAt - 판 38 의 session_inbox)는 옮기지도 맞대지도 않고, 대조
+// 보고에 「의도적 누락」과 원본의 그 표 행 수로 적는다(TransferReport.Omitted). 판 22..37 대상은 그 표를 그대로 옮기고 맞댄다.
+//
 // ★ 예행(--dry-run)은 본 실행과 같은 길을 끝까지 돌고 커밋 대신 되감는다. 그래서 역할 권한 · 대상의 CHECK · 인덱스 항목
 // 상한 · FK 처럼 사전 검사가 못 보는 거절도 예행이 본 실행과 똑같이 받는다.
 //
@@ -72,6 +76,14 @@ type TableRows struct {
 	Rows  int
 }
 
+// OmittedTable 은 대상의 판이 일부러 지운 옮기는 표 하나다(pg.Retirement): 지운 판(Since)과 원본에 있던 그 표의 행 수(Rows - 이관이면
+// 옮기지 않고 버린 행, 대조면 대상에 없는 행).
+type OmittedTable struct {
+	Table string
+	Since int
+	Rows  int
+}
+
 // TransferReport 는 이관 · 대조 한 번의 결과다. 오류로 끝나도 거기까지 잰 것을 싣는다.
 type TransferReport struct {
 	// From · To 는 표시값이다(Target.Shown) - 접속 URL 원문을 싣지 않는다.
@@ -96,6 +108,10 @@ type TransferReport struct {
 	Rows      []TableRows
 	Tables    []pg.TableCheck
 	Sequences []pg.SequenceCheck
+	// Omitted 는 대상의 판이 일부러 지운 옮기는 표다(pg.RetiredAt - 「의도적 누락」). 그 표는 옮기지도 맞대지도 않으므로 Tables 에
+	// 없고, 판정(Matched · verdict)에 들지 않는다 - 「같다」로 적지 않고 여기에 원본의 그 표 행 수(옮기지 않고 버린 행)와 함께 적는다.
+	// 대조가 돈 때만 채운다(checkTarget).
+	Omitted []OmittedTable
 	// Copied 는 대상에 넣은 행 수다. 커밋한 뒤에만 채운다(예행 · 실패면 0 이다).
 	Copied int
 	// Quarantined 는 SQLite 원장 자리의 판올림 전 사본(<원장>.bak-*)을 옮긴 디렉토리다(quarantineBackups). 옮길 것이 없었거나 예행이면
@@ -205,6 +221,7 @@ func ImportSQLite(ctx context.Context, from, to string, opt TransferOptions, log
 		}
 		return rep, err
 	}
+	logOmitted(log, rep)
 	if opt.DryRun {
 		return rep, nil
 	}
@@ -253,11 +270,11 @@ func (s *Store) transferInto(ctx context.Context, src *Store, what string, dryRu
 			if err := errors.Join(err, sc.refusal()); err != nil {
 				return err
 			}
-			n, err := copyTables(ctx, q, tx)
+			n, err := copyTables(ctx, q, tx, v)
 			if err != nil {
 				return err
 			}
-			if err := alignSequences(ctx, tx, sc.floors); err != nil {
+			if err := alignSequences(ctx, tx, v, sc.floors); err != nil {
 				return err
 			}
 			// 커밋 때 잴 것(미뤄 둔 FK)을 지금 앞당겨 잰다. 예행은 커밋하지 않으므로 이것이 없으면 본 실행이 커밋에서 받을
@@ -337,7 +354,17 @@ func VerifySQLite(ctx context.Context, from, to string, log *slog.Logger) (Trans
 	if err != nil {
 		return rep, err
 	}
+	logOmitted(log, rep)
 	return rep, rep.verdict()
+}
+
+// logOmitted 는 대상의 판이 일부러 지운 표(rep.Omitted)를 한 줄씩 남긴다 - 보고 표를 읽지 않는 호출자에게도 그 표를 「같다」로
+// 넘기지 않았다는 것과 원본의 그 표 행 수가 보이게 한다.
+func logOmitted(log *slog.Logger, rep TransferReport) {
+	for _, o := range rep.Omitted {
+		log.Warn("대상의 판이 일부러 지운 표다 - 옮기지도 맞대지도 않았다(의도적 누락)", "table", o.Table, "since", o.Since,
+			"source_rows", o.Rows)
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -637,7 +664,7 @@ func targetReady(ctx context.Context, q dbtx, v int) error {
 	if err := pgOnlyPristine(ctx, q, v); err != nil {
 		return err
 	}
-	busy, err := occupied(ctx, q, pg.Tables())
+	busy, err := occupied(ctx, q, pg.TablesAt(v))
 	if err != nil {
 		return err
 	}
@@ -656,7 +683,7 @@ func targetReady(ctx context.Context, q dbtx, v int) error {
 // DB 이름을 잘못 골랐다)을 올린 뒤다 - 판올림은 되돌릴 수 없다.
 // ★ 기준선만 깐 빈 원장(앞 실행이 판올림 뒤 · 이관 전에 섰다)은 받는다 - 다시 붙여 넣은 절차가 그 자리에서 잇는다.
 // ★ 판이 낮은 원장에는 그 판에 없는 표가 있다 - 있는 표만 잰다(to_regclass). 이관 밖 표(pg.PGOnlyTables)도 있으면 함께 잰다 -
-// 이 판정은 판 target 이하의 원장만 받으므로 보통은 없다.
+// 이 판정은 판 target 이하의 원장만 받으므로 보통은 없다. 옮기는 표는 원장의 판이 갖는 것(pg.TablesAt)이다 - 그 판이 걷은 표는 안 잰다.
 //
 // ★ 판을 바꾸지 않는 재기(ProbeEmptyTarget - `fd migrate --require-empty --dry-run`)가 같은 함수를 잠금 없는 연결로, 같은 판 재기
 // 값으로 부른다(q). 객체 수를 버리면 판 기록 없이 행이 든 표가 남은 DB 를 재기만 받고 실행기는 거절한다.
@@ -674,7 +701,7 @@ func requireEmptyTarget(ctx context.Context, q Reader, hasTable bool, dbVersion,
 		return nil
 	}
 	var present []pg.Table
-	for _, t := range append(append([]pg.Table(nil), pg.Tables()...), pg.PGOnlyTables()...) {
+	for _, t := range append(pg.TablesAt(dbVersion), pg.PGOnlyTables()...) {
 		var ok bool
 		if err := q.QueryRowContext(ctx, `SELECT to_regclass(?) IS NOT NULL`, t.Name).Scan(&ok); err != nil {
 			return fmt.Errorf("대상의 %s 가 있는지 재지 못했다: %w", t.Name, err)
@@ -729,11 +756,11 @@ func occupied(ctx context.Context, q Reader, tables []pg.Table) ([]string, error
 // 대상(Postgres)의 순번 · FK
 // ─────────────────────────────────────────────────────────────────────────────
 
-// identityNext 는 대상의 identity 시퀀스마다 다음에 낼 번호다. 행의 최고값은 보지 않는다 - identity 는 시퀀스로만 낸다.
-// 시퀀스를 읽는 권한이 있어야 한다(readIdentity).
-func identityNext(ctx context.Context, q Reader) (map[string]int64, error) {
+// identityNext 는 판 v 의 대상의 identity 시퀀스마다 다음에 낼 번호다(그 판의 옮기는 표 - pg.TablesAt). 행의 최고값은 보지 않는다 -
+// identity 는 시퀀스로만 낸다. 시퀀스를 읽는 권한이 있어야 한다(readIdentity).
+func identityNext(ctx context.Context, q Reader, v int) (map[string]int64, error) {
 	out := map[string]int64{}
-	for _, t := range pg.Tables() {
+	for _, t := range pg.TablesAt(v) {
 		c, ok := t.Identity()
 		if !ok {
 			continue
@@ -768,13 +795,13 @@ func issuedSequences(ctx context.Context, q Reader, tables []pg.Table) ([]string
 	return out, nil
 }
 
-// alignSequences 는 대상의 identity 시퀀스마다 다음 번호를 원본에서 발급된 번호(floors - pg.Floor) 다음으로 다시 시작한다
-// (pg.Sequence). 발급된 적 없는 표도 맞춘다 - 대조(checkTarget)가 모든 identity 를 같은 규칙으로 잰다.
+// alignSequences 는 판 v 의 대상(그 판의 옮기는 표 - pg.TablesAt)의 identity 시퀀스마다 다음 번호를 원본에서 발급된 번호(floors -
+// pg.Floor) 다음으로 다시 시작한다(pg.Sequence). 발급된 적 없는 표도 맞춘다 - 대조(checkTarget)가 모든 identity 를 같은 규칙으로 잰다.
 //
 // ★ setval 이 아니라 ALTER SEQUENCE 다. setval 은 트랜잭션 밖의 일이라 되감기지 않는다 - 예행이나 대조에 걸려 되감긴 이관이
 // 순번만 바꿔 놓고, 다시 돌린 이관은 그 순번을 「번호를 낸 시퀀스」로 보고 거절한다. ALTER SEQUENCE 는 트랜잭션에 묶인다.
-func alignSequences(ctx context.Context, tx *txConn, floors map[string]int64) error {
-	for _, t := range pg.Tables() {
+func alignSequences(ctx context.Context, tx *txConn, v int, floors map[string]int64) error {
+	for _, t := range pg.TablesAt(v) {
 		c, ok := t.Identity()
 		if !ok {
 			continue
@@ -1182,12 +1209,13 @@ const (
 	maxPlaceArgs = 32766
 )
 
-// copyTables 는 SQLite 원본 q 의 표 전부를 대상 트랜잭션 tx 에 FK 순서로 넣고 넣은 행 수를 낸다. 값은 이관의 규칙
+// copyTables 는 SQLite 원본 q 의 표 가운데 판 v 의 대상이 갖는 것(pg.TablesAt) 전부를 대상 트랜잭션 tx 에 FK 순서로 넣고 넣은 행 수를
+// 낸다. 그 판이 일부러 지운 표(pg.RetiredAt)의 행은 옮기지 않는다 - 대조가 「의도적 누락」으로 적는다(checkTarget). 값은 이관의 규칙
 // (pg.ImportCell - 1차 훑기와 같은 규칙)을 지난 값이다 - 원본 그대로이고, 자유 글의 NUL 만 정해진 규칙으로 바뀐다(pg.Rewrite).
 // identity 칸도 옛 번호 그대로다(pg.Table.InsertSQL 이 identity 칸에 손으로 정한 값을 받게 하는 구절을 붙인다).
-func copyTables(ctx context.Context, q Reader, tx *txConn) (int, error) {
+func copyTables(ctx context.Context, q Reader, tx *txConn, v int) (int, error) {
 	total := 0
-	for _, t := range pg.Tables() {
+	for _, t := range pg.TablesAt(v) {
 		limit := min(batchRows, maxPlaceArgs/len(t.Cols))
 		var args []any
 		rows, size := 0, 0
@@ -1233,18 +1261,21 @@ func copyTables(ctx context.Context, q Reader, tx *txConn) (int, error) {
 // 번호(identityNext), 그리고 읽은 대상 값이 값 검사(pg.SettledCell - 변환 없이, 글 칸의 NUL 이 없고 저장 갈래까지 칸 타입이어야
 // 한다)에 걸린 것(rep.TargetFaults). 원본 쪽 표지는 원본의 규칙을 지난 값이라, NUL 을 바꿔 넣은 행도 옮긴 값끼리 맞댄다. 판정은
 // rep.verdict 다. 이관의 커밋 전 대조와 `fd migrate verify` 가 이 하나를 쓴다.
+//
+// ★ 맞대는 표는 판 v 의 대상이 갖는 옮기는 표다(pg.TablesAt). 그 판이 일부러 지운 표(pg.RetiredAt)는 「같다」로 넘기지 않고
+// rep.Omitted 에 원본의 그 표 행 수와 함께 적는다 - 판정에는 들지 않는다(그 판의 원장에 그 표가 없는 것이 온전한 모양이다).
 func checkTarget(ctx context.Context, r Reader, v int, sc *ledgerScan, rep *TransferReport) error {
 	if err := pgOnlyPristine(ctx, r, v); err != nil {
 		return err
 	}
-	next, err := identityNext(ctx, r)
+	next, err := identityNext(ctx, r, v)
 	if err != nil {
 		return err
 	}
 	var tables []pg.TableCheck
 	var seqs []pg.SequenceCheck
 	var cells cellTally
-	for _, t := range pg.Tables() {
+	for _, t := range pg.TablesAt(v) {
 		marks, _, err := scanTable(ctx, r, t, false, pg.SettledCell, &cells)
 		if err != nil {
 			return fmt.Errorf("대상 %w", err)
@@ -1255,7 +1286,11 @@ func checkTarget(ctx context.Context, r Reader, v int, sc *ledgerScan, rep *Tran
 				Next: next[t.Name]})
 		}
 	}
-	rep.Tables, rep.Sequences, rep.TargetFaults = tables, seqs, cells.faults.groups
+	var omitted []OmittedTable
+	for _, gone := range pg.RetiredAt(v) {
+		omitted = append(omitted, OmittedTable{Table: gone.Table, Since: gone.To, Rows: len(sc.marks[gone.Table])})
+	}
+	rep.Tables, rep.Sequences, rep.TargetFaults, rep.Omitted = tables, seqs, cells.faults.groups, omitted
 	return nil
 }
 

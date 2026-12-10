@@ -80,17 +80,14 @@ func TestCutoverDocsSayWhatTheCountDoesNotProve(t *testing.T) {
 		readme, head string
 		wants        []string
 	}{
-		{"README.ko.md", "\n## 계정 단계로 옮기기\n", []string{"계수 0은 쉬는 옛 MCP 까지 증명하지 않는다", "FD_AUTH=transition", "FD_BOARD_REQUIRE_DEVICE=1", "local="}},
-		{"README.md", "\n## Moving to the accounts stage\n", []string{"A count of 0 does not prove that no idle old MCP is left", "FD_AUTH=transition", "FD_BOARD_REQUIRE_DEVICE=1", "local="}},
+		{"README.ko.md", "\n## 계정 단계로 옮기기\n", []string{"계수 0은 쉬는 옛 MCP 까지 증명하지 않는다", "FD_AUTH=transition"}},
+		{"README.md", "\n## Moving to the accounts stage\n", []string{"A count of 0 does not prove that no idle old MCP is left", "FD_AUTH=transition"}},
 	} {
 		sec, _ := pasteSection(t, c.readme, c.head, 1)
 		for _, w := range c.wants {
 			if !strings.Contains(sec, w) {
 				t.Errorf("%s 의 %s 절에 %q 가 없다", c.readme, strings.TrimSpace(c.head), w)
 			}
-		}
-		if strings.Contains(sec, "localhost:7431") {
-			t.Errorf("%s 의 %s 절이 보드 주소를 localhost:7431 로 적는다 - BOARD_READY 의 local= 을 쓴다", c.readme, strings.TrimSpace(c.head))
 		}
 	}
 }

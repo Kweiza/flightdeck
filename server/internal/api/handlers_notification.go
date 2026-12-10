@@ -19,10 +19,10 @@ import (
 // 400 · 413 · 404 로 무엇도 가늠하지 못한다. 핸들러의 requireNotifications 는 같은 판정의 둘째 방어다.
 
 // withNotifyGate 는 알림 원장의 새 표면(NotifySurface)에 공통 인가(service.CanUseNotifications)를 건다 - 멱등 키 · 본문 상한 · URL ·
-// 질의 · 경로 검사보다 먼저다. 표지 없는 옛 수신함은 건드리지 않는다(옛 보드 · 훅의 옛 인가 그대로).
+// 질의 · 경로 검사보다 먼저다.
 func (s *server) withNotifyGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if NotifySurface(r.URL.EscapedPath(), r.URL.RawQuery) && !s.requireNotifications(w, r) {
+		if NotifySurface(r.URL.EscapedPath()) && !s.requireNotifications(w, r) {
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -30,11 +30,10 @@ func (s *server) withNotifyGate(next http.Handler) http.Handler {
 }
 
 // NotifySurface 는 요청이 알림 원장의 새 표면인가다: /api/v1/notifications 아래 전부(시도 결과 보고 포함), 기기 SSE /api/v1/stream,
-// 기기 API /api/v1/devices/self 아래 전부, 그리고 view 키가 있는 /api/v1/inbox. 순수 함수다. 기기 목록 · 철회(/api/v1/devices ·
-// /api/v1/devices/{id}/revoke)는 알림 표면이 아니다(관리자 · 계정의 기기 관리).
-// 경로는 mux 와 같이 이스케이프된 꼴을 마디로 나눠 마디만 푼다(pathSegments). view 키는 질의를 엄격히 못 읽어도 찾는다 - 깨진 질의의
-// 400 이 인가 앞에 나가지 않게(키 이름만 보고, 값은 핸들러가 잰다).
-func NotifySurface(escapedPath, rawQuery string) bool {
+// 기기 API /api/v1/devices/self 아래 전부, 그리고 수신함 /api/v1/inbox(질의와 무관하게 - 깨진 질의의 400 · 옛 인자의 410 이 인가 앞에
+// 나가지 않게). 순수 함수다. 기기 목록 · 철회(/api/v1/devices · /api/v1/devices/{id}/revoke)는 알림 표면이 아니다(관리자 · 계정의 기기 관리).
+// 경로는 mux 와 같이 이스케이프된 꼴을 마디로 나눠 마디만 푼다(pathSegments).
+func NotifySurface(escapedPath string) bool {
 	seg := pathSegments(escapedPath)
 	switch {
 	case len(seg) >= 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "notifications":
@@ -44,15 +43,7 @@ func NotifySurface(escapedPath, rawQuery string) bool {
 	case len(seg) >= 4 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "devices" && seg[3] == "self":
 		return true
 	case len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "inbox":
-		for _, part := range strings.FieldsFunc(rawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
-			k, _, _ := strings.Cut(part, "=")
-			if u, err := url.QueryUnescape(k); err == nil {
-				k = u
-			}
-			if k == "view" {
-				return true
-			}
-		}
+		return true
 	}
 	return false
 }

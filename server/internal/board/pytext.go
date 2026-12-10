@@ -6,10 +6,10 @@ import (
 	"unicode/utf8"
 )
 
-// Python 3 의 글자 규칙(str.isspace · str.strip · str.splitlines · re 의 \s · \w)을 옮긴 것이다. board.py 가 이 규칙으로 본문을
-// 읽으므로, 같은 답을 내려면 Go 의 기본으로는 모자란다: regexp 의 \s 는 ASCII 뿐이고, strings.TrimSpace 는 \x1c-\x1f 를 안
+// Python 3 의 글자 규칙(str.isspace · str.strip · str.splitlines · re 의 \s · \w)을 옮긴 것이다. 카드 본문은 이 규칙으로 읽는다(옛
+// Python 보드에서 정한 규칙이고, 이제 Go 판이 정본이다). Go 의 기본으로는 모자란다: regexp 의 \s 는 ASCII 뿐이고, strings.TrimSpace 는 \x1c-\x1f 를 안
 // 걷으며, 줄 끝은 \n 하나가 아니고(CRLF · U+2028 …), \b 는 ASCII 낱말만 본다(한글이 붙은 sha 가 갈린다).
-// 세 집합(공백 · 줄 끝 · 낱말 글자)이 Python 과 같은지는 testdata/cards.json 의 py_space · py_line_break · py_word 를 두 언어가 잰다.
+// 세 집합(공백 · 줄 끝 · 낱말 글자)은 testdata/cards.json 의 py_space · py_line_break · py_word 금 표가 잠근다(Python 에서 찍은 집합).
 
 // spaceClass 는 Python re 의 \s(str 패턴)와 같은 글자 묶음이다. isSpace 와 같은 집합이다(시험이 전 범위로 맞댄다).
 const spaceClass = `[\t\n\v\f\r\x{1c}-\x{20}\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]`

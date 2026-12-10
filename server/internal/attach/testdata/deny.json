@@ -1,0 +1,924 @@
+{
+ "about": "첨부 거절 규칙(Denied)과 보여 줄 확장자 표의 금 표. 옛 Python 보드가 같은 규칙을 함께 가졌을 때 그 답(PATH 의 python3 와 /usr/bin/python3 3.9 가 같았다)을 찍은 것이고, 이제 Go 판이 정본이다. 판정을 고치면 여기 기대값을 함께 고친다. prefixes 는 뿌리 꼴(SortPrefixes 로 줄 세워 쓴다), want 는 거절 사유이고 빈 글은 통과다.",
+ "prefixes": [
+  "/private/tmp/claude-1000",
+  "/data/keyboard-shots",
+  "/tmp/claude-1000",
+  "/data"
+ ],
+ "cases": [
+  {
+   "path": "/tmp/claude-1000/slug/cc/a.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/slug/cc/.hidden/a.png",
+   "want": "숨김 경로 조각: .hidden"
+  },
+  {
+   "path": "/tmp/claude-1000/.claude/a.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/.playwright-mcp/s.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/API_Key.png",
+   "want": "비밀 꼴 이름: API_Key.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/my.Token.md",
+   "want": "비밀 꼴 이름: my.Token.md"
+  },
+  {
+   "path": "/tmp/claude-1000/x/cert.PEM",
+   "want": "보여 줄 수 있는 확장자가 아님: .pem"
+  },
+  {
+   "path": "/tmp/claude-1000/x/a.pem.png",
+   "want": "비밀 꼴 이름: a.pem.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/noext",
+   "want": "보여 줄 수 있는 확장자가 아님: (없음)"
+  },
+  {
+   "path": "/tmp/claude-1000/x/.png",
+   "want": "보여 줄 수 있는 확장자가 아님: (없음)"
+  },
+  {
+   "path": "/tmp/claude-1000/x/..png",
+   "want": "보여 줄 수 있는 확장자가 아님: (없음)"
+  },
+  {
+   "path": "/tmp/claude-1000/x/a.tar.gz",
+   "want": "보여 줄 수 있는 확장자가 아님: .gz"
+  },
+  {
+   "path": "/tmp/claude-1000/x/a.PNG",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/a.Mp4",
+   "want": ""
+  },
+  {
+   "path": "/data/keyboard-shots/a.png",
+   "want": "비밀 꼴 이름: keyboard-shots"
+  },
+  {
+   "path": "/data/keyboard-shots/sub/auth/a.png",
+   "want": "비밀 꼴 이름: auth"
+  },
+  {
+   "path": "/elsewhere/keyboard/a.png",
+   "want": "비밀 꼴 이름: keyboard"
+  },
+  {
+   "path": "/private/tmp/claude-1000/x/passwd.txt",
+   "want": "비밀 꼴 이름: passwd.txt"
+  },
+  {
+   "path": "/private/tmp/claude-1000/x/credentials.json",
+   "want": "비밀 꼴 이름: credentials.json"
+  },
+  {
+   "path": "/tmp/claude-1000/x/y/z.webm",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/link-mid/../.env/a.png",
+   "want": "숨김 경로 조각: .."
+  },
+  {
+   "path": "/tmp/claude-1000/x/private.mov",
+   "want": "비밀 꼴 이름: private.mov"
+  },
+  {
+   "path": "/tmp/claude-1000/x/스크린샷.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000x/a.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/a.keystore",
+   "want": "보여 줄 수 있는 확장자가 아님: .keystore"
+  },
+  {
+   "path": "/tmp/claude-1000/x/a.jsonl",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/id_rsa.txt",
+   "want": "비밀 꼴 이름: id_rsa.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/ID_RSA.TXT",
+   "want": "비밀 꼴 이름: ID_RSA.TXT"
+  },
+  {
+   "path": "/tmp/claude-1000/x/id-rsa.md",
+   "want": "비밀 꼴 이름: id-rsa.md"
+  },
+  {
+   "path": "/tmp/claude-1000/x/id.rsa.png",
+   "want": "비밀 꼴 이름: id.rsa.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/my_id_ed25519_work.txt",
+   "want": "비밀 꼴 이름: my_id_ed25519_work.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/id_ecdsa.pub.txt",
+   "want": "비밀 꼴 이름: id_ecdsa.pub.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/id_dsa.log",
+   "want": "비밀 꼴 이름: id_dsa.log"
+  },
+  {
+   "path": "/tmp/claude-1000/x/id\u200b_rsa.txt",
+   "want": "비밀 꼴 이름: id\u200b_rsa.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u0130d_rsa.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/env.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/prod.env.json",
+   "want": "비밀 꼴 이름: prod.env.json"
+  },
+  {
+   "path": "/tmp/claude-1000/x/env_prod.yaml",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/dotenv.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/env/a.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/environment.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/venv-notes.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/cert.pem.txt",
+   "want": "비밀 꼴 이름: cert.pem.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/a-PFX.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/k.p8.txt",
+   "want": "비밀 꼴 이름: k.p8.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/putty.ppk.txt",
+   "want": "비밀 꼴 이름: putty.ppk.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/vault.kdbx.json",
+   "want": "비밀 꼴 이름: vault.kdbx.json"
+  },
+  {
+   "path": "/tmp/claude-1000/x/netrc.txt",
+   "want": "비밀 꼴 이름: netrc.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/pgpass.txt",
+   "want": "비밀 꼴 이름: pgpass.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/npmrc.txt",
+   "want": "비밀 꼴 이름: npmrc.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/pypirc.toml",
+   "want": "비밀 꼴 이름: pypirc.toml"
+  },
+  {
+   "path": "/tmp/claude-1000/x/kubeconfig.yaml",
+   "want": "비밀 꼴 이름: kubeconfig.yaml"
+  },
+  {
+   "path": "/tmp/claude-1000/x/service-account.json",
+   "want": "비밀 꼴 이름: service-account.json"
+  },
+  {
+   "path": "/tmp/claude-1000/x/firebase-adminsdk-x1.json",
+   "want": "비밀 꼴 이름: firebase-adminsdk-x1.json"
+  },
+  {
+   "path": "/tmp/claude-1000/x/pemmican.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/idea.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/rsa-notes.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/p12x.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/env.ts",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/vite-env.d.ts",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/P12-싱크.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/live-p8.sh",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/make-your-first-card.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/5sec-retry.log",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/android-rsa.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/internet-rc.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u0130D_RSA.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u212aey.png",
+   "want": "비밀 꼴 이름: \u212aey.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/a.G\u0130F",
+   "want": "보여 줄 수 있는 확장자가 아님: .g\u0130f"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u0130.env.json",
+   "want": "비밀 꼴 이름: \u0130.env.json"
+  },
+  {
+   "path": "/data/keyboard-shots/b.png",
+   "want": "비밀 꼴 이름: keyboard-shots"
+  },
+  {
+   "path": "/data/x/b.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/s\u200becret.txt",
+   "want": "비밀 꼴 이름: s\u200becret.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/k\u00adey.png",
+   "want": "비밀 꼴 이름: k\u00adey.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/to\u200dken.md",
+   "want": "비밀 꼴 이름: to\u200dken.md"
+  },
+  {
+   "path": "/tmp/claude-1000/x/pass\ufeffword.txt",
+   "want": "비밀 꼴 이름: pass\ufeffword.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/au\u2060th.json",
+   "want": "비밀 꼴 이름: au\u2060th.json"
+  },
+  {
+   "path": "/tmp/claude-1000/x/cred\u0890ential.md",
+   "want": "비밀 꼴 이름: cred\u0890ential.md"
+  },
+  {
+   "path": "/tmp/claude-1000/x/se\ud80d\udc3fcret.txt",
+   "want": "비밀 꼴 이름: se\ud80d\udc3fcret.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/pri\udb40\udc20vate.png",
+   "want": "비밀 꼴 이름: pri\udb40\udc20vate.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/cert.pe\u200bm.txt",
+   "want": "비밀 꼴 이름: cert.pe\u200bm.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/id_r\u200bsa.txt",
+   "want": "비밀 꼴 이름: id_r\u200bsa.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/x\u200bid_rsa.txt",
+   "want": "비밀 꼴 이름: x\u200bid_rsa.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/s\u200becret/a.png",
+   "want": "비밀 꼴 이름: s\u200becret"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u200bnotes.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/emoji\u200d.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/make-your\u00ad-first-card.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/android\u200b-rsa.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/env\u200b.ts",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u212aey.png",
+   "want": "비밀 꼴 이름: \u212aey.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/Key.png",
+   "want": "비밀 꼴 이름: Key.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/Key.png",
+   "want": "비밀 꼴 이름: Key.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff4b\uff45\uff59.png",
+   "want": "비밀 꼴 이름: \uff4b\uff45\uff59.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff4b\uff45\uff59.png",
+   "want": "비밀 꼴 이름: \uff4b\uff45\uff59.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff4b\uff45\uff59.png",
+   "want": "비밀 꼴 이름: \uff4b\uff45\uff59.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff33\uff25\uff23\uff32\uff25\uff34.txt",
+   "want": "비밀 꼴 이름: \uff33\uff25\uff23\uff32\uff25\uff34.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff33\uff25\uff23\uff32\uff25\uff34.txt",
+   "want": "비밀 꼴 이름: \uff33\uff25\uff23\uff32\uff25\uff34.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff33\uff25\uff23\uff32\uff25\uff34.txt",
+   "want": "비밀 꼴 이름: \uff33\uff25\uff23\uff32\uff25\uff34.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/cert.\uff50\uff45\uff4d.txt",
+   "want": "비밀 꼴 이름: cert.\uff50\uff45\uff4d.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/cert.\uff50\uff45\uff4d.txt",
+   "want": "비밀 꼴 이름: cert.\uff50\uff45\uff4d.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/cert.\uff50\uff45\uff4d.txt",
+   "want": "비밀 꼴 이름: cert.\uff50\uff45\uff4d.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff49\uff44\uff3f\uff52\uff53\uff41.txt",
+   "want": "비밀 꼴 이름: \uff49\uff44\uff3f\uff52\uff53\uff41.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff49\uff44\uff3f\uff52\uff53\uff41.txt",
+   "want": "비밀 꼴 이름: \uff49\uff44\uff3f\uff52\uff53\uff41.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff49\uff44\uff3f\uff52\uff53\uff41.txt",
+   "want": "비밀 꼴 이름: \uff49\uff44\uff3f\uff52\uff53\uff41.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/pa\u00dfwd.txt",
+   "want": "비밀 꼴 이름: pa\u00dfwd.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/pa\u00dfwd.txt",
+   "want": "비밀 꼴 이름: pa\u00dfwd.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/pa\u00dfwd.txt",
+   "want": "비밀 꼴 이름: pa\u00dfwd.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/PA\u1e9eWORD.md",
+   "want": "비밀 꼴 이름: PA\u1e9eWORD.md"
+  },
+  {
+   "path": "/tmp/claude-1000/x/PA\u1e9eWORD.md",
+   "want": "비밀 꼴 이름: PA\u1e9eWORD.md"
+  },
+  {
+   "path": "/tmp/claude-1000/x/PA\u1e9eWORD.md",
+   "want": "비밀 꼴 이름: PA\u1e9eWORD.md"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u017fecret.txt",
+   "want": "비밀 꼴 이름: \u017fecret.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u017fecret.txt",
+   "want": "비밀 꼴 이름: \u017fecret.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u017fecret.txt",
+   "want": "비밀 꼴 이름: \u017fecret.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\ud835\udc24\ud835\udc1e\ud835\udc32.png",
+   "want": "비밀 꼴 이름: \ud835\udc24\ud835\udc1e\ud835\udc32.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\ud835\udc24\ud835\udc1e\ud835\udc32.png",
+   "want": "비밀 꼴 이름: \ud835\udc24\ud835\udc1e\ud835\udc32.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\ud835\udc24\ud835\udc1e\ud835\udc32.png",
+   "want": "비밀 꼴 이름: \ud835\udc24\ud835\udc1e\ud835\udc32.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u24da\u24d4\u24e8.png",
+   "want": "비밀 꼴 이름: \u24da\u24d4\u24e8.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u24da\u24d4\u24e8.png",
+   "want": "비밀 꼴 이름: \u24da\u24d4\u24e8.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u24da\u24d4\u24e8.png",
+   "want": "비밀 꼴 이름: \u24da\u24d4\u24e8.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/se\ua7f2ret.txt",
+   "want": "비밀 꼴 이름: se\ua7f2ret.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/se\ua7f2ret.txt",
+   "want": "비밀 꼴 이름: se\ua7f2ret.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/se\ua7f2ret.txt",
+   "want": "비밀 꼴 이름: se\ua7f2ret.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/notes\ud801\udfa5.md",
+   "want": "비밀 꼴 이름: notes\ud801\udfa5.md"
+  },
+  {
+   "path": "/tmp/claude-1000/x/notes\ud801\udfa5.md",
+   "want": "비밀 꼴 이름: notes\ud801\udfa5.md"
+  },
+  {
+   "path": "/tmp/claude-1000/x/notes\ud801\udfa5.md",
+   "want": "비밀 꼴 이름: notes\ud801\udfa5.md"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff53\u200b\uff45\uff43\uff52\uff45\uff54.txt",
+   "want": "비밀 꼴 이름: \uff53\u200b\uff45\uff43\uff52\uff45\uff54.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff53\u200b\uff45\uff43\uff52\uff45\uff54.txt",
+   "want": "비밀 꼴 이름: \uff53\u200b\uff45\uff43\uff52\uff45\uff54.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff53\u200b\uff45\uff43\uff52\uff45\uff54.txt",
+   "want": "비밀 꼴 이름: \uff53\u200b\uff45\uff43\uff52\uff45\uff54.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/x\u200b\uff49\uff44_rsa.txt",
+   "want": "비밀 꼴 이름: x\u200b\uff49\uff44_rsa.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/x\u200b\uff49\uff44_rsa.txt",
+   "want": "비밀 꼴 이름: x\u200b\uff49\uff44_rsa.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/x\u200b\uff49\uff44_rsa.txt",
+   "want": "비밀 꼴 이름: x\u200b\uff49\uff44_rsa.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/key\u0301.png",
+   "want": "비밀 꼴 이름: key\u0301.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/ke\u00fd.png",
+   "want": "비밀 꼴 이름: ke\u00fd.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/key\u0301.png",
+   "want": "비밀 꼴 이름: key\u0301.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/ke\u00fd.png",
+   "want": "비밀 꼴 이름: ke\u00fd.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/ke\u00fd.png",
+   "want": "비밀 꼴 이름: ke\u00fd.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/key\u0301.png",
+   "want": "비밀 꼴 이름: key\u0301.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u212ae\u00fd.png",
+   "want": "비밀 꼴 이름: \u212ae\u00fd.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/Ke\u00fd.png",
+   "want": "비밀 꼴 이름: Ke\u00fd.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/Key\u0301.png",
+   "want": "비밀 꼴 이름: Key\u0301.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/KE\u00dd.png",
+   "want": "비밀 꼴 이름: KE\u00dd.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/KE\u00dd.png",
+   "want": "비밀 꼴 이름: KE\u00dd.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/KEY\u0301.png",
+   "want": "비밀 꼴 이름: KEY\u0301.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u0130.env.json",
+   "want": "비밀 꼴 이름: \u0130.env.json"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u0130.env.json",
+   "want": "비밀 꼴 이름: \u0130.env.json"
+  },
+  {
+   "path": "/tmp/claude-1000/x/I\u0307.env.json",
+   "want": "비밀 꼴 이름: I\u0307.env.json"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u00b2id_rsa.txt",
+   "want": "비밀 꼴 이름: \u00b2id_rsa.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u00b2id_rsa.txt",
+   "want": "비밀 꼴 이름: \u00b2id_rsa.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u00b2id_rsa.txt",
+   "want": "비밀 꼴 이름: \u00b2id_rsa.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff4b\u034f\uff45\uff59.png",
+   "want": "비밀 꼴 이름: \uff4b\u034f\uff45\uff59.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff4b\u034f\uff45\uff59.png",
+   "want": "비밀 꼴 이름: \uff4b\u034f\uff45\uff59.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff4b\u034f\uff45\uff59.png",
+   "want": "비밀 꼴 이름: \uff4b\u034f\uff45\uff59.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/k\ufe0fey.png",
+   "want": "비밀 꼴 이름: k\ufe0fey.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/k\ufe0fey.png",
+   "want": "비밀 꼴 이름: k\ufe0fey.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/k\ufe0fey.png",
+   "want": "비밀 꼴 이름: k\ufe0fey.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/k\udb40\udd00ey.png",
+   "want": "비밀 꼴 이름: k\udb40\udd00ey.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/k\udb40\udd00ey.png",
+   "want": "비밀 꼴 이름: k\udb40\udd00ey.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/k\udb40\udd00ey.png",
+   "want": "비밀 꼴 이름: k\udb40\udd00ey.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff53\uff45\uff43\uff52\uff45\uff54\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301.txt",
+   "want": "비밀 꼴 이름: \uff53\uff45\uff43\uff52\uff45\uff54\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff53\uff45\uff43\uff52\uff45\uff54\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u034f\u0301.txt",
+   "want": "비밀 꼴 이름: \uff53\uff45\uff43\uff52\uff45\uff54\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u034f\u0301.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff53\uff45\uff43\uff52\uff45\uff54\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u034f\u0301.txt",
+   "want": "비밀 꼴 이름: \uff53\uff45\uff43\uff52\uff45\uff54\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u034f\u0301.txt"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff4b\uff45\uff59\u0316\u0301.png",
+   "want": "비밀 꼴 이름: \uff4b\uff45\uff59\u0316\u0301.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff4b\uff45\uff59\u0316\u0301.png",
+   "want": "비밀 꼴 이름: \uff4b\uff45\uff59\u0316\u0301.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff4b\uff45\uff59\u0316\u0301.png",
+   "want": "비밀 꼴 이름: \uff4b\uff45\uff59\u0316\u0301.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff4b\uff45\uff59\u0301\u0316.png",
+   "want": "비밀 꼴 이름: \uff4b\uff45\uff59\u0301\u0316.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff4b\uff45\uff59\u0316\u0301.png",
+   "want": "비밀 꼴 이름: \uff4b\uff45\uff59\u0316\u0301.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff4b\uff45\uff59\u0316\u0301.png",
+   "want": "비밀 꼴 이름: \uff4b\uff45\uff59\u0316\u0301.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff0egnupg.png",
+   "want": "숨김 경로 조각: \uff0egnupg.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff0egnupg.png",
+   "want": "숨김 경로 조각: \uff0egnupg.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff0egnupg.png",
+   "want": "숨김 경로 조각: \uff0egnupg.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u2024env.png",
+   "want": "숨김 경로 조각: \u2024env.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u2024env.png",
+   "want": "숨김 경로 조각: \u2024env.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u2024env.png",
+   "want": "숨김 경로 조각: \u2024env.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u200b.git.png",
+   "want": "숨김 경로 조각: \u200b.git.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u200b.git.png",
+   "want": "숨김 경로 조각: \u200b.git.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u200b.git.png",
+   "want": "숨김 경로 조각: \u200b.git.png"
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff0eclaude/a.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff0eclaude/a.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff0eclaude/a.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/스크린샷.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/스크린샷.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u1109\u1173\u110f\u1173\u1105\u1175\u11ab\u1109\u1163\u11ba.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/pro\ufb01le.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/pro\ufb01le.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/pro\ufb01le.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/stra\u00dfe.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/stra\u00dfe.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/stra\u00dfe.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u0130D_RSA.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u0130D_RSA.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/I\u0307D_RSA.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/pr\u0131vate.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/pr\u0131vate.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/pr\u0131vate.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/ke\u0301y.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/k\u00e9y.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/ke\u0301y.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/caf\u00e9.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/caf\u00e9.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/cafe\u0301.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u216b-notes.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u216b-notes.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u216b-notes.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u2122-logo.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u2122-logo.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u2122-logo.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u2764\ufe0f.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u2764\ufe0f.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u2764\ufe0f.png",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff53\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301ecret.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff53\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301ecret.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff53\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301ecret.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff53\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301ecret.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff53\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u034f\u0301ecret.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\uff53\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u034f\u0301ecret.txt",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/a\u0301\u0316uth.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u00e1\u0316uth.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/a\u0316\u0301uth.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/a\u0316\u0301uth.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/\u00e1\u0316uth.md",
+   "want": ""
+  },
+  {
+   "path": "/tmp/claude-1000/x/a\u0316\u0301uth.md",
+   "want": ""
+  }
+ ],
+ "known_ext": [
+  ".csv",
+  ".gd",
+  ".gif",
+  ".jpeg",
+  ".jpg",
+  ".json",
+  ".jsonl",
+  ".log",
+  ".m4v",
+  ".markdown",
+  ".md",
+  ".mov",
+  ".mp3",
+  ".mp4",
+  ".ogg",
+  ".png",
+  ".py",
+  ".sh",
+  ".toml",
+  ".ts",
+  ".tscn",
+  ".txt",
+  ".wav",
+  ".webm",
+  ".webp",
+  ".yaml",
+  ".yml"
+ ]
+}

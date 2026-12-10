@@ -614,6 +614,8 @@ func TestJudgeScreenPath(t *testing.T) {
 	cases := map[string]bool{
 		"/":                     true,
 		"/events":               true,
+		"/index.html":           true, // 걷은 로컬 보드의 책갈피(screen.BoardBookmarkPath) - 브라우저가 연다
+		"/board/index.html":     false,
 		"/actions/reclaim":      true,
 		"/actions/drop":         true,
 		"/actions/lane-release": true,
@@ -650,7 +652,7 @@ func TestJudgeScreenPath(t *testing.T) {
 }
 
 // screenPages 는 JudgeScreenPath 의 정확 목록(페이지)이다 - 쓰기 라우트가 없는 자리라 출처 대조 범위 밖이다(TestJudgeScreenWrite 의 POST /).
-var screenPages = map[string]bool{"/": true, "/events": true, "/dashboard": true, DeviceVerifyPath: true, AdminPath: true}
+var screenPages = map[string]bool{"/": true, "/events": true, "/dashboard": true, "/index.html": true, DeviceVerifyPath: true, AdminPath: true}
 
 func TestJudgeLoginScreen(t *testing.T) {
 	cases := map[string]bool{

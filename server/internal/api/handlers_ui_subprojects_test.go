@@ -64,8 +64,8 @@ func TestUISubprojectsRead(t *testing.T) {
 		t.Fatalf("web 갈래 줄 = %v - 열린 1(wc) · 조정 세션 자리가 있어야 한다", web)
 	}
 	line := b["coordinators"].([]any)[int(web["coordinator"].(float64))].(map[string]any)
-	if ss := line["sessions"].([]any); len(ss) != 1 || ss[0].(map[string]any)["id"] != coord || line["rung"] != float64(2) {
-		t.Errorf("web 조정 세션 줄 = %v - 그 범위에서 띄운 세션(②) %s 여야 한다", line, coord)
+	if a := coordAccount(line); a == nil || len(a["sessions"].([]any)) != 1 || a["sessions"].([]any)[0].(map[string]any)["id"] != coord || a["rung"] != float64(2) {
+		t.Errorf("web 조정 세션 줄 = %v - 받는 계정 하나에 그 범위에서 띄운 세션(②) %s 여야 한다", line, coord)
 	}
 	h, ok := v["health"].(map[string]any)
 	if !ok || h["line"] == "" {

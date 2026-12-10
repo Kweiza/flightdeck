@@ -25,7 +25,7 @@ const (
 // HumanStatuses 는 사람 셋이다(새 이름). 한 카드에는 이 가운데 하나만 남는다(PlanHumanLabels 의 배타).
 var HumanStatuses = []string{StatusHuman, StatusHumanDone, StatusHumanAsk}
 
-// LegacyHumanStatus 는 옛 이름 → 새 이름이다. 읽기만 받는다. 보드(board/board.py)의 읽기 표도 같은 뜻이어야 한다.
+// LegacyHumanStatus 는 옛 이름 → 새 이름이다. 읽기만 받는다(원장에 남은 옛 꼬리표 - 서버 보드 · MCP 가 이 표 하나로 읽는다).
 var LegacyHumanStatus = map[string]string{
 	"status:owner":      StatusHuman,
 	"status:owner-done": StatusHumanDone,

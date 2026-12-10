@@ -8,7 +8,6 @@
 package model
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -354,8 +353,8 @@ const (
 )
 
 // ChildCount 는 항목 하나를 가리키는 자식 셈이다(Open 은 닫히지 않은 수, Total 은 상태 무관 전부 - ItemFamily 의 셈과 같은 뜻). 보드의
-// 「닫을 차례」 칩(열린 부모 && Total > 0 && Open == 0)의 재료다 - 칩 판정은 board.ChildrenClosed 와 board.py 의 children_closed 가 짝 표
-// 하나(board/testdata/cards.json)로 맞댄 한 규칙이다.
+// 「닫을 차례」 칩(열린 부모 && Total > 0 && Open == 0)의 재료다 - 칩 판정은 board.ChildrenClosed 한 규칙이고(Go 판이 정본), 그 답은
+// 표 하나(internal/board/testdata/cards.json)가 잠근다.
 type ChildCount struct {
 	Open  int `json:"open"`
 	Total int `json:"total"`
@@ -726,32 +725,8 @@ type Freshness struct {
 	Stale      bool
 }
 
-// SessionInbox 는 세션이 받는 곳이다(Claude Code cross-session messaging 의 유닉스 소켓과 권한 모드).
-//
-// 보드가 소유자 동작을 초인종 한 줄로 알릴 때만 읽는다(board/README 「세션에 알림」). 좌표도 속성도
-// 아닌 배달 주소라 Session 에 넣지 않는다(migrations/018 머리말). 토큰 칸은 일부러 없다.
-// CCSessionID 는 session 의 지금 값이다: 보드는 이 값을 메시지에 실어, 소켓이 다른 세션에 다시 쓰였으면
-// 받는 쪽이 버리게 한다.
-type SessionInbox struct {
-	SessionID   string    `json:"session_id"`
-	CCSessionID string    `json:"cc_session_id"`
-	Socket      string    `json:"socket"`
-	Mode        string    `json:"mode"`
-	SeenAt      time.Time `json:"seen_at"`
-}
-
 // StampLayout 은 원장이 시각을 저장하는 표기다(UTC · 마이크로초 6자리 고정, store 의 timeLayout 이 이 값이다).
 const StampLayout = "2006-01-02T15:04:05.000000Z"
-
-// MarshalJSON 은 SeenAt 을 저장 표기 그대로(StampLayout) 낸다. seen_at 은 관측 세대이고 보드가 받은 꼴 그대로 DELETE 에 되실어 정확
-// 일치로 맞댄다(service.DropInbox) - time.Time 기본 꼴(RFC3339Nano)은 소수부 뒤 0 을 잘라 자리 수가 흔들린다.
-func (e SessionInbox) MarshalJSON() ([]byte, error) {
-	type plain SessionInbox
-	return json.Marshal(struct {
-		plain
-		SeenAt string `json:"seen_at"`
-	}{plain(e), e.SeenAt.UTC().Format(StampLayout)})
-}
 
 // BoardView 는 서버 보드의 저장된 보기 하나다(board_view, 증분 028). Owner 가 비면 프로젝트 공용, 아니면 그 계정만 보는 개인 보기다
 // (원장 CHECK - 개인 보기의 주인은 만든 사람). Spec 은 board.ParseViewSpec 이 다시 지은 정규 JSON 글이다(원장은 해석하지 않는다).

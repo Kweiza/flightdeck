@@ -22,7 +22,8 @@ import (
 //   조용히 빠지면 「거르기 없음」이나 빈 결과가 거르기처럼 보인다.
 // ★ 같은 키의 여러 값은 그중 하나(OR), 다른 키끼리는 모두(AND)다. 빈 Filter 는 거르지 않는다.
 // ★ 값은 다듬지 않는다(앞뒤 공백 · 대소문자로만 갈리는 두 값을 같은 것으로 접지 않는다). 낱말(q)만 다르다 - 정체가 아니라 검색이라,
-//   읽을 때 붙여 넣은 탭 · 줄바꿈을 공백으로 펴고 앞뒤 공백을 걷어 정규형으로 싣고(normalQ), 맞댈 때 대소문자를 무시한다.
+//   읽을 때 붙여 넣은 탭 · 줄바꿈을 공백으로 펴고 앞뒤 공백을 걷어 정규형으로 싣고(normalQ), 맞댈 때 대소문자를 무시하고 값 하나를
+//   공백으로 나눈 낱말이 모두 들어야 맞는다(qMatches).
 // ★ 특수 값(@ 머리)은 특수 값이 있는 축(계정 assignee · author · worker 와 부모 parent)에만 예약이다. 꼬리표 · 기기 이름은 원장의 원문을 그대로
 //   맞댄다(rawValue) - 원장에 `@ops` 꼬리표가 있으면 그것으로 거른다.
 // ★ 값이 원장에 있는지는 재지 않는다: 없는 계정 · 정의 · 부모면 맞는 카드가 없는 것이 사실이다. 축을 못 읽어 판정 못 한 것은 「없음」이
@@ -290,6 +291,21 @@ func (f *Filter) set(k string, vals []string) error {
 	return nil
 }
 
+// qMatches 는 낱말 값 q 하나가 카드 글 text(CardText - 이미 소문자)에 맞는가다: q 를 공백으로 나눈 낱말이 **모두** 들어 있어야 한다(순서 ·
+// 붙어 있음은 안 따진다). 「a b」 를 이은 부분 문자열로 찾으면 두 낱말이 떨어진 카드를 못 찾는다. 여러 q 값은 그중 하나다(Matches).
+func qMatches(text, q string) bool {
+	words := strings.Fields(strings.ToLower(normalQ(q)))
+	if len(words) == 0 {
+		return false // 빈 낱말은 checkValue 가 이미 거절한다 - 여기 오면 맞지 않는 것으로 친다
+	}
+	for _, w := range words {
+		if !strings.Contains(text, w) {
+			return false
+		}
+	}
+	return true
+}
+
 // normalQ 는 낱말 하나의 정규형이다: 붙여 넣은 탭 · 줄바꿈(\t \n \r)을 공백으로 펴고 앞뒤 공백을 걷는다. 그 밖의 제어 문자는 그대로 두어
 // checkValue 가 거절한다. 두 입력(질의 · 보기 spec)이 set 하나를 지나므로 저장된 보기의 낱말도 이 꼴이다(화면 주소 왕복이 같은 값).
 func normalQ(v string) string {
@@ -533,7 +549,7 @@ func (f Filter) Match(c CardFacts, viewer string) bool {
 	}
 	if len(f.Q) > 0 {
 		text := CardText(c.Card)
-		if !slices.ContainsFunc(f.Q, func(q string) bool { return strings.Contains(text, strings.ToLower(normalQ(q))) }) {
+		if !slices.ContainsFunc(f.Q, func(q string) bool { return qMatches(text, q) }) {
 			return false
 		}
 	}

@@ -25,6 +25,11 @@ const ProjectViewPath = "/actions/project-view"
 // 리터럴만 읽으므로 같은 글자를 적어 걸고, web 의 시험이 이 상수로 그 라우트를 친다.
 const DashboardPath = "/dashboard"
 
+// BoardBookmarkPath 는 걷은 로컬 보드의 책갈피 자리다(`/index.html?project=P&item=X` - 알림 글 · 옛 링크). web 이 그 경로를 서버 보드로
+// 넘기고(303), 사람은 브라우저(쿠키)로 연다 - 그래서 api 의 화면 경로 판정(JudgeScreenPath - 쿠키 인정)이 이 글자 하나를 본다. web 은 라우트
+// 감사가 리터럴만 읽으므로 같은 글자를 적어 걸고, web 의 시험이 이 상수로 그 라우트를 친다.
+const BoardBookmarkPath = "/index.html"
+
 // 갈래 관리 화면의 주소 꼴이다: `/projects/{key}/subprojects`(스펙 「서버 보드」 4.12.7). web 이 그 경로를 보드의 갈래 화면
 // (`/?page=subprojects&project=key`)으로 넘기고, api 의 화면 경로 판정(JudgeScreenPath - 쿠키 인정)이 같은 술어(IsSubprojectsPath)를 본다.
 // web 은 라우트 감사가 리터럴만 읽으므로 같은 꼴을 적어 걸고, web 의 시험이 SubprojectsPath 로 그 라우트를 친다.

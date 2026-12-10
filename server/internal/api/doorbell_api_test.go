@@ -581,7 +581,12 @@ func TestNotificationDeliveryFields(t *testing.T) {
 	f := newBellFixture(t, nil, nil)
 	nDel := f.note(t, f.kim, "c-del", true)
 	nWait := f.note(t, f.kim, "c-wait", true)
-	nOut := f.note(t, f.kim, "c-out", false)
+	nOut := f.note(t, f.kim, "c-out", false) // 머리 없는 쓰기도 원장 발송이다(전환 뒤)
+	if rb := f.e.rawCell(fmt.Sprintf(`SELECT ring_by FROM notification WHERE id = %d`, nOut)); rb != model.RingLedger {
+		t.Fatalf("머리 없는 새 카드 알림의 발송 = %s - ledger 여야 한다", rb)
+	}
+	// 전환 전에 밖 발송으로 적힌 행은 원장에 남아 있다 - 그 행은 배달 칸이 없다.
+	f.e.rawExec(fmt.Sprintf(`UPDATE notification SET ring_by = %s WHERE id = %d`, sqlLit(model.RingOutside), nOut))
 	nOld := f.note(t, f.kim, "c-old", true)
 	f.e.rawExec(fmt.Sprintf(`UPDATE notification SET created_at = %s WHERE id = %d`,
 		sqlLit(time.Now().UTC().Add(-20*time.Minute).Format(model.StampLayout)), nOld))
@@ -633,6 +638,8 @@ func TestNotificationDeliveryFields(t *testing.T) {
 func TestBoardChipsSender(t *testing.T) {
 	u := newUIEnv(t)
 	alice := u.rawCell("SELECT id FROM account WHERE login = 'alice'")
+	// 고정물의 REST 쓰기가 낸 알림(머리 없는 쓰기도 전환 뒤에는 원장 발송이다)을 비우고 아래 심은 것만 잰다.
+	u.rawExec(`DELETE FROM notification_attempt; DELETE FROM notification_target; DELETE FROM notification`)
 	old := time.Now().UTC().Add(-20 * time.Minute).Format(model.StampLayout)
 	plant := func(item, ring, actorSession string, created string, accounts ...string) int64 {
 		as := "NULL"
@@ -743,21 +750,5 @@ func TestDeviceAPINoSocketKeys(t *testing.T) {
 				t.Fatalf("%s 응답에 %q 칸이 있다: %s", what, k, w.Body.String())
 			}
 		}
-	}
-}
-
-// 옛 받는 곳 PUT(/sessions/{id}/inbox - 옛 훅 · Python 보드의 길)은 기기 세션 목록과 함께 그대로 산다(걷기는 뒤 카드).
-func TestLegacyInboxPutKept(t *testing.T) {
-	f := newBellFixture(t, nil, nil)
-	f.mustPut(t, f.kim, sessionsBody(bellRun1, 0, 0, 1, f.sk1))
-	f.e.okBody(t, f.e.write(http.MethodPut, "/api/v1/sessions/"+f.sk1+"/inbox", map[string]any{
-		"socket": "/tmp/fd-test/inbox.sock", "mode": "bypassPermissions"}, bearer(f.kim)), "옛 받는 곳 적기")
-	ib := f.e.okBody(t, f.e.do(http.MethodGet, "/api/v1/inbox?project="+testProject, nil, bearer(f.kim)), "옛 받는 곳 읽기")
-	rows, _ := ib["inbox"].([]any)
-	if len(rows) != 1 || rows[0].(map[string]any)["session_id"] != f.sk1 {
-		t.Fatalf("옛 받는 곳 = %v", ib)
-	}
-	if n := f.e.rawCell("SELECT count(*) FROM device_session WHERE session_id = " + sqlLit(f.sk1)); n != "1" {
-		t.Fatalf("기기 세션 목록 행 %s", n)
 	}
 }

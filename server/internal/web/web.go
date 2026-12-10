@@ -64,7 +64,8 @@ func WithPlaintextNotice(on bool) Option {
 //
 // 라우트는 여섯이다: GET / (서버 보드 - board.go, 칸반 · 진행 · 결정 · 갈래 · 카드 상세 · 화면 쓰기는 api 의 /ui/*) · GET /ui/img/{name}
 // (보드 그림 - 대시보드 타일 · 빈 상태, board.go 의 serveImage) · GET /ui/font/{name} (보드 글꼴, board.go 의 serveFont) · GET /dashboard (옛 진행 · 레인 한 장의 주소 - 보드의 진행 화면으로 넘긴다) ·
-// GET /projects/{key}/subprojects (갈래 관리 화면 주소 - 보드의 갈래 화면으로 넘긴다) · POST actions/project-view (관리 화면의 핀 · 보관 폼).
+// GET /index.html (걷은 로컬 Python 보드의 책갈피 - 보드로 넘긴다) · GET /projects/{key}/subprojects (갈래 관리 화면 주소 - 보드의 갈래
+// 화면으로 넘긴다) · POST actions/project-view (관리 화면의 핀 · 보관 폼).
 func Handler(svc *service.Service) http.Handler { return New(svc) }
 
 // New 는 옵션을 받는 생성자다.
@@ -78,6 +79,8 @@ func New(svc *service.Service, opts ...Option) http.Handler {
 	h.mux.HandleFunc("GET /ui/font/{name}", h.serveFont)
 	// 글자는 screen.DashboardPath 와 같다 - 라우트 감사가 리터럴만 읽는다.
 	h.mux.HandleFunc("GET /dashboard", h.dashboardMoved)
+	// 글자는 screen.BoardBookmarkPath 와 같다 - 라우트 감사가 리터럴만 읽는다.
+	h.mux.HandleFunc("GET /index.html", h.indexMoved)
 	// 글자는 screen.SubprojectsPath 의 꼴과 같다 - 라우트 감사가 리터럴만 읽는다.
 	h.mux.HandleFunc("GET /projects/{key}/subprojects", h.subprojectsMoved)
 	// 글자는 screen.ProjectViewPath 와 같다 - 라우트 감사가 리터럴만 읽으므로 여기는 글자를 적고, 이 꾸러미의 시험이 그 상수로 이 라우트를 친다.
@@ -126,6 +129,23 @@ func (h *handler) dashboardMoved(w http.ResponseWriter, r *http.Request) {
 		q.Set("project", p)
 	}
 	h.seeOther(w, r, "/?"+q.Encode())
+}
+
+// indexMoved 는 걷은 로컬 Python 보드의 책갈피(/index.html?project=P&item=X - 알림 글 · 옛 링크)를 서버 보드로 넘긴다(303). 그 보드가 읽던
+// 두 인자(project · item)만 원값 그대로 싣는다 - 목적지는 늘 보드 뿌리다(열린 리다이렉트가 아니다). 상대 참조라 경로 접두 뒤에서도 맞다.
+func (h *handler) indexMoved(w http.ResponseWriter, r *http.Request) {
+	q, in := url.Values{}, r.URL.Query()
+	if v := in.Get("project"); v != "" {
+		q.Set("project", v)
+	}
+	if v := in.Get("item"); v != "" {
+		q.Set("item", v)
+	}
+	to := "/"
+	if len(q) > 0 {
+		to += "?" + q.Encode()
+	}
+	h.seeOther(w, r, to)
 }
 
 // subprojectsMoved 는 갈래 관리 화면 주소(screen.SubprojectsPath - 관리 화면의 프로젝트 절 · 책갈피)를 서버 보드의 갈래 화면으로 넘긴다

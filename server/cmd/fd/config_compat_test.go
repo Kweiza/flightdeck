@@ -20,7 +20,7 @@ import (
 // 설정 판 1 · 판 2 의 호환 거울, 쓰기 잠금, 묶기에 따른 서버 고르기(config.go 머리말).
 
 // v059Config 는 옛 판(0.59) fd 의 설정 읽기를 글자 그대로 옮긴 것이다 - 옛 판 LoadConfig 는 이 두 칸만 json.Unmarshal 로 읽고 모르는
-// 칸은 버린다. 보드(board.py)의 옛 판도 cfg.get("url") · cfg.get("token") 두 칸만 본다.
+// 칸은 버린다. 걷은 파이썬 보드의 옛 판도 cfg.get("url") · cfg.get("token") 두 칸만 봤다.
 type v059Config struct {
 	URL   string `json:"url,omitempty"`
 	Token string `json:"token,omitempty"`

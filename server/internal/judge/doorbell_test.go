@@ -25,7 +25,7 @@ func ladderScopes() (SubprojectScope, SubprojectScope) {
 
 // rcand 는 사람이 연 claude 조정 세션 후보다. rel 이 "-" 면 NULL(모름)이다.
 func rcand(id, project, cc, rel string) LadderCandidate {
-	c := LadderCandidate{Inbox: model.SessionInbox{SessionID: id, CCSessionID: cc, Socket: "/s/" + id}, Project: project,
+	c := LadderCandidate{Session: RungSession{SessionID: id, CCSessionID: cc}, Project: project,
 		Machine: "m", CC: cc, Harness: model.HarnessClaude, Attended: bp(true)}
 	if rel != "-" {
 		c.LaunchRel = strp(rel)
@@ -33,9 +33,9 @@ func rcand(id, project, cc, rel string) LadderCandidate {
 	return c
 }
 
-// nosock 은 소켓이 빈 후보다(조정 판정에서 떨어진다).
-func nosock(c LadderCandidate) LadderCandidate {
-	c.Inbox.Socket = ""
+// unattended 는 사람이 연 세션이 아니라고 관측된 후보다(조정 판정에서 떨어진다).
+func unattended(c LadderCandidate) LadderCandidate {
+	c.Attended = bp(false)
 	return c
 }
 
@@ -112,8 +112,8 @@ func TestDoorbellLadderTable(t *testing.T) {
 		{"18b 직접 키의 받는 곳이 없을 때만 보조 키",
 			ladderIn([]string{"x.go"}, "", []CardSession{{ID: "sGone", Machine: "m", CC: "cc-1"}}, rcand("sA", "p", "cc-1", ""), rcand("sB", "q", "cc-1", "")),
 			"1[card]:sA,sB"},
-		{"18c 직접 키가 조정 판정에서 떨어지면(소켓 없음) 보조 키",
-			ladderIn([]string{"x.go"}, "", []CardSession{{ID: "sA", Machine: "m", CC: "cc-1"}}, nosock(rcand("sA", "p", "cc-1", "")), rcand("sB", "q", "cc-1", "")),
+		{"18c 직접 키가 조정 판정에서 떨어지면(사람이 연 세션 아님) 보조 키",
+			ladderIn([]string{"x.go"}, "", []CardSession{{ID: "sA", Machine: "m", CC: "cc-1"}}, unattended(rcand("sA", "p", "cc-1", "")), rcand("sB", "q", "cc-1", "")),
 			"1[card]:sB"},
 		{"18d 카드 세션마다 따로: 하나는 직접, 하나는 보조",
 			ladderIn([]string{"x.go"}, "", []CardSession{{ID: "sA", Machine: "m", CC: "cc-1"}, {ID: "sGone", Machine: "m", CC: "cc-2"}},
@@ -211,9 +211,9 @@ func TestDoorbellLadderIsOrderFreeAndProjectAllCoversBeforeDedup(t *testing.T) {
 	}
 	in := ladderIn([]string{"board/a"}, "", nil, cands...)
 	for _, c := range cands {
-		w, ok := table[c.Inbox.SessionID]
+		w, ok := table[c.Session.SessionID]
 		if !ok {
-			t.Fatalf("%s 의 기대가 표에 없다", c.Inbox.SessionID)
+			t.Fatalf("%s 의 기대가 표에 없다", c.Session.SessionID)
 		}
 		alone := in
 		alone.Candidates = []LadderCandidate{c}
@@ -223,12 +223,12 @@ func TestDoorbellLadderIsOrderFreeAndProjectAllCoversBeforeDedup(t *testing.T) {
 		}
 		only5 := alone
 		only5.BranchesKnown = false
-		all := ladderString(DoorbellLadder(only5)) == "5[project_all]:"+c.Inbox.SessionID
+		all := ladderString(DoorbellLadder(only5)) == "5[project_all]:"+c.Session.SessionID
 		if upper != w.upper || all != w.all {
-			t.Fatalf("%s: ②③ %v · ⑤ %v, 표는 ②③ %v · ⑤ %v", c.Inbox.SessionID, upper, all, w.upper, w.all)
+			t.Fatalf("%s: ②③ %v · ⑤ %v, 표는 ②③ %v · ⑤ %v", c.Session.SessionID, upper, all, w.upper, w.all)
 		}
 		if upper && !all {
-			t.Fatalf("%s 는 ② · ③ 인데 ⑤ 에 안 든다", c.Inbox.SessionID)
+			t.Fatalf("%s 는 ② · ③ 인데 ⑤ 에 안 든다", c.Session.SessionID)
 		}
 	}
 }

@@ -92,7 +92,6 @@ func (s *Service) doorbellBranches(ctx context.Context, r store.Reader, card sto
 	if err != nil {
 		return unread(err)
 	}
-	s.doorbellStep("branches")
 	scopeP := branchScope(in.Project, src)
 	root, scopeR := "", judge.SubprojectScope{}
 	if src.Root != "" && src.Root != in.Project {

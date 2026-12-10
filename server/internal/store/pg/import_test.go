@@ -23,12 +23,12 @@ import (
 )
 
 // 이관 판(ImportVersion)은 SQLite 가 멈춘 판(22)이고 import 대상 판이다(빈 Postgres 원장은 `fd migrate --to 22` 까지 깔고 옮긴다).
-// 이 바이너리의 판(store.SchemaVersion)은 그 위로 Postgres 에만 오른 증분을 더 갖는데, 그것들은 **옮길 것을 안 바꾸는** 증분이어야
-// 한다(AdditionOf): 인덱스만 더하거나(IndexOnly), 이관 밖 새 표만 더하거나(NewTablesOnly - 그 표는 PGOnlyTables 이고 대조는 비었는지만
-// 잰다), 기존 표에 NULL 칸만 더하거나(NewColumnsOnly - 그 칸은 PGOnlyColumns 이고 대조는 모양 그대로 모두 NULL 인지만 잰다). 그래야
-// 옮긴 뒤 fd migrate 로 오른 원장도 옮길 것(Tables)이 같아 README 업그레이드 덩이 7 의 재대조가 그 원장을 사본과 맞댄다
-// (ImportCeiling). 기존 표 · 칸 · 행을 바꾸는 증분을 그 위에 얹으면 여기서 선다 - 그때는 이관 카탈로그 · 판 범위 · SQLite 원본
-// 고정본 · README 7 의 재대조 순서를 함께 고친다.
+// 이 바이너리의 판(store.SchemaVersion)은 그 위로 Postgres 에만 오른 증분을 더 갖는데, 그것들은 **옮길 것을 안 바꾸거나 명시한 표
+// 하나만 빼는** 증분이어야 한다(ShapeOf): 인덱스만 더하거나(IndexOnly), 이관 밖 새 표만 더하거나(NewTablesOnly - 그 표는 PGOnlyTables
+// 이고 대조는 비었는지만 잰다), 기존 표에 NULL 칸만 더하거나(NewColumnsOnly - 그 칸은 PGOnlyColumns 이고 대조는 모양 그대로 모두 NULL
+// 인지만 잰다), 명시 폐기 규칙의 옮기는 표 하나만 지우거나(RetiredOf - 그 판부터 TablesAt 이 그 표를 빼고 대조는 의도적 누락으로 적는다).
+// 그래야 옮긴 뒤 fd migrate 로 오른 원장도 README 업그레이드 덩이 7 의 재대조가 사본과 맞댄다(ImportCeiling). 기존 표 · 칸 · 행을 바꾸는
+// 증분을 그 위에 얹으면 여기서 선다 - 그때는 이관 카탈로그 · 판 범위 · SQLite 원본 고정본 · README 7 의 재대조 순서를 함께 고친다.
 func TestSchemaVersionAboveImportIsAdditive(t *testing.T) {
 	if pg.ImportVersion != 22 {
 		t.Fatalf("이관 판 pg.ImportVersion 이 %d 다 - SQLite 판은 22 에서 멈췄다(원본 고정본 storetest.SQLiteV22)", pg.ImportVersion)
@@ -40,9 +40,9 @@ func TestSchemaVersionAboveImportIsAdditive(t *testing.T) {
 		if st.To <= pg.ImportVersion {
 			continue
 		}
-		if _, ok := pg.AdditionOf(st); !ok {
-			t.Errorf("이관 판 %d 위의 증분 %d(%s)이 인덱스만 · 새 표만 · NULL 칸만 더한 것이 아니다 - 옮긴 원장이 이 판에서 사본과 모양이 "+
-				"달라진다", pg.ImportVersion, st.To, st.Name)
+		if _, ok := pg.ShapeOf(st); !ok {
+			t.Errorf("이관 판 %d 위의 증분 %d(%s)이 인덱스만 · 새 표만 · NULL 칸만 더하거나 명시 폐기 표 하나만 지운 것이 아니다 - 옮긴 원장이 "+
+				"이 판에서 사본과 모양이 달라진다", pg.ImportVersion, st.To, st.Name)
 		}
 	}
 	if got := pg.ImportCeiling(); got != store.SchemaVersion {
@@ -340,6 +340,45 @@ func openImportSource(t *testing.T) *sql.DB {
 	return db
 }
 
+// openPGAt 은 판 v 의 모양(pg.Through)으로 깐 빈 Postgres DB 다(판 행은 없다).
+func openPGAt(t *testing.T, v int) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("pgx", storetest.NewBare(t, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(pg.Through(v)); err != nil {
+		t.Fatalf("판 %d 의 모양 깔기: %v", v, err)
+	}
+	return db
+}
+
+// catalogDBs 는 이관 카탈로그(pg.Tables)의 표마다 그 표를 살아 있는 꼴로 잴 Postgres DB 다. 지금 판에 있는 표는 지금 판 원장(latest)이고,
+// 지금 판이 일부러 지운 표(pg.RetiredAt)는 지운 증분 바로 아래 판으로 깐 DB 다 - 그 표는 그 판까지의 이관 대상에 그 꼴로 있다. 지운
+// 표가 지금 판 원장에 남아 있으면 여기서 빨갛다.
+func catalogDBs(t *testing.T, latest *sql.DB) map[string]*sql.DB {
+	t.Helper()
+	out := map[string]*sql.DB{}
+	for _, tb := range pg.TablesAt(store.SchemaVersion) {
+		out[tb.Name] = latest
+	}
+	below := map[int]*sql.DB{}
+	for _, r := range pg.RetiredAt(store.SchemaVersion) {
+		if count(t, latest, `SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = '`+r.Table+`'`) != 0 {
+			t.Fatalf("판 %d 에 걷은 표 %s 가 지금 판 원장에 있다", r.To, r.Table)
+		}
+		if below[r.To-1] == nil {
+			below[r.To-1] = openPGAt(t, r.To-1)
+		}
+		out[r.Table] = below[r.To-1]
+	}
+	if len(out) != len(pg.Tables()) {
+		t.Fatalf("잴 DB 를 고른 표 %d 개, 카탈로그 %d 개", len(out), len(pg.Tables()))
+	}
+	return out
+}
+
 // 손으로 적은 이관 카탈로그가 이관 판 SQLite 원본과 Postgres 의 살아 있는 카탈로그와 같다: 표 목록(옮기지 않는 것을 뺀),
 // 칸 이름 · 순서 · 타입 · NOT NULL · 행 좌표 칸(SQLite 기본키) · identity · AUTOINCREMENT, 그리고 FK 순서(부모가 먼저).
 // 옮기지 않는 표의 이름 목록(LeftBehindNames)도 이관 판 원본에 실제로 있는 표다.
@@ -392,17 +431,22 @@ func TestImportCatalogMatchesBothEngines(t *testing.T) {
 	if seenPGOnly != len(pgOnly) {
 		t.Errorf("PG 에 이관 밖 표가 %d 개다(카탈로그 %d 개)", seenPGOnly, len(pgOnly))
 	}
-	if len(liteTables) != len(cat) || len(pgTables) != len(cat) {
-		t.Fatalf("표 수: 카탈로그 %d, SQLite %d %v, PG %d %v", len(cat), len(liteTables), liteTables, len(pgTables), pgTables)
+	// 지금 판 원장의 옮기는 표는 지금 판이 걷은 표(pg.RetiredAt)를 뺀 카탈로그다(pg.TablesAt). 걷은 표는 그 아래 판 DB 에서 잰다(catalogDBs).
+	live := pg.TablesAt(store.SchemaVersion)
+	if len(liteTables) != len(cat) || len(pgTables) != len(live) {
+		t.Fatalf("표 수: 카탈로그 %d(지금 판 %d), SQLite %d %v, PG %d %v", len(cat), len(live), len(liteTables), liteTables, len(pgTables), pgTables)
 	}
-	for i := range liteTables {
-		if _, ok := cat[liteTables[i]]; !ok {
-			t.Errorf("SQLite 의 표 %s 가 카탈로그에 없다", liteTables[i])
-		}
-		if _, ok := cat[pgTables[i]]; !ok {
-			t.Errorf("PG 의 표 %s 가 카탈로그에 없다", pgTables[i])
+	for _, n := range liteTables {
+		if _, ok := cat[n]; !ok {
+			t.Errorf("SQLite 의 표 %s 가 카탈로그에 없다", n)
 		}
 	}
+	for _, n := range pgTables {
+		if !slices.ContainsFunc(live, func(tb pg.Table) bool { return tb.Name == n }) {
+			t.Errorf("PG 의 표 %s 가 지금 판의 카탈로그(pg.TablesAt)에 없다", n)
+		}
+	}
+	dbs := catalogDBs(t, pgdb)
 
 	known := map[string]pg.Kind{"INTEGER": pg.Int, "TEXT": pg.Text, "BLOB": pg.Bytes, "bigint": pg.Int, "text": pg.Text, "bytea": pg.Bytes,
 		"boolean": pg.Bool}
@@ -487,7 +531,7 @@ func TestImportCatalogMatchesBothEngines(t *testing.T) {
 		// PG: 생성 칸(지문)을 뺀 칸 전부 - 이관 판 위 증분이 더한 NULL 칸까지(TableOf). 그 칸은 SQLite 에 없어 위 맞대기에는 없다.
 		full, _ := pg.TableOf(tb.Name)
 		var pgCols [][]string
-		for _, c := range strs(t, pgdb, `SELECT column_name, data_type, is_nullable, coalesce(identity_generation, ''),
+		for _, c := range strs(t, dbs[tb.Name], `SELECT column_name, data_type, is_nullable, coalesce(identity_generation, ''),
 				coalesce(generation_expression, '') FROM information_schema.columns
 			WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position`, tb.Name) {
 			if c[4] != "" {
@@ -857,9 +901,10 @@ func TestUniquePrint(t *testing.T) {
 }
 
 // 손으로 적은 기본키 · UNIQUE 칸 묶음(Table.Uniques)이 기준선의 유일 인덱스 전부와 같다: 이름 · 칸(지문 칸은 key_digest) · 부분
-// 인덱스 조건. 사전 검사의 겹침 재기(FaultUnique)가 기준선이 거절할 겹침을 빠짐없이 본다.
+// 인덱스 조건. 사전 검사의 겹침 재기(FaultUnique)가 기준선이 거절할 겹침을 빠짐없이 본다. 지금 판이 걷은 표는 걷기 바로 아래 판의
+// DB 에서 잰다(catalogDBs).
 func TestUniquesMatchTheBaseline(t *testing.T) {
-	db := openPG(t)
+	dbs := catalogDBs(t, openPG(t))
 	n := 0
 	for _, tb := range pg.Tables() {
 		var want, got []string
@@ -876,7 +921,7 @@ func TestUniquesMatchTheBaseline(t *testing.T) {
 			}
 			want = append(want, u.Name+" ("+strings.Join(cols, ",")+") "+pred)
 		}
-		for _, r := range strs(t, db, `SELECT c.relname, coalesce(pg_get_expr(i.indpred, i.indrelid), ''),
+		for _, r := range strs(t, dbs[tb.Name], `SELECT c.relname, coalesce(pg_get_expr(i.indpred, i.indrelid), ''),
 				(SELECT string_agg(a.attname, ',' ORDER BY k.ord) FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
 				 JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum)
 			FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
@@ -899,9 +944,9 @@ func TestUniquesMatchTheBaseline(t *testing.T) {
 // 식별자 칸(Column.Identifier) 표시가 기준선과 맞는다: Postgres 의 유일 인덱스 · FK 에 드는 글 칸은 다 식별자 칸이고(지문 칸은
 // key_digest 대신 key), FK 없이 다른 행을 이름으로 가리키는 칸(손 목록)만 더 있다. 이름이 식별자 꼴(id · project · *_id ·
 // *_project · dep_*)인 글 칸도 다 식별자 칸이다. 그래서 바꿔 넣은 NUL 이 기본키 · UNIQUE 겹침(FaultUnique)이나 다른 행을 가리키는
-// 값을 만들 길이 없다.
+// 값을 만들 길이 없다. 지금 판이 걷은 표는 걷기 바로 아래 판의 DB 에서 잰다(catalogDBs).
 func TestIdentifierColumnsMatchTheBaseline(t *testing.T) {
-	db := openPG(t)
+	dbs := catalogDBs(t, openPG(t))
 	// FK 가 없는 참조 칸: 다른 행(항목 · 작업 · 커밋 · 세션 · 프로젝트)을 이름으로 가리킨다.
 	byName := []string{"item_after.dep_item", "item_after.dep_job", "item_after.dep_sha", "item_after.dep_project",
 		"pick_eval.project", "pick_eval.session_id", "pick_eval.picked", "judgment_link.target_project",
@@ -910,7 +955,7 @@ func TestIdentifierColumnsMatchTheBaseline(t *testing.T) {
 		"device_code.machine_hint"}
 	inBaseline := map[string]bool{}
 	for _, tb := range pg.Tables() {
-		for _, r := range strs(t, db, `SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid
+		for _, r := range strs(t, dbs[tb.Name], `SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid
 				AND a.attnum = ANY(i.indkey::int2[]) WHERE i.indisunique AND i.indrelid = format('%I', $1::text)::regclass
 			UNION SELECT a.attname FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
 				WHERE c.contype = 'f' AND c.conrelid = format('%I', $1::text)::regclass`, tb.Name) {
@@ -1129,16 +1174,18 @@ func TestIndexOnly(t *testing.T) {
 	}
 }
 
-// 이관 판 범위는 ImportFloor · ImportCeiling 에서 온다: 이관 판에서 아래로(원본 · 대상) 인덱스만 더한 증분을, 위로(대상만) 더하기만
-// 한 증분(AdditionOf)을 따라 닿는 판이고 기준선 아래로는 안 간다. 지금 이관 판 22 의 증분이 표를 바꿨으므로 바닥은 이관 판이다 - 그
-// 아래 021 · 020 도 표 · 칸을 더했고 019 만 인덱스를 더했다. 그 위 023 은 인덱스만(사람 차례 기록의 항목 인덱스), 024 는 이관 밖 새
-// 표만(서브 프로젝트), 025 · 026 · 027 은 NULL 칸만(항목 고정 · 개정 행 고정 셈, 세션의 띄운 자리 · 사람이 연 세션, 항목의 부모)
-// 더했고, 028 · 029 는 이관 밖 새 표만(서버 보드 저장된 보기, 알림 원장), 030 은 NULL 칸만(세션의 띄움 기록), 031 은 이관 밖 새
-// 표만(기기 점유 · 기기 세션 관측 · 알림 시도) 더했으므로 대상의 꼭대기는 31 이다. 아래쪽은 새 표 증분을 건너지 않는다.
+// 이관 판 범위는 ImportFloor · ImportCeiling 에서 온다: 이관 판에서 아래로(원본 · 대상) 인덱스만 더한 증분을, 위로(대상만) 받는 꼴의
+// 증분(ShapeOf - 더하기 · 명시 폐기)을 따라 닿는 판이고 기준선 아래로는 안 간다. 지금 이관 판 22 의 증분이 표를 바꿨으므로 바닥은 이관
+// 판이다 - 그 아래 021 · 020 도 표 · 칸을 더했고 019 만 인덱스를 더했다. 그 위 023 은 인덱스만(사람 차례 기록의 항목 인덱스), 024 는
+// 이관 밖 새 표만(서브 프로젝트), 025 · 026 · 027 은 NULL 칸만(항목 고정 · 개정 행 고정 셈, 세션의 띄운 자리 · 사람이 연 세션, 항목의
+// 부모) 더했고, 028 · 029 는 이관 밖 새 표만(서버 보드 저장된 보기, 알림 원장), 030 은 NULL 칸만(세션의 띄움 기록), 031 · 032 · 033 ·
+// 034 · 036 은 이관 밖 새 표만(기기 점유 · 기기 세션 관측 · 알림 시도, 첨부, 기기 관측, 서버 비밀, 대화 관측), 035 는 NULL 칸만(물은
+// 대화의 묶음), 037 은 인덱스만(대화로 세션 찾기) 더했고, 038 은 명시 폐기 표 하나(session_inbox)만 지웠으므로 대상의 꼭대기는 38 이다.
+// 아래쪽은 새 표 증분을 건너지 않는다.
 func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	top := pg.Steps[len(pg.Steps)-1].To
-	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 37 || pg.BaselineVersion != 18 {
-		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 37 이어야 한다",
+	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 38 || pg.BaselineVersion != 18 {
+		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 38 이어야 한다",
 			got, pg.ImportCeiling(), pg.BaselineVersion, pg.ImportVersion, top)
 	}
 	for _, c := range []struct {
@@ -1199,14 +1246,16 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 		}
 	}
 
-	// 꼭대기 규칙도 떼어 잰다: 이관 판에서 위로 더하기만 한 증분만 따르고, 표를 바꾼 증분 · 빈칸에서 선다. 이관 판 아래 증분은
-	// 보지 않는다. 새 표 · NULL 칸 갈래는 이관 판 위의 증분만 받는다(그 아래의 새 표 · 칸은 SQLite 에도 있어 옮기는 것이다).
+	// 꼭대기 규칙도 떼어 잰다: 이관 판에서 위로 더하기만 한 증분과 명시 폐기 증분만 따르고, 표를 바꾼 증분 · 빈칸에서 선다. 이관 판
+	// 아래 증분은 보지 않는다. 새 표 · NULL 칸 갈래는 이관 판 위의 증분만 받는다(그 아래의 새 표 · 칸은 SQLite 에도 있어 옮기는 것이다).
+	// 폐기 갈래는 폐기 규칙의 판 · 표 한 쌍(38 · session_inbox)의 `DROP TABLE` 한 문장만 받는다.
 	col := func(to int) pg.Step {
 		return pg.Step{To: to, SQL: "ALTER TABLE item ADD COLUMN z" + fmt.Sprint(to) + " text;"}
 	}
 	dflt := func(to int) pg.Step {
 		return pg.Step{To: to, SQL: "ALTER TABLE item ADD COLUMN z" + fmt.Sprint(to) + " text DEFAULT 'a';"}
 	}
+	drop := func(to int, sql string) pg.Step { return pg.Step{To: to, SQL: sql} }
 	iv := pg.ImportVersion
 	for _, c := range []struct {
 		name       string
@@ -1229,6 +1278,11 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 		{"이관 판 아래 인덱스는 따른다", []pg.Step{tbl(iv - 2), idx(iv - 1)}, iv - 2, iv - 1},
 		{"이관 판 아래 새 표는 안 따른다", []pg.Step{tbl(iv - 2), fresh(iv - 1)}, iv - 2, iv - 2},
 		{"이관 판 아래 NULL 칸은 안 따른다", []pg.Step{tbl(iv - 2), col(iv - 1)}, iv - 2, iv - 2},
+		{"폐기 규칙의 표 하나를 지운 증분", []pg.Step{tbl(37), drop(38, "DROP TABLE session_inbox;")}, 37, 38},
+		{"폐기 위의 인덱스", []pg.Step{tbl(37), drop(38, "DROP TABLE session_inbox;"), idx(39)}, 37, 39},
+		{"다른 표를 지운 038 에서 선다", []pg.Step{tbl(37), drop(38, "DROP TABLE item;"), idx(39)}, 37, 37},
+		{"문장이 더 붙은 038 에서 선다", []pg.Step{tbl(37), drop(38, "DROP TABLE session_inbox;\nCREATE INDEX x ON item(id);")}, 37, 37},
+		{"다른 판의 같은 DROP 에서 선다", []pg.Step{tbl(37), idx(38), drop(39, "DROP TABLE session_inbox;")}, 37, 38},
 	} {
 		if got := pg.CeilingOf(c.steps, c.base); got != c.want {
 			t.Errorf("%s: 꼭대기 %d(기대 %d)", c.name, got, c.want)

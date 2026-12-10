@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"net/http"
 	"strings"
 	"testing"
 )
@@ -13,8 +12,8 @@ import (
 //     launch(배너 갈래) 계산에만 쓴다.
 //   - 경로 의미 검사에 걸린 launch_rel 은 세션 열기를 거절하지 않는다(로그는 입구 · 사유 코드 · 바이트 수만).
 //   - 풀기가 거절하는 것(NUL · 잘못된 형)은 지금처럼 400 이고 원장이 안 바뀐다.
-//   - 받는 곳 적기가 관측을 쓰는 유일한 자리다: launch_observed 표지가 있으면 빈 칸은 관측 실패(NULL), 표지 없이 값만 실어도 관측이고,
-//     검사에 걸린 launch_rel 은 관측 실패로 적는다(로그는 받는 곳 적기 입구로 가른다).
+//   - 두 칸을 세션 행에 쓰던 유일한 자리(받는 곳 적기 PUT /api/v1/sessions/{id}/inbox)는 걷었다 - 이제 쓰는 자리가 없고(옛 값이
+//     굳어 남는다), 그 경로는 404 다(inbox_contract_test). 띄운 자리 관측은 fd agent 의 기기 세션 관측(PUT /api/v1/devices/self/sessions)이 맡는다.
 
 // launchOf 는 세션 열기 응답의 두 칸이다. 칸이 응답에 없으면 has 가 거짓이다.
 type launchOf struct {
@@ -75,36 +74,6 @@ func TestOpenSessionDoesNotStoreTheLaunchFields(t *testing.T) {
 	if n := e.rawCell(`SELECT COUNT(*) FROM session WHERE launch_rel IS NOT NULL OR attended IS NOT NULL`); n != "0" {
 		t.Fatalf("세션 열기 뒤 관측이 적힌 행 %s 개 - 0 이어야 한다", n)
 	}
-}
-
-// 받는 곳 적기의 관측 세 상태를 전선에서 잰다.
-func TestPutInboxLaunchObservationStates(t *testing.T) {
-	e := newEnv(t, nil)
-	id := e.openSessionWith("cc-obs", map[string]any{"harness": "claude"})
-	cell := func() string {
-		return e.rawCell(`SELECT COALESCE(launch_rel, '<NULL>') || '|' || COALESCE(attended::text, '<NULL>') FROM session WHERE id = '` + id + `'`)
-	}
-	put := func(label string, body map[string]any, want string) {
-		t.Helper()
-		if w := e.write(http.MethodPut, "/api/v1/sessions/"+id+"/inbox", body); w.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", label, w.Code, w.Body.String())
-		}
-		if got := cell(); got != want {
-			t.Fatalf("%s: (launch_rel|attended) = %s, 기대 %s", label, got, want)
-		}
-	}
-	put("관측", map[string]any{"socket": "/tmp/fd-test/o.sock", "launch_observed": true, "launch_rel": "board", "attended": true}, "board|true")
-	put("같은 소켓의 생략", map[string]any{"socket": "/tmp/fd-test/o.sock"}, "board|true")
-	put("관측 실패 둘(표지만)", map[string]any{"socket": "/tmp/fd-test/o.sock", "launch_observed": true}, "<NULL>|<NULL>")
-	put("다시 관측", map[string]any{"socket": "/tmp/fd-test/o.sock", "launch_observed": true, "launch_rel": "board", "attended": true}, "board|true")
-	put("관측 실패(표지 + 빈 칸)", map[string]any{"socket": "/tmp/fd-test/o.sock", "launch_observed": true, "attended": true}, "<NULL>|true")
-	put("표지 없이 값만", map[string]any{"socket": "/tmp/fd-test/o.sock", "launch_rel": "docs"}, "docs|<NULL>")
-	put("검사에 걸린 값", map[string]any{"socket": "/tmp/fd-test/o.sock", "launch_observed": true, "launch_rel": "secret-dir//x", "attended": true},
-		"<NULL>|true")
-	if logs := e.logs.String(); !strings.Contains(logs, `"where":"inbox"`) || strings.Contains(logs, "secret-dir") {
-		t.Fatalf("받는 곳 적기의 검사 로그가 입구를 가르지 않거나 원문을 실었다:\n%s", logs)
-	}
-	put("다른 소켓의 생략", map[string]any{"socket": "/tmp/fd-test/p.sock"}, "<NULL>|<NULL>")
 }
 
 // 세션 열기 응답의 launch(띄운 자리의 갈래)는 이번 요청이 launch_rel 을 실어 받았을 때만 실린다 - 생략으로 둔 옛 관측은 새로 확인한

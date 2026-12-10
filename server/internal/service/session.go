@@ -41,8 +41,8 @@ type OpenSessionInput struct {
 	// Harness 는 이 카드를 연 도구다(claude·codex). **선언에서만 온다.**
 	// 빈 값은 「미상」이고 저장층이 그것을 NULL 로 둔다 — claude 로 접지 않는다.
 	Harness string
-	// LaunchRel · Attended 는 띄운 자리 · 사람이 연 세션인가의 로컬 관측이다(증분 026). 소켓 분류 칸(launch_rel · attended)에는 **저장하지
-	// 않는다** - 그 두 칸은 받는 곳 소켓을 분류하는 관측이라 쓰는 자리는 받는 곳 적기(store.PutInbox) 하나다. Attended 가 실려 오면(claude 의
+	// LaunchRel · Attended 는 띄운 자리 · 사람이 연 세션인가의 로컬 관측이다(증분 026). 세션 행의 두 칸(launch_rel · attended)에는 **저장하지
+	// 않는다** - 쓰던 자리(옛 받는 곳 적기)는 0.104 에서 걷었고 사다리의 관측은 fd agent 의 기기 세션 관측이다. Attended 가 실려 오면(claude 의
 	// SessionStart 훅) 이 열기를 띄움으로 보고 띄움 기록(증분 030, store.Tx.MarkLaunched)에 둘을 적는다. LaunchRel 은 응답의 Launch(배너
 	// 갈래) 계산에도 쓴다. 정규형 검사(judge.CanonicalLaunchRel)에 걸리면 생략으로 친다(세션 열기는 거절하지 않는다 - launchObservation).
 	LaunchRel *string

@@ -3,13 +3,13 @@ package lang
 // catalog 은 한국어 출력 → 영어의 표다. **위에서부터 차례로** 적용한다 — 긴 문장이 먼저,
 // 문장 안의 조각(단어·시각·수)이 나중이다. 문법은 lang.go 의 compileRule 을 보라.
 var catalog = [][2]string{
-	// 조정 세션 배너 첫 줄의 역할 꼬리(coordinatorBannerTail) - 역할 둘 × 받음 셋. 세션 줄의 {$} 가 삼키기 전에 먼저 바꾼다.
-	{" · 이 세션: 서브 프로젝트 {w} 조정(보드 알림 받음)", " · this session: coordinates sub-project {1} (receives board notifications)"},
-	{" · 이 세션: 서브 프로젝트 {w} 조정(이 기계에 보드 없음)", " · this session: coordinates sub-project {1} (no board on this machine)"},
-	{" · 이 세션: 서브 프로젝트 {w} 조정(보드 알림 등록 못 함)", " · this session: coordinates sub-project {1} (could not register for board notifications)"},
-	{" · 이 세션: 프로젝트 조정(보드 알림 받음)", " · this session: coordinates the project (receives board notifications)"},
-	{" · 이 세션: 프로젝트 조정(이 기계에 보드 없음)", " · this session: coordinates the project (no board on this machine)"},
-	{" · 이 세션: 프로젝트 조정(보드 알림 등록 못 함)", " · this session: coordinates the project (could not register for board notifications)"},
+	// 조정 세션 배너 첫 줄의 역할 꼬리(coordinatorBannerTail) - 역할 둘 × 로컬 받는 곳 적기 결과 셋. 세션 줄의 {$} 가 삼키기 전에 먼저 바꾼다.
+	{" · 이 세션: 서브 프로젝트 {w} 조정(보드 알림 받는 곳 등록됨)", " · this session: coordinates sub-project {1} (board notification receiver registered)"},
+	{" · 이 세션: 서브 프로젝트 {w} 조정(보드 알림 받는 곳 건너뜀)", " · this session: coordinates sub-project {1} (board notification receiver skipped)"},
+	{" · 이 세션: 서브 프로젝트 {w} 조정(보드 알림 받는 곳 등록 못 함)", " · this session: coordinates sub-project {1} (could not register the board notification receiver)"},
+	{" · 이 세션: 프로젝트 조정(보드 알림 받는 곳 등록됨)", " · this session: coordinates the project (board notification receiver registered)"},
+	{" · 이 세션: 프로젝트 조정(보드 알림 받는 곳 건너뜀)", " · this session: coordinates the project (board notification receiver skipped)"},
+	{" · 이 세션: 프로젝트 조정(보드 알림 받는 곳 등록 못 함)", " · this session: coordinates the project (could not register the board notification receiver)"},
 	// 받는 세션 배너 첫 줄의 fd agent 꼬리(cmd/fd 의 agentBannerTail) - 세션 줄의 {$} 가 삼키기 전에 먼저 바꾼다.
 	{" · fd agent 다시 뜨는 중(서비스 {w} - 안 뜨면 fd agent status)", " · fd agent restarting (service {1} - fd agent status if it does not come up)"},
 	{" · fd agent 꺼짐 - 서비스는 깔렸는데 안 돈다(fd agent status)", " · fd agent off - the service is installed but not running (fd agent status)"},

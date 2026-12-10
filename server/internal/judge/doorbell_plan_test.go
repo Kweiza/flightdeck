@@ -17,9 +17,9 @@ var planT0 = time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
 func planAt(d time.Duration) time.Time { return planT0.Add(d) }
 
 func planRung(n int, ids ...string) Rung {
-	r := Rung{Rung: n, Name: RungNames[n], Sessions: []model.SessionInbox{}}
+	r := Rung{Rung: n, Name: RungNames[n], Sessions: []RungSession{}}
 	for _, id := range ids {
-		r.Sessions = append(r.Sessions, model.SessionInbox{SessionID: id})
+		r.Sessions = append(r.Sessions, RungSession{SessionID: id})
 	}
 	return r
 }

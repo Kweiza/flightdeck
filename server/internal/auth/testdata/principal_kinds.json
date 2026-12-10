@@ -1,0 +1,14 @@
+{
+ "about": "주체 갈래와 인증 단계 이름의 금 표. 옛 Python 보드가 fd 를 누구로 읽는지 가르던 목록(두 파이썬 판이 같았다)을 찍은 것이고, 이제 Go 판이 정본이다. 이 이름은 바깥에 보인다(/metrics 의 주체별 계수 · whoami 의 kind · /healthz 의 auth_mode). 갈래를 더하거나 바꾸면 여기를 함께 고친다.",
+ "kinds": [
+  "device",
+  "shared",
+  "anonymous",
+  "web",
+  "bootstrap"
+ ],
+ "modes": [
+  "transition",
+  "accounts"
+ ]
+}

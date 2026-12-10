@@ -1,0 +1,14 @@
+{
+ "about": "사람 차례 꼬리표 이름의 금 표. 옛 Python 보드가 원장에 쓰고 읽던 이름(두 파이썬 판이 같았다)을 찍은 것이고, 이제 Go 판이 정본이다. 원장에는 옛 철자(status:owner*)로 적힌 카드가 남으니, 바꾸면 이관을 함께 정한다.",
+ "human": [
+  "status:human",
+  "status:human-done",
+  "status:human-ask"
+ ],
+ "running": "status:running",
+ "legacy": {
+  "status:owner": "status:human",
+  "status:owner-ask": "status:human-ask",
+  "status:owner-done": "status:human-done"
+ }
+}

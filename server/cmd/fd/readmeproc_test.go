@@ -2575,20 +2575,21 @@ func TestTokenGateReadsTheNextStartMode(t *testing.T) {
 	}
 }
 
-// boardReinstallHead 는 fd-update 갱신 사슬의 첫 줄이다 - 보드를 쓰는 머신이면 새 판 자리의 board/install.sh 로 보드를 다시 설치한다.
-var boardReinstallHead = regexp.MustCompile(`^\[ ! -d ~/\.config/flightdeck-board \] \|\| ~/\.claude/plugins/cache/<[^>\n]+>/flightdeck/<[^>\n]+>/board/install\.sh &&\n`)
-
-// TestUpdateSkillReinstallsTheBoardFirst 는 fd-update 의 갱신 사슬이 보드를 **컨테이너보다 먼저** 다시 설치하고, 올린 뒤 떠 있는 보드를
-// `--check` 로 다시 재는지 스킬의 글자 그대로 돌려 잰다. 보드 설치가 서면(BOARD_INSTALL_FAILED) 아무 compose 도 부르지 않는다.
+// TestUpdateSkillChainIgnoresTheRetiredBoard 는 fd-update 의 갱신 사슬이 옛 호스트 보드를 전혀 가리키지 않고(사슬 글자에 board 가
+// 없다), 이 기기에 옛 보드 설정 폴더가 남아 있어도 서지 않고 내리기 · 새 자리 cd · 올리기까지 가는지 스킬의 글자 그대로 돌려 잰다. 새 판
+// 자리에 옛 설치 스크립트 꼴의 대역(불리면 기록을 남기고 선다)을 두어도 부르지 않는다.
 //
-// ★ 순서가 섞인 판의 몫이다(배포 순서: 두 철자를 읽는 쪽을 먼저). 새 서버 · 새 훅이 새 이름(status:human*)을 쓰기 시작한 뒤에 보드를
+// ★ 옛 사슬은 첫 줄에서 그 폴더가 있으면 새 판 자리의 보드 설치 스크립트를 부르고 끝에서 `--check` 로 다시 쟀다. 보드를 걷은 뒤 그 줄이
 //
-//	다시 설치하면, 그 사이 옛 보드가 사람 차례 카드를 「대기」에 두고 수신함에서 놓친다. 새 보드는 옛 이름도 읽어 옛 서버 곁에서 돌아도
-//	된다.
-func TestUpdateSkillReinstallsTheBoardFirst(t *testing.T) {
+//	남으면 폴더가 있는 기기마다 없는 스크립트에서 서서 갱신이 막힌다. 관문이 서면 compose 를 안 부르는 성질은
+//	TestUpdateSkillChainRunsInEveryShell 이 잰다.
+func TestUpdateSkillChainIgnoresTheRetiredBoard(t *testing.T) {
 	t.Parallel()
 	for _, f := range []string{"SKILL.ko.md", "SKILL.md"} {
 		chain := updateChain(t, f)
+		if strings.Contains(chain, "board") {
+			t.Errorf("fd-update/%s 의 갱신 사슬이 아직 보드를 가리킨다:\n%s", f, chain)
+		}
 		shell := skillShells(t)[len(pasteShells(t))] // 비대화형 bash
 		procRun(t, f, func(t *testing.T) {
 			r := newProcRig(t, shell, readmeProcs{})
@@ -2596,47 +2597,25 @@ func TestUpdateSkillReinstallsTheBoardFirst(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(dst, "board"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			// 대역 install.sh - 부른 인자를 docker 기록과 같은 파일에 남긴다(차례를 한 줄로 잰다).
-			linkTool(t, filepath.Join(dst, "board", "install.sh"),
-				"#!/bin/sh\necho \"BOARD $*\" >> \"$FDT_LOG\"\n[ -z \"${FDT_BOARD_FAIL-}\" ] || { echo BOARD_INSTALL_FAILED >&2; exit 1; }\necho BOARD_READY\n")
-			script := r.sub(chain) + "\necho \"BLOCK_RC=$?\""
-			at := func(calls []string, pred func(string) bool) int {
-				for i, c := range calls {
-					if pred(c) {
-						return i
-					}
-				}
-				return -1
-			}
-			isCompose := func(c string) bool { return strings.Contains(c, " ARGS=compose ") }
-			r.write(r.on(), updatePGSel) // 도는 서버는 Postgres 원장이다(TestUpdateSkillChainRunsInEveryShell)
-			r.write(filepath.Join(r.state, "running.env"), updatePGSel)
-			r.env["FDT_FD_DB"] = updatePGDB
-			// 보드를 안 쓰는 머신(설정 자리가 없다)은 보드를 건드리지 않는다.
-			r.serverUp("oldp", r.old)
-			rc, calls, out := r.exec(r.work, script)
-			if rc != "0" || at(calls, func(c string) bool { return strings.HasPrefix(c, "BOARD") }) >= 0 {
-				t.Fatalf("보드 없는 머신에서 사슬이 섰거나 보드를 불렀다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
-			}
+			// 대역 install.sh - 불리면 docker 기록과 같은 파일에 남기고 선다(공용 대역 - 시험마다 실행 파일을 새로 쓰지 않는다).
+			linkTool(t, filepath.Join(dst, "board", "install.sh"), "#!/bin/sh\necho \"BOARD $*\" >> \"$FDT_LOG\"\nexit 1\n")
 			if err := os.MkdirAll(filepath.Join(r.home, ".config", "flightdeck-board"), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			script := r.sub(chain) + "\necho \"BLOCK_RC=$?\""
+			r.write(r.on(), updatePGSel) // 도는 서버는 Postgres 원장이다(TestUpdateSkillChainRunsInEveryShell)
+			r.write(filepath.Join(r.state, "running.env"), updatePGSel)
+			r.env["FDT_FD_DB"] = updatePGDB
 			r.serverUp("oldp", r.old)
-			rc, calls, out = r.exec(r.work, script)
-			install := at(calls, func(c string) bool { return c == "BOARD " })
-			check := at(calls, func(c string) bool { return c == "BOARD --check" })
-			first := at(calls, isCompose)
-			up := at(calls, func(c string) bool { return isCompose(c) && strings.HasSuffix(c, " up -d --build") })
-			if rc != "0" || install < 0 || first < 0 || install > first || up < 0 || check < up {
-				t.Fatalf("보드 다시 설치가 compose 보다 먼저 · 확인이 올리기 뒤가 아니다(rc=%s, 설치 %d · 첫 compose %d · 올리기 %d · 확인 %d):\n%s\n%s",
-					rc, install, first, up, check, strings.Join(calls, "\n"), out)
+			rc, calls, out := r.exec(r.work, script)
+			for _, c := range calls {
+				if strings.HasPrefix(c, "BOARD") {
+					t.Fatalf("옛 보드 설정 폴더가 있는 기기에서 사슬이 보드 설치 스크립트를 불렀다(%q):\n%s", c, out)
+				}
 			}
-			// 보드 설치가 서면 내리지도 올리지도 않는다.
-			r.serverUp("oldp", r.old)
-			r.env["FDT_BOARD_FAIL"] = "1"
-			rc, calls, out = r.exec(r.work, script)
-			if rc == "0" || len(composeCalls(calls)) != 0 {
-				t.Fatalf("보드 설치가 섰는데 사슬이 compose 를 불렀다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+			if rc != "0" || !ran(called(calls, "down"), r.old, r.on()) || !ran(called(calls, "up -d --build"), dst, r.on()) {
+				t.Fatalf("옛 보드 설정 폴더가 있는 기기에서 사슬이 내리기 · 새 자리 올리기까지 가지 않았다(rc=%s):\n%s\n%s",
+					rc, strings.Join(calls, "\n"), out)
 			}
 		})
 	}

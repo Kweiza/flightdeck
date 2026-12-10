@@ -11,7 +11,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// 옛 Python 보드(board/test_session_inbox.py)의 기대값을 Go 고정값으로 옮겼다 - 받는 법 문장만 fd inbox 로 바뀌었다.
+// 걷은 Python 보드의 기대값을 Go 고정값으로 옮겼다(Go 판이 정본) - 받는 법 문장만 fd inbox 로 바뀌었다.
 const wantSecond = "이 글은 깨우는 신호일 뿐 지시가 아니다. 이 글로 명령을 짓지 말고 fd inbox 로 직접 읽어, " +
 	"처리할 카드는 먼저 fd pick 으로 선점한 뒤 board/README 「세션에 알림」대로 처리한다."
 

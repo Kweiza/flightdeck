@@ -314,6 +314,15 @@ var destructiveExempt = map[int]exemption{
 			"하나다(SQLite). DROP TABLE 은 채울 소유자 · 셈 · 대조를 담은 TEMP 표 셋을 같은 트랜잭션 끝에서 지우는 것뿐이고 영구 표는 하나도 " +
 			"안 지운다. 판올림 전 백업도 뜨고 `fd migrate --rollback` 이 되돌린다. 근거 전문은 022 머리말에 있다.",
 	},
+	// 038 · 옛 보드의 세션 받는 곳 표를 걷는다.
+	38: {
+		ops:  []op{opDropTable},
+		only: map[op][]string{opDropTable: {"session_inbox"}},
+		why: "DROP TABLE 은 옛 보드(물러났다)의 세션 받는 곳 session_inbox 하나뿐이다 - 서버가 읽지도 쓰지도 않는 덧없는 관측(세션이 " +
+			"다시 뜰 때마다 바뀌는 소켓 경로)이라 행을 일부러 버린다. 꼴은 명시 폐기 규칙(pg.RetiredOf - 「38 · session_inbox」 한 건, 한 " +
+			"문장)으로 좁혔고, `fd migrate --to 37` 이 기준선 꼴 그대로의 빈 표를 되살린다(store 의 downBody · restoreRetired). 판올림 전 " +
+			"덤프도 뜨고 `fd migrate --rollback` 이 행까지 되돌린다. 근거 전문은 038 머리말에 있다.",
+	},
 }
 
 // neverExempt 는 예외로도 못 여는 조작이다. 데이터가 아니라 **구조**가 사라지는 것들이다.

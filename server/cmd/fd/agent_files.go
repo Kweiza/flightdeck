@@ -476,7 +476,8 @@ const (
 //	① 내 파일 F 가 있고 k ≤ F 의 차례(끝 표지면 ended_tick) → 건너뜀(늦은 훅).
 //	② 시작: 같은 소켓의 남의 등록 P 가 k 보다 늦은 차례면 건너뜀, 아니면 F = 등록(tick = start_tick = k) · P 는 지운다(교체).
 //	③ 프롬프트: P 가 있으면 P.tick < k 이고 P 의 소켓 객체가 지금 그 경로의 것과 다를 때만 교체, 아니면 건너뜀(산 등록을 못 민다).
-//	   갱신이면 start_tick 은 같은 소켓 · 같은 객체면 그대로 아니면 k, 빈 모드는 같은 start_tick 일 때 있던 모드.
+//	   갱신이면 start_tick 은 같은 소켓 · 같은 객체면 그대로 아니면 k.
+//	시작 · 프롬프트 모두 빈 모드는 내 파일 F 가 끝나지 않았고 같은 소켓 · 같은 객체면 F 의 모드다(시작의 start_tick 은 그래도 k).
 //	④ 끝: F 를 끝 표지 {ended_tick: k} 로(없어도 쓴다 - 늦은 프롬프트가 되살리지 못하게).
 //
 // 남의 cc 파일은 ② · ③ 의 교체 말고는 건드리지 않는다.
@@ -519,8 +520,12 @@ func regApply(dir *privDir, event string, k int64, reg sessionReg, now time.Time
 			replace = true
 		}
 		reg.V, reg.Tick, reg.StartTick, reg.EndedTick, reg.WrittenAt = regVersion, k, k, 0, stamp
-		if event != regEventStart && hasOld && !old.ended() && old.Socket == reg.Socket && sameSockID(old.SockID, reg.SockID) {
-			reg.StartTick = old.StartTick
+		if hasOld && !old.ended() && old.Socket == reg.Socket && sameSockID(old.SockID, reg.SockID) {
+			if event != regEventStart {
+				reg.StartTick = old.StartTick
+			}
+			// 빈 모드는 「모른다」다(이어지는 SessionStart - clear · compact · resume, 모드 없는 프롬프트). 같은 소켓 객체의 산 등록이 적어 둔
+			// 모드를 둔다 - 비우면 다음 프롬프트까지 권한 모드를 모르는 세션으로 울린다.
 			if reg.Mode == "" {
 				reg.Mode = old.Mode
 			}

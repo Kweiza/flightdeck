@@ -15,7 +15,8 @@ import (
 // 무엇을 어떤 순서로 옮기고, 어떤 값을 거절하고, 행을 어떻게 재는지(verify.go)만 정한다. 두 원장을 열고 읽고 쓰는 실행은
 // store 의 importsqlite.go 다. 거꾸로(Postgres → SQLite) 옮기는 길은 없다.
 //
-// ★ 표 목록(tables)은 이관 판(ImportVersion)의 표 · 칸을 손으로 적은 것이다. 이관은 그 목록이 그대로 맞는 판 범위
+// ★ 표 목록(tables)은 이관 판(ImportVersion)의 표 · 칸을 손으로 적은 것이다 - SQLite 원본의 모양이다. 대상(Postgres)의 판이 그 위
+// 증분으로 그 가운데 표를 일부러 지웠으면(retirements) 그 판의 옮기는 표는 TablesAt 이다. 이관은 그 목록이 그대로 맞는 판 범위
 // (ImportFloor..ImportVersion)만 받는다 - 범위 안 판끼리는 인덱스만 다르다. 표나 칸을 바꾸는 증분이 두 엔진에 함께 오르면 이
 // 목록도 같이 고치고, 그 증분은 인덱스만 더한 것이 아니므로 범위의 아래 끝이 그 판으로 오른다. 증분 020(계정 표 넷 · 행위자
 // 칸) · 021(암호 재설정 링크 표) · 022(항목 담당자 칸)가 그것이라 범위는 판 22 하나다 - 판 21 이하의 원본은 먼저 이 판의 fd 로 판을 올린다
@@ -33,10 +34,11 @@ import (
 // 아니라 범위다(Transferable - 아래로 ImportFloor, 대상은 위로 ImportCeiling).
 //
 // ★ SQLite 판은 이 판에서 멈췄다. 그 위로 Postgres 에만 오른 증분은 더하기만 한 것(AdditionOf - 인덱스만 · 이관 밖의 새 표만 ·
-// 기존 표에 NULL 칸만)이어야 한다 - 그래야 판이 오른 Postgres 원장도 옮긴 모양이 같아 사본과 맞댄다(ImportCeiling, README 업그레이드
-// 덩이 7 의 재대조). import_test.go 의 TestSchemaVersionAboveImportIsAdditive 가 store.SchemaVersion 이 ImportCeiling 인지 잰다. 기존
-// 표 · 칸 · 행을 바꾸는 증분을 더하면 거기서 서고, 그때는 이 판 · 카탈로그(Tables) · 판 범위 · README 업그레이드 덩이의 재대조 순서를
-// 함께 고친다.
+// 기존 표에 NULL 칸만)이거나 명시 폐기 규칙의 옮기는 표 하나를 지운 것(RetiredOf)이어야 한다(ShapeOf) - 그래야 판이 오른 Postgres
+// 원장도 옮긴 모양이 같거나(더하기) 그 표 하나만 빠져(폐기 - TablesAt · RetiredAt) 사본과 맞댄다(ImportCeiling, README 업그레이드 덩이
+// 7 의 재대조). import_test.go 의 TestSchemaVersionAboveImportIsAdditive 가 store.SchemaVersion 이 ImportCeiling 인지 잰다. 그 밖의
+// 증분(기존 표 · 칸 · 행을 바꾼다)을 더하면 거기서 서고, 그때는 이 판 · 카탈로그(Tables) · 판 범위 · README 업그레이드 덩이의 재대조
+// 순서를 함께 고친다.
 const ImportVersion = 22
 
 // ImportFloor 는 이관 · 대조가 받는 가장 낮은 판이다. ImportVersion 에서 아래로 인덱스만 더한 증분(IndexOnly)을 거슬러
@@ -70,22 +72,26 @@ func floorOf(steps []Step, top, base int) int {
 }
 
 // ImportCeiling 은 이관 · 대조가 받는 **대상**(Postgres 원장)의 가장 높은 판이다. ImportVersion 에서 위로 더하기만 한 증분
-// (AdditionOf - 인덱스만 · 이관 밖의 새 표만 · 기존 표에 NULL 칸만)을 빈칸 없이 따라 닿는 판이다 - SQLite 판이 멈춘 뒤 Postgres 에만
-// 오른 증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과 정의
-// 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸, 027 - 항목의 부모 칸)이 그것이다.
+// (AdditionOf - 인덱스만 · 이관 밖의 새 표만 · 기존 표에 NULL 칸만)과 명시 폐기 규칙의 표 하나를 지운 증분(RetiredOf)을 빈칸 없이
+// 따라 닿는 판이다(ShapeOf) - SQLite 판이 멈춘 뒤 Postgres 에만 오른 증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 ·
+// 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과 정의 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸,
+// 027 - 항목의 부모 칸, 028 · 029 · 031 · 032 · 033 · 034 · 036 - 이관 밖 새 표, 030 · 035 - 기존 표의 NULL 칸, 037 - 인덱스, 038 - 옛 보드의
+// 받는 곳 표를 걷는다)이 그것이다.
 //
 // ★ ImportFloor 와 같은 규칙의 위쪽이다: 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 판의 원장도 옮길 것(Tables)이 같다.
 // 새 표만 더한 증분도 기존 표 · 칸 · 행을 안 바꾸고, 그 표는 SQLite 원본에 없어 옮기지 않는다(PGOnlyTables). 기본값 없는 NULL 칸만
 // 더한 증분도 기존 행을 안 바꾸고(모두 NULL), 그 칸은 SQLite 원본에 없어 옮기지 않는다(PGOnlyColumns). 이관 · 대조는 대상의 실제 판에
-// 있는 그 표가 비었는지(PGOnlyAt), 그 칸이 증분이 만든 모양 그대로 모두 NULL 인지(PGOnlyColumnsAt)만 따로 잰다. 아래쪽(ImportFloor)은
-// 새 표 · 새 칸 증분을 건너지 않는다: 그 아래 판으로 내리려면 표가 비고 칸이 모두 NULL 이어야 하므로 기록을 잃지 않는 내림이 늘 서는
-// 것이 아니다.
-// 그래서 업그레이드는 이관 판(22)까지만 깐 원장에 옮기고, 서버를 띄우기 전의 판올림(fd migrate)이 그 위 인덱스를 얹은 뒤에도
-// 같은 사본과 다시 맞댄다(README 업그레이드 덩이 7). 원본(SQLite)은 이 위로 오르지 않는다(Transferable 의 target).
+// 있는 그 표가 비었는지(PGOnlyAt), 그 칸이 증분이 만든 모양 그대로 모두 NULL 인지(PGOnlyColumnsAt)만 따로 잰다. 폐기 증분은 옮기는
+// 표 하나를 지운다 - 그 판부터 그 표는 「의도적 누락」이라 옮기지도 맞대지도 않고(TablesAt) 원본의 그 표 행 수를 보고에 적는다(RetiredAt,
+// store 의 checkTarget). 아래쪽(ImportFloor)은 새 표 · 새 칸 · 폐기 증분을 건너지 않는다: 그 아래 판으로 내리려면 표가 비고 칸이 모두
+// NULL 이어야 하므로(폐기는 내리면 빈 표가 선다 - 지운 행은 돌아오지 않는다) 기록을 잃지 않는 내림이 늘 서는 것이 아니다.
+// 그래서 업그레이드는 이관 판(22)까지만 깐 원장에 옮기고, 서버를 띄우기 전의 판올림(fd migrate)이 그 위 증분을 얹은 뒤에도
+// 같은 사본과 다시 맞댄다(README 업그레이드 덩이 7 - 판 38 부터는 받는 곳 표가 의도적 누락으로 적힌다). 원본(SQLite)은 이 위로 오르지
+// 않는다(Transferable 의 target).
 func ImportCeiling() int { return ceilingOf(Steps, ImportVersion) }
 
-// ceilingOf 는 증분 목록 steps 위에서 판 base 부터 위로 더하기만 한 증분(AdditionOf)을 빈칸 없이 따라 닿는 판이다. 순수 함수다 -
-// ImportCeiling 의 규칙을 지금 증분 목록과 떼어 잰다(import_test.go).
+// ceilingOf 는 증분 목록 steps 위에서 판 base 부터 위로 받는 꼴의 증분(ShapeOf - 더하기 · 명시 폐기)을 빈칸 없이 따라 닿는 판이다. 순수
+// 함수다 - ImportCeiling 의 규칙을 지금 증분 목록과 떼어 잰다(import_test.go).
 func ceilingOf(steps []Step, base int) int {
 	v := base
 	for _, st := range steps {
@@ -95,7 +101,7 @@ func ceilingOf(steps []Step, base int) int {
 		if st.To != v+1 {
 			break // 판 v+1 에 이르는 증분이 없다 - 빈칸 위로는 오르지 않는다
 		}
-		if _, ok := AdditionOf(st); !ok {
+		if _, ok := ShapeOf(st); !ok {
 			break
 		}
 		v++
@@ -494,12 +500,50 @@ var pgOnly = []Table{
 	{Name: "conversation_seen", Since: 36, Cols: []Column{key(txt("machine_id")), key(txt("cc_session_id")), txt("signal_at"), txt("device_at")}},
 }
 
-// Tables 는 옮기는 표 전부다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고, 증분 020 · 021 의 계정 표는
-// 그것을 가리키는 표보다 앞에(account · invite · web_session · password_reset), 기기를 가리키는 device_code 는 끝에 둔다.
-// 읽기만 한다.
+// Tables 는 옮기는 표 전부다 - 이관 판(SQLite 원본)의 모양이다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고,
+// 증분 020 · 021 의 계정 표는 그것을 가리키는 표보다 앞에(account · invite · web_session · password_reset), 기기를 가리키는 device_code 는
+// 끝에 둔다. 읽기만 한다.
 //
 // ★ 자기 참조(judgment.supersedes)는 순서로 못 푼다. 옮기기는 FK 검사를 커밋으로 미룬다(기준선의 FK 는 전부 DEFERRABLE 이다).
+// ★ 원본 쪽(훑기 · 모양 재기)은 이것을 쓴다. **대상**의 판을 아는 자리(빈 대상 재기 · 옮기기 · 순번 · 행 대조 · 키 상한)는 그 판의 표
+// TablesAt 을 쓴다 - 폐기한 표(retirements)가 빠진다. 폐기한 표를 여기서 빼지 않는다: 판 22..32 대상은 그 행을 계속 옮기고 맞댄다.
 func Tables() []Table { return tables }
+
+// TablesAt 은 판 v 의 Postgres 원장이 갖는 옮기는 표다: Tables 에서 판 v 까지의 증분이 일부러 지운 표(RetiredAt)를 뺀 것(FK 순서
+// 그대로). 순수 함수다.
+func TablesAt(v int) []Table {
+	out := make([]Table, 0, len(tables))
+	for _, t := range tables {
+		if !slices.ContainsFunc(RetiredAt(v), func(r Retirement) bool { return r.Table == t.Name }) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// Retirement 는 명시 폐기 규칙 한 줄이다: 판 To 의 증분이 옮기는 표 Table 을 일부러 지운다(RetiredOf). 그 판부터 그 표는 대상에 없고,
+// 이관 · 대조는 그것을 「의도적 누락」으로 적는다 - 옮기지도 맞대지도 않는다.
+type Retirement struct {
+	To    int
+	Table string
+}
+
+// RetiredAt 은 판 v 의 Postgres 원장이 일부러 지운 옮기는 표다(To ≤ v, 적힌 순서). 순수 함수다.
+func RetiredAt(v int) []Retirement {
+	var out []Retirement
+	for _, r := range retirements {
+		if r.To <= v {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// retirements 는 명시 폐기 규칙 전부다(판 순). 한 줄이 「그 판의 증분이 그 표를 지워도 된다」는 판단이다 - 행을 버리는 증분이라 SQL 꼴만
+// 보고 받지 않는다(RetiredOf 의 ★). 표는 옮기는 표(Tables)이고 판은 이관 판 위다 - import_test.go 가 잰다.
+//   - 38 · session_inbox: 옛 보드(로컬 Python 보드)의 세션 받는 곳(소켓 · 권한 모드). 그 보드가 물러나 서버가 읽지도 쓰지도 않는 덧없는
+//     관측이다(038_session_inbox_retire.sql).
+var retirements = []Retirement{{To: 38, Table: "session_inbox"}}
 
 var tables = []Table{
 	{Name: "account", Cols: []Column{key(txt("id")), ref(nn(txt("login"))), nn(txt("display_name")), txt("email"),

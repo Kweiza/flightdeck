@@ -14,7 +14,7 @@ import (
 
 // 칸반의 구조 축(스펙 「서버 보드」의 갈래 · 서브태스크): 카드마다의 갈래 · 가족 칩 재료, 머리의 갈래 집계 · 갈래마다 조정 세션 · 낡음 건강
 // 줄, 카드 상세의 「알림이 갈 칸」. 판정은 이미 있는 것만 쓴다 - 갈래 judge.AttachOf · tallyBranches, 닫을 차례 board.ChildrenClosed, 사다리
-// ladderHead(judge.DoorbellLadder), 낡음 SubprojectHealth. 화면은 갈래 · 낡음 · 사다리를 계산하지 않는다.
+// accountLadders(judge.DoorbellLadder), 낡음 SubprojectHealth. 화면은 갈래 · 낡음 · 사다리를 계산하지 않는다.
 //
 // ★ 목록 · 갈래 · 가족 · 건강 재료는 칸반 스냅숏(store.BoardSnapshot) 한 읽기다. 조정 세션 · 사다리는 다른 스냅숏이라 표시 전용이다 - 쓰기의
 //   기대값으로 쓰지 않는다(쓰기 기대값은 상세의 item.parent · view.rev 뿐이다).
@@ -187,10 +187,11 @@ func healthView(h *SubprojectHealth) *KanbanHealth {
 	return &KanbanHealth{SubprojectHealth: *h, Line: h.Line()}
 }
 
-// kanbanCoordinators 는 갈래마다 · 프로젝트 몫의 조정 세션 줄을 읽기 스냅숏 하나에서 짓는다: 이 프로젝트의 재료(갈래 색인 · 후보)를 한 번
-// 읽고 갈래마다 그 갈래에 붙은 카드의 재료로 바꾼다(branchLadder - 서브 프로젝트는 고정한 빈 카드, 멤버는 그 자리 안 카드: 초인종이 그
-// 갈래 카드에 짓는 것과 같은 재료 · 같은 judge.DoorbellLadder). 프로젝트 몫은 빈 카드다. 질의가 정의 · 멤버 수에 비례하지 않는다. 같은
-// 결과는 표에 한 번만 싣는다(coordKey). 표시 전용이다. 못 읽으면 표 · 자리가 모두 nil 이고 실패 한 줄(coordinator)이다. 반환은 표에 든
+// kanbanCoordinators 는 갈래마다 · 프로젝트 몫의 조정 세션 줄을 읽기 스냅숏 하나에서 짓는다: 이 프로젝트의 재료(띄움 기록 · 계정마다 후보 ·
+// 갈래 색인)를 한 번 읽고(accountLadders - 빈 카드), 갈래마다 그 갈래에 지금 새로 맡길 일(ask)이 받을 계정(askRecipients - 쓰기의 askMaterial 과
+// 같은 규칙)마다 그 갈래에 붙은 카드의 재료로 바꾼 사다리의 첫 칸이다(branchLadder - 서브 프로젝트는 고정한 빈 카드, 멤버는 그 자리 안 카드:
+// 초인종이 그 갈래 카드에 짓는 것과 같은 재료 · 같은 judge.DoorbellLadder). 프로젝트 몫은 빈 카드다. 질의가 정의 · 멤버 수에 비례하지 않는다.
+// 같은 결과는 표에 한 번만 싣는다(coordKey). 표시 전용이다. 못 읽으면 표 · 자리가 모두 nil 이고 실패 한 줄(coordinator)이다. 반환은 표에 든
 // 세션 id 들이다(세션 칸을 함께 읽는다).
 func (s *Service) kanbanCoordinators(ctx context.Context, project string, b *KanbanBranches, d *derive) []string {
 	if b == nil || len(b.Branches) == 0 {
@@ -199,7 +200,12 @@ func (s *Service) kanbanCoordinators(ctx context.Context, project string, b *Kan
 	var lines []*ProgressCoordinator
 	share, at := 0, make([]int, len(b.Branches))
 	err := s.st.ReadTx(ctx, func(r store.Reader) error {
-		in, by, err := s.ladderRead(ctx, r, project, store.DoorbellCard{}, nil)
+		now := s.now()
+		launched, err := store.LaunchedCoordinatorsIn(ctx, r, project, now)
+		if err != nil {
+			return err
+		}
+		base, per, err := s.accountLadders(ctx, r, project, store.DoorbellCard{}, nil, launchedAccounts(launched), now)
 		if err != nil {
 			return err
 		}
@@ -214,9 +220,12 @@ func (s *Service) kanbanCoordinators(ctx context.Context, project string, b *Kan
 			lines = append(lines, c)
 			return len(lines) - 1
 		}
-		share = put(ladderTop(in, by))
+		rule, accounts := askRecipients(base, nil, launched)
+		share = put(coordLine(rule, accounts, base.BranchesKnown, per, nil))
 		for i, br := range b.Branches {
-			at[i] = put(ladderTop(branchLadder(in, judge.BranchRef{Kind: br.Kind, Name: br.Name}), by))
+			ref := judge.BranchRef{Kind: br.Kind, Name: br.Name}
+			rule, accounts := askRecipients(base, &ref, launched)
+			at[i] = put(coordLine(rule, accounts, base.BranchesKnown, per, func(in judge.LadderInput) judge.LadderInput { return branchLadder(in, ref) }))
 		}
 		return ctx.Err()
 	})
@@ -263,8 +272,9 @@ func coordKey(c *ProgressCoordinator) string {
 	return string(b)
 }
 
-// cardRoute 는 카드 하나의 「알림이 갈 칸」이다(ladderHead - 카드의 세션 열쇠 · 고정 · 경로). 읽기 스냅숏 하나이고 표시 전용이다. 못 읽으면
-// nil 과 실패 한 줄(route)이다.
+// cardRoute 는 카드 하나의 「알림이 갈 칸」이다: 그 카드의 사람 동작(댓글 · 했어 · 고르기 · 옮기기 · 담당자) 알림이 받을 계정(store.CardRecipientsIn
+// - 쓰기와 같은 재료 · 규칙)마다 그 카드의 사다리 첫 칸(accountLadders - 카드의 세션 열쇠 · 고정 · 경로). 읽기 스냅숏 하나이고 표시 전용이다.
+// 못 읽으면 nil 과 실패 한 줄(route)이다.
 func (s *Service) cardRoute(ctx context.Context, project, itemID string, d *derive) *ProgressCoordinator {
 	var out *ProgressCoordinator
 	err := s.st.ReadTx(ctx, func(r store.Reader) error {
@@ -272,9 +282,15 @@ func (s *Service) cardRoute(ctx context.Context, project, itemID string, d *deri
 		if err != nil {
 			return err
 		}
-		if out, err = s.ladderHead(ctx, r, project, card, keys); err != nil {
+		rule, accounts, err := store.CardRecipientsIn(ctx, r, project, itemID)
+		if err != nil {
 			return err
 		}
+		base, per, err := s.accountLadders(ctx, r, project, card, keys, accounts, s.now())
+		if err != nil {
+			return err
+		}
+		out = coordLine(rule, accounts, base.BranchesKnown, per, nil)
 		return ctx.Err()
 	})
 	if err != nil {
@@ -284,17 +300,20 @@ func (s *Service) cardRoute(ctx context.Context, project, itemID string, d *deri
 	return out
 }
 
-// fillCoordFacts 는 조정 세션 줄들의 세션 사실을 세션 칸 rows 에서 채운다(없는 세션은 Found 거짓 - 지어 내지 않는다). 계정은 원장 계정 칸이다.
-// 창 판정(in_span)은 하지 않는다 - null 이고 화면은 「관측 안 함」이다(진행 화면의 창 판정을 다른 스냅숏에서 흉내 내지 않는다).
+// fillCoordFacts 는 조정 세션 줄들의 세션 사실을 세션 칸 rows 에서 채운다(없는 세션은 Found 거짓 - 지어 내지 않는다). 받는 계정의 사람 칸은
+// 원장 계정 칸이다(세션은 그 계정 기기의 후보라 세션마다 계정을 따로 싣지 않는다). 창 판정(in_span)은 하지 않는다 - null 이고 화면은 「관측 안 함」이다(진행 화면의 창 판정을 다른 스냅숏에서 흉내 내지 않는다).
 func fillCoordFacts(rows map[string]store.BoardSession, accounts map[string]board.Person, lines ...*ProgressCoordinator) {
 	for _, c := range lines {
 		if c == nil {
 			continue
 		}
-		for i := range c.Sessions {
-			id := c.Sessions[i].ID
-			c.Sessions[i].ProgressSessionFacts = sessionFacts(rows[id], id, nil) // 칸반 · 상세는 창을 재지 않는다(관측 안 함)
-			c.Sessions[i].Account = board.PersonOf(accounts, rows[id].AccountID)
+		for a := range c.Accounts {
+			line := &c.Accounts[a]
+			line.Account = board.PersonOf(accounts, line.AccountID)
+			for i := range line.Sessions {
+				id := line.Sessions[i].ID
+				line.Sessions[i].ProgressSessionFacts = sessionFacts(rows[id], id, nil) // 칸반 · 상세는 창을 재지 않는다(관측 안 함)
+			}
 		}
 	}
 }

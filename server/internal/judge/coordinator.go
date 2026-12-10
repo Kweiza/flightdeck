@@ -7,16 +7,14 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// 조정 세션 판정 하나 - 「이 세션이 보드 초인종을 받을 조정 세션인가」. 사람이 연 Claude Code 세션이고 받는 소켓이 있으면 조정
-// 세션이다. 부르는 자리는 셋이고 모두 이 함수만 거친다: 훅의 받는 곳 적기 · 배너(cmd/fd coordinatorSkip, 로컬 관측), 서버의 받는 곳
-// 적기 문(store.PutInbox, 첫 등록 요청 · 기존 등록 행), 받는 세션 사다리의 후보 거르기(기존 등록 행).
+// 조정 세션 판정 하나 - 「이 세션이 초인종을 받을 조정 세션인가」. 사람이 연 Claude Code 세션이고 받는 소켓이 있으면 조정
+// 세션이다. 부르는 자리는 둘이고 모두 이 함수만 거친다: 훅의 로컬 받는 곳 적기 · 배너(cmd/fd coordinatorSkip, 로컬 관측), 받는 세션
+// 사다리의 후보 거르기(fd agent 가 맡긴 기기 세션 관측).
 //
-// ★ 입력의 **출처**를 가른다. 같은 「소켓이 있다」도 로컬 환경에서는 이 프로세스의 사실이고, 첫 등록 요청에서는 요청에 소켓 글이
-// 실렸다는 것이고, 기존 등록 행에서는 이미 받는 곳 행이 있다는 것이다. 셋을 한 증거로 쓰면 새 미상 행이 자기 첫 요청으로 옛 행의
-// 예외를 얻는다.
-// ★ 서버 쪽의 미상(하네스 NULL · attended NULL)은 **인증이 아니라 명시적 호환 예외**로만 통과한다(Compat). 옛 플러그인은 attended 를
-// 안 싣고(증분 026 전), 그 판의 훅은 받는 곳을 적기 전에 자기 환경으로 이미 걸렀다. 알려진 비-Claude 하네스 · attended=false 는
-// 예외로 살리지 않는다. 두 칸은 같은 기기 자격을 나눠 쓰는 프로세스의 자기 신고라 권한 근거가 아니다 - 이 판정은 라우팅만 가른다
+// ★ 입력의 **출처**를 가른다. 같은 「소켓이 있다」도 로컬 환경에서는 이 프로세스의 사실이고, 기기 세션 관측에서는 그 기기의 fd agent 가
+// 소켓에 닿았다는 것이다.
+// ★ 서버 쪽의 미상(하네스 NULL · attended NULL)은 **인증이 아니라 명시적 호환 예외**로만 통과한다(Compat). 관측을 싣지 않은 옛 등록은
+// attended 가 없다. 알려진 비-Claude 하네스 · attended=false 는 예외로 살리지 않는다. 두 칸은 같은 기기 자격을 나눠 쓰는 프로세스의 자기 신고라 권한 근거가 아니다 - 이 판정은 라우팅만 가른다
 // (인가는 service.CanActOnSession 이 따로 한다).
 
 // CoordinatorSource 는 판정 입력의 출처다.
@@ -25,10 +23,7 @@ type CoordinatorSource uint8
 const (
 	// CoordLocal 은 이 프로세스(훅을 쏜 Claude Code)의 로컬 관측이다: 선언 하네스 · 환경의 attended · 환경의 소켓.
 	CoordLocal CoordinatorSource = iota + 1
-	// CoordFirstPut 은 받는 곳이 아직 없는 세션에 받는 곳을 처음 적는 요청이다: 행의 하네스, 요청이 실은 attended(없으면 행 값),
-	// 요청의 소켓.
-	CoordFirstPut
-	// CoordRegistered 는 이미 받는 곳이 적힌 세션 행이다(다시 적기 · 사다리 후보): 행의 하네스 · attended, 소켓은 그 행이 있다는 것.
+	// CoordRegistered 는 fd agent 가 맡긴 기기 세션 관측이다(사다리 후보): 세션 행의 하네스 · 관측의 attended, 소켓은 그 관측이 있다는 것.
 	CoordRegistered
 )
 
@@ -42,8 +37,7 @@ const (
 
 // 호환 예외의 이름(CoordinatorVerdict.Compat)이다. 통과는 했지만 근거가 관측이 아니라 옛 판 호환이라는 표지다.
 const (
-	CoordCompatFirstPut   = "legacy_first_put" // 첫 등록 요청의 미상 하네스 · attended(옛 플러그인의 첫 PUT)
-	CoordCompatRegistered = "legacy_row"       // 기존 등록 행의 미상 하네스 · attended(옛 판이 적은 행)
+	CoordCompatRegistered = "legacy_row" // 기기 세션 관측의 미상 하네스 · attended(관측을 안 실은 옛 등록)
 )
 
 // CoordinatorInput 은 판정 재료다. Attended 의 nil 은 「모른다」다(로컬 관측에서는 생기지 않는다 - 환경에서 늘 값이 나온다).
@@ -74,11 +68,8 @@ func CoordinatorWhy(in CoordinatorInput) CoordinatorVerdict {
 		if in.Attended == nil || !*in.Attended {
 			return CoordinatorVerdict{Why: CoordUnattended}
 		}
-	case CoordFirstPut, CoordRegistered:
-		name := CoordCompatFirstPut
-		if in.Source == CoordRegistered {
-			name = CoordCompatRegistered
-		}
+	case CoordRegistered:
+		name := CoordCompatRegistered
 		switch {
 		case in.Harness == "":
 			compat = name

@@ -64,8 +64,6 @@ func sessionWriteCases() []sessionWriteCase {
 		{"POST /api/v1/sessions/{id}/workspaces", http.MethodPost, onSess("/workspaces"), plain(map[string]any{"project": testProject, "path": "/srv/other", "is_primary": false})},
 		{"POST /api/v1/sessions/{id}/rekey", http.MethodPost, onSess("/rekey"), plain(map[string]any{"cc_session_id": "cc-stolen"})},
 		{"POST /api/v1/sessions/{id}/prescriptions", http.MethodPost, onSess("/prescriptions"), plain(map[string]any{})},
-		{"PUT /api/v1/sessions/{id}/inbox", http.MethodPut, onSess("/inbox"), plain(map[string]any{"socket": "/tmp/fd-test/stolen.sock", "mode": "default"})},
-		{"DELETE /api/v1/sessions/{id}/inbox", http.MethodDelete, onSess("/inbox"), plain(map[string]any{"socket": "/tmp/fd-test/victim.sock"})},
 		{"POST /api/v1/items", http.MethodPost, fixed("/api/v1/items"), withSess(map[string]any{"id": "x-1", "title": "t", "body": "b"})},
 		{"POST /api/v1/items/{id}/claim", http.MethodPost, fixed(item + "/claim"), withSess(nil)},
 		{"POST /api/v1/claims/leave", http.MethodPost, fixed("/api/v1/claims/leave"), withSess(map[string]any{"item_id": ownItem, "reason": "남이 놓았다"})},
@@ -208,8 +206,6 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 	}, victim), "항목")
 	e.okBody(t, e.write(http.MethodPost, "/api/v1/items/"+ownItem+"/claim",
 		map[string]any{"project": testProject, "session_id": sess}, victim), "선점")
-	e.okBody(t, e.write(http.MethodPut, "/api/v1/sessions/"+sess+"/inbox",
-		map[string]any{"socket": "/tmp/fd-test/victim.sock", "mode": "default"}, victim), "받는 곳")
 
 	send := func(c sessionWriteCase, tok reqOpt) (int, string) {
 		var body any

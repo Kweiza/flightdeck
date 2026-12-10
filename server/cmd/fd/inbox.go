@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,30 +18,22 @@ import (
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-// 세션이 받는 곳: 보드 초인종의 배달 주소(board/README 「세션에 알림」).
+// 세션이 받는 곳: 보드 알림의 배달 주소(board/README 「조정자가 읽는 곳」).
 //
-// SessionStart · UserPromptSubmit 훅이 세션을 연 김에 그 세션의 cross-session messaging 소켓과 권한 모드를
-// 원장에 적는다(PUT /api/v1/sessions/{id}/inbox). 보드는 그 프로젝트 · 그 기계의 것을 읽어 보낸다.
-// 예전에는 보드 폴더에 따로 적고(board/session_inbox.py hook) 폴더 접두로 프로젝트를 다시 판정했다.
-// 세션의 프로젝트는 이 원장이 git-common-dir 로 이미 정해 두었으므로 그 둘째 장부 · 둘째 판정을 없앴다.
+// SessionStart · UserPromptSubmit 훅이 세션을 연 김에 그 세션의 cross-session messaging 소켓과 권한 모드를 **이 기기의 상태 폴더**에
+// 적는다(아래 「로컬 받는 곳」). 서버 원장이 알림을 짓고 그 계정의 fd agent 가 시도를 받아 이 기록으로 세션 소켓에 잇는다. 0.103 까지는
+// 원장에도 적었다(PUT /api/v1/sessions/{id}/inbox - 옛 Python 보드가 읽었다) - 0.104 에서 그 표와 경로를 걷었다.
 //
 // ★ CLAUDE_CODE_MESSAGING_TOKEN 은 읽지도 보내지도 않는다. 그 토큰은 「이 세션의 자식 프로세스」를 증명하는
-//   값이고 macOS · Linux 에서는 연결에 없어도 되며, 자식이 아닌 보드가 내밀어도 쓸모가 없다(실측 2.1.330).
-//   보내지 않으면 원장 · 로그 · 응답 어디에도 샐 것이 없다.
+//   값이고 macOS · Linux 에서는 연결에 없어도 되며, 자식이 아닌 보내는 쪽이 내밀어도 쓸모가 없다(실측 2.1.330).
 // ★ 사람이 연 세션만 적는다. -p · SDK 작업자는 보드 알림을 받을 사람이 없다(attended).
 // ★ Claude Code 하네스로 선언된 훅만 적는다. 소켓 환경 변수는 그 Claude Code 프로세스의 것인데 자식 프로세스에
-//   그대로 물려간다: 조정 세션이 띄운 codex 의 훅이 부모 소켓(과 ATTENDED=1)을 보고 자기 카드의 받는 곳으로 적자,
-//   보드가 부모 소켓에 codex 세션 id 를 실어 보내 부모는 버렸고(id 불일치), 같은 소켓의 맞는 등록까지 밀려났다.
-//   미상(빈 값)도 적지 않는다: 하네스는 환경으로 못 가른다(app.go 의 harness).
-// ★ 보드를 깔지 않은 기계(보드 설정 폴더가 없음)에서는 아무것도 안 보낸다: 그 기계의 받는 곳은 읽을 보드가 없다.
-// ★ 실패는 훅을 막지 않는다(hook.go 머리말). 옛 서버(018 이전)는 이 경로를 몰라 404 · 405 를 내고,
-//   그때는 다음 프롬프트가 다시 적으므로 서버가 올라간 뒤 저절로 채워진다.
+//   그대로 물려간다: 조정 세션이 띄운 codex 의 훅이 부모 소켓(과 ATTENDED=1)을 보고 자기 카드의 받는 곳으로 적으면 알림이 부모
+//   소켓에 codex 세션 id 를 싣고 간다. 미상(빈 값)도 적지 않는다: 하네스는 환경으로 못 가른다(app.go 의 harness).
+// ★ 실패는 훅을 막지 않는다(hook.go 머리말).
 
 // EnvMessagingSocket 은 Claude Code 가 훅 환경에 주는 그 세션의 inbox 소켓이다.
 const EnvMessagingSocket = "CLAUDE_CODE_MESSAGING_SOCKET"
-
-// boardConfigDir 는 보드 설정 폴더다(홈 아래). board/README 「설정」의 BOARD_AUTH · BOARD_WATCH 가 사는 자리.
-const boardConfigDir = ".config/flightdeck-board"
 
 // sessionAttended 는 사람이 연 세션인가다. -p · SDK 작업자는 CLAUDE_CODE_SESSION_ATTENDED=0, 터미널 세션은 1
 // (없으면 entrypoint 가 cli 인지로 본다).
@@ -128,21 +119,9 @@ func (a *App) inboxMode(ctx context.Context, p HookPayload) string {
 	return modeFromSettings(os.ReadFile, strings.TrimSpace(project), homeDir(a.env))
 }
 
-// inboxSkip 은 이 세션의 받는 곳을 적지 않을 까닭이다(적을 것이면 ""). 소켓도 함께 낸다.
-func (a *App) inboxSkip() (socket, why string) {
-	home := homeDir(a.env)
-	if home == "" {
-		return "", "no_home"
-	}
-	if st, err := os.Stat(filepath.Join(home, boardConfigDir)); err != nil || !st.IsDir() {
-		return "", "no_board"
-	}
-	return coordinatorSkip(a.env, a.harness)
-}
-
 // coordinatorSkip 은 이 세션을 조정 세션(사람이 띄운 claude 세션 - 받는 소켓이 있다)으로 치지 않을 까닭이다(칠 것이면 ""). 소켓도
-// 함께 낸다. 받는 곳 적기(inboxSkip)와 배너 첫 줄의 꼬리(조정 역할 · 서브 프로젝트 낡음)가 같이 쓴다. 판정은 judge.CoordinatorWhy
-// 하나다 - 여기는 이 프로세스의 환경을 로컬 관측(CoordLocal)으로 옮기는 겉이다(서버의 받는 곳 문 · 사다리 후보와 같은 함수).
+// 함께 낸다. 로컬 받는 곳 적기(receiverTurn)와 배너 첫 줄의 꼬리(조정 역할)가 같이 쓴다. 판정은 judge.CoordinatorWhy 하나다 - 여기는
+// 이 프로세스의 환경을 로컬 관측(CoordLocal)으로 옮기는 겉이다(서버의 사다리 후보와 같은 함수).
 func coordinatorSkip(env func(string) (string, bool), harness string) (socket, why string) {
 	attended := sessionAttended(env)
 	sock, _ := env(EnvMessagingSocket)
@@ -157,9 +136,9 @@ func coordinatorSkip(env func(string) (string, bool), harness string) (socket, w
 }
 
 // launchObs 는 이 프로세스(훅을 쏜 Claude Code)의 로컬 관측이다: 띄운 자리(그 폴더의 저장소 뿌리 기준 상대 경로) · 사람이 연
-// 세션인가. 세션 열기(SessionStart - 배너 갈래 계산에만)와 받는 곳 적기(SessionStart · UserPromptSubmit - 소켓과 함께 저장)가 같은
-// 값을 싣는다. Observed 는 이 프로세스가 쟀다는 것이다(선언 claude): 그때 nil 칸은 관측 실패이고 받는 곳 적기가 그것을 명시적
-// 「모른다」로 실어 서버가 NULL 로 적는다 - 생략(옛 훅)과 가르지 않으면 앞 프로세스의 값이 이 소켓에 붙는다(store.LaunchObs).
+// 세션인가. 세션 열기(SessionStart - 배너 갈래 · 띄움 기록)와 로컬 받는 곳 적기(SessionStart · UserPromptSubmit - 소켓과 함께 저장,
+// fd agent 가 기기 세션 관측으로 서버에 올린다)가 같은 값을 싣는다. Observed 는 이 프로세스가 쟀다는 것이다(선언 claude): 그때 nil 칸은
+// 관측 실패이고 명시적 「모른다」로 적힌다 - 생략과 가르지 않으면 앞 프로세스의 값이 이 소켓에 붙는다.
 type launchObs struct {
 	Observed bool
 	Rel      *string
@@ -177,13 +156,13 @@ const launchGitWaitDelay = 200 * time.Millisecond
 // launchGitOutMax 는 그 git 출력 하나의 바이트 상한이다(두 줄 - 공통 디렉토리와 prefix). 넘으면 관측 실패다.
 const launchGitOutMax = 4 << 10
 
-// launchObservation 은 이 프로세스의 로컬 관측을 한 번 재어 둔다(훅 하나 안에서 세션 열기와 받는 곳 적기가 같은 값을 쓴다).
+// launchObservation 은 이 프로세스의 로컬 관측을 한 번 재어 둔다(훅 하나 안에서 세션 열기와 로컬 받는 곳 적기가 같은 값을 쓴다).
 //
 // ★ 선언 하네스가 claude 일 때만 잰다. codex 훅은 부모의 CLAUDE_PROJECT_DIR · ATTENDED=1 을 물려받으므로 재면 남의 관측이다 - 둘 다
 // 생략이다. 미상도 생략이다(하네스는 환경으로 못 가른다).
 // ★ 받는 곳을 옮길 때도 이 값이 함께 간다: 프롬프트를 다른 워크트리에서 치면 3중키가 다른 세션 행이 열리고 받는 곳이 그 행으로
-// 옮는데, 이 관측을 소켓과 한 요청에 실어 같은 Tx 에서 덮는다(store.PutInbox). 다시 재는 것은 **같은 프로세스**의 환경이라 같은
-// cc 의 다른 --resume 프로세스 · 다른 저장소의 값을 복사하지 않는다.
+// 옮는데, 이 관측을 소켓과 한 기록에 실어 같이 덮는다(registerReceiver). 다시 재는 것은 **같은 프로세스**의 환경이라 같은 cc 의 다른
+// --resume 프로세스 · 다른 저장소의 값을 복사하지 않는다.
 func (a *App) launchObservation(ctx context.Context) launchObs {
 	if a.launch != nil {
 		return *a.launch
@@ -329,77 +308,15 @@ func (w *capWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-type inboxReq struct {
-	Socket string `json:"socket"`
-	Mode   string `json:"mode"`
-	// LaunchObserved · LaunchRel · Attended 는 이 프로세스의 로컬 관측이다(launchObservation). LaunchObserved 가 참이면 빈 칸은 관측
-	// 실패(서버가 NULL 로 적는다)다. 옛 서버는 모르는 칸을 버린다.
-	LaunchObserved bool    `json:"launch_observed,omitempty"`
-	LaunchRel      *string `json:"launch_rel,omitempty"`
-	Attended       *bool   `json:"attended,omitempty"`
-}
-
-// 받는 곳 적기의 결과(tellInbox)다. 배너가 「조정 역할」과 「이 보드에서 지금 받음」을 가르는 데 쓴다.
-const (
-	inboxRegistered  = "registered"  // 원장에 적었다(서버가 받았다 - 수신 확인은 아니다)
-	inboxNoBoard     = "no_board"    // 이 기계에 보드 설정 폴더(또는 홈)가 없어 적지 않았다
-	inboxSkipped     = "skipped"     // 조정 세션이 아니거나 세션이 없어 적지 않았다
-	inboxRefused     = "refused"     // 서버의 조정 세션 문이 거절했다(409 not_coordinator)
-	inboxFailed      = "failed"      // 안 적힌 것이 확정인 실패(서버가 상태로 거절 · 옛 서버 · 보내기 전 미도달)
-	inboxUnconfirmed = "unconfirmed" // 요청은 나갔는데 응답을 잃었다(전송 오류 · 시간 초과 - ErrOutcomeUnknown): 적혔을 수 있다
-)
-
-// tellInbox 는 그 카드의 받는 곳을 원장에 적고 결과를 낸다. 실패는 로그로만 남긴다(훅을 막지 않는다).
-//
-// ★ 아웃박스에 싣지 않는다(a.cli.Write 가 아니라 do). 서버가 닿지 않을 때 줄 세워 뒀다가 나중에 재생하면
-// 그 사이 끝난 세션의 소켓이 되살아난다. 다음 프롬프트가 지금 값을 다시 적는 것이 맞다.
-// ★ 이 프로세스의 로컬 관측(launchObservation)을 소켓과 함께 싣는다 - 받는 곳이 다른 세션 행으로 옮겨 가면 띄운 자리도 같이 간다.
-func (a *App) tellInbox(ctx context.Context, sessionID string, mode func() string) string {
-	sock, why := a.inboxSkip()
-	switch {
-	case why == "no_home" || why == "no_board":
-		a.log.Debug("받는 곳을 적지 않는다", "why", why)
-		return inboxNoBoard
-	case why != "":
-		a.log.Debug("받는 곳을 적지 않는다", "why", why)
-		return inboxSkipped
-	case sessionID == "":
-		return inboxSkipped
-	}
-	obs := a.launchObservation(ctx)
-	_, _, err := a.cli.do(ctx, http.MethodPut, "/api/v1/sessions/"+urlPath(sessionID)+"/inbox",
-		inboxReq{Socket: sock, Mode: mode(), LaunchObserved: obs.Observed, LaunchRel: obs.Rel, Attended: obs.Attended},
-		FreshKey(a.cli.Session))
-	if err == nil {
-		return inboxRegistered
-	}
-	var ae *APIError
-	switch {
-	case errors.Is(err, ErrOutcomeUnknown):
-		// 결과 모름은 「못 함」이 아니다 - 서버가 이미 적었을 수 있다. 다시 보내지 않는다(다음 프롬프트가 지금 값을 다시 적는다).
-		a.log.Warn("받는 곳 적기: 요청은 나갔는데 응답을 잃었다(적혔는지 모른다)", "error", err.Error())
-		return inboxUnconfirmed
-	case errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == service.CodeNotCoordinator:
-		a.log.Info("받는 곳 적기: 서버가 조정 세션이 아니라고 거절했다", "status", ae.Status)
-		return inboxRefused
-	case errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed):
-		// 옛 서버(018 이전)이거나 그 카드가 사라졌다. 프롬프트마다 경고를 쌓지 않는다.
-		a.log.Debug("받는 곳 적기: 서버가 이 경로를 모른다", "status", ae.Status)
-	default:
-		a.log.Warn("받는 곳 적기 실패", "error", err.Error())
-	}
-	return inboxFailed
-}
-
 // coordinatorBannerTail 은 조정 세션 배너 첫 줄의 역할 꼬리다. 순수 함수다. 부르는 쪽이 이 프로세스가 조정 세션인지(coordinatorSkip) ·
-// 응답이 캐시가 아닌지를 먼저 가린다. place 는 이번 세션 열기의 띄운 자리 갈래(서버가 낸 자리 - 역할이 아니다), told 는 받는 곳 적기의
-// 결과다(tellInbox).
+// 응답이 캐시가 아닌지를 먼저 가린다. place 는 이번 세션 열기의 띄운 자리 갈래(서버가 낸 자리 - 역할이 아니다), recv 는 로컬 받는 곳
+// 적기의 결과다(registerReceiver).
 //
-// ★ 「조정 역할」과 「이 보드에서 지금 받음」을 가른다: 보드 설정이 없는 기계에서 적기를 건너뛰어도 역할은 참이다. 받음은 서버가
-// 받는 곳을 받았다는 것이지 수신 확인이 아니다.
+// ★ 「조정 역할」과 「알림 받는 곳」을 가른다: 받는 곳을 못 적어도 역할은 참이다. 등록됨은 이 기기의 fd agent 가 읽을 자리에 적었다는
+// 것이지 울림 확인이 아니다(울림은 fd agent 가 돌아야 한다 - fd agent status).
 // ★ 자리를 모르면(옛 서버 · 띄운 자리 관측 실패 · 갈래 재료를 못 읽음) 침묵한다 - 「모른다」를 「프로젝트 조정」으로 지어내지 않는다.
 // ★ 서브 프로젝트 이름은 정의의 이름 꼴을 지난 것만 싣는다(배너는 세션이 읽는 글이다).
-func coordinatorBannerTail(place *service.LaunchPlace, told string) string {
+func coordinatorBannerTail(place *service.LaunchPlace, recv string) string {
 	if place == nil {
 		return ""
 	}
@@ -410,34 +327,39 @@ func coordinatorBannerTail(place *service.LaunchPlace, told string) string {
 		}
 		role = "서브 프로젝트 " + place.Subproject + " 조정"
 	}
-	recv := "보드 알림 등록 못 함"
-	switch told {
-	case inboxRegistered:
-		recv = "보드 알림 받음"
-	case inboxUnconfirmed:
-		recv = "보드 알림 등록 미확인"
-	case inboxNoBoard:
-		recv = "이 기계에 보드 없음"
+	what := "보드 알림 받는 곳 등록 못 함"
+	switch recv {
+	case recvRegistered:
+		what = "보드 알림 받는 곳 등록됨"
+	case recvSkipped:
+		what = "보드 알림 받는 곳 건너뜀"
 	}
-	return " · 이 세션: " + role + "(" + recv + ")"
+	return " · 이 세션: " + role + "(" + what + ")"
 }
 
 // ── 로컬 받는 곳(fd agent 가 읽는다) ──
 //
-// 훅은 원장 PUT inbox(옛 Python 보드 몫 - 위)와 따로, 이 기기의 상태 폴더에 그 세션의 받는 곳을 적는다:
-// <상태>/sessions/<서버 이름>/<cc>.json(agent_files.go). fd agent 가 그 파일로 시도의 세션을 소켓에 잇는다. 보드 설정 폴더 유무와 무관하고,
-// 조정 세션(coordinatorSkip 을 지난 세션)만 적는다.
+// 훅은 이 기기의 상태 폴더에 그 세션의 받는 곳을 적는다: <상태>/sessions/<서버 이름>/<cc>.json(agent_files.go). fd agent 가 그 파일로
+// 시도의 세션을 소켓에 잇는다. 조정 세션(coordinatorSkip 을 지난 세션)만 적는다.
 //
 // ★ 차례(.tick)는 stdin 을 읽은 직후 · 네트워크 전에 받고(receiverTurn), 쓰기는 세션 좌표를 받은 뒤 다시 잠금을 잡고 한다(registerReceiver)
 // - 네트워크가 느린 훅의 늦은 쓰기가 그 사이 같은 소켓에 등록한 새 세션을 덮지 않게 차례로 가른다(regApply).
 // ★ 잠금을 못 잡으면 그 훅은 받는 곳을 안 고친다(잠금 없이 덮지 않는다 - 한 줄 기록). 훅은 fail-open 이다.
 
-// receiverTurn 은 이 훅의 받는 곳 차례다. 적을 세션이 아니면(조정 세션 아님 · cc 꼴 · 서버 항목 없음 · 잠금 실패) 빈 값이다. dir 은
-// 차례를 받은 받는 곳 폴더의 핸들이다(고치기도 그 폴더에 한다) - 훅이 끝날 때 close 한다.
+// 로컬 받는 곳 적기의 결과(registerReceiver)다. 배너가 이 세션이 fd agent 의 울림을 받을 자리에 적혔는지를 말한다.
+const (
+	recvRegistered = "registered" // 이 세션의 받는 곳을 적었다(regWritten · regReplaced · 끝 표지 regEnded)
+	recvSkipped    = "skipped"    // 적을 세션이 아니다(fd agent 를 못 도는 OS · 조정 세션 아님 · cc 꼴 · 서버 이름 없음 · 세션 좌표 없음) · 더 늦은 차례가 이미 적었다
+	recvFailed     = "failed"     // 적으려 했는데 못 했다(폴더 · 차례 · 잠금 · 쓰기 실패, 소켓 객체를 못 잼, 같은 소켓의 산 등록을 못 밂)
+)
+
+// receiverTurn 은 이 훅의 받는 곳 차례다. 적을 세션이 아니면(조정 세션 아님 · cc 꼴 · 서버 항목 없음) 빈 값이고, 적을 세션인데 폴더 ·
+// 차례를 못 받았으면 failed 만 참이다. dir 은 차례를 받은 받는 곳 폴더의 핸들이다(고치기도 그 폴더에 한다) - 훅이 끝날 때 close 한다.
 type receiverTurn struct {
 	dir        *privDir
 	cc, socket string
 	k          int64
+	failed     bool
 }
 
 func (t receiverTurn) close() { t.dir.close() }
@@ -455,29 +377,36 @@ func (a *App) receiverTurn(p HookPayload) receiverTurn {
 	dir, err := regFolder(agentRoot(a.env, homeDir(a.env)), server)
 	if err != nil {
 		a.log.Warn("받는 곳 폴더를 못 쓴다 - 이 훅은 받는 곳을 안 고친다", "error", err.Error())
-		return receiverTurn{}
+		return receiverTurn{failed: true}
 	}
 	k, err := regTakeTick(dir)
 	if err != nil {
 		dir.close()
 		a.log.Warn("받는 곳 차례를 못 받았다 - 이 훅은 받는 곳을 안 고친다", "error", err.Error())
-		return receiverTurn{}
+		return receiverTurn{failed: true}
 	}
 	return receiverTurn{dir: dir, cc: cc, socket: sock, k: k}
 }
 
-// registerReceiver 는 차례 t 로 받는 곳을 고친다(event: regEventStart · regEventPrompt · regEventEnd). fdSession 은 원장 세션 id, mode 는
-// 권한 모드를 한 번만 재는 자리다(끝 표지는 둘 다 안 쓴다). 소켓 객체를 못 재면 등록하지 않는다.
-func (a *App) registerReceiver(ctx context.Context, t receiverTurn, event, fdSession string, mode func() string) {
-	if t.k == 0 {
-		return
+// registerReceiver 는 차례 t 로 받는 곳을 고치고 결과(recv…)를 낸다(event: regEventStart · regEventPrompt · regEventEnd). fdSession 은 원장
+// 세션 id, mode 는 권한 모드를 한 번만 재는 자리다(끝 표지는 둘 다 안 쓴다). 소켓 객체를 못 재면 등록하지 않는다.
+func (a *App) registerReceiver(ctx context.Context, t receiverTurn, event, fdSession string, mode func() string) string {
+	switch {
+	case t.failed:
+		return recvFailed
+	case t.k == 0:
+		return recvSkipped
 	}
 	reg := sessionReg{CC: t.cc}
 	if event != regEventEnd {
+		if fdSession == "" {
+			a.log.Debug("받는 곳을 등록하지 않는다", "why", "no_session")
+			return recvSkipped
+		}
 		id, ok := sockIDAt(t.socket)
-		if !ok || fdSession == "" {
-			a.log.Debug("받는 곳을 등록하지 않는다", "why", "no_socket_or_session")
-			return
+		if !ok {
+			a.log.Debug("받는 곳을 등록하지 않는다", "why", "no_socket")
+			return recvFailed
 		}
 		obs := a.launchObservation(ctx)
 		reg = sessionReg{CC: t.cc, FdSession: fdSession, Socket: t.socket, SockID: &id, Mode: mode(), Project: a.proj.ID,
@@ -486,12 +415,24 @@ func (a *App) registerReceiver(ctx context.Context, t receiverTurn, event, fdSes
 	res, err := regApply(t.dir, event, t.k, reg, a.now())
 	if err != nil {
 		a.log.Warn("받는 곳을 못 고쳤다", "error", err.Error())
-		return
+		return recvFailed
 	}
 	a.log.Debug("받는 곳", "result", res, "tick", t.k)
+	return recvOf(res)
 }
 
-// modeOnce 는 이 훅의 권한 모드를 한 번만 재는 자리다(원장 받는 곳과 로컬 받는 곳이 같은 값을 쓴다 - ps 를 두 번 돌리지 않는다).
+// recvOf 는 regApply 의 결과를 배너의 셋으로 접는다. 순수 함수다.
+func recvOf(res string) string {
+	switch res {
+	case regWritten, regReplaced, regEnded:
+		return recvRegistered
+	case regLate:
+		return recvSkipped
+	}
+	return recvFailed // regYield - 같은 소켓의 산 등록을 못 밀었다(이 세션은 그 소켓의 받는 곳이 아니다)
+}
+
+// modeOnce 는 이 훅의 권한 모드를 한 번만 잰다(재지 않을 훅에서는 ps 를 안 돌린다).
 func (a *App) modeOnce(ctx context.Context, p HookPayload) func() string {
 	return sync.OnceValue(func() string { return a.inboxMode(ctx, p) })
 }

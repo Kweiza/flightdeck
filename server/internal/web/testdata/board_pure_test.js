@@ -1059,8 +1059,8 @@ test("previewNotes · previewHint · previewMissingText: 바깥 내용 표지 ·
   assert.doesNotMatch(iso, /격리가 아니다/);
   assert.doesNotMatch(plain, /COEP|Cross-Origin-Resource-Policy/); // 격리가 아닌 보드(평문)에서는 그 머리가 원인이 아니다
   assert.match(plain, /교차 출처 격리가 아니다\(평문 보드 등\) - 스레드\(SharedArrayBuffer\)/);
-  // 못 지은 주소: ? / # 머리만 상대 미리보기(등록 없음), 나머지는 스킴이 없다.
-  for (const raw of ["?level=2", "/game/", "#start", "//cdn.example/g"]) assert.match(P.previewMissingText(raw), /^상대 미리보기다\. /, raw);
+  // 안 읽은 주소: ? / # 머리는 주소 뒤만 적은 줄(규약이 아니다), 나머지는 스킴이 없다.
+  for (const raw of ["?level=2", "/game/", "#start", "//cdn.example/g"]) assert.match(P.previewMissingText(raw), /^주소 뒤만 적은 미리보기다\. .* 전체 주소를 적는다/, raw);
   for (const raw of ["localhost:5173", "game.example/x", "127.0.0.1:8080/", "ftp://a.example/", "", null]) {
     assert.match(P.previewMissingText(raw), /^주소에 http:\/\/ · https:\/\/ 가 없다/, String(raw));
   }
@@ -1653,14 +1653,26 @@ test("레인 줄 행: 점유는 줄 행 단위(자원 하나라도)이고, 점�
   assert.equal(rows[1].astray, true); // c 가 쥐었는데 줄에 없다
 });
 
-test("조정 세션 줄: 칸 번호대로 말하고, 못 읽음 · 갈래 미확인 · 전달 대기를 가른다", () => {
-  assert.equal(P.coordText(null), null);
-  assert.equal(P.coordText({ rung: 3, name: "project" }), "프로젝트 조정 세션");
-  assert.match(P.coordText({ rung: 4, name: "workspace_root" }), /워크스페이스 뿌리/);
-  assert.match(P.coordText({ rung: 5, name: "project_all" }), /세션 전부/);
-  assert.match(P.coordText({ rung: 0, name: "" }), /전달 대기/);
-  assert.match(P.coordText({ rung: 5, name: "project_all", degraded: true }), /갈래 미확인/);
-  assert.match(P.coordText({ rung: 9, name: "new" }), /받는 칸 9\(new\)/); // 모르는 칸은 이름째로
+test("조정 세션 줄: 받는 계정마다 칸 번호대로 말하고, 못 읽음 · 받는 계정 없음 · 그 계정 전달 대기 · 갈래 미확인을 가른다", () => {
+  assert.equal(P.coordLines(null, 3, ""), null); // 못 읽음
+  const none = P.coordLines({ rule: "", degraded: false, accounts: [] }, 3, "");
+  assert.equal(none.accounts.length, 0);
+  assert.match(none.head, /받는 계정 없음 - .*만든 사람에게 간다/);
+  assert.match(P.coordLines({ rule: "", degraded: false, accounts: [] }, 1, "").head, /받는 계정 없음 - 이 카드의 사람 동작 알림/);
+  const two = P.coordLines({ rule: "coordinators", degraded: false, accounts: [
+    { account_id: "a1", account: { id: "a1", login: "al", name: "앨" }, rung: 3, name: "project", sessions: [{ id: "s1" }] },
+    { account_id: "b2", rung: 0, name: "", sessions: [] }] }, 3, "");
+  assert.match(two.head, /받는 계정: 24시간 안에 이 프로젝트에서 조정 세션을 띄운 계정/);
+  assert.deepEqual(J(two.accounts.map((a) => [a.who, a.text, a.sessions.length])), [
+    ["앨", "프로젝트 조정 세션", 1],
+    ["b2", "프로젝트 조정 세션 없음 · 올릴 칸도 없음 - 프로젝트 몫 알림은 전달 대기다", 0]]); // 계정마다 따로 - 합치지 않는다
+  assert.match(P.coordLines({ rule: "claimer", degraded: true, accounts: [{ account_id: "a1", rung: 5, name: "project_all", sessions: [] }] }, 1, "")
+    .accounts[0].text, /갈래 미확인/);
+  assert.match(P.coordLines({ rule: "creator", accounts: [{ account_id: "a1", rung: 9, name: "new" }] }, 1, "").accounts[0].text, /받는 칸 9\(new\)/);
+  assert.equal(P.coordSummary(null, 3, ""), null);
+  assert.equal(P.coordSummary({ rule: "coordinators", accounts: [{ account_id: "a1", rung: 3, name: "project" }, { account_id: "b2", rung: 4, name: "workspace_root" }] }, 3, ""),
+    "a1: 프로젝트 조정 세션 · b2: 프로젝트 조정 세션 없음 → 워크스페이스 뿌리의 조정 세션으로 올림");
+  assert.match(P.coordSummary({ rule: "", accounts: [] }, 2, "web"), /받는 계정 없음/);
 });
 
 test("세션 관측: 창 밖은 안 읽음, 첫 읽기는 관측 중, 못 읽은 브랜치는 미확인이다", () => {
@@ -1904,16 +1916,16 @@ test("사다리 글: 읽기 시작한 칸이 첫 칸이면 그 이름, 아니면
   assert.equal(P.ladderText({ rung: 1, name: "card" }, 1, ""), "카드의 세션");
   assert.equal(P.ladderText({ rung: 2, name: "subproject", subproject: "web" }, 1, ""), "카드의 세션 없음 → 서브 프로젝트 web 조정 세션으로 올림");
   assert.match(P.ladderText({ rung: 0, name: "" }, 1, ""), /이 카드의 알림은 전달 대기다/);
-  assert.equal(P.ladderText({ rung: 3, name: "project" }, 3, ""), P.coordText({ rung: 3, name: "project" }));
-  assert.equal(P.coordText({ rung: 4, name: "workspace_root" }), "프로젝트 조정 세션 없음 → 워크스페이스 뿌리의 조정 세션으로 올림");
-  assert.equal(P.coordText({ rung: 0, name: "" }), "프로젝트 조정 세션 없음 · 올릴 칸도 없음 - 프로젝트 몫 알림은 전달 대기다");
+  assert.equal(P.ladderText({ rung: 3, name: "project" }, 3, ""), "프로젝트 조정 세션");
+  assert.equal(P.ladderText({ rung: 4, name: "workspace_root" }, 3, ""), "프로젝트 조정 세션 없음 → 워크스페이스 뿌리의 조정 세션으로 올림");
+  assert.equal(P.ladderText({ rung: 0, name: "" }, 3, ""), "프로젝트 조정 세션 없음 · 올릴 칸도 없음 - 프로젝트 몫 알림은 전달 대기다");
   assert.match(P.ladderText({ rung: 7, name: "future" }, 1, ""), /받는 칸 7\(future\)/);
-  assert.match(P.ladderText({ rung: 3, name: "project", degraded: true }, 1, ""), /갈래 미확인/);
-  // 띄운 자리 줄: null 은 미확인, 빈 글은 뿌리, 다른 프로젝트 · 계정(칸반 · 상세만).
-  assert.equal(P.launchText({ project: "p", launch_rel: "web" }, "p", false), "띄운 자리: web");
-  assert.equal(P.launchText({ project: "p", launch_rel: null }, "p", false), "띄운 자리: 미확인");
-  assert.equal(P.launchText({ project: "root", launch_rel: "" }, "p", true), "띄운 자리: 저장소 뿌리 · 프로젝트 root · 계정 미확인");
-  assert.equal(P.launchText({ project: "p", launch_rel: "", account: { id: "a1", login: "al", name: "앨" } }, "p", true), "띄운 자리: 저장소 뿌리 · 계정 앨");
+  assert.match(P.ladderText({ rung: 3, name: "project" }, 1, "", true), /갈래 미확인/); // 표지는 줄의 것이다(계정 칸이 아니라)
+  assert.doesNotMatch(P.ladderText({ rung: 3, name: "project", degraded: true }, 1, ""), /갈래 미확인/);
+  // 띄운 자리 줄: null 은 미확인, 빈 글은 뿌리, 다른 프로젝트면 그 이름(계정은 계정 줄이 말한다).
+  assert.equal(P.launchText({ project: "p", launch_rel: "web" }, "p"), "띄운 자리: web");
+  assert.equal(P.launchText({ project: "p", launch_rel: null }, "p"), "띄운 자리: 미확인");
+  assert.equal(P.launchText({ project: "root", launch_rel: "" }, "p"), "띄운 자리: 저장소 뿌리 · 프로젝트 root");
 });
 
 test("부모 후보 · 본문: 화면 거름은 자기 · 지금 부모뿐이고, 안 읽음 · 읽는 중 · 못 읽음 · 실제 0 을 가르며, 본 부모 · 본 개정을 싣는다", () => {
@@ -1963,12 +1975,13 @@ test("갈래 거르기 꺼짐 한 줄 · 조정 세션 표의 자리 · 묶음",
   assert.equal(off({ branches: null, failures: [] }, ""), ""); // 거르기를 안 했다
   assert.match(off({ branches: null, failures: [{ axis: "subproject" }] }, "subproject:web"), /갈래 거르기 꺼짐\(갈래 미확인.*「web」/);
   assert.match(off({ branches: { branches: [] }, failures: [] }, "share"), /이 프로젝트에 갈래가 없다.*「프로젝트 몫」/);
-  const b = { coordinators: [{ rung: 3, name: "project", sessions: [] }, { rung: 2, name: "subproject", subproject: "api", sessions: [] }],
+  const b = { coordinators: [{ rule: "coordinators", accounts: [{ account_id: "a1", rung: 3, name: "project", sessions: [] }] },
+    { rule: "coordinators_sub", accounts: [{ account_id: "a1", rung: 2, name: "subproject", subproject: "api", sessions: [] }] }],
     branches: [{ kind: "subproject", name: "web", text: "서브 프로젝트 web", open: 1, coordinator: 0 },
       { kind: "subproject", name: "api", text: "서브 프로젝트 api", open: 2, coordinator: 1 },
       { kind: "member", name: "m", text: "멤버 m", open: 3, coordinator: 0 }],
     project_share_open: 4, project_coordinator: 0 };
-  assert.equal(P.coordAt(b, 1).subproject, "api");
+  assert.equal(P.coordAt(b, 1).accounts[0].subproject, "api");
   assert.equal(P.coordAt(b, null), null);
   assert.equal(P.coordAt({ coordinators: null }, 0), null);
   const g = J(P.coordGroups(b));

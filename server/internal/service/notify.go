@@ -307,7 +307,7 @@ func (s *Service) AckNotification(ctx context.Context, in NotifyAckInput) (Notif
 	return out, nil
 }
 
-// InboxNotifyVersion 은 새 수신함 응답의 판이다(옛 InboxListing 에는 version 칸이 없다 - 클라이언트가 둘을 가른다).
+// InboxNotifyVersion 은 수신함 응답의 판이다(0.103 까지의 서버가 낸 옛 목록 꼴에는 version 칸이 없다 - 클라이언트가 둘을 가른다).
 const InboxNotifyVersion = 2
 
 // InboxNotifications 는 새 수신함(GET /api/v1/inbox?project=P&view=notifications)의 응답이다.
@@ -401,7 +401,7 @@ func (s *Service) InboxNotify(ctx context.Context, q InboxQuery) (InboxNotificat
 	}
 	project := strings.TrimSpace(q.Project)
 	if project == "" {
-		return InboxNotifications{}, inboxRefused("project 가 필요하다")
+		return InboxNotifications{}, &RefusedError{What: "inbox", Reason: "project 가 필요하다"}
 	}
 	projects, err := s.notifyProjects(ctx, project)
 	if err != nil {

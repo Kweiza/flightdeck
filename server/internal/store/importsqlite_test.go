@@ -176,21 +176,16 @@ func pgString(t *testing.T, s *Store, q string) string {
 	return v
 }
 
-// importTarget 은 기준선 · 판 행이 있는 빈 Postgres 원장을 만든다. 접속 URL 과, 같은 원장을 연 Store(대상 재기용)를 낸다.
+// importTarget 은 이관 판(pg.ImportVersion)까지 실제로 깐 빈 Postgres 원장이다(importTargetAt - 업그레이드 절차의
+// `fd migrate --to v --require-empty` 와 같은 길). 접속 URL 과, 같은 원장을 연 Store(대상 재기용)를 낸다.
 //
+// ★ 최신 원판(storetest.New)에 낮은 판 행만 찍어 쓰지 않는다. 증분 038 이 표(session_inbox)를 걷은 뒤로 최신 모양은 낮은 판 모양을
+// 품지 않는다 - 판 22 로 찍은 최신 원판에는 판 22 가 옮길 표가 없다.
 // ★ 그 Store 는 연결을 쥐고 있지 않는다(SetMaxIdleConns(0) - 질의마다 열고 닫는다). 이관은 그 원장에 붙은 다른
 // 연결을 거절한다(soleClient) - 재기용 Store 가 쉬는 연결을 쥐면 옮기기마다 그 Store 를 닫아야 한다.
 func importTarget(t *testing.T) (string, *Store) {
 	t.Helper()
-	dsn := storetest.New(t)
-	s, err := openPG(ParseTarget(dsn), quietLog(), lockTimeout)
-	if err != nil {
-		t.Fatalf("openPG: %v", err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	s.db.raw.SetMaxIdleConns(0)
-	stamp(t, s, pg.ImportVersion)
-	return dsn, s
+	return importTargetAt(t, pg.ImportVersion)
 }
 
 // importLedger 는 ImportSQLite 다. 대상이 Postgres 면 앞 단계(채우기 · 앞 실행 · 재기)의 연결이 서버에서 다 빠지기를 먼저
@@ -289,6 +284,7 @@ func TestImportSQLiteRoundTrip(t *testing.T) {
 		t.Fatalf("옮긴 뒤 대조: %v\n%+v", err, again.Tables)
 	}
 
+	// 판 행은 옮기지 않는다 - 대상에는 이전 실행기가 기준선부터 이관 판까지 적은 행만 있다(importTarget).
 	for q, want := range map[string]int64{
 		`SELECT count(*) FROM project WHERE id = 'p2' AND archived_at = ''`:                     1,
 		`SELECT count(*) FROM project WHERE id = 'p' AND archived_at IS NULL`:                   1,
@@ -298,7 +294,7 @@ func TestImportSQLiteRoundTrip(t *testing.T) {
 		`SELECT count(*) FROM idempotency WHERE key = 'key2' AND body = ''::bytea`:              1,
 		`SELECT count(*) FROM item WHERE id = 'i1' AND body = E'본문 "따옴표"\n둘째 줄'`:                1,
 		`SELECT count(*) FROM judgment WHERE id = 'j2' AND supersedes = 'j1'`:                   1,
-		`SELECT count(*) FROM schema_version`:                                                   1,
+		`SELECT count(*) FROM schema_version`:                                                   int64(pg.ImportVersion - pg.BaselineVersion + 1),
 		`SELECT count(*) FROM snapshot WHERE key_digest = fd_key_digest('k2')`:                  1,
 		`SELECT count(*) FROM item_after WHERE seq IN (3, 5, 7)`:                                3,
 		`SELECT count(*) FROM item_after WHERE seq = 3 AND dep_item = 'i2'`:                     1,
@@ -863,8 +859,8 @@ func TestTransferPlanFollowsTheRange(t *testing.T) {
 	}
 	// 증분 020 · 021 · 022 가 인덱스만 더한 것이 아니어서 바닥이 이관 판이다 - 원본은 한 판이면 그 판만 적는다("22-22" 가 아니라).
 	// 대상은 그 위 023(인덱스만) · 024(이관 밖 새 표만) · 025 · 026 · 027(NULL 칸만) · 028 · 029(이관 밖 새 표만) · 030(NULL 칸만) ·
-	// 031 · 032 · 033 · 034(이관 밖 새 표만) · 035(NULL 칸만) · 036(이관 밖 새 표만) · 037(인덱스만)까지라 범위다.
-	if pg.ImportFloor() != pg.ImportVersion || pg.ImportCeiling() != pg.ImportVersion+15 {
+	// 031 · 032 · 033 · 034(이관 밖 새 표만) · 035(NULL 칸만) · 036(이관 밖 새 표만) · 037(인덱스만) · 038(명시 폐기 표 하나)까지라 범위다.
+	if pg.ImportFloor() != pg.ImportVersion || pg.ImportCeiling() != pg.ImportVersion+16 {
 		t.Fatalf("범위가 %d-%d(대상 %d)다 - 아래 기대를 다시 써라", pg.ImportFloor(), pg.ImportVersion, pg.ImportCeiling())
 	}
 	if got, want := transferRange(false), fmt.Sprint(pg.ImportVersion); got != want {

@@ -21,9 +21,10 @@ import (
 // ★ 상한을 넘는 값은 서버가 받은 요청의 프로젝트 값을 그대로 남긴 실패 기록에서나 나온다. 정상 원장의 project 는 저장소 디렉토리
 // 이름이라 상한보다 훨씬 작다. 새 행은 쓰기 관문이 같은 상한으로 막는다(eventKeyRefusal). 상한까지 채운 값을 그 인덱스가 받는지는
 // keylimit_test.go 가 압축이 안 되는 값으로 잰다.
+// ★ 재는 표는 원장의 지금 판이 갖는 옮기는 표다(pg.TablesAt) - 그 판이 걷은 표는 없다.
 func keyLimitGate(ctx context.Context, q dbtx, at int) error {
 	var bad []string
-	for _, t := range pg.Tables() {
+	for _, t := range pg.TablesAt(at) {
 		var keys []string
 		for _, c := range t.Cols {
 			if c.Key {

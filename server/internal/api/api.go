@@ -441,9 +441,7 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/v1/sessions/{id}/rekey", s.handleRekey)
 	// 처방은 턴마다 돈다. **세션 카드 파생을 안 도는 표면이다** — /notices 와 같은 이유(설계 §6).
 	mux.HandleFunc("POST /api/v1/sessions/{id}/prescriptions", s.handlePrescriptions)
-	// 받는 곳: 보드 초인종의 배달 주소(board/README 「세션에 알림」). 훅이 적고 보드가 읽는다.
-	mux.HandleFunc("PUT /api/v1/sessions/{id}/inbox", s.handlePutInbox)
-	mux.HandleFunc("DELETE /api/v1/sessions/{id}/inbox", s.handleDropInbox)
+	// 수신함: 그 프로젝트의 내 알림(view=notifications 하나 - 계약은 handlers_inbox.go 머리말). 알림 표면이라 계정 기기 토큰만.
 	mux.HandleFunc("GET /api/v1/inbox", s.handleInbox)
 	// 알림 원장(handlers_notification.go) - 계정 기기 토큰만.
 	mux.HandleFunc("GET /api/v1/notifications", s.handleListNotifications)

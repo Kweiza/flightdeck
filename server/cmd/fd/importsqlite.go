@@ -110,6 +110,10 @@ func printTransferReport(out io.Writer, head string, rep store.TransferReport) {
 		printCells(out, fmt.Sprintf("옮기며 바꾼 원본 칸 - %d 행(표 · 칸 · 규칙 · 수 · 옮긴 행 좌표)", rep.RewrittenRows), rep.Rewrites)
 	}
 	printCells(out, "값 검사에 걸린 대상 행(표 · 칸 · 사유 · 수 · 행 좌표)", rep.TargetFaults)
+	// 대상의 판이 일부러 걷은 표는 대조표 밖이다 - 「맞다」로 숨지 않게 따로 한 줄씩 말한다(store.TransferReport.Omitted).
+	for _, o := range rep.Omitted {
+		fmt.Fprintf(out, "\n  의도적 누락: %s - 대상 판 %d 이 걷은 표라 옮기지도 맞대지도 않는다(원본 %d 행)\n", o.Table, o.Since, o.Rows)
+	}
 	if len(rep.Tables) == 0 {
 		if len(rep.Rows) > 0 {
 			fmt.Fprintln(out, "\n  원본 행 수:")

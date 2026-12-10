@@ -1736,9 +1736,10 @@ var FDPure = (function () {
     });
   }
 
-  // ladderText 는 초인종 사다리 첫 칸 c(서버가 정한 칸 번호 그대로 - judge.DoorbellLadder)의 문장이다. from 은 사다리를 읽기 시작한 칸이다:
-  // 1 = 카드(카드 상세의 「알림이 갈 칸」), 2 = 서브 프로젝트 sub 에 고정한 빈 카드(칸반 갈래 머리), 3 = 프로젝트 몫 빈 카드(진행 화면 · 갈래
-  // 머리의 프로젝트 몫 · 멤버 갈래). 첫 칸이 from 이면 그 칸 이름, 아니면 「from 없음 → 그 칸으로 올림」, 0 이면 올릴 칸도 없다. 못 읽었으면 null.
+  // ladderText 는 받는 계정 하나의 초인종 사다리 첫 칸 c(서버가 정한 칸 번호 그대로 - judge.DoorbellLadder)의 문장이다. from 은 사다리를
+  // 읽기 시작한 칸이다: 1 = 카드(카드 상세의 「알림이 갈 칸」), 2 = 서브 프로젝트 sub 에 고정한 빈 카드(칸반 갈래 머리), 3 = 프로젝트 몫 빈
+  // 카드(진행 화면 · 갈래 머리의 프로젝트 몫 · 멤버 갈래). 첫 칸이 from 이면 그 칸 이름, 아니면 「from 없음 → 그 칸으로 올림」, 0 이면 올릴
+  // 칸도 없다(그 계정의 기기에 살아 있는 세션이 없다). degraded 는 줄의 표지다(갈래 재료를 못 읽음). 못 읽었으면 null.
   var RUNG_NAME = { 1: "카드의 세션", 3: "프로젝트 조정 세션", 4: "워크스페이스 뿌리의 조정 세션", 5: "이 프로젝트의 세션 전부" },
       RUNG_TO = { 1: "카드의 세션으로", 3: "프로젝트 조정 세션으로", 4: "워크스페이스 뿌리의 조정 세션으로", 5: "이 프로젝트의 세션 전부로" },
       RUNG_WAIT = { 1: "이 카드의 알림", 2: "이 갈래의 알림", 3: "프로젝트 몫 알림" };
@@ -1746,23 +1747,43 @@ var FDPure = (function () {
     if (n === 2) return "서브 프로젝트 " + (sub || UNKNOWN) + " 조정 세션" + (to ? "으로" : "");
     return (to ? RUNG_TO : RUNG_NAME)[n] || null;
   }
-  function ladderText(c, from, sub) {
+  function ladderText(c, from, sub, degraded) {
     if (!c) return null;
     var head = rungName(from, sub, false), t;
     if (c.rung === 0) t = head + " 없음 · 올릴 칸도 없음 - " + (RUNG_WAIT[from] || "알림") + "은 전달 대기다";
     else if (c.rung === from) t = head;
     else t = rungName(c.rung, c.subproject, true) ? head + " 없음 → " + rungName(c.rung, c.subproject, true) + " 올림" :
       "받는 칸 " + c.rung + "(" + c.name + ")";
-    return c.degraded ? t + " (갈래 미확인 - 갈래 재료를 못 읽어 ③ · ④ 는 판정하지 않았다)" : t;
+    return degraded ? t + " (갈래 미확인 - 갈래 재료를 못 읽어 ② · ③ · ④ 는 판정하지 않았다)" : t;
   }
-  // coordText 는 프로젝트 몫 조정 세션 줄의 문장이다(진행 화면 - ladderText 의 ③ 에서 읽기).
-  function coordText(c) { return ladderText(c, 3, ""); }
-  // launchText 는 조정 세션 줄 아래의 한 줄이다: 띄운 자리(저장소 안 상대 경로 - null 이면 미확인) · 다른 프로젝트면 그 이름 · withAccount 면
-  // 계정(칸반 · 상세의 줄 - 없으면 미확인. 진행 화면은 사람 묶음이 계정이라 싣지 않는다).
-  function launchText(s, project, withAccount) {
-    var t = "띄운 자리: " + (s.launch_rel === null || s.launch_rel === undefined ? UNKNOWN : s.launch_rel || "저장소 뿌리") +
+  // RULE_TEXT 는 받는 계정을 고른 줄(judge.Rule* - 쓰기 때 알림의 받는 계정을 정하는 규칙과 같다)의 글이다.
+  var RULE_TEXT = { claimer: "카드를 쥔 세션의 계정", creator: "카드를 만든 계정",
+    coordinators_sub: "24시간 안에 이 서브 프로젝트에서 조정 세션을 띄운 계정", coordinators: "24시간 안에 이 프로젝트에서 조정 세션을 띄운 계정" };
+  // coordLines 는 조정 세션 줄 c({rule, degraded, accounts})의 글이다: {head, accounts: [{who, text, sessions}]}. 받는 계정마다 첫 칸을 따로
+  // 말한다(합쳐 하나를 고르면 한 계정의 ① 이 다른 계정의 ③ 을 가린다). 받는 계정이 없으면 accounts 가 비고 head 가 그 까닭이다(from 1 = 카드
+  // - 쥔 세션 · 만든 계정이 없다, 그 밖 = 새 일 알림은 만든 사람에게 간다). 못 읽었으면 null.
+  function coordLines(c, from, sub) {
+    if (!c) return null;
+    var accts = c.accounts || [];
+    if (!accts.length) {
+      return { head: from === 1 ? "받는 계정 없음 - 이 카드의 사람 동작 알림을 받을 계정이 없다(쥔 세션 · 만든 계정 없음)" :
+        "받는 계정 없음 - 24시간 안에 조정 세션을 띄운 계정이 없어 새 일 알림은 만든 사람에게 간다", accounts: [] };
+    }
+    return { head: "받는 계정: " + (RULE_TEXT[c.rule] || c.rule || UNKNOWN), accounts: accts.map(function (a) {
+      return { who: personLabel(a.account) || a.account_id || UNKNOWN, text: ladderText(a, from, sub, c.degraded), sessions: a.sessions || [] };
+    }) };
+  }
+  // coordSummary 는 조정 세션 줄의 한 줄 요약이다(갈래 머리 「전부」의 갈래마다): 계정마다 「계정: 첫 칸」, 받는 계정이 없으면 그 까닭.
+  function coordSummary(c, from, sub) {
+    var l = coordLines(c, from, sub);
+    if (l === null) return null;
+    return l.accounts.length ? l.accounts.map(function (a) { return a.who + ": " + a.text; }).join(" · ") : l.head;
+  }
+  // launchText 는 조정 세션 줄 아래의 한 줄이다: 띄운 자리(저장소 안 상대 경로 - 그 기기의 fd agent 가 맡긴 관측, null 이면 미확인) · 다른
+  // 프로젝트면 그 이름.
+  function launchText(s, project) {
+    return "띄운 자리: " + (s.launch_rel === null || s.launch_rel === undefined ? UNKNOWN : s.launch_rel || "저장소 뿌리") +
       (s.project !== project ? " · 프로젝트 " + s.project : "");
-    return withAccount ? t + " · 계정 " + (personLabel(s.account) || UNKNOWN) : t;
   }
 
   // ---- 칸반의 갈래 · 가족(서버가 판정해 싣고 여기서는 고르고 묶는다) ----
@@ -2074,10 +2095,10 @@ var FDPure = (function () {
       "그 서버가 틀 안에 실리기를 거절한다(X-Frame-Options · frame-ancestors) · 그 서버에 닿지 않는다." +
       (isolated ? "" : " 이 보드 문서는 교차 출처 격리가 아니다(평문 보드 등) - 스레드(SharedArrayBuffer)를 쓰는 미리보기는 틀 안에서 돌지 않으니 새 탭에서 연다.");
   }
-  // previewMissingText 는 서버가 전체 주소를 못 지은 미리보기 값(preview_missing) raw 의 까닭이다. 주소 뒤 쿼리 · 경로 · 조각(? / # 머리)만 적은
-  // 상대 미리보기는 등록의 기본 주소가 있어야 지어지고, 나머지(흔히 `localhost:5173` 처럼 스킴이 빠진 값)는 등록으로도 안 고쳐진다 - 스킴을 붙여야 한다.
+  // previewMissingText 는 서버가 전체 주소로 안 읽은 미리보기 값(preview_missing) raw 의 까닭이다. 주소 뒤 쿼리 · 경로 · 조각(? / # 머리)만 적은
+  // 줄은 규약이 아니다(붙일 프로젝트 미리보기 주소가 없다). 나머지(흔히 `localhost:5173` 처럼 스킴이 빠진 값)는 스킴을 붙여야 한다.
   function previewMissingText(raw) {
-    return /^[?\/#]/.test(String(raw == null ? "" : raw)) ? "상대 미리보기다. 이 프로젝트의 미리보기 주소 등록이 없어 전체 주소를 못 지었다." :
+    return /^[?\/#]/.test(String(raw == null ? "" : raw)) ? "주소 뒤만 적은 미리보기다. 붙일 기본 주소가 없어 열지 못한다 - 스킴부터 적은 전체 주소를 적는다(예: http://localhost:5173/?run=a)." :
       "주소에 http:// · https:// 가 없다 - 미리보기 줄에는 스킴까지 붙인 전체 주소를 적는다(예: http://localhost:5173/).";
   }
   // quickLinks 는 카드의 바로 가기다: 열 수 있는 미리보기(previewPlan 의 link - warn 은 같은 호스트 경고 글) · 링크: 줄(safeHref) · 주소가 지어진
@@ -3474,7 +3495,7 @@ var FDPure = (function () {
            isSubmitKey: isSubmitKey, pageOf: pageOf, pickProject: pickProject, openFor: openFor, pendingOf: pendingOf, pendingPut: pendingPut,
            pendingDrop: pendingDrop, pendingLabel: pendingLabel, writeSig: writeSig, forgetSent: forgetSent, placeOnce: placeOnce, closeDeclCount: closeDeclCount, sentChip: sentChip, sentHead: sentHead, REASON_MIN: REASON_MIN, REASON_MAX: REASON_MAX, reasonCheck: reasonCheck,
            claimTarget: claimTarget, laneTarget: laneTarget, dropTarget: dropTarget, recoverBody: recoverBody, laneRows: laneRows,
-           coordText: coordText, ladderText: ladderText, launchText: launchText, branchKey: branchKey,
+           coordLines: coordLines, coordSummary: coordSummary, ladderText: ladderText, launchText: launchText, branchKey: branchKey,
            branchOptions: branchOptions, branchNames: branchNames, branchChips: branchChips, childText: childText, parentText: parentText,
            familyChips: familyChips, groupOf: groupOf, groupInColumn: groupInColumn, parentChoices: parentChoices, parentBody: parentBody,
            parentDoneText: parentDoneText, familyOpen: familyOpen, branchFilterOff: branchFilterOff, branchState: branchState, coordGroups: coordGroups, coordAt: coordAt,
@@ -4115,7 +4136,7 @@ var FDPure = (function () {
     else if (healthGone) add(bar, el("div", "bad-text", "서브 프로젝트 낡음을 못 읽었다(미확인) - 낡음이 없다는 뜻이 아니다."));
     notes.forEach(function (n) { add(bar, el("div", "bad-text", n)); });
     if (!on) return;
-    var one = function (line, m) { return coordBox(line, m.from, m.sub, v.project, now, m.text + " 조정 세션 줄", true); };
+    var one = function (line, m) { return coordBox(line, m.from, m.sub, v.project, now, m.text + " 조정 세션 줄"); };
     if (S.branch === "share") {
       add(bar, [el("div", "sub", "프로젝트 몫 · 열린 " + b.project_share_open),
         one(P.coordAt(b, b.project_coordinator), { from: 3, sub: "", text: "프로젝트 몫" })]);
@@ -4135,10 +4156,11 @@ var FDPure = (function () {
       det.setAttribute("data-filled", "1");
       groups.forEach(function (g) {
         add(det, g.members.map(function (m) {
-          var t = P.ladderText(g.line, m.from, m.sub);
+          var t = P.coordSummary(g.line, m.from, m.sub);
           return el("div", "sub", m.text + " · 열린 " + m.open + (t === null ? "" : " - " + t));
         }));
-        add(det, g.line ? el("div", "prow", coordSessions(g.line, v.project, now, true)) : unread(g.members[0].text + " 조정 세션 줄"));
+        add(det, g.line ? el("div", "prow", coordSessions(P.coordLines(g.line, g.members[0].from, g.members[0].sub), v.project, now)) :
+          unread(g.members[0].text + " 조정 세션 줄"));
       });
     };
     det.open = S.barOpen;
@@ -4643,18 +4665,24 @@ var FDPure = (function () {
     if (f.note) out.push(el("div", "note", "최근 판단(" + P.kindText(f.note.kind) + " · " + P.ago(f.note.at, now) + "): " + f.note.title));
     return out;
   }
-  // coordBox 는 조정 세션 줄 하나다: 사다리 첫 칸의 글(P.ladderText - from 은 읽기 시작한 칸)과 그 칸의 세션들(세션 줄 · 띄운 자리 · 계정).
-  // 진행 화면의 조정 세션 · 칸반 갈래 머리 · 카드 상세의 「알림이 갈 칸」이 이 하나를 쓴다. 못 읽었으면 「못 읽었다」 한 줄이다(what).
-  function coordBox(c, from, sub, project, now, what, withAccount) {
-    var t = P.ladderText(c, from, sub);
-    if (t === null) return unread(what);
-    return add(el("div", "prow", el("div", "line", el("span", "who", t))), coordSessions(c, project, now, withAccount));
+  // coordBox 는 조정 세션 줄 하나다: 받는 계정을 고른 줄과, 받는 계정마다 사다리 첫 칸의 글(P.coordLines - from 은 읽기 시작한 칸) · 그 칸의
+  // 세션들(세션 줄 · 띄운 자리). 진행 화면의 조정 세션 · 칸반 갈래 머리 · 카드 상세의 「알림이 갈 칸」이 이 하나를 쓴다. 못 읽었으면 「못
+  // 읽었다」 한 줄이다(what) - 받는 계정 없음 · 그 계정에 후보 없음(전달 대기)과 가른다.
+  function coordBox(c, from, sub, project, now, what) {
+    var l = P.coordLines(c, from, sub);
+    if (l === null) return unread(what);
+    return add(el("div", "prow", el("div", "line", el("span", "who", l.head))), coordSessions(l, project, now));
   }
-  // coordSessions 는 조정 세션 줄의 세션들(세션 줄 · 띄운 자리 · 계정)이다.
-  function coordSessions(c, project, now, withAccount) {
-    return (c.sessions || []).map(function (f) {
-      return el("div", "kids", sessLine(f, now).concat(el("div", "note", P.launchText(f, project, withAccount))));
+  // coordSessions 는 coordLines 의 계정마다 첫 칸 한 줄과 그 칸의 세션들(세션 줄 · 띄운 자리), 그리고 후보 범위 안내 한 줄이다.
+  function coordSessions(l, project, now) {
+    var out = [];
+    l.accounts.forEach(function (a) {
+      out.push(el("div", "line", el("span", "who", "계정 " + a.who + ": " + a.text)));
+      a.sessions.forEach(function (f) {
+        out.push(el("div", "kids", sessLine(f, now).concat(el("div", "note", P.launchText(f, project)))));
+      });
     });
+    return out.concat(el("div", "note", "받는 곳은 받는 계정마다 그 계정 기기에서 살아 있는 세션(fd agent 가 맡긴 관측)에서 고른다."));
   }
   // cardLine 은 카드 한 줄이다 - 누르면 그릴 때의 (project, id) 카드를 연다(P.openFor - 프로젝트를 바꾼 뒤 남은 줄은 안 연다).
   function cardLine(project, id, title, extra) {
@@ -4753,7 +4781,7 @@ var FDPure = (function () {
       st.rows.length || st.unread.length ? [] : [emptyLine("막힘 · 물음 판단이 없다.")],
       st.rows.map(function (x) { return jrow(x.j, x.kind, true); }))));
 
-    add(box, panelEl("조정 세션", null, coordBox(v.coordinator, 3, "", project, now, "조정 세션 줄", false)));
+    add(box, panelEl("조정 세션", null, coordBox(v.coordinator, 3, "", project, now, "조정 세션 줄")));
 
     var people = [];
     if (!v.people.length) people.push(emptyLine("창 안 세션 · 선점 · 띄운 작업자가 없다."));
@@ -5009,9 +5037,9 @@ var FDPure = (function () {
       add(box, panelEl("멤버 · 프로젝트 몫", members.length, members.map(function (m) {
         return el("div", "prow", [el("div", "line", [el("span", "who mono", "멤버 " + m.id), el("span", "scope mono", m.path),
           m.branch ? chip("열린 " + m.branch.open) : null, el("span", "note", "명부 파일에서만 고친다")]),
-          m.branch ? coordBox(P.coordAt(b, m.branch.coordinator), 3, "", v.project, now, "멤버 " + m.id + " 조정 세션 줄", true) : null]);
+          m.branch ? coordBox(P.coordAt(b, m.branch.coordinator), 3, "", v.project, now, "멤버 " + m.id + " 조정 세션 줄") : null]);
       }).concat(b && b.branches.length ? [el("div", "prow", [el("div", "line", [el("span", "who", "프로젝트 몫"), chip("열린 " + b.project_share_open)]),
-        coordBox(P.coordAt(b, b.project_coordinator), 3, "", v.project, now, "프로젝트 몫 조정 세션 줄", true)])] : [])));
+        coordBox(P.coordAt(b, b.project_coordinator), 3, "", v.project, now, "프로젝트 몫 조정 세션 줄")])] : [])));
     }
 
     if (P.subHistoryShown(v)) {
@@ -5028,7 +5056,7 @@ var FDPure = (function () {
     var row = el("div", "prow", [el("div", "line", [el("span", "who mono", r.name), r.branch ? chip("열린 " + r.branch.open) : null,
       r.branch && r.branch.pinned ? chip("고정 " + r.branch.pinned, "pin") : null, r.shadow ? chip("가려짐 - 갈래로 안 읽는다", "bad") : null]),
       el("div", "scope mono", "범위: " + P.scopeText(r.paths))]);
-    if (r.branch) add(row, coordBox(P.coordAt(v.branches, r.branch.coordinator), 2, r.name, v.project, now, r.name + " 조정 세션 줄", true));
+    if (r.branch) add(row, coordBox(P.coordAt(v.branches, r.branch.coordinator), 2, r.name, v.project, now, r.name + " 조정 세션 줄"));
     r.drift.forEach(function (d) { add(row, driftEl(v, d)); });
     var now = r.paths.join("\n");
     add(row, [el("div", "wbar", [wbtn("범위 고치기", function () { openSub(editT, { fill: { paths: now }, now: now }); }),
@@ -5297,7 +5325,7 @@ var FDPure = (function () {
     } else if (!sp && failed(v, "subproject")) out.push(section("갈래", unread("갈래")));
     var fam = familyEl(v);
     if (fam) out.push(section("가족", fam));
-    out.push(section("알림이 갈 칸", coordBox(v.route, 1, "", v.project, now, "알림이 갈 칸", true)));
+    out.push(section("알림이 갈 칸", coordBox(v.route, 1, "", v.project, now, "알림이 갈 칸")));
     if (c.state !== "done" && c.state !== "dropped") { // 종료 선언은 선점이 아니라 항목에 붙는다 - 회수 뒤에도 남는다
       var decl = P.closeDeclText(c.close_declared, now);
       if (decl) out.push(section("종료 선언", el("div", "warn", decl)));

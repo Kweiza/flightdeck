@@ -244,6 +244,31 @@ func TestHookRegPromptDeadSocketTakeover(t *testing.T) {
 	}
 }
 
+// 이어지는 SessionStart(clear · compact · resume - 모드를 모른다, 빈 값)는 같은 소켓 객체의 산 등록이 적어 둔 모드를 잇고(시작 차례는 새로),
+// 소켓 객체가 바뀌었으면 잇지 않는다(다른 프로세스다).
+func TestHookRegStartKeepsKnownMode(t *testing.T) {
+	g := newRegRig(t, t.TempDir())
+	path := filepath.Join(shortDir(t), "s.sock")
+	s := newFakeSock(t, path)
+	want(t, "A 시작", g.apply(regEventStart, g.take(), "cc-a", "sess-a", s, "default"), regWritten)
+	want(t, "A 프롬프트", g.apply(regEventPrompt, g.take(), "cc-a", "sess-a", s, "bypassPermissions"), regWritten)
+	kClear := g.take()
+	want(t, "A clear(빈 모드)", g.apply(regEventStart, kClear, "cc-a", "sess-a", s, ""), regWritten)
+	if a := g.regs()["cc-a"]; a.Mode != "bypassPermissions" || a.StartTick != kClear {
+		t.Fatalf("clear 뒤 받는 곳 = %+v, 모드 bypassPermissions 를 잇고 시작 차례는 %d 여야 한다", a, kClear)
+	}
+	old, _ := sockIDAt(path)
+	s.ln.Close()
+	s2 := newFakeSock(t, path)
+	if now, _ := sockIDAt(path); now == old {
+		t.Skip("이 파일 시스템이 같은 inode 를 다시 줬다 - 객체 바뀜을 못 만든다")
+	}
+	want(t, "A resume(새 소켓 객체 · 빈 모드)", g.apply(regEventStart, g.take(), "cc-a", "sess-a", s2, ""), regWritten)
+	if a := g.regs()["cc-a"]; a.Mode != "" {
+		t.Fatalf("새 소켓 객체의 시작 = %+v, 모드를 잇지 않아야 한다(빈 값)", a)
+	}
+}
+
 // SessionEnd 는 끝 표지를 쓴다(파일이 없어도) - 끝 뒤 늦은 프롬프트 · 시작이 되살리지 못한다. agent 는 끝 표지를 등록으로 안 보고 1시간 뒤 지운다.
 func TestHookRegTombstone(t *testing.T) {
 	r := newAgentRig(t)

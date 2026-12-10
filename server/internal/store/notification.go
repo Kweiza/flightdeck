@@ -20,9 +20,9 @@ import (
 //   - NotifyTrace: 처리 흔적(판단 · 개정 · 선점 · 자기 선점 놓기 · 닫기)이 그 카드의 열린 대상을 확인 · 처리됨으로 친다.
 //   - AckNotification: 받는 계정의 손 확인(`fd inbox ack <id>`).
 // 어느 세션을 깨울지는 여기 없다. 누가 울리나(ring_by)는 알림을 쓸 때 정해 끝까지 안 바뀐다: 요청 문맥의 원장 발송 표지
-// (model.RingOf - API 미들웨어 한 자리가 서버 보드 쓰기와 표지를 실은 REST 쓰기에 ledger 를 싣는다)를 읽는 자리는 Notify 하나다.
-// ledger 알림은 원장이 계획하고(시도 원장 - attempt.go) fd agent 가 울린다. outside 알림은 원장이 울리지 않는다(옛 Python 보드가 자기
-// 동작을 곧바로 운다 - 표지 없는 길 · 서버 안 호출).
+// (model.RingOf - API 미들웨어 한 자리가 서버 보드 쓰기와 REST 쓰기에 ledger 를 싣는다)를 읽는 자리는 Notify 하나다.
+// ledger 알림은 원장이 계획하고(시도 원장 - attempt.go) fd agent 가 울린다. outside 알림은 원장이 울리지 않는다(서버 안 호출, 그리고
+// 0.104 전에 머리 없는 REST 쓰기로 적힌 행 - 옛 Python 보드가 자기 동작을 곧바로 울던 길).
 
 // 확인 · 처리됨의 길(notification_target.ack_via · handled_via - 증분 029 의 CHECK 와 같은 목록).
 const (
@@ -82,32 +82,17 @@ func (t *Tx) Notify(w NotifyWrite) (*NotifyRecord, error) {
 		return nil, fmt.Errorf("모르는 알림 종류 %q", clip(w.Kind, 32))
 	}
 	in := judge.NotifyInput{Kind: w.Kind}
-	var paths, labels, state, born string
-	var pin, creator sql.NullString
-	err := t.tx.QueryRowContext(t.ctx, `SELECT i.paths, i.subproject_pin, coalesce(i.created_by, s.account_id, m.account_id),
-		i.labels, i.state, i.created_at
-		FROM item i LEFT JOIN session s ON s.id = i.created_session LEFT JOIN machine m ON m.id = s.machine_id
-		WHERE i.project = ? AND i.id = ?`, w.Project, w.ItemID).Scan(&paths, &pin, &creator, &labels, &state, &born)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return nil, notFound(NFItem, w.Project, w.ItemID)
-	case err != nil:
-		return nil, fmt.Errorf("알림 재료(카드) 조회 실패(project=%q id=%q): %w", clip(w.Project, 64), clip(w.ItemID, 64), err)
+	card, err := notifyCardIn(t.ctx, t.tx, w.Project, w.ItemID)
+	if err != nil {
+		return nil, err
 	}
-	in.Creator = str(creator)
+	in.Creator = card.creator
 	if w.Kind == judge.NotifyAsk {
-		if err := t.askMaterial(w, paths, str(pin), &in); err != nil {
+		if err := t.askMaterial(w, card.paths, card.pin, &in); err != nil {
 			return nil, err
 		}
-	} else {
-		var claimer sql.NullString
-		err := t.tx.QueryRowContext(t.ctx, `SELECT `+sessionAccountSQL+` FROM claim c JOIN session s ON s.id = c.session_id
-			LEFT JOIN machine m ON m.id = s.machine_id WHERE c.project = ? AND c.item_id = ? AND c.released_at IS NULL`,
-			w.Project, w.ItemID).Scan(&claimer)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("알림 재료(쥔 세션) 조회 실패(project=%q id=%q): %w", clip(w.Project, 64), clip(w.ItemID, 64), err)
-		}
-		in.Claimer = str(claimer)
+	} else if in.Claimer, err = notifyClaimerIn(t.ctx, t.tx, w.Project, w.ItemID); err != nil {
+		return nil, err
 	}
 	rule, accounts := judge.NotifyRecipients(in)
 	if len(accounts) == 0 {
@@ -115,11 +100,11 @@ func (t *Tx) Notify(w NotifyWrite) (*NotifyRecord, error) {
 	}
 	// 알림을 그 동작 뒤의 차례에 묶는다(증분 035 의 notification.turn): 닫히지 않은 물은 차례면 그 차례의 처음 진입 id, 아니면 0. 계획은
 	// 이 값이 지금 차례와 다르면 그 알림의 초인종을 멈춘다(judge.NotificationAsked) - 다시 물은 뒤 낡은 답이 새 물은 세션에 울리지 않게.
-	bornAt, err := parseTime(born)
+	bornAt, err := parseTime(card.born)
 	if err != nil {
 		return nil, fmt.Errorf("알림 재료(카드 생성 시각) 해석 실패(project=%q id=%q): %w", clip(w.Project, 64), clip(w.ItemID, 64), err)
 	}
-	_, turn, err := cardAsked(t.ctx, t.tx, w.Project, w.ItemID, labels, state, bornAt)
+	_, turn, err := cardAsked(t.ctx, t.tx, w.Project, w.ItemID, card.labels, card.state, bornAt)
 	if err != nil {
 		return nil, err
 	}
@@ -190,27 +175,87 @@ func (t *Tx) askMaterial(w NotifyWrite, paths, pin string, in *judge.NotifyInput
 	if at.IsZero() {
 		at = time.Now()
 	}
+	in.Launched, err = LaunchedCoordinatorsIn(t.ctx, t.tx, w.Project, at)
+	return err
+}
+
+// notifyCard 는 받는 계정 판정이 카드에서 읽는 재료다: 경로 · 고정(ask 의 갈래) · 만든 계정.
+type notifyCard struct{ paths, pin, creator, labels, state, born string }
+
+// notifyCardIn 은 읽는 면 q 에서 카드 (project, item) 의 받는 계정 재료다(꼬리표 · 상태 · 생성 시각은 알림을 그 차례에 묶는 재료 -
+// cardAsked). 카드가 없으면 NotFoundError{NFItem} 다. 알림 쓰기(Tx.Notify)와 화면의 받는 계정(CardRecipientsIn)이 이 한 읽기를 쓴다.
+func notifyCardIn(ctx context.Context, q Reader, project, item string) (notifyCard, error) {
+	var out notifyCard
+	var pin, creator sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT i.paths, i.subproject_pin, coalesce(i.created_by, s.account_id, m.account_id),
+		i.labels, i.state, i.created_at
+		FROM item i LEFT JOIN session s ON s.id = i.created_session LEFT JOIN machine m ON m.id = s.machine_id
+		WHERE i.project = ? AND i.id = ?`, project, item).Scan(&out.paths, &pin, &creator, &out.labels, &out.state, &out.born)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return out, notFound(NFItem, project, item)
+	case err != nil:
+		return out, fmt.Errorf("알림 재료(카드) 조회 실패(project=%q id=%q): %w", clip(project, 64), clip(item, 64), err)
+	}
+	out.pin, out.creator = str(pin), str(creator)
+	return out, nil
+}
+
+// notifyClaimerIn 은 읽는 면 q 에서 카드 (project, item) 를 지금 쥔 세션의 계정이다(없으면 빈 글).
+func notifyClaimerIn(ctx context.Context, q Reader, project, item string) (string, error) {
+	var claimer sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT `+sessionAccountSQL+` FROM claim c JOIN session s ON s.id = c.session_id
+		LEFT JOIN machine m ON m.id = s.machine_id WHERE c.project = ? AND c.item_id = ? AND c.released_at IS NULL`,
+		project, item).Scan(&claimer)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("알림 재료(쥔 세션) 조회 실패(project=%q id=%q): %w", clip(project, 64), clip(item, 64), err)
+	}
+	return str(claimer), nil
+}
+
+// CardRecipientsIn 은 읽는 면 q 에서 카드 (project, item) 의 사람 동작(댓글 · 했어 · 고르기 · 옮기기 · 담당자 - ask 밖) 알림이 받을 계정과
+// 그것을 고른 줄이다. 쓰기(Tx.Notify)와 같은 재료 읽기 · 같은 규칙(judge.NotifyRecipients)이다 - 보드의 「알림이 갈 칸」이 받는 계정마다
+// 사다리를 그릴 때 쓴다. 카드가 없으면 NotFoundError{NFItem} 다.
+func CardRecipientsIn(ctx context.Context, q Reader, project, item string) (string, []string, error) {
+	card, err := notifyCardIn(ctx, q, project, item)
+	if err != nil {
+		return "", nil, err
+	}
+	claimer, err := notifyClaimerIn(ctx, q, project, item)
+	if err != nil {
+		return "", nil, err
+	}
+	rule, accounts := judge.NotifyRecipients(judge.NotifyInput{Kind: judge.NotifyComment, Creator: card.creator, Claimer: claimer})
+	return rule, accounts, nil
+}
+
+// LaunchedCoordinatorsIn 은 읽는 면 q 에서 프로젝트 project 의 띄움 기록 가운데 지금 at 까지 NotifyLaunchWindow 안의 조정 세션 띄움이다
+// (사람이 맡긴 일 - ask - 의 받는 계정 재료). 알림 쓰기(askMaterial)와 화면의 갈래별 받는 계정이 이 한 읽기를 쓴다. NotifyLaunchedMax 를
+// 넘으면 *NotifyLaunchedOverflowError 다.
+//
+// ★ 조정 세션 조건(하네스 claude · 사람이 띄움 · 켜진 계정)을 상한 **앞**에 SQL 로 건다 - 무인 세션 · 계정 없는 세션이 상한을 채워
+// 받을 사람이 몇 안 되는 프로젝트의 새 카드를 넘침으로 되감지 않게. judge.LaunchedCoordinator 는 둘째 방어로 그대로 잰다.
+func LaunchedCoordinatorsIn(ctx context.Context, q Reader, project string, at time.Time) ([]judge.LaunchedSession, error) {
 	since := fmtTime(atStamp(at).Add(-NotifyLaunchWindow))
-	// ★ 조정 세션 조건(하네스 claude · 사람이 띄움 · 켜진 계정)을 상한 **앞**에 SQL 로 건다 - 무인 세션 · 계정 없는 세션이 상한을 채워
-	//   받을 사람이 몇 안 되는 프로젝트의 새 카드를 넘침으로 되감지 않게. judge.LaunchedCoordinator 는 둘째 방어로 그대로 잰다.
-	return eachRow(t.ctx, t.tx, `SELECT DISTINCT a.id, s.launched_rel, s.harness, s.launched_attended
+	var out []judge.LaunchedSession
+	err := eachRow(ctx, q, `SELECT DISTINCT a.id, s.launched_rel, s.harness, s.launched_attended
 		FROM session s LEFT JOIN machine m ON m.id = s.machine_id JOIN account a ON a.id = `+sessionAccountSQL+`
 		WHERE s.project = ? AND s.launched_at IS NOT NULL AND s.launched_at >= ? AND s.harness = ? AND s.launched_attended
 			AND a.disabled_at IS NULL
-		LIMIT ?`, []any{w.Project, since, model.HarnessClaude, NotifyLaunchedMax + 1}, "띄움 기록", func(r *rowSet) error {
+		LIMIT ?`, []any{project, since, model.HarnessClaude, NotifyLaunchedMax + 1}, "띄움 기록", func(r *rowSet) error {
 		var acct, rel sql.NullString
 		var harness string
 		var attended sql.NullBool
 		if err := r.Scan(&acct, &rel, &harness, &attended); err != nil {
 			return err
 		}
-		if len(in.Launched) == NotifyLaunchedMax {
-			return &NotifyLaunchedOverflowError{Project: w.Project}
+		if len(out) == NotifyLaunchedMax {
+			return &NotifyLaunchedOverflowError{Project: project}
 		}
-		in.Launched = append(in.Launched, judge.LaunchedSession{Account: str(acct), Rel: ptrOf(rel), Harness: harness,
-			Attended: boolPtrOf(attended)})
+		out = append(out, judge.LaunchedSession{Account: str(acct), Rel: ptrOf(rel), Harness: harness, Attended: boolPtrOf(attended)})
 		return nil
 	})
+	return out, err
 }
 
 // TraceBy 는 처리 흔적을 쓴 주체와 그 쓰기의 시각이다. 부르는 쪽이 그 쓰기의 행위자 · 시각을 그대로 넘긴다 - store 는 흔적의 주체를

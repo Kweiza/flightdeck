@@ -12,7 +12,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// 초인종 글 - fd agent 가 받는 세션 소켓에 쓰는 한 줄의 순수 규칙이다(옛 Python 보드 board/session_inbox.py 의 글 · 봉투 · 와이어 한 줄을
+// 초인종 글 - fd agent 가 받는 세션 소켓에 쓰는 한 줄의 순수 규칙이다(걷은 옛 Python 보드의 초인종 글 · 봉투 · 와이어 한 줄을
 // 옮겼다). 싣는 것은 고정 문장 + 꼴 검사를 지난 카드 id(SafeItemID) · 프로젝트 id(SafeID) + 알림 종류의 이름 + 알림 번호뿐이다 - 받는
 // 세션은 이 글로 명령을 짓지 않고 fd inbox 로 직접 읽는다.
 //

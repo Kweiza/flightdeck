@@ -394,30 +394,37 @@ cards other conversations asked show too); with `--json` it goes to stderr and s
 
 - Notifications belong to an account, so only an account device token (`fd login`) reads them. On a shared-token or no-auth
   ledger the server answers 403 `notification_forbidden` (before looking at the idempotency key, body or query), `fd inbox` ends
-  with 2 and one line, "계정 없는 원장 - … 보드 수신함(/api/inbox)을 읽어라" (an accountless ledger - read the board inbox), and the
-  tail has no line.
+  with 2 and one line, "계정 없는 원장 - … 사람 노트 · 돌아온 카드는 서버 보드의 카드에서 읽어라" (an accountless ledger - read person
+  notes and returned cards on the server board's cards), and the tail has no line.
 - When the server is unreachable it fails instead of showing a cache - so a stale "0 unacknowledged" never hides new work. A
   manual ack is not queued for later either.
-- Against an old server that does not know this, it ends with 2 and "이 서버는 fd inbox 를 모른다(옛 판) - 보드 수신함(/api/inbox)을
-  읽어라" (read the board inbox instead).
-- Which doorbell wakes a session depends on who made the notification: for actions on the server board or from a new fd, the
-  ledger picks the receiving session and `fd agent` on that session's device rings it (see "Session doorbell" below). Actions on
-  the old Python board (`board/`) are still rung by that board right away.
+- Against an old server that does not know this, it ends with 2 and "이 서버는 fd inbox 를 모른다(옛 판) - 서버를 올려라(/fd-update)"
+  (upgrade the server).
+- One doorbell wakes a session, the ledger's: for actions on the server board, from fd or over REST, the ledger picks the receiving
+  session and `fd agent` on that session's device rings it (see "Session doorbell" below). The local Python board (`board/`), which
+  rang its own actions right away, was retired in 0.104.
 - A new card made without a session (a person's `fd add`, REST `POST /api/v1/items`) gets its first 201 again when the same key
   is retried, even after a server restart - the first reply is stored in the same transaction as the card and its notification.
   An `fd add` run inside a session that cannot open that session (`--cc-session` or a session environment is present) sends no
   card and ends with 1, so it is never announced as a person's sessionless new card.
 - REST: `GET /api/v1/notifications?project&state=unacked|all&limit&before` · `GET /api/v1/notifications/{id}` ·
   `POST /api/v1/notifications/{id}/ack` (the body `{"session_id"}` is optional - when sent, only the device that opened that
-  session may use it), and the new inbox `GET /api/v1/inbox?project=P&view=notifications` (with `&for_cc=<cc>` it is split to that
-  conversation's share and carries `scope`). `/api/v1/inbox` without the marker keeps its old reply (the board reads it).
+  session may use it), and the inbox `GET /api/v1/inbox?project=P` (the same reply with `&view=notifications`; with
+  `&for_cc=<cc>` it is split to that conversation's share and carries `scope`). Every inbox request is checked against the
+  notification surface first (403 `notification_forbidden`). After that a broken query is 400 `bad_query`, any of the old receiver
+  lookup's arguments (`item` · `machine` · `legacy`) is 410 `inbox_gone`, a `view` other than a single `notifications` is 400
+  `bad_view`, a `project` that is not a single value without surrounding spaces is 400 `bad_project`, a `for_cc` that is not a
+  single value without surrounding spaces is 400 `bad_query`, and a conversation the ledger does not know is 404. The per-card
+  receiving-session lookup (`?item=`) and the per-machine receiver list are gone since 0.104 - the server board's card detail shows
+  which session a card's notification goes to ("알림이 갈 칸").
 - Each notification in the list (and the single read) carries who rings it (`ring_by` - `ledger` is the ledger's doorbell,
   `outside` means the ledger does not ring it) and the delivery fields for your share: `delivered_at` (first delivery),
   `delivered_rung` (the rung it went to) and `delivery: {state, minutes, rounds}`. `state` is `ringing` · `delivered` · `unread`
   (delivered but not acknowledged for over 15 minutes - "안 읽힘 N분", `minutes` counts from when the notification was made) ·
   `unknown` (the write broke off - "전달 불명", delivery unknown) · `waiting` ("전달 대기" - no session to receive it, or every try
-  failed) · `acked` · `handled` · `none` (only the acting session was there, so nothing rang). With `ring_by: outside`, `delivery` is
-  null (not measured). The server board shows the receiving side of what you sent as a person: a line "보낸 알림: 안 읽힘 a장 ·
+  failed) · `acked` · `handled` · `none` (only the acting session was there, so nothing rang). With `ring_by: outside` (in-server
+  calls and notifications written before the 0.104 switch), `delivery` is null (not measured). The server board shows the receiving
+  side of what you sent as a person: a line "보낸 알림: 안 읽힘 a장 ·
   전달 대기 b장" (sent: a cards unread · b cards waiting) and card chips (전달 대기 · 전달 불명 · 안 읽힘). It never shows which device or
   session received it.
 - Device stream: `GET /api/v1/stream` (account device tokens only) pushes your account's new notifications over SSE. The first
@@ -493,12 +500,20 @@ fd agent run             # run it in the foreground without a service (ends on C
   folder name) · a **person opened** the Claude Code session (`CLAUDE_CODE_SESSION_ATTENDED=1` - not `claude -p`, SDK workers or
   other harnesses) · `CLAUDE_CODE_MESSAGING_SOCKET` is a real socket. If the server is unreachable and the ledger session id is
   unknown, nothing is written and the next prompt writes it. When the session ends (SessionEnd - `/clear` · exit · resume, whatever the reason) it leaves an end marker, and the agent removes a dead session's
-  file after an hour. Folders are 0700, files 0600, and someone else's file or a symlink is not read. The board settings folder
-  plays no part.
+  file after an hour. Folders are 0700, files 0600, and someone else's file or a symlink is not read. This file is the only
+  receiving address - nothing goes to the ledger - and it is the same whether or not the old board settings folder
+  (`~/.config/flightdeck-board`) is still there. The result goes at the end of the coordinator session banner's first line:
+  ` · 이 세션: 프로젝트 조정(보드 알림 받는 곳 등록됨)` (receiver registered) - `건너뜀` (skipped) when there is nothing to write
+  there (no server entry in the settings · the server was unreachable so the session id is unknown · an OS fd agent does not run on ·
+  a later turn already wrote it), `등록 못 함` (could not register) when writing failed (folder · lock · write failure, no socket at
+  the socket path). "Registered" means it was written where the agent reads, not that a ring was confirmed - whether the agent runs
+  is `fd agent status`.
 - **What rings**: every 60 seconds (right away when a receiver file changes) the agent checks whether each session is alive with a
-  connection that writes nothing to the socket, and hands the list of live sessions to the server. When the server picks the first
-  live rung of that card's receiving-session ladder (① - ⑤ in board/README "Telling sessions"), the agent writes one line to that
-  session. When that rung does not work (dead socket · no registration on this device) it moves to the next rung at once; a device
+  connection that writes nothing to the socket, and hands the list of live sessions to the server. When the server picks, for each
+  receiving account, the first live rung of that card's receiving-session ladder (① - ⑤ in board/README "Telling sessions" - the
+  candidates are the live sessions that account's devices reported), the agent on that session's device writes one line to that
+  session. The server board's progress page, the kanban branch heads and the card detail's "알림이 갈 칸" show that first rung for
+  each receiving account through the same function. When that rung does not work (dead socket · no registration on this device) it moves to the next rung at once; a device
   that went off moves it after 90 seconds, and live reports that stop move it after 120 seconds. The acting session itself is left
   out (the close turn its own finish produced) - if only the acting session is left on a rung after the other session there failed,
   it moves to the next rung. When a delivered notification is still not acknowledged after 15 minutes it rings
@@ -514,16 +529,18 @@ fd agent run             # run it in the foreground without a service (ends on C
   is, the single line carries `#<number>` too. Notifications that reach one session close together are gathered for 1.5 seconds into
   one batch (up to six lines, 0.25 seconds apart), and the next batch for that session waits five seconds. How to receive it is "The
   receiving session's rule" in board/README "Telling sessions".
-- **Who rings - the `Fd-Ring` header**: a new fd sends `Fd-Ring: ledger` on every write (CLI · MCP · hooks), so a notification from
-  that write is planned by the ledger and rung by fd agent. Writes on the server board (`/ui/`) always count that way too. A
-  notification from a REST write without the header (an old fd, a hand-made `curl`, the old Python board) is `ring_by: outside` and
-  the ledger does not ring it - the old Python board still rings its own actions right away, so one action never rings twice. Any
-  header value other than `ledger` is 400 `bad_ring` before anything is written. Add `-H 'Fd-Ring: ledger'` to a REST write that
-  should get the ledger's doorbell.
+- **Who rings - the `Fd-Ring` header**: since 0.104 a `/api/v1` write is planned by the ledger and rung by fd agent even without the
+  header (`ring_by: ledger`) - an old fd or a hand-made `curl` too. Writes on the server board (`/ui/`) always count that way.
+  `Fd-Ring: ledger` is still accepted; any other value (`outside` included) is 400 `bad_ring` before anything is written - there is
+  no value that keeps it from ringing (what was written for a person should ring). A new fd still sends `Fd-Ring: ledger` on every
+  write (CLI · MCP · hooks) so it rings even against an old server (a version that did not ring without the header). `outside`
+  remains only for in-server calls and notifications written before the switch.
 - Mixed versions: against an old server (the stream's `ready` has `v` 1, or there is no stream) it only reconciles the
   unacknowledged count and rings nothing. A device without this version's fd hooks (no receiver files) has sessions the ledger
-  cannot pick, so its notifications stay "전달 대기" (waiting). The receiving address the old Python board uses (`PUT
-  /api/v1/sessions/{id}/inbox`) stays as it is until that board is retired.
+  cannot pick, so its notifications stay "전달 대기" (waiting). The receiving address the hooks also wrote to the ledger up to 0.103
+  (`PUT` · `DELETE /api/v1/sessions/{id}/inbox`) was retired in 0.104 - a 0.103 hook (on a device with the board settings folder)
+  that sends it gets 404 and that session's banner says "보드 알림 등록 못 함" (could not register for board notifications). The
+  local receiver file the same hook writes separately, and the ringing, stay as they are.
 - Device API (used by fd agent, account device tokens only): `PUT /api/v1/devices/self/sessions` (the live session list) ·
   `GET /api/v1/devices/self/attempts` (the tries this device should ring now) · `POST /api/v1/notifications/{id}/delivered` (the
   result of a try - not a read receipt). Fields and error codes are in DESIGN "알림 원장" (notification ledger), "기기 API".
@@ -601,17 +618,30 @@ fd agent run             # run it in the foreground without a service (ends on C
 
 Every parameter and the habits that go with them are in the [Tool reference](docs/reference.md).
 
-### Kanban board: `board/`
+### Kanban board
 
-A web board where a person sees the queue as a kanban and answers on the spot (one Python stdlib file, a host process).
-Columns come from labels (`status:running` · `status:human` · `status:human-done` · `status:human-ask`; the old names `status:owner*` are still read); cards are drawn from
-convention lines in the body (`미리보기:` · `그림:` · `커밋:` · `사람:` · `선택:` …). Sessions receive the convention as one line
-of the MCP instructions. **The server builds and checks the card convention** - decisions and person · preview · link · commit
-lines go through the `decision` · `lines` fields, and a hand-written new decision form, a malformed line or a non-canonical `status:`
-label is refused with 400 `card_convention` (what it guarantees is the form of the result).
-Install, configuration and the full convention: [board/README.md](board/README.md).
+The web board where a person sees the queue as a kanban and answers on the spot is a single one, the server board (below). Columns
+come from labels (`status:running` · `status:human` · `status:human-done` · `status:human-ask`; the old names `status:owner*` are
+still read); cards are drawn from convention lines in the body (`미리보기:` · `그림:` · `커밋:` · `사람:` · `선택:` …). Sessions
+receive the convention as one line of the MCP instructions. **The server builds and checks the card convention** - decisions and
+person · preview · link · commit lines go through the `decision` · `lines` fields, and a hand-written new decision form, a malformed
+line or a non-canonical `status:` label is refused with 400 `card_convention` (what it guarantees is the form of the result).
+The full card body convention, person actions and session notification rules: [board/README.md](board/README.md).
 
-**Server board.** The server serves the same kanban at its root (`/`) - nothing to install; open the server address in a
+**The local board was retired in 0.104.** The Python board each device ran on its own before (`board/board.py`) and its install
+script (`board/install.sh`) are not in this version. An old bookmark `/index.html?project=<id>&item=<id>` forwards to the server
+board's `/?project=<id>&item=<id>` (303). On a device that had that board installed, clear what is left by hand - a plugin update
+does not remove it:
+
+- The launchd agent `com.<user name>.flightdeck-board` - take it down (`launchctl bootout`) and remove its plist in
+  `~/Library/LaunchAgents/` and the log `~/Library/Logs/flightdeck-board.log`.
+- The board settings folder `~/.config/flightdeck-board` (access settings · links file). Nothing reads it any more, so leaving it is
+  harmless, but an `fd-update` chain installed by 0.103 or earlier calls the install script the new version no longer has when this
+  folder exists, and stops - move or remove it before updating with that chain (`fd-update` skill "Update").
+- The `tailscale serve` route that published the board port (7430 by default) on the tailnet - find the route pointing at that port
+  in `tailscale serve status` and turn off only that one (other routes are shared settings; leave them).
+
+**Server board.** The server serves the kanban at its root (`/`) - nothing to install; open the server address in a
 browser and it appears after you sign in. Four columns (waiting · human turn · running · done); each card shows a status slot and the wait (human turn) or age
 on its top line, then the title, the next action (the first `사람:` line · a decision's recommendation), a work line ("작업 중 · 신호 3분 전" -
 red once the signal stops), one assignee note (「담당 OO」 when someone else owns it, 「담당 없음」 (no assignee) on a human-turn to-do
@@ -663,7 +693,7 @@ account / the three tabs · find cards).
 
 「진행」 (progress, `?page=progress`) in the ops menu shows who is doing what: at the top a one-line server health (API version · DB · disk)
 and blocked · asks (open blocked · ask judgments - what a person should see first), then this project's coordinating session (the session that
-receives cards), people → sessions → the cards each session holds · the worker cards it dispatched (state · device · activity ·
+receives notices of new work handed in - the first rung for each receiving account), people → sessions → the cards each session holds · the worker cards it dispatched (state · device · activity ·
 age of each signal kind · branch · latest judgment - a worker that dispatched its own workers carries them underneath), every live claim
 (outside the window too - with finish declarations that rolled back; the declarations also stay on the kanban card and the card detail, so
 they survive a reclaim), the lane queues, judgment search (with the body to unfold) · rejection-reason distribution · snapshots. Every
@@ -689,15 +719,25 @@ answer is 400 `bad_period`).
 
 For a project with subprojects (`fd project sub`) the 「거르기」 (filter) menu gains a branch filter (all branches · project share · each subproject ·
 each member, with open card counts) and a branch row: the one-line subproject staleness (the same words as `fd doctor`), shadowed
-definitions · cards pinned to a deleted name, and each branch's coordinator session (the session that receives that branch's notices - and
-where they escalate when there is none; branches that reach the same session share one group). Card heads carry branch chips (pinned · spanning · pinned to a deleted name) and family chips
+definitions · cards pinned to a deleted name, and each branch's coordinator session (the session that receives notices of new work
+handed to that branch - for each receiving account, and where they escalate when there is none; branches that reach the same session
+share one group). Card heads carry branch chips (pinned · spanning · pinned to a deleted name) and family chips
 (`↑ parent`, `하위 1개 남음` - children left open, `후속 1개 열림` - follow-ups open on a closed parent, `하위 모두 닫힘` · `닫을 차례` -
 ready to close, on an open parent whose children are all closed). 「열 안 묶기」 (group within columns) groups each column by branch or puts children under their parent
 card (address `branch` · `group`). The card detail shows the branch · the family (with the child list - a card of another project opens
-in that project) · where this card's notices go, and 「부모로 묶기」 (bind under a parent) puts this card under another card of the same
+in that project) · where this card's notices go ("알림이 갈 칸" - the first rung for each receiving account), and 「부모로 묶기」 (bind under a parent) puts this card under another card of the same
 project or detaches it (the same rules as `fd parent` - one level; a parent that is itself a child flattens to its root; the server says why
 when it refuses). A card opened straight from the progress or decisions page reads its candidates on demand with [후보 읽기] (read
 candidates). If someone changed the parent or the body in the meantime, it does not bind and reads again.
+
+The coordinator session line (progress page · kanban branch heads) and "알림이 갈 칸" (card detail) have one line per receiving
+account. The receiving accounts follow the same rule as notifications at write time: in the card detail, the account of the session
+holding the card (otherwise the account that made it); on the progress page and the branch heads, every account that opened a
+coordinator session in that subproject (otherwise the project) within 24 hours. Each account's first rung of the ladder (see
+"Session doorbell" above) and that rung's sessions are shown separately - picking one across accounts would let one account's ① hide
+another's ③. Three cases are kept apart: no receiving account (one line saying why - no notification is made), an account with no
+live session on its devices ("전달 대기", waiting), and a failed read (one failure line). The candidates are only the live session
+observations that account's devices handed in through fd agent.
 
 The kanban's search · label · branch · assignee (all · me · none · each account) · my-turn filters run on the server - the kanban read
 (`GET /ui/board.json`) takes filter keys (`branch` · `column` · `assignee` · `author` · `worker` · `machine` · `label` · `parent` · `from` ·
@@ -705,7 +745,8 @@ The kanban's search · label · branch · assignee (all · me · none · each ac
 Keys the filter controls do not have, or a key given more than once, show in the filter menu as "주소 거르기: key=value [끄기]" chips with a
 [거르기 지우기] button, and a malformed value shows the server's refusal and [거르기 지우기] in place of the kanban (the filter menu opens by itself). Labels and machine names
 match the ledger text as is (an `@ops` label can be picked too), tabs and newlines in the search turn into spaces, and one value is at
-most 200 bytes. After a filter change, a late answer to the previous query is not drawn.
+most 200 bytes. One search value matches when every word in it (split on spaces) is there - in any order, not necessarily adjacent,
+case-insensitive - and several `q` in the address match when any one of them does. After a filter change, a late answer to the previous query is not drawn.
 `GET /ui/query.json` returns the same filtered set without the kanban header, and the saved-view routes (`GET /ui/views.json` ·
 `POST /ui/views` · `POST /ui/view-prefs` - shared and personal views, each person's tab order · hidden tabs) store views. Value shapes and
 refusal codes are in DESIGN "서버 보드", "거르기 · 질의 · 저장된 보기".
@@ -910,7 +951,7 @@ The server reads environment variables through compose; sessions read `~/.flight
 The traps behind each one are in [Running the server](docs/server.md).
 
 **Session config file (format 2).** There are two files. `~/.flightdeck/config.json` keeps **the old format (`{url, token}`) as
-it is**, holding the first server's address and the shared token - the file an old fd or board also reads and writes. The server
+it is**, holding the first server's address and the shared token - the file an old fd also reads and writes. The server
 list (`servers[]`) and the repo bindings (`repos[]`) live next to it in `~/.flightdeck/servers.json` (0600) - an old version does
 not know that file and never writes it, so while versions are mixed an old `fd setup` rewriting `config.json` does not drop the
 bindings. The first server's address is always the `url` in `config.json` (when an old `fd setup --url` changes it, the new
@@ -1011,9 +1052,9 @@ the plugin on each device): signup, device approval, the admin screen and `fd lo
 6 on, the server must be the version that carries this section.** The start-up judgment that keeps a narrowed ledger from starting
 without `FD_AUTH` (the ledger's auth-mode marker) arrives there: a 0.62 server also starts with `FD_AUTH=accounts` and its `/healthz`
 says `"auth_mode":"accounts"`, but it writes no marker, so a later start without `FD_AUTH` quietly reopens the transition stage. The
-check line before step 6 measures the running server. The board's `fd=` field, the `requests by principal` line of `fd doctor` and the
-refusal of `fd setup --token*` over a device token arrive in that version too: with an older server that line of `fd doctor` says
-`not reported by the server (older build)`, and an older board says `fd=unknown`. The server's `/healthz` says `"auth_mode":"transition"`. `fdc` and `fdwhere` below are the shell
+check line before step 6 measures the running server. The `requests by principal` line of `fd doctor` and the refusal of
+`fd setup --token*` over a device token arrive in that version too: with an older server that line of `fd doctor` says
+`not reported by the server (older build)`. The server's `/healthz` says `"auth_mode":"transition"`. `fdc` and `fdwhere` below are the shell
 functions of step 5 of the preparation in "Running on Postgres" (they work as they are for a container on a SQLite ledger too). The
 selection file is `/etc/flightdeck/compose.env`: on a SQLite ledger without one, create the first directory of preparation step 2
 (`/etc/flightdeck`) and write a new file in it. A SQLite ledger's selection file has no overlay line (`COMPOSE_FILE`): `fd-update` and
@@ -1175,10 +1216,10 @@ diagnostic lines are Korean in every language setting). Then, in this order:
 - Once a device holds a device token, do not put the shared token back with `fd setup --token*`. This version refuses; earlier versions
   overwrite the device token.
 
-**4. The board (only on the device that runs it).** Run it again from the current plugin directory as
-`FD_BOARD_REQUIRE_DEVICE=1 board/install.sh`. If the board does not read fd with a device token it stops with `BOARD_INSTALL_FAILED`
-instead of `BOARD_READY`. It worked when `board=` in `BOARD_READY` is that version's directory and the line says `fd=device`. Later checks
-use the `local=` address of that line (`fd_principal` and `fd_auth_mode` of `<local=>/healthz`).
+**4. The board.** Nothing to do - the board is the server board alone, read and written through a browser sign-in (an account).
+The local board each device ran on its own before 0.104 was retired (what to clear is under "Kanban board" above). Take it down first
+on a device where it still runs - an old board reading with the shared token shows up in the count of step 5 and only gets 401 after
+step 6.
 
 **5. Before the swap.** Pause writes: start no new work and let running sessions finish theirs. Then, on each device:
 
@@ -1228,9 +1269,8 @@ hand-run compose up) from quietly reopening the transition stage, where the shar
 `FD_AUTH=transition` (see "Rolling back" below). An older image that does not know the marker ignores it: when you roll the version
 back, pass `FD_AUTH=accounts` with it.
 
-After narrowing, measure again on each device: `fd whoami` still says `주체 device`, the outbox of `fd doctor` after `fd status` is
-0, and the board's `<local=>/healthz` says `fd_principal` `device` and `fd_auth_mode` `accounts`. **If it is not 0, do not go on to
-step 7.** Those are entries that a session you did not reopen queued during the restart: they only wait with 401, they are neither lost
+After narrowing, measure again on each device: `fd whoami` still says `주체 device`, and the outbox of `fd doctor` after
+`fd status` is 0. **If it is not 0, do not go on to step 7.** Those are entries that a session you did not reopen queued during the restart: they only wait with 401, they are neither lost
 nor quarantined. Roll back explicitly ("Rolling back"), send them once with the shared-token replay of step 5, reopen that window and
 do step 6 again.
 
@@ -1304,18 +1344,9 @@ say old value ≠ new value = the value the running server takes; if anything el
 
 `printf` (a shell builtin) hands the token to curl through its config on standard input (`-K -`), so it never sits on a command line.
 
-**9. A second person.** Before the invitation, if you use the board, have the second person check from their own tailnet login device
-that the board turns them away. Set `b` to the board address (a name from `hosts=` in `BOARD_READY`, for example
-`b=https://board.example.internal:37430`); the body is discarded, since an open board would hand them that page:
-
-```bash
-curl -s -o /dev/null -w '%{http_code}\n' "$b/"
-```
-
-It must be 403, and the same line from the owner's device is 200 (the contrast). If the second person does not get 403, stop: that
-person is in the owner logins of the board's access settings, or the board is open outside serve. `owners=` in `BOARD_READY` is only the
-number of owner logins; it does not say who they are. Then issue an invitation link on `/admin` and hand it over yourself (it shows only
-once). The recipient, on their own device:
+**9. A second person.** Issue an invitation link on `/admin` and hand it over yourself (it shows only once). The board is the
+server board, so the account sign-in decides what can be read - the old local board's tailnet lock-out check was retired with that
+board. The recipient, on their own device:
 
 ```bash
 read -rs L; printf '%s\n' "$L" | fd login --invite -; unset L
@@ -1447,8 +1478,7 @@ router's port forwards and the firewall.
   moving to `https` does not lift this.
 - On a plaintext origin the browser ignores cross-origin isolation (the COOP and COEP headers). A browser that used `https` under the same
   name can loop on sign-in because of a leftover Secure cookie, or be lifted to `https` by HSTS - connect by IP or clear that site's data.
-- The server board (`http://192.168.0.10:7420/`) works as is. The kanban board `board/` (board.py) connects to fd only over loopback or
-  `https`, so a board.py that does not reach this server on a loopback address cannot connect.
+- The board is the server board (`http://192.168.0.10:7420/`), as is.
 
 **3. The first admin.** On a new ledger, create the first admin on the server host. For a container, run it inside the container - it
 uses the container's shared token against the container's own loopback, so the token never crosses the network:
@@ -1586,8 +1616,8 @@ Before sending a write, `fd` uploads the files on the `그림: /path` · `영상
 follow-ups · amend, through MCP, the CLI and the worker close hook alike) and turns them into `att:sha256:…` lines. **It is off by
 default for now** - only with `FD_ATTACH=1` (or `true` · `on` · `yes`, case-insensitive) are lines rewritten; when off, the same bytes as
 before are sent. When on, path lines outside the allowed folders (and, while no repositories are bound yet, repository file lines too)
-become a base name and a reason, and the path does not stay in the body - and the old board cannot draw `att:` lines. So the default turns
-on only after the board has moved to the server board and repository files can be uploaded.
+become a base name and a reason, and the path does not stay in the body. So the default turns on only after repository files can be
+uploaded (the local board retired in 0.104 could not draw `att:` lines - the server board draws them).
 
 - **Which files.** Only files inside folders that belong to the session doing the write: that Claude session's scratch (under
   `/tmp/claude-<uid>/<…>/<session id>/`), and the server entry's allowed folders (`attach_roots`, set with `fd attach --allow <folder>`).
@@ -2508,7 +2538,7 @@ switched the selection file on), go back to the old version with "Stopped before
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
-  version knows". The fifteen versions above the import version change no existing records - version 23 is one index, version
+  version knows". Of the versions above the import version, versions 23 - 37 change no existing records - version 23 is one index, version
   24 is the two new tables for subproject definitions and their revision history, version 25 is three NULL columns on
   existing tables (an item's subproject pin, and the two pin counts on a definition-removal revision) and their partial
   index, version 26 is two NULL columns on sessions (the launch place, and whether a person opened the session), version 27
@@ -2521,15 +2551,20 @@ switched the selection file on), go back to the old version with "Stopped before
   issued questions, answers), version 34 is one new table of server secrets (the tail of the board mount name), version 35 is three
   NULL columns on existing tables (the asking-conversation binding - the conversation that dispatched a card, the turn a notification was
   given in, the conversation an attempt chose), version 36 is one new table of conversation sightings (the input for whether the asking
-  conversation is alive), version 37 is one index on sessions (finding sessions by conversation). Lower in
+  conversation is alive), version 37 is one index on sessions (finding sessions by conversation). Version 38 drops the retired local
+  board's session receiver table (`session_inbox`) - only its rows (a receiver observation that changes every time a session comes up
+  again) are deliberately dropped, and no other record changes. Lower in
   this order: (1) stop this version's server
   and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
   writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
   tables being lowered can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the
   timeout, and after the lowering that server fails looking for the dropped tables and columns. (2) With a runner that knows
-  version 37 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 36 for an old version that
-  knows 36, 35 for one that knows 35, 34 for one that knows 34, 33 for one that knows 33, 32 for one that knows 32, 31 for one that knows 31, 30 for one that knows 30, 29 for one that knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
-  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 37 only drops
+  version 38 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 37 for an old version that
+  knows 37, 36 for one that knows 36, 35 for one that knows 35, 34 for one that knows 34, 33 for one that knows 33, 32 for one that knows 32, 31 for one that knows 31, 30 for one that knows 30, 29 for one that knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
+  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 38 brings the receiver
+  table back as an empty table with the same definition and privileges - the dropped rows do not return, and the 0.103 hooks write
+  them again on the next prompt. If the ledger schema already has something with that name it stops without changing anything. A
+  version 37 binary does not open a version 38 ledger. Lowering version 37 only drops
   the index. Lowering version 36 first clears the conversation sightings table in the same transaction - it is a shadow of signals and
   device observations, so the next sightings fill it again once raised (an empty table is the open side of the asker gate). A version 35
   binary does not open a version 36 ledger. Lowering version 35 first clears the three
@@ -2727,6 +2762,10 @@ fd migrate verify --from fd-copy.db --db <URL>
   `parent_id`), those columns are not in the source either and are not moved - they are only checked to keep the shape the
   step created (type, nullable, no default, that one CHECK, none on `attended` or the parent columns) and to be all NULL, and otherwise the column and what differs are named and it is
   refused. The compare does the same.
+- When the target is at version 38 or later (the version that dropped the retired local board's session receiver table
+  `session_inbox`), that source table is neither moved nor compared - the comparison table records it as "의도적 누락" (intentionally
+  left out) with the source table's row count (one log line too), and it does not count toward the verdict. A target at versions
+  22 - 37 moves and compares that table as before.
 - If any connection other than this run is attached to the target database (a server, psql, ...), the dry run and the real
   import both refuse and list each remaining connection's pid · role · application_name. Some writes of an attached server
   (observation records) do not take the migration lock and would interleave with the moving transaction.
@@ -2935,14 +2974,15 @@ read git at all. No separate warning row or event is written (it is measured on 
 - Where it shows: `fd project sub ls` (the block above), the "서브 프로젝트 낡음" line in the server section of `fd doctor`,
   `subproject_health` in the board JSON, and - only when there are warnings - ` · 서브 프로젝트 낡음 N건(fd project sub ls)`
   at the end of the first banner line of a coordinator session (a Claude Code session a person started). It is preceded by the
-  coordinator role: ` · 이 세션: 서브 프로젝트 board 조정(보드 알림 받음)` (this session: coordinates sub-project board, receives board
-  notifications) or ` · 이 세션: 프로젝트 조정(이 기계에 보드 없음)` (coordinates the project, no board on this machine). The role is which
-  sub-project scope of its repository the folder the session was started in (`CLAUDE_PROJECT_DIR`) lies inside; the parenthesis says
-  whether the board on this machine can notify the session (receives · no board on this machine · could not register · registration
-  unconfirmed - the request went out but the reply was lost, so it may have been written). When the start
-  folder could not be measured, or against an old server, no role is shown. For a single card the server answers which
-  coordinator sessions to notify first (the doorbell ladder: ① the card's own sessions ② the card's sub-project ③ the project
-  ④ the workspace root ⑤ the whole project) at `GET /api/v1/inbox?project&item` (in the accounts stage, ledger owner's devices only). After `set` ·
+  coordinator role: ` · 이 세션: 서브 프로젝트 board 조정(보드 알림 받는 곳 등록됨)` (this session: coordinates sub-project board, board
+  notification receiver registered) or ` · 이 세션: 프로젝트 조정(보드 알림 받는 곳 건너뜀)` (coordinates the project, receiver skipped).
+  The role is which sub-project scope of its repository the folder the session was started in (`CLAUDE_PROJECT_DIR`) lies inside; the
+  parenthesis says whether the local receiver file was written so that fd agent on this device can ring the session (registered ·
+  skipped · could not register - see "Session doorbell" above). When the start folder could not be measured, or against an old
+  server, no role is shown. Which coordinator session a card's notification goes to first (the doorbell ladder: ① the card's own
+  sessions ② the card's sub-project ③ the project ④ the workspace root ⑤ the whole project - for each receiving account) is shown by
+  the server board: "알림이 갈 칸" in the card detail and the coordinator session lines on the progress page and the kanban branch
+  heads (see "Kanban board" above). The per-card `GET /api/v1/inbox?project&item` was retired in 0.104 (410). After `set` ·
   `rm` · `ack` the CLI reads again from the server and prints "남은 낡음(쓰기 개정 N · 지금 개정 M): …" (remaining staleness,
   write revision N · current revision M) - if the two differ, someone else's write came in between. If that read fails, the
   write is still done ("쓰기는 끝났다(개정 N). 남은 낡음은 못 읽었다(…)") and the exit code is 0.

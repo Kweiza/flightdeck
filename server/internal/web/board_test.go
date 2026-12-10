@@ -83,6 +83,10 @@ func TestBoardPageAtRootAndDashboardRedirects(t *testing.T) {
 		// 키 안의 `..` 는 점 마디가 아니다 - 질의 · 마디 안의 점으로 뿌리에 접지 않는다(옛 대시보드 넘기기도 같은 함수다).
 		{screen.SubprojectsPath("lib..v2"), "/dcp-dev-board/?page=subprojects&project=lib..v2"},
 		{screen.DashboardPath + "?project=lib..v2", "/dcp-dev-board/?page=progress&project=lib..v2"},
+		// 걷은 로컬 Python 보드의 책갈피(알림 글의 /index.html?project=&item=)는 서버 보드의 그 카드로 넘어간다 - 두 인자만 원값 그대로.
+		{screen.BoardBookmarkPath + "?project=" + testProject + "&item=card-1&q=drop", "/dcp-dev-board/?item=card-1&project=" + testProject},
+		{screen.BoardBookmarkPath + "?item=a%2Fb+c", "/dcp-dev-board/?item=a%2Fb+c"},
+		{screen.BoardBookmarkPath, "/dcp-dev-board/"},
 	} {
 		got := f.get(c.path)
 		if got.Code != http.StatusSeeOther {
@@ -293,9 +297,11 @@ var boardChecklistFourth = []boardRow{
 	{"가족 칩 · 자식 목록 · 닫을 차례", []string{"familyChips", "childText", `"닫을 차례"`, `section("가족"`, "familyEl", "boardCard"},
 		[]string{"family", "parent", "parent_missing", "parent_out_of_scope", "children", "close_turn", "open", "total", "out_of_scope", "truncated",
 			"title", "state", "worker", "account"}},
-	{"갈래마다 조정 세션 · 카드가 갈 사다리 칸", []string{`id="branchbar"`, "ladderText", "coordBox", "launchText", `section("알림이 갈 칸"`, "barOpen",
-		"coordSessions(c, project, now, withAccount)", `el("div", "kids", sessLine(f, now)`, `if (S.page !== "kanban") hideBranches();`},
-		[]string{"coordinator", "coordinators", "project_coordinator", "route", "rung", "sessions", "launch_rel", "subproject", "degraded", "in_span"}},
+	{"갈래마다 조정 세션 · 카드가 갈 사다리 칸(받는 계정마다)", []string{`id="branchbar"`, "ladderText", "coordLines", "coordSummary", "coordBox",
+		"launchText", `section("알림이 갈 칸"`, "barOpen", "coordSessions(l, project, now)", `el("div", "kids", sessLine(f, now)`,
+		`"받는 곳은 받는 계정마다 그 계정 기기에서`, `if (S.page !== "kanban") hideBranches();`},
+		[]string{"coordinator", "coordinators", "project_coordinator", "route", "rule", "accounts", "account_id", "rung", "sessions", "launch_rel",
+			"subproject", "degraded", "in_span"}},
 	{"낡음 건강 줄 · 가려진 정의 · 잃은 고정 수", []string{"renderBranches", "h.line", "on || off || notes.length || h || healthGone"}, []string{"subproject_health", "line", "warn", "unknown", "notes"}},
 	{"부모로 묶기 · 떼기(본 부모 · 본 개정, 409 면 다시 읽기)", []string{`slot("parent")`, `"이 카드를 아래로 묶기"`, `"부모에서 떼기"`, `"ui/parent"`,
 		"parentBody", "parentChoices", "candSource", "loadCands", `"후보 읽기"`, "expected_parent", "parent_mismatch", "rev_mismatch"},
@@ -1587,8 +1593,8 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 	media := []service.KanbanMedia{{Media: board.Media{Kind: "그림", State: board.MediaAtt, SHA: "s", Name: "n", Text: "t"}, Class: "image", Mime: "m", Size: 1}}
 	card.Thumbs = media
 	rel, zero := "", 0
-	coord := &service.ProgressCoordinator{Rung: 2, Subproject: "w", Degraded: true,
-		Sessions: []service.ProgressCoordSession{{Project: "p", LaunchRel: &rel, Account: p}}}
+	coord := &service.ProgressCoordinator{Rule: "r", Degraded: true, Accounts: []service.ProgressCoordAccount{{AccountID: "a", Account: p,
+		Rung: 2, Name: "n", Subproject: "w", Sessions: []service.ProgressCoordSession{{Project: "p", LaunchRel: &rel}}}}}
 	failures := service.Derived{Failures: []service.DerivedFailure{{Axis: "branch"}}}
 	v := []any{
 		service.KanbanView{BoardQueryView: service.BoardQueryView{Cards: []service.KanbanCard{card}, Derived: failures,

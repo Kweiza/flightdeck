@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/model"
 )
 
 // 서버 보드의 구조 축(갈래 · 가족 · 조정 세션 · 낡음)과 부모 묶기(/ui/parent)를 실제 라우터(게이트 사슬 전부)로 잰다. 판정 자체(갈래 붙이기 ·
@@ -13,6 +14,33 @@ import (
 // 멱등 이름 공간 · 원장 변화 0 이다.
 
 const structSock = "/tmp/fd-test/struct-web.sock"
+
+// coordOn 은 사람이 연 claude 세션을 열고(opts 의 주체 - 계정 기기 토큰, 띄운 자리 rel · attended 를 실은 열기는 띄움 기록 - 새 일의 받는
+// 계정 근거) 그 기기의 fd agent 가 맡긴 관측(띄운 자리 · 사람이 연 세션)을 세션 목록 PUT 으로 올린다 - 사다리 후보는 그 관측뿐이다. 받는 곳
+// 소켓은 기기 밖으로 안 나간다. 세션 id 를 낸다. 한 env 에 한 번만 부른다(세션 목록 첫 차지).
+func (e *env) coordOn(t *testing.T, cc, machine, rel string, opts ...reqOpt) string {
+	t.Helper()
+	sess := e.openSessionWith(cc, map[string]any{"harness": "claude", "machine_id": machine, "attended": true, "launch_rel": rel}, opts...)
+	body := map[string]any{"agent": bellAgent, "run": bellRun1, "gen": 0, "prev_gen": 0, "seq": 1, "sessions": []map[string]any{
+		{"id": sess, "reg": bellReg, "obs": 1, "launch_rel": rel, "attended": true}}}
+	if w := e.write(http.MethodPut, "/api/v1/devices/self/sessions", body, append(opts, withHeader(model.HeaderRing, model.RingLedger))...); w.Code != http.StatusOK {
+		t.Fatalf("세션 목록 PUT %d %s", w.Code, w.Body.String())
+	}
+	return sess
+}
+
+// coordAccount 는 조정 세션 줄(받는 계정마다)의 계정 하나뿐인 칸이다(계정이 하나가 아니면 nil).
+func coordAccount(line map[string]any) map[string]any {
+	if line == nil {
+		return nil
+	}
+	accts, _ := line["accounts"].([]any)
+	if len(accts) != 1 {
+		return nil
+	}
+	a, _ := accts[0].(map[string]any)
+	return a
+}
 
 // newStructEnv 는 uiEnv 에 정의 web(경로 web) · web 안 카드 wc · 부모 par 와 자식 k1(열림) · k2(끝남) · 묶을 카드 loose · web 범위에서
 // 띄운 조정 세션 하나를 더한다.
@@ -32,13 +60,13 @@ func newStructEnv(t *testing.T) (uiEnv, string) {
 	}
 	u.rawExec("UPDATE item SET parent_id = 'par' WHERE project = " + sqlLit(testProject) + " AND id IN ('k1', 'k2')")
 	u.rawExec("UPDATE item SET state = 'done', close_reason = '끝', closed_at = created_at WHERE project = " + sqlLit(testProject) + " AND id = 'k2'")
-	coord := u.coordOn(t, "cc-web", "m-a", "web", structSock, u.adm)
+	coord := u.coordOn(t, "cc-web", "m-a", "web", u.adm)
 	return u, coord
 }
 
 // TestUIBoardStructureFields 는 칸반 · 상세의 구조 축 칸을 잰다: 카드의 갈래(정의 안 경로 · 프로젝트 몫) · 가족(부모 요약 · 자식 n/m · 닫을
-// 차례), 머리의 갈래 집계 · 갈래마다 조정 세션(② 그 범위에서 띄운 세션) · 낡음 한 줄, 상세의 자식 목록 · 알림이 갈 칸. 다른 프로젝트의 칸반은
-// 갈래 · 카드가 안 섞이고, 응답 어디에도 받는 곳 소켓이 없다.
+// 차례), 머리의 갈래 집계 · 갈래마다 조정 세션(받는 계정마다 - ② 그 범위에서 띄운 세션) · 낡음 한 줄, 상세의 자식 목록 · 알림이 갈 칸(만든
+// 계정의 첫 칸). 다른 프로젝트의 칸반은 갈래 · 카드가 안 섞이고, 응답 어디에도 받는 곳 소켓이 없다.
 func TestUIBoardStructureFields(t *testing.T) {
 	u, coord := newStructEnv(t)
 	w := u.do(http.MethodGet, "/ui/board.json?project="+testProject, nil, u.aliceWeb)
@@ -80,10 +108,11 @@ func TestUIBoardStructureFields(t *testing.T) {
 		m, _ := table[int(n)].(map[string]any)
 		return m
 	}
-	co := at(web["coordinator"])
-	if web["name"] != "web" || web["text"] != "서브 프로젝트 web" || web["open"] != float64(1) || co == nil || co["rung"] != float64(2) ||
-		co["subproject"] != "web" {
-		t.Fatalf("갈래 web 줄 = %v", web)
+	line := at(web["coordinator"])
+	co := coordAccount(line)
+	if web["name"] != "web" || web["text"] != "서브 프로젝트 web" || web["open"] != float64(1) || co == nil || line["rule"] != "coordinators_sub" ||
+		co["account_id"] != u.adminID || co["rung"] != float64(2) || co["subproject"] != "web" {
+		t.Fatalf("갈래 web 줄 = %v · 표 %v", web, line)
 	}
 	ss := co["sessions"].([]any)
 	if len(ss) != 1 || ss[0].(map[string]any)["id"] != coord || ss[0].(map[string]any)["found"] != true || ss[0].(map[string]any)["launch_rel"] != "web" ||
@@ -93,7 +122,7 @@ func TestUIBoardStructureFields(t *testing.T) {
 	if notes, ok := br["notes"].([]any); !ok || len(notes) != 0 {
 		t.Errorf("가려진 정의 · 잃은 고정이 없는데 notes = %v - 빈 목록이어야 한다", br["notes"])
 	}
-	if pc := at(br["project_coordinator"]); pc == nil || pc["rung"] != float64(5) || len(table) != 2 {
+	if pc := coordAccount(at(br["project_coordinator"])); pc == nil || pc["rung"] != float64(5) || len(table) != 2 {
 		t.Errorf("프로젝트 몫 줄 = %v - web 범위 세션뿐이라 ⑤ 로 올림이어야 한다", br["project_coordinator"])
 	}
 	h, _ := v["subproject_health"].(map[string]any)
@@ -123,11 +152,11 @@ func TestUIBoardStructureFields(t *testing.T) {
 	if len(kids) != 2 || kids[0].(map[string]any)["item"] != "k1" || kids[1].(map[string]any)["state"] != "done" {
 		t.Errorf("상세의 자식 목록 = %v", kids)
 	}
-	if r, _ := dv["route"].(map[string]any); r == nil || r["rung"] != float64(5) {
+	if r, _ := dv["route"].(map[string]any); r == nil || r["rule"] != "creator" || coordAccount(r) == nil || coordAccount(r)["rung"] != float64(5) {
 		t.Errorf("par 의 알림이 갈 칸 = %v", dv["route"])
 	}
 	wc := decodeBody(t, u.do(http.MethodGet, "/ui/item.json?project="+testProject+"&id=wc", nil, u.aliceWeb))
-	if r, _ := wc["route"].(map[string]any); r == nil || r["rung"] != float64(2) {
+	if r, _ := wc["route"].(map[string]any); coordAccount(r) == nil || coordAccount(r)["rung"] != float64(2) {
 		t.Errorf("web 카드의 알림이 갈 칸 = %v - ② 여야 한다", wc["route"])
 	}
 

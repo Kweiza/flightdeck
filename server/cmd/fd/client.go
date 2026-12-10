@@ -349,7 +349,7 @@ func requestTimeout(ctx context.Context, httpTimeout time.Duration, now time.Tim
 // 거절(TransportRefusal), 머리를 쓰기 전 실패(ErrUnreachable), 머리를 쓴 뒤 응답을 잃음(ErrOutcomeUnknown).
 //
 // ★ 쓰기(GET · HEAD 밖)에는 늘 원장 발송 표지(model.HeaderRing: ledger)를 싣는다 - 새 fd 바이너리의 쓰기가 낸 알림은 원장이 계획하고
-// fd agent 가 울린다(옛 Python 보드가 아니라). 옛 서버는 모르는 머리를 버린다.
+// fd agent 가 울린다. 0.104 부터 서버는 머리가 없어도 ledger 로 보지만, 옛 서버와 섞여도 울리게 늘 싣는다(옛 서버는 모르는 머리를 버린다).
 // ★ hdr 은 이 요청에만 더할 머리다(스트림의 Last-Event-ID 등). 자격증명 · 멱등 키 · 표지는 덮지 못한다.
 func (c *Client) open(ctx context.Context, method, path string, body any, idem string, hdr http.Header) (*http.Response, error) {
 	var rdr io.Reader

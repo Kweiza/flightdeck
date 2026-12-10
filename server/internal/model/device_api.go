@@ -9,8 +9,8 @@ import (
 // 원장 초인종의 와이어 계약(증분 031 · 기기 API · 스트림 v2). 서버(api · service · store)와 fd agent(cmd/fd)가 이 꼴 하나를 같이 쓴다 -
 // 한쪽이 칸 이름 · 코드 글을 따로 적어 어긋나지 않게.
 //
-//   - 원장 발송 표지: `/ui/` 쓰기와 `/api/v1` 쓰기 중 머리 `Fd-Ring: ledger` 를 실은 것이 낸 알림은 ring_by ledger(원장이 계획하고 fd agent 가
-//     울린다), 그 밖은 outside(옛 Python 보드가 자기 동작을 곧바로 운다). 값은 미들웨어 한 자리가 정해 문맥에 싣고(WithRing) 알림을 쓰는
+//   - 원장 발송 표지: `/ui/` 쓰기와 `/api/v1` 쓰기(머리 `Fd-Ring` 이 `ledger` 거나 없음)가 낸 알림은 ring_by ledger(원장이 계획하고 fd agent
+//     가 울린다), outside 는 서버 안 호출과 0.104 전에 적힌 행(옛 Python 보드가 자기 동작을 곧바로 울던 길)뿐이다. 값은 미들웨어 한 자리가 정해 문맥에 싣고(WithRing) 알림을 쓰는
 //     한 자리(store 의 Tx.Notify)가 읽는다(RingOf).
 //   - 기기 API 는 셋이다: 세션 목록 PUT(생존 · 관측 · 점유), 미완료 시도 GET, 시도 결과 보고 POST(.../delivered). 모두 계정 기기 토큰만.
 //   - 시각은 서버 시계 하나다. 기기 시계는 서버로 안 간다(agent 는 expires_in_ms · age_s 와 자기 단조 시계만 쓴다).

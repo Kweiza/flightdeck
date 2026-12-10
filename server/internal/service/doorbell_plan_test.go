@@ -507,8 +507,9 @@ func TestPlannerSeparateTx(t *testing.T) {
 	}
 }
 
-// 계획의 사다리는 카드 상세의 「알림이 갈 칸」과 같은 재료 · 같은 판정이다: 카드를 만든 세션이 다른 프로젝트로 가도 ① 이고, 다른 기기의
-// 같은 cc 세션은 ① 이 아니다(정확한 (기기, cc) 만). 미리보기(받는 곳 행)와 계획(기기 세션 관측)의 칸이 세션까지 같다.
+// 계획의 사다리는 카드 상세의 「알림이 갈 칸」과 같은 재료 · 같은 판정이다(계정 사다리 한 벌 - accountLadders): 카드를 만든 세션이 다른
+// 프로젝트로 가도 ① 이고, 다른 기기의 같은 cc 세션은 ① 이 아니다(정확한 (기기, cc) 만). 상세가 보이는 받는 계정의 첫 칸과 계획의 첫 칸이
+// 세션까지 같다. 받는 곳 행은 없다(038 - 기기 세션 관측만).
 func TestPlannerCandidatesMatchCardPreview(t *testing.T) {
 	f := newPlanFixture(t)
 	if err := f.st.UpsertProject(ctx(), model.Project{ID: "q", Path: "/q", DefaultBranch: "main"}); err != nil {
@@ -528,45 +529,46 @@ func TestPlannerCandidatesMatchCardPreview(t *testing.T) {
 		Sessions: []model.DeviceSessionObs{{ID: twin, Reg: planReg, Obs: 1}}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{f.sb1, f.sb2, twin} {
-		if _, err := f.st.PutInbox(ctx(), id, "/tmp/sock-"+f.names[id], "socket", store.LaunchObs{}, f.clk.now()); err != nil {
-			t.Fatal(err)
-		}
+	if n := countRows(t, f.st, `SELECT count(*) FROM information_schema.tables WHERE table_name = 'session_inbox'`); n != 0 {
+		t.Fatalf("session_inbox 표가 %d 개 있다(038 뒤에는 없어야 한다)", n)
 	}
-	shape := func(rungs []judge.Rung) []string {
-		out := []string{}
-		for _, r := range rungs {
-			var names []string
-			for _, s := range r.Sessions {
-				names = append(names, f.names[s.SessionID])
-			}
-			out = append(out, fmt.Sprintf("%d:%s", r.Rung, strings.Join(names, ",")))
+	shape := func(rung int, sessions []string) string {
+		var names []string
+		for _, s := range sessions {
+			names = append(names, f.names[s])
 		}
-		return out
+		return fmt.Sprintf("%d:%s", rung, strings.Join(names, ","))
 	}
-	var preview, plan []string
+	var plan []string
 	err := f.st.ReadTx(ctx(), func(r store.Reader) error {
-		card, keys, err := cardSessionsIn(ctx(), r, "p", "d")
-		if err != nil {
-			return err
-		}
-		in, _, err := f.s.ladderRead(ctx(), r, "p", card, keys)
-		if err != nil {
-			return err
-		}
-		preview = shape(judge.DoorbellLadder(in))
 		var pin judge.PlanInput
 		if _, err := f.s.deviceLadder(ctx(), r, "p", "d", "bob", f.clk.now(), nil, &pin); err != nil {
 			return err
 		}
-		plan = shape(pin.Ladder)
+		for _, rg := range pin.Ladder {
+			var ids []string
+			for _, s := range rg.Sessions {
+				ids = append(ids, s.SessionID)
+			}
+			plan = append(plan, shape(rg.Rung, ids))
+		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"1:sb1", "5:sb2"}; !slices.Equal(plan, want) || !slices.Equal(preview, plan) {
-		t.Fatalf("계획 사다리 %v · 미리보기 %v, want 둘 다 %v", plan, preview, want)
+	d := &derive{}
+	route := f.s.cardRoute(ctx(), "p", "d", d)
+	if route == nil || len(d.failures) != 0 || route.Rule != judge.RuleCreator || len(route.Accounts) != 1 || route.Accounts[0].AccountID != "bob" {
+		t.Fatalf("상세의 알림이 갈 칸 = %+v · 실패 %v, want 만든 계정 bob 한 줄", route, d.failures)
+	}
+	var ids []string
+	for _, s := range route.Accounts[0].Sessions {
+		ids = append(ids, s.ID)
+	}
+	preview := shape(route.Accounts[0].Rung, ids)
+	if want := []string{"1:sb1", "5:sb2"}; !slices.Equal(plan, want) || preview != plan[0] {
+		t.Fatalf("계획 사다리 %v · 상세 첫 칸 %s, want 계획 %v · 상세는 그 첫 칸", plan, preview, want)
 	}
 }
 

@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// githubURL 은 Python 짝 표(testdata/cards.json 의 github_url - board.py 의 github_url)를 Go 쪽에서 돌리는 자리다: 서버의 원격 주소
-// 파서(RepoWeb) 하나의 github 몫이다. 파서를 두 벌 두지 않는다 - 표의 사례에서 같은 답을 내는지가 짝 맞대기의 뜻이다(표 밖의 꼴 -
-// userinfo 든 https · http · 포트 - 에서는 RepoWeb 이 넓다. Python 보드는 걷힐 판이고 서버 보드는 그 꼴도 링크로 짓는다).
+// githubURL 은 표(testdata/cards.json 의 github_url)를 Go 쪽에서 돌리는 자리다: 서버의 원격 주소 파서(RepoWeb) 하나의 github 몫이다.
+// 파서를 두 벌 두지 않는다 - 표의 사례에서 같은 답을 내는지가 표 맞대기의 뜻이다(표 밖의 꼴 - userinfo 든 https · http · 포트 - 에서는
+// RepoWeb 이 넓고, 서버 보드는 그 꼴도 링크로 짓는다).
 func githubURL(remote string) string {
 	if w := RepoWeb(remote); strings.HasPrefix(w, "https://github.com/") {
 		return w

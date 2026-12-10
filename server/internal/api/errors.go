@@ -339,29 +339,6 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
-	// 카드별 받는 세션 조회를 이 주체가 못 한다(service.CanReadDoorbellRoute). 카드를 읽기 전의 거절이라 카드 좌표 · 존재를 안 싣는다.
-	var routeForbidden *service.RouteForbiddenError
-	if errors.As(err, &routeForbidden) {
-		return Classified{
-			Status:   http.StatusForbidden,
-			Code:     service.CodeRouteForbidden,
-			Message:  routeForbidden.Error(),
-			Guidance: "카드별 받는 세션(GET /api/v1/inbox?item=)은 원장 소유자 계정의 기기 토큰으로 읽는다. 이 거절을 item 없는 전체 읽기로 바꿔 보내지 마라.",
-		}
-	}
-
-	// 카드 하나의 받는 세션 후보가 상한을 넘었다(store.DoorbellCandidatesIn). 잘린 사다리는 「안 보임」을 「없음」으로 접으므로 내지 않는다.
-	// 서버 쪽 상태(닫히지 않은 받는 곳이 쌓임)라 500 이되 코드를 실어 일반 내부 오류와 가른다 - 보드는 읽기 실패로 다룬다.
-	var overflow *store.DoorbellCandidatesOverflowError
-	if errors.As(err, &overflow) {
-		return Classified{
-			Status:   http.StatusInternalServerError,
-			Code:     service.CodeTooManyCandidates,
-			Message:  overflow.Error(),
-			Guidance: "이 기계에서 끝난 세션이 닫히지 않아 받는 곳이 쌓였다 - 끝난 세션을 닫아라. 이 거절을 item 없는 전체 읽기로 바꿔 보내지 마라.",
-		}
-	}
-
 	// 부모 관계 판정의 업무 거절(judge.PlanParent · PlanMoveParents · 자식 있는 항목 지우기 · 부모를 선행으로 거는 추가)과 부모 쓰기의
 	// 쓰는 쪽 관문 거절(store.ParentGateError). 둘 다 아무것도 쓰기 전이다. 코드 · 상태는 판정 표 그대로다(judge.ParentStatus).
 	var parentRefused *judge.ParentRefusal
@@ -404,18 +381,6 @@ func ClassifyError(err error) Classified {
 			Code:     "refused",
 			Message:  fmt.Sprintf("%s 거절: %s", refused.What, refused.Reason),
 			Guidance: refused.Guidance,
-		}
-	}
-
-	// 받는 곳 적기 문이 조정 세션이 아니라고 거절했다(store.PutInbox · judge.CoordinatorWhy). 아무것도 안 썼다. 꼴 거절(400 refused)과
-	// 가르는 409 다 - 같은 요청이 세션의 관측이 바뀐 뒤 선다(멱등 표에 안 남긴다, notReadyCodes).
-	var notCoord *store.NotCoordinatorError
-	if errors.As(err, &notCoord) {
-		return Classified{
-			Status:   http.StatusConflict,
-			Code:     service.CodeNotCoordinator,
-			Message:  fmt.Sprintf("세션 %s 는 조정 세션이 아니다(%s) - 받는 곳을 적지 않았다", clip(notCoord.SessionID, 64), notCoord.Why),
-			Guidance: "보드 알림은 사람이 연 Claude Code 세션만 받는다(board/README 「세션에 알림」의 「등록」). 원장은 그대로다.",
 		}
 	}
 
@@ -619,7 +584,7 @@ func ClassifyError(err error) Classified {
 
 // deviceGuidance 는 원장 초인종 거절 코드마다의 처방이다(judge.DeviceCodes 전부 - 시험이 전수를 맞댄다).
 var deviceGuidance = map[string]string{
-	model.CodeBadRing:          "Fd-Ring 머리는 ledger 하나만 싣는다. 원장이 울리지 않게 하려면 머리를 빼라.",
+	model.CodeBadRing:          "Fd-Ring 머리는 ledger 하나만 싣는다. 머리를 빼도 원장이 울린다 - 울리지 않게 하는 값은 없다.",
 	model.CodeTooManySessions:  "세션 목록은 한 번에 64 개까지다. 최근에 쓴 등록 64 개만 싣고 나머지는 다음 PUT 에 돌린다.",
 	model.CodeBadSessions:      "agent · run(32자리 16진수) · gen · prev_gen · seq · 세션마다 id · reg · obs 꼴을 고쳐 보낸다. 관측 번호는 같은 세대에서 되감지 않는다. 세션이 까닭이면 error.current.sessions 가 그 세션을 짚는다 - 그것만 빼고 다시 보낸다.",
 	model.CodeSessionForbidden: "세션 목록에는 이 기기에서 연 세션만 싣는다. error.current.sessions 의 세션은 같은 계정 다른 기기의 것이다 - 빼고 다시 보낸다(그 등록은 그 기기의 fd agent 가 맡는다).",
