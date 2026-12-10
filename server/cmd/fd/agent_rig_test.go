@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -113,10 +114,27 @@ type fakeDevice struct {
 	conns chan *streamConn
 	nconn atomic.Int32
 	quit  chan struct{}
+
+	// 관측 경로(agent_observe_test.go). Bearer · 멱등 키 검사보다 **앞에서** 가른다 - 무자격 healthz 와 멱등 키 없는 관측 PUT 이 실제 계약이다.
+	prefixes []string    // 기준 경로 접두(이것을 떼고 경로를 고른다)
+	obsHz    []obsReq    // 자격 없는 /healthz
+	obsPuts  []obsReq    // PUT /api/v1/observations
+	obsHzBad func() bool // 참이면 관측 healthz 가 fd 서버의 답이 아니다(판 칸 없음 - 미도달)
+	obsCap   bool        // healthz 의 observations 칸(기본 참 - newFakeDevice)
+	obsPutFn func(obsReq) *fakeReply
+	obsHold  func(r *http.Request) // 관측 PUT 을 막아 둘 자리(nil 이면 곧 답한다)
+	tokens   []string              // agentTestToken 말고도 받는 토큰
+}
+
+// obsReq 는 가짜 서버가 받은 관측 요청 하나다.
+type obsReq struct {
+	Prefix, Auth, Idem, Trigger, Project string
+	Body                                 []byte
+	Canceled                             bool // 막아 둔 사이 클라이언트가 끊었다
 }
 
 func newFakeDevice(t *testing.T) *fakeDevice {
-	f := &fakeDevice{t: t, rings: map[string]string{}, settled: map[int64]bool{}, keys: map[string][]string{}, conns: make(chan *streamConn, 64), quit: make(chan struct{})}
+	f := &fakeDevice{t: t, obsCap: true, rings: map[string]string{}, settled: map[int64]bool{}, keys: map[string][]string{}, conns: make(chan *streamConn, 64), quit: make(chan struct{})}
 	f.srv = httptest.NewServer(f)
 	t.Cleanup(func() {
 		close(f.quit)
@@ -144,6 +162,18 @@ func (f *fakeDevice) setAttempts(as ...model.DeviceAttempt) {
 }
 
 func (f *fakeDevice) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	prefix := ""
+	f.mu.Lock()
+	for _, p := range f.prefixes {
+		if rest, ok := strings.CutPrefix(r.URL.Path, p+"/"); ok {
+			prefix, r.URL.Path = p, "/"+rest
+			break
+		}
+	}
+	f.mu.Unlock()
+	if f.serveObs(w, r, prefix) {
+		return
+	}
 	f.mu.Lock()
 	f.paths = append(f.paths, r.Method+" "+r.URL.RequestURI())
 	f.rings[r.Method+" "+r.URL.Path] = r.Header.Get(model.HeaderRing)
@@ -153,8 +183,10 @@ func (f *fakeDevice) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.keys[r.Method+" "+r.URL.Path] = append(f.keys[r.Method+" "+r.URL.Path], key)
 	}
 	alt := f.altToken
+	tokens := f.tokens
 	f.mu.Unlock()
-	if bearer := r.Header.Get("Authorization"); bearer != "Bearer "+agentTestToken && (alt == "" || bearer != "Bearer "+alt) {
+	if bearer := r.Header.Get("Authorization"); bearer != "Bearer "+agentTestToken && (alt == "" || bearer != "Bearer "+alt) &&
+		!slices.ContainsFunc(tokens, func(t string) bool { return bearer == "Bearer "+t }) {
 		f.reply(w, fdErrReply(http.StatusUnauthorized, "credential_unknown", nil))
 		return
 	}
@@ -206,6 +238,65 @@ func (f *fakeDevice) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		f.reply(w, fdErrReply(http.StatusNotFound, "no_route", nil))
 	}
+}
+
+// serveObs 는 관측 경로(자격 없는 /healthz · PUT /api/v1/observations)를 받아 적는다. 다른 경로면 거짓이다.
+func (f *fakeDevice) serveObs(w http.ResponseWriter, r *http.Request, prefix string) bool {
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == healthzPath && r.Header.Get("Authorization") == "":
+		f.mu.Lock()
+		f.obsHz = append(f.obsHz, obsReq{Prefix: prefix})
+		cap, bad := f.obsCap, f.obsHzBad
+		f.mu.Unlock()
+		if bad != nil && bad() {
+			f.reply(w, jsonReply(http.StatusOK, map[string]any{"status": "ok"}))
+			return true
+		}
+		f.reply(w, jsonReply(http.StatusOK, map[string]any{"status": "ok", "api_version": "1", "device_stream_v": model.DeviceStreamV,
+			"observations": cap}))
+		return true
+	case r.URL.Path == model.ObservationsPath:
+		body, _ := io.ReadAll(r.Body)
+		var b struct {
+			Trigger string `json:"trigger"`
+			Project string `json:"project"`
+		}
+		_ = json.Unmarshal(body, &b)
+		q := obsReq{Prefix: prefix, Auth: r.Header.Get("Authorization"), Idem: r.Header.Get("Idempotency-Key"), Trigger: b.Trigger,
+			Project: b.Project, Body: body}
+		f.mu.Lock()
+		hold, fn := f.obsHold, f.obsPutFn
+		f.mu.Unlock()
+		if hold != nil {
+			hold(r)
+			q.Canceled = r.Context().Err() != nil
+		}
+		f.mu.Lock()
+		f.obsPuts = append(f.obsPuts, q)
+		f.mu.Unlock()
+		if fn != nil {
+			if rep := fn(q); rep != nil {
+				f.reply(w, rep)
+				return true
+			}
+		}
+		f.reply(w, &fakeReply{status: http.StatusOK, ctype: "application/json", hdr: http.Header{model.HeaderObservations: {"1"}},
+			body: `{"accepted":true,"want":{"ancestry":[],"files":[]},"want_unknown":false,"next_after_s":300}`})
+		return true
+	}
+	return false
+}
+
+func (f *fakeDevice) obsPutsCopy() []obsReq {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]obsReq(nil), f.obsPuts...)
+}
+
+func (f *fakeDevice) obsHzCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.obsHz)
 }
 
 func (f *fakeDevice) reply(w http.ResponseWriter, rep *fakeReply) {
@@ -566,7 +657,12 @@ type agentRig struct {
 
 func newAgentRig(t *testing.T) *agentRig {
 	t.Helper()
-	f := newFakeDevice(t)
+	return newAgentRigOn(t, newFakeDevice(t))
+}
+
+// newAgentRigOn 은 가짜 서버 f 를 함께 쓰는 받침이다(상태 폴더는 따로 - 두 상태 폴더 시험).
+func newAgentRigOn(t *testing.T, f *fakeDevice) *agentRig {
+	t.Helper()
 	// 무바이트 기한은 기본으로 안 걸린다(한 시간) - 가짜 서버는 ping 을 안 보내서, 짧으면 부하로 시험이 늘어진 사이 스트림이 끊기고 다시 붙어
 	// (ready 가 경고 칸을 비우고 · 쓴 프레임이 죽은 연결로 간다) 시험이 잰 것과 다른 길을 탄다. 그 기한을 재는 시험만 줄인다.
 	r := &agentRig{t: t, f: f, root: t.TempDir(), home: t.TempDir(), clock: &fakeClock{}, sockDir: shortDir(t),

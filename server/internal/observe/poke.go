@@ -37,11 +37,12 @@ type PokeState struct {
 	Repos  map[string]time.Time `json:"repos"` // 열쇠 = 저장소 열쇠(공통 디렉토리 실경로의 해시)
 }
 
-func repoKey(commonDir string) string { return keyOf(commonDir, 32) }
+// RepoKey 는 저장소 열쇠다(공통 디렉토리 실경로의 해시) - 훅 예약 · agent 의 대상 목록 · 깨움 · 맥박이 같은 열쇠를 쓴다.
+func RepoKey(commonDir string) string { return keyOf(commonDir, 32) }
 
 // reserved 는 예약 간격 안이라 재지도 않는가다. 순수 함수다.
 func (ps PokeState) reserved(t Target, now time.Time) bool {
-	return within(ps.Repos[repoKey(t.CommonDir)], now, pokeRepoGap) || within(ps.DestAt, now, pokeOriginGap)
+	return within(ps.Repos[RepoKey(t.CommonDir)], now, pokeRepoGap) || within(ps.DestAt, now, pokeOriginGap)
 }
 
 // stamped 는 재어 본 시각을 적은 예약 상태다. 순수 함수다. 저장소 시각은 늘, 목적지 시각은 자식을 띄울 때만 적는다.
@@ -52,7 +53,7 @@ func (ps PokeState) stamped(t Target, now time.Time, spawn bool) PokeState {
 			out.Repos[k] = at
 		}
 	}
-	out.Repos[repoKey(t.CommonDir)] = now
+	out.Repos[RepoKey(t.CommonDir)] = now
 	if spawn {
 		out.DestAt = now
 	}
@@ -100,8 +101,13 @@ func Poke(root string, t Target, now time.Time) (Skip, error) {
 // Peek 는 잠금 없이 읽은 상태로 Gate 를 잰다(읽기만). 훅 예약과 요청 전 동기 관측이 잠금 · 자식 · git 전에 이미 아는 건너뜀을 거른다 -
 // 지나도 Once 가 잠금 안에서 같은 Gate 로 다시 잰다.
 func Peek(root string, t Target, k Kind, now time.Time) Skip {
-	return Gate(GateInput{Server: loadServer(root, t), Repo: LoadRepoState(root, t), GitLast: LoadGitLedger(root).LastMinute(now), Kind: k,
-		Now: now})
+	return Gate(LoadGate(root, t, k, false, now))
+}
+
+// LoadGate 는 Gate 의 재료를 잠금 없이 읽는다(읽기만 - Peek 와 agent 의 미리 보기가 쓴다). recheck 는 GateInput.RecheckCap 이다.
+func LoadGate(root string, t Target, k Kind, recheck bool, now time.Time) GateInput {
+	return GateInput{Server: loadServer(root, t), Repo: LoadRepoState(root, t), GitLast: LoadGitLedger(root).LastMinute(now), Kind: k,
+		Now: now, RecheckCap: recheck}
 }
 
 // RefreshHint 는 세션 단서를 지금 응답으로 맞춘다: 같은 내용의 단서가 hintRefresh 안에 쓰였으면 그대로 두고, 아니면 now 로 다시 쓴다

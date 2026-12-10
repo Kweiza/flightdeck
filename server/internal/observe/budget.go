@@ -3,7 +3,7 @@ package observe
 import "time"
 
 // 목적지 단위 공유 예산: 그 서버(목적지)로 가는 모든 관측(훅 자식 · 동기 · CLI · agent)이 한 버킷을 쓴다. 서버의 기기당 한도(분당 30 · 순간 10)
-// 아래다. 훅 계기는 버킷이 반 넘게 비면 양보한다 - 사람이 부른 관측과 요청 전 동기 관측의 몫을 남긴다.
+// 아래다. 훅 · agent 계기는 버킷이 반 넘게 비면 양보한다 - 사람이 부른 관측과 요청 전 동기 관측의 몫을 남긴다.
 const (
 	budgetPerMinute = 24
 	budgetBurst     = 8
@@ -28,10 +28,10 @@ func (b Bucket) refill(now time.Time) Bucket {
 	return b
 }
 
-// Allow 는 지금 하나를 쓸 수 있는가다(차감하지 않는다). hook 이면 양보 문턱까지만.
-func (b Bucket) Allow(now time.Time, hook bool) bool {
+// Allow 는 지금 하나를 쓸 수 있는가다(차감하지 않는다). yield(훅 · agent 계기)면 양보 문턱까지만.
+func (b Bucket) Allow(now time.Time, yield bool) bool {
 	b = b.refill(now)
-	if hook {
+	if yield {
 		return b.Tokens >= budgetHookFloor
 	}
 	return b.Tokens >= 1

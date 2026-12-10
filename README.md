@@ -501,6 +501,11 @@ fd agent run             # run it in the foreground without a service (ends on C
   - First use: open a session in that repository once, upload once by hand, then turn it on.
     `( set -eu; cd <repository>; fd open; fd observe; fd observe --on; fd observe --status )` - if `fd observe` does not upload (exit 0) it
     stops there and automatic observation stays off.
+  - While `fd agent` runs, it takes over automatic observation: once that server has accepted its session list it uploads each bound
+    repository every 30 seconds while active and every 5 minutes otherwise, and the hooks wake the agent instead of spawning a child. The
+    observation line of `fd agent status` · `fd observe --status` · `fd doctor` shows its state.
+  - An agent running as a service does not see the shell's `FD_OBSERVE` - turn its automatic observation on only with the on file of
+    `fd observe --on`.
 
 ### 4 skills
 

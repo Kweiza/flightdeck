@@ -35,6 +35,9 @@ type Options struct {
 	LockWait      time.Duration // 잠금 대기(KindHook 이면 무시하고 0)
 	CollectBudget time.Duration // 채집 · 인코딩 기한(0 이면 3.5초)
 	DryRun        bool          // 채집 · 검사까지 - seq · 상태 · 송신 없음
+	// RecheckCap 은 음성 능력 기억을 넘어 healthz 를 다시 잰다(GateInput.RecheckCap) - agent 가 목적지 · 연결 세대당 첫 다시 붙음 시도
+	// 하나에만 참으로 넘긴다.
+	RecheckCap bool
 }
 
 // Result 의 Outcome 가운데 Classify 의 갈래가 아닌 것.
@@ -160,12 +163,12 @@ func (o *Observer) attempt(ctx context.Context, clk Clock, t Target, trigger str
 		return r
 	}
 	if s := Gate(GateInput{Server: *sv, Repo: *rs, GitLast: LoadGitLedger(o.Root).LastMinute(now), Kind: opt.Kind, DryRun: opt.DryRun,
-		Now: now}); s != "" {
+		Now: now, RecheckCap: opt.RecheckCap}); s != "" {
 		return skipped(s)
 	}
 	// 능력: 기억이 없거나 지났으면 healthz. 사람 관측은 음성 기억을 믿지 않고 다시 잰다 - 서버를 올린 뒤 fd observe 한 번이 자동 관측의
-	// 15분 음성 기억을 새 답(빌드 좌표 포함)으로 바꾼다.
-	if !opt.DryRun && (!capFresh(*sv, now) || opt.Kind == KindManual && !sv.Observations) {
+	// 15분 음성 기억을 새 답(빌드 좌표 포함)으로 바꾼다. agent 의 다시 붙음은 연결 세대당 한 번(RecheckCap)만 그렇게 한다.
+	if !opt.DryRun && (!capFresh(*sv, now) || (opt.Kind == KindManual || opt.RecheckCap) && !sv.Observations) {
 		c, err := o.Sender.Capability(ctx)
 		if err != nil {
 			return Result{Outcome: OutUnreachable, Reason: "healthz", tried: true}

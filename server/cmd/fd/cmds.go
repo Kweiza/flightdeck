@@ -16,6 +16,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/observe"
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
@@ -1525,6 +1526,9 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 	for _, l := range agentHealthLines(observeAgentHealth(context.Background(), a.env, false)) {
 		fmt.Fprintln(out, "  "+map[bool]string{true: "! ", false: ""}[l.Warn]+l.Text)
 	}
+	// 자동 관측은 fd agent 줄 바로 뒤 한 줄이다(맥박을 만들지 않는 열기로 읽는다 - 폴더 · 파일을 만들지 않는다).
+	fmt.Fprintln(out, "  "+obsDoctorLine(observe.AutoOn(obsRoot(a.env, homeDir(a.env)), envGetter(a.env)), obsAutoPlatform,
+		readBeats(agentRoot(a.env, homeDir(a.env))), time.Now()))
 	// ★ 주소·토큰도 **어디서 읽었는지**를 찍는다. machineSrc 가 그 선례다 —
 	// 값이 예상과 다를 때 "왜 저 값인가"에 답할 자리가 없으면 /proc 을 뒤지게 된다.
 	fmt.Fprintf(out, "  서버 주소 %s (%s)\n", a.cli.URL, a.cli.Endpoint.URLSource)

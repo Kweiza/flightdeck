@@ -318,7 +318,7 @@ func (s *serverAgent) readStream(ctx context.Context, cancel context.CancelFunc,
 			watch.Reset(noByte - idle)
 		case <-tick.C:
 			w, m := s.k.Wall(), s.k.Mono()
-			if w.Sub(lastW)-m.Sub(lastM) > judge.AgentClockJump {
+			if judge.ClockJumped(lastW, lastM, w, m) {
 				s.log.Info("fd agent: 잠자기 · 시계 뜀 - 손에 든 시도를 버리고 곧 다시 붙는다")
 				out.jump = true
 				return out
@@ -393,8 +393,10 @@ func (s *serverAgent) onReady(v int) {
 	s.conn = &connScope{id: s.connSeq, ctx: ctx, cancel: cancel}
 	s.st.Live.Connected, s.st.Live.Since, s.st.Live.StreamV = true, s.stamp(), v
 	s.st.Live.Warn, s.warnKey = "", ""
+	conn := s.connSeq
 	s.mu.Unlock()
 	s.persist(false)
+	sendLatest(s.obsReach, conn) // 관측 루프의 다시 붙음 사건(세대 = 이 연결)
 	signal1(s.wakeUnacked)
 	if v >= model.DeviceStreamV {
 		signal1(s.wakePut)

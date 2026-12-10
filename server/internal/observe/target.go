@@ -152,14 +152,14 @@ func JudgeTarget(in TargetInput) (t Target, skip Skip, claimed []string) {
 	return t, "", nil
 }
 
-// hintFresh 는 단서가 7일 창 안인가다. 미래 시각(시계가 뒤로 갔다)도 창 안으로 센다 - 주장을 덜 세면 두 클론이 함께 보낸다.
-func hintFresh(h Hint, now time.Time) bool { return now.Sub(h.At) <= hintMaxAge }
+// HintFresh 는 단서가 7일 창 안인가다(대상 판정 · 주장 세기 · agent 의 대상 목록이 같은 창). 미래 시각(시계가 뒤로 갔다)도 창 안으로 센다 - 주장을 덜 세면 두 클론이 함께 보낸다.
+func HintFresh(h Hint, now time.Time) bool { return now.Sub(h.At) <= hintMaxAge }
 
 // ownHint 는 이 저장소(실경로 commonDir)의 단서다 - 그 목적지의 것, 7일 안의 것만(남의 단서를 세는 창과 같다 - 자기 단서만 오래 살면
 // 오래된 클론과 새 클론이 서로를 못 세고 둘 다 보낸다).
 func ownHint(hints []Hint, dest, commonDir string, now time.Time) (Hint, bool) {
 	for _, h := range hints {
-		if h.Dest == dest && h.Real == commonDir && h.Project != "" && hintFresh(h, now) {
+		if h.Dest == dest && h.Real == commonDir && h.Project != "" && HintFresh(h, now) {
 			return h, true
 		}
 	}
@@ -171,7 +171,7 @@ func ownHint(hints []Hint, dest, commonDir string, now time.Time) (Hint, bool) {
 func Claimants(hints []Hint, dest, project string, now time.Time) []string {
 	var out []string
 	for _, h := range hints {
-		if h.Dest != dest || h.Project != project || !h.DirExists || h.Real == "" || !hintFresh(h, now) {
+		if h.Dest != dest || h.Project != project || !h.DirExists || h.Real == "" || !HintFresh(h, now) {
 			continue
 		}
 		if !slices.Contains(out, h.Real) {

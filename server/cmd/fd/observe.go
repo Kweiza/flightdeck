@@ -135,16 +135,16 @@ func observeWith(ctx context.Context, p obsPlan, get func(string) (string, bool)
 	if skip != "" {
 		return t, observe.Result{Outcome: observe.ResSkipped, Skip: skip, Claimed: claimed}
 	}
-	return t, onceObs(ctx, p, t, get, trigger, opt, log)
+	return t, onceObs(ctx, p, t, get, trigger, opt, log, nil)
 }
 
-// onceObs 는 판정을 지난 대상 t 를 p 의 목적지로 한 번 관측한다(Observer.Once).
+// onceObs 는 판정을 지난 대상 t 를 p 의 목적지로 한 번 관측한다(Observer.Once). clk 가 nil 이면 실제 시계다(fd agent 는 노브 시계).
 // 관측이 연 keep-alive 연결은 끝나면 닫는다(fd mcp 처럼 오래 사는 프로세스에 관측마다 연결이 남지 않게).
 func onceObs(ctx context.Context, p obsPlan, t observe.Target, get func(string) (string, bool), trigger string, opt observe.Options,
-	log *slog.Logger) observe.Result {
+	log *slog.Logger, clk observe.Clock) observe.Result {
 	snd := newObsSender(p.Dest, log)
 	defer snd.close()
-	ob := &observe.Observer{Root: p.Root, Git: deviceGit(log), Sender: snd, Getenv: envGetter(get), Log: log}
+	ob := &observe.Observer{Root: p.Root, Clock: clk, Git: deviceGit(log), Sender: snd, Getenv: envGetter(get), Log: log}
 	return ob.Once(ctx, t, trigger, opt)
 }
 
@@ -524,7 +524,8 @@ func runObserveStatus(env func(string) (string, bool), home string, out io.Write
 			continue
 		}
 		sv := observe.LoadServerState(root, observe.Target{Dest: dest, DestKey: observe.DestKey(dest)})
-		fmt.Fprintf(out, "서버 %s · %s\n", e.Name, dest)
+		b, bok := readBeat(agentRoot(env, home), dest, e.Name)
+		fmt.Fprintf(out, "서버 %s · %s · %s\n", e.Name, dest, obsStatusAgentLine(b, bok, dest, e.Name, now))
 		fmt.Fprintf(out, "  %s\n", obsServerLine(sv, now))
 		for _, h := range observe.LoadHints(root, dest) {
 			p := loadObsPlan(env, home, h.CommonDir, now, observe.KindManual)

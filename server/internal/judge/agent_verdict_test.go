@@ -139,3 +139,16 @@ func TestAgentOutcomeUnknown(t *testing.T) {
 		}
 	}
 }
+
+// 시계 뜀: 벽시계가 단조보다 5초 넘게 앞서야 뜀이다(5초 그대로는 아니다). 뒤로 간 벽시계는 뜀이 아니다.
+func TestClockJumped(t *testing.T) {
+	w, m := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		d    time.Duration
+		want bool
+	}{{AgentClockJump, false}, {AgentClockJump + time.Millisecond, true}, {-time.Hour, false}, {0, false}} {
+		if got := ClockJumped(w, m, w.Add(time.Second+c.d), m.Add(time.Second)); got != c.want {
+			t.Fatalf("벽 − 단조 %s: %v, %v 여야 한다", c.d, got, c.want)
+		}
+	}
+}

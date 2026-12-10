@@ -114,11 +114,19 @@ func (d *privDir) sub(parts ...string) (*privDir, error) {
 // ensureDirAt 은 at 아래 폴더 name 하나를 재고(없으면 0700 으로 만든다) 연다. 심볼릭 · 디렉터리 아님 · 남의 uid 는 거절, 내 것이 넓으면
 // (그룹 · 남에게 열림) 0700 으로 좁힌다(연 핸들에 - fchmod).
 func ensureDirAt(at *privDir, name string) (*privDir, error) {
-	path := at.join(name)
 	if err := mkdirAt(at, name); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, fmt.Errorf("폴더를 못 만들었다(%s): %w", clip(path, 200), err)
+		return nil, fmt.Errorf("폴더를 못 만들었다(%s): %w", clip(at.join(name), 200), err)
 	}
+	return checkDirAt(at, name)
+}
+
+// checkDirAt 은 at 아래 있는 폴더 name 을 만들지 않고 재어 연다(ensureDirAt 과 같은 잼). 없으면 os.ErrNotExist 로 풀린다.
+func checkDirAt(at *privDir, name string) (*privDir, error) {
+	path := at.join(name)
 	f, err := openDirAt(at, name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s 를 폴더로 못 열었다(심볼릭 · 파일은 따라가지 않는다): %w", clip(path, 200), err)
 	}
@@ -143,6 +151,25 @@ func ensureDirAt(at *privDir, name string) (*privDir, error) {
 		}
 	}
 	return d, nil
+}
+
+// openPrivDirExisting 은 openPrivDir 의 만들지 않는 꼴이다 - root 와 parts 가 모두 있어야 하고(없으면 os.ErrNotExist 로 풀린다) 마디마다 같은
+// 잼(심볼릭 · 폴더 아님 · 남의 uid 거절, 넓으면 좁힘)을 지난다. 훅이 agent 의 관측 넘기기 폴더를 읽을 때 쓴다(agent 가 없으면 아무것도
+// 만들지 않는다).
+func openPrivDirExisting(root string, parts ...string) (*privDir, error) {
+	cur, err := checkDirAt(nil, root)
+	if err != nil {
+		return nil, err
+	}
+	for _, part := range parts {
+		next, err := checkDirAt(cur, part)
+		cur.close()
+		if err != nil {
+			return nil, err
+		}
+		cur = next
+	}
+	return cur, nil
 }
 
 // privateDir 는 root 아래 parts 를 재고(없으면 만들고) 마지막 폴더의 경로를 낸다(쥐지 않는 짧은 쓰임 - 잠금 파일 자리).
@@ -723,6 +750,8 @@ type agentLive struct {
 	Excluded  int    `json:"excluded,omitempty"`
 	Warn      string `json:"warn,omitempty"`
 	At        string `json:"at"`
+	// Obs 는 이 서버 agent 의 관측 루프 모습이다(관측 루프가 없는 판은 비운다 - 옛 status 는 모르는 칸을 버린다).
+	Obs *agentObsLive `json:"obs,omitempty"`
 }
 
 // agentState 는 <상태>/agent/<서버 이름>.json 이다. 실제 출처 · 계정 · 기기에 묶인다 - 어긋나면 gen · 커서 · 기록을 버린다.

@@ -143,6 +143,12 @@ const (
 	AgentClockJump      = 5 * time.Second  // 5초 틱에서 벽시계 경과 − 단조 경과가 이보다 크면 잠자기 · 시계 뜀이다
 )
 
+// ClockJumped 는 앞 읽기(prevW · prevM)와 지금(w · m) 사이에 벽시계가 단조 시계보다 AgentClockJump 넘게 앞서 갔는가다(잠자기 · 시계
+// 맞춤). 순수 함수다. 벽시계가 뒤로 간 것은 뜀으로 치지 않는다. 스트림 틱과 fd agent 의 관측 루프가 이 한 벌을 쓴다.
+func ClockJumped(prevW, prevM, w, m time.Time) bool {
+	return w.Sub(prevW)-m.Sub(prevM) > AgentClockJump
+}
+
 // BackoffIn 은 다시 붙기 전 기다림의 재료다. Retry 는 서버가 준 retry(첫 ready 전이면 AgentFirstRetry)이고 기다림의 최솟값이다. Fails 는
 // 잇단 실패 수 n, Lived 는 끝난 연결이 ready 뒤 산 시간(AgentLongLived 를 넘으면 n = 0), RetryAfter 는 429 · 503 의 Retry-After(0 이면 없음)다.
 type BackoffIn struct {

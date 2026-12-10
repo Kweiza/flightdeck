@@ -25,6 +25,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/filelock"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/observe"
 )
 
 // fd agent - 원장 초인종을 이 기기의 받는 세션 소켓에 울리는 상주 프로세스다(`fd agent run` 앞에서 돌기 · `fd agent status`).
@@ -74,6 +75,20 @@ type agentKnobs struct {
 	Rearm func(t *time.Timer, d time.Duration)
 	// Verify 는 서비스 모드의 새 판 후보 검증이다(nil 이면 그 판의 `bin/fd agent selfcheck` 자식 - runRootSelfcheck).
 	Verify func(ctx context.Context, root string) (string, error)
+
+	// 관측 루프(agent_observe.go).
+	ObsPlatform bool          // 이 플랫폼에서 관측 루프를 띄우는가(기본 obsAutoPlatform - linux · darwin)
+	ObsTick     time.Duration // 관측 루프의 틱 · 깨움 폴더 보기(1초)
+	ObsRetarget time.Duration // 대상 목록 다시 짓기 주기(30초 - 단조)
+	ObsLive     time.Duration // 활동 있는 대상의 주기(30초)
+	ObsIdle     time.Duration // 활동 없는 대상의 주기(5분)
+	ObsRetry    time.Duration // 예산 · git 입장 · 잠금으로 미룬 대상의 다음 시도(5초)
+	ObsOnce     time.Duration // Once 한 번의 기한(15초)
+	ObsBeat     time.Duration // 맥박 주기(observe.BeatEvery)
+	// 시험의 끼움 자리(운영은 nil): 대상을 고른 뒤 다시 짓기 앞, 시도 하나가 끝난 뒤, 대상 다시 짓기 · 맥박 · 관측 루프 끝의 차례 기록.
+	ObsBeforeTry func(server, repoKey string)
+	ObsAfterTry  func(server, repoKey, trigger string, r observe.Result)
+	ObsTrace     func(op string)
 }
 
 func defaultAgentKnobs() agentKnobs {
@@ -88,6 +103,9 @@ func defaultAgentKnobs() agentKnobs {
 		Wall:    func() time.Time { return time.Now().Round(0) },
 		Mono:    time.Now,
 		Dial:    dialUnix,
+
+		ObsPlatform: obsAutoPlatform, ObsTick: time.Second, ObsRetarget: 30 * time.Second, ObsLive: time.Duration(model.ObsNextActiveS) * time.Second,
+		ObsIdle: time.Duration(model.ObsNextIdleS) * time.Second, ObsRetry: 5 * time.Second, ObsOnce: obsChildDeadline, ObsBeat: observe.BeatEvery,
 	}
 }
 
@@ -538,6 +556,17 @@ type serverAgent struct {
 	batchEnd, ringAt map[string]time.Time
 
 	wakePut, wakeFetch, wakeUnacked chan struct{}
+
+	// 관측 루프(agent_observe.go). owner · obsCtx · obsLive · obsKeys · liveProjects 는 mu 아래.
+	owner        ownState           // 기기 점유(세션 목록 PUT 의 결과)
+	obsParent    context.Context    // 관측 범위의 부모(run 의 ctx)
+	obsCtx       context.Context    // 점유 세대마다 새로 짓는 관측 범위 - 점유를 잃으면 취소한다
+	obsCancel    context.CancelFunc //
+	obsLive      agentObsLive       // status 가 읽는 관측 모습(writer 가 스냅숏 때 값으로 복사한다)
+	obsKeys      []string           // 맥박에 실을 대상 열쇠(관측 루프가 다시 지을 때 갈음)
+	liveProjects map[string]bool    // 지난 훑기에서 소켓으로 산 것이 확인된 받는 곳의 프로젝트
+	obsReach     chan int64         // onReady → 관측 루프: 연결 세대(버퍼 하나 - 마지막 값이 이긴다)
+	obsProgress  atomic.Int64       // 관측 루프의 마지막 진척(단조 UnixNano)
 }
 
 func newServerAgent(r *agentRunner, sp serverSpec, stopSelf context.CancelFunc) *serverAgent {
@@ -549,7 +578,7 @@ func newServerAgent(r *agentRunner, sp serverSpec, stopSelf context.CancelFunc) 
 	s := &serverAgent{r: r, spec: sp, k: r.k, log: r.log.With("server", sp.Name), api: api, stream: stream, stopSelf: stopSelf,
 		saveCh: make(chan chan error, 16), obs: map[string]*obsRec{}, dead: map[string]deadRec{}, excluded: map[string]string{}, warned: map[string]bool{},
 		batchEnd: map[string]time.Time{}, ringAt: map[string]time.Time{}, wakePut: make(chan struct{}, 1), wakeFetch: make(chan struct{}, 1),
-		wakeUnacked: make(chan struct{}, 1)}
+		wakeUnacked: make(chan struct{}, 1), obsReach: make(chan int64, 1)}
 	st, why := loadAgentState(r.dir, sp.Name, sp.Origin, sp.Account, sp.Machine)
 	if why != "" {
 		s.log.Info("fd agent: "+why, "reason", why)
@@ -591,13 +620,18 @@ func (s *serverAgent) run(ctx context.Context) {
 	s.mu.Unlock()
 	s.persist(false)
 	var wg sync.WaitGroup
+	relay := s.startObs(ctx, &wg) // 점유 전이(세션 목록 PUT)보다 먼저 관측 범위의 부모를 세운다
 	for _, loop := range []func(context.Context){s.streamLoop, s.sessionsLoop, s.attemptsLoop, s.unackedLoop} {
 		wg.Add(1)
 		go func(f func(context.Context)) { defer wg.Done(); f(ctx) }(loop)
 	}
 	wg.Wait()
+	relay.close()
 	s.mu.Lock()
 	s.st.Live.Connected = false
+	if relay != nil {
+		s.obsLive.State = obsStStopped
+	}
 	s.mu.Unlock()
 	s.persist(true)
 	close(s.saveCh)
@@ -614,6 +648,8 @@ func (s *serverAgent) writer() {
 		snap.Rang = append([]rangRecord(nil), s.st.Rang...)
 		snap.Unacked.Recent = append([]unackedNote(nil), s.st.Unacked.Recent...)
 		snap.Live.At = s.stamp()
+		obs := s.obsLive
+		snap.Live.Obs = &obs
 		gen := s.recGen
 		s.mu.Unlock()
 		err := saveAgentState(s.r.dir, s.spec.Name, snap)
@@ -733,6 +769,7 @@ func (s *serverAgent) stopFor(verdict, code string) bool {
 func (s *serverAgent) superseded() {
 	s.mu.Lock()
 	s.charged = false
+	s.setOwnLocked(ownPending)
 	s.dropScopeLocked()
 	s.mu.Unlock()
 	s.log.Info("fd agent: 점유가 바뀌었다 - 다시 차지한다")
@@ -866,6 +903,7 @@ func (s *serverAgent) scanAndPut(ctx context.Context) {
 		case judge.AgentConflict:
 			var d model.AgentConflictDetail
 			_ = json.Unmarshal(rep.Current, &d)
+			s.setOwn(ownElsewhere) // 진 쪽은 관측하지 않는다(진행 중 Once 취소 · 맥박 elsewhere)
 			s.warnOnce(warnConflictKey, warnConflict, "retry_after_s", d.RetryAfterS)
 			if !sleepCtx(ctx, time.Duration(max(d.RetryAfterS, 1))*time.Second) {
 				return
@@ -993,6 +1031,9 @@ func (s *serverAgent) putAccepted(req *model.DeviceSessionsPut, res model.Device
 			s.chargeReq = nil
 		}
 	}
+	if s.charged {
+		s.setOwnLocked(ownHeld) // 세대를 쥐었다 - 관측은 이 뒤에만(시작 경합에서 진 쪽이 첫 409 전에 올리는 길이 없다)
+	}
 	// 받아들여졌으니 「다른 agent 가 쥐고 있다」 · 「세션 목록이 거절됐다」는 더 참이 아니다(다음 충돌 · 거절은 다시 알린다).
 	cleared := s.clearWarnLocked(func(k string) bool { return k == warnConflictKey || strings.HasPrefix(k, warnPutKey) })
 	sent := make(map[string]bool, len(req.Sessions))
@@ -1084,11 +1125,15 @@ func (s *serverAgent) scanSessions(ctx context.Context) []model.DeviceSessionObs
 		obs int64
 	}
 	picked := map[string]pick{}
+	alive := map[string]bool{} // 소켓으로 산 것이 확인된 등록의 프로젝트(관측 루프의 활동 신호 - 끝 표지만 없는 등록은 안 센다)
 	s.mu.Lock()
 	for i, r := range probe {
 		o := s.obs[r.FdSession]
 		switch results[i] {
 		case probeAlive:
+			if r.Project != "" {
+				alive[r.Project] = true
+			}
 			delete(s.dead, r.CC)
 			switch {
 			case connected:
@@ -1159,6 +1204,7 @@ func (s *serverAgent) scanSessions(ctx context.Context) []model.DeviceSessionObs
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	s.mu.Lock()
 	s.regSig = sig
+	s.liveProjects = alive
 	s.st.Live.Sessions, s.st.Live.Excluded = len(out), excluded
 	s.mu.Unlock()
 	s.persist(false)
@@ -2110,6 +2156,7 @@ func agentStatus(env func(string) (string, bool), root string, out io.Writer) in
 			continue
 		}
 		fmt.Fprintln(out, "  "+agentStatusLine(name, st))
+		fmt.Fprintln(out, "    "+agentObsLine(st.Live.Obs, time.Now()))
 	}
 	return 0
 }

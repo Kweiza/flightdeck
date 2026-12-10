@@ -39,8 +39,8 @@ again. Do not invent commands the plan does not have; not knowing the distro is 
 An `인증` (auth) line of `거절` (rejected) or `확인 못 함` (unconfirmed) is not ready, whatever else says.
 `■ 계정 단계로 옮길 때` (when moving to the accounts stage) is advice, not a to-do: relay it and run none of it until
 the person asks. The order is the README's "Moving to the accounts stage". `■ 보드 알림 초인종(fd agent)` (the board
-notification doorbell) is apart from the verdict: show its `$ fd agent install` and its why (a user service on this
-machine), run it only after approval, and relay its last line (`AGENT_READY …` or `AGENT_INSTALL_FAILED: …`) as is.
+notification doorbell) is apart from the verdict: show its `$ fd agent install` and its why (a user service on this machine; with
+`fd observe --on` it also observes - README), run it only after approval, and relay its last line (`AGENT_READY …` or `AGENT_INSTALL_FAILED: …`) as is.
 
 ## 5. Save and confirm
 

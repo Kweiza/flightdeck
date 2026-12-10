@@ -150,10 +150,10 @@ func (a *App) syncObserve(ctx context.Context, now time.Time, trigger, want, cli
 	if t.Project != want || t.Dest != cliDest {
 		return obsSaid{}
 	}
-	if s := observe.Peek(p.Root, t, observe.KindSync, now); s != "" {
+	if s := observe.Gate(peekObs(p.Root, t, observe.KindSync, false, now)); s != "" {
 		return obsSaid{observe.Result{Outcome: observe.ResSkipped, Skip: s}, t, true}
 	}
-	r := onceObs(ctx, p, t, a.env, trigger, observe.Options{Kind: observe.KindSync, LockWait: syncObsLockWait}, a.log)
+	r := onceObs(ctx, p, t, a.env, trigger, observe.Options{Kind: observe.KindSync, LockWait: syncObsLockWait}, a.log, nil)
 	return obsSaid{r, t, !r.Sent()}
 }
 
@@ -165,8 +165,18 @@ func (a *App) obsSay(r observe.Result, t observe.Target) {
 	fmt.Fprintf(a.obsHuman, "fd: %s\n", renderObs(t, r))
 }
 
-// pokeObserve 는 훅 찌르기다: 플랫폼 → 켜기 스위치 · 대상 판정(파일만) → 예약(poke.lock 비대기 · 60초 간격 · Gate - 프로젝트 없음 ·
-// 물러섬 · 음성 능력 · git 예산을 자식 전에) → 분리 자식. 훅은 자식을 기다리지 않는다.
+// peekObs 는 cmd/fd 의 모든 잠금 없는 Gate 재료 읽기다(요청 전 관측 · fd agent 의 미리 보기). 시험이 부름 수를 센다(훅의 넘김 갈래는
+// 이것도 훅 예약도 부르지 않는다).
+var peekObs = observe.LoadGate
+
+// pokeObs 는 훅 예약(observe.Poke - 안에서 상태를 읽어 Gate 를 잰다)이다. 시험이 부름 수를 센다.
+var pokeObs = observe.Poke
+
+// pokeObserve 는 훅 찌르기다: 플랫폼 → 켜기 스위치 · 대상 판정(파일만) → fd agent 넘기기(맥박) → 예약(poke.lock 비대기 · 60초 간격 · Gate -
+// 프로젝트 없음 · 물러섬 · 음성 능력 · git 예산을 자식 전에) → 분리 자식. 훅은 자식을 기다리지 않는다.
+//
+// 넘기기: 이 상태 폴더의 fd agent 가 이 저장소를 맡았으면(맥박 serving · pending) 깨움 파일 하나만 쓰고 끝낸다 - 관측 상태 · 예약 파일은
+// 부르지도 읽지도 않는다. 다른 실행이 이 기기를 쥐었으면(elsewhere) 아무것도 안 한다. 맥박이 없거나 낡았거나 못 잰 것이면 지금처럼 자식이다.
 func (a *App) pokeObserve(trigger string) {
 	if !obsAutoPlatform {
 		return
@@ -177,7 +187,18 @@ func (a *App) pokeObserve(trigger string) {
 	if skip != "" {
 		return
 	}
-	if s, err := observe.Poke(p.Root, t, now); err != nil || s != "" {
+	state := agentRoot(a.env, homeDir(a.env))
+	b, ok := readBeat(state, t.Dest, t.ServerName)
+	switch observe.JudgeHand(b, ok, t, now) {
+	case observe.HandNone:
+		return
+	case observe.HandWake:
+		if err := writeWake(state, t, now); err == nil {
+			return
+		}
+		a.log.Debug("관측 깨움을 못 적었다 - 자식으로 간다", "reason", "wake_write_failed")
+	}
+	if s, err := pokeObs(p.Root, t, now); err != nil || s != "" {
 		if err != nil {
 			a.log.Debug("관측 찌르기 예약 실패", "reason", "poke_write_failed")
 		}

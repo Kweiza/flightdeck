@@ -424,6 +424,9 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
   - 처음 쓸 때: 그 저장소에서 세션을 한 번 열고, 손으로 한 번 올려 본 뒤 켠다.
     `( set -eu; cd <저장소>; fd open; fd observe; fd observe --on; fd observe --status )` - `fd observe` 가 「관측 올림」으로 0 이 아니면
     거기서 멈추고 자동 관측은 꺼진 채다.
+  - `fd agent` 가 돌면 자동 관측을 agent 가 맡는다: 그 서버의 세션 목록을 받은 뒤 묶인 저장소를 활동이 있으면 30초, 없으면 5분마다 올리고,
+    훅은 자식을 띄우는 대신 agent 를 깨운다. `fd agent status` · `fd observe --status` · `fd doctor` 의 관측 줄이 그 상태다.
+  - 서비스로 도는 agent 에는 셸의 `FD_OBSERVE` 가 가지 않는다 - agent 의 자동 관측은 `fd observe --on` 의 켜기 파일로만 켠다.
 
 ### 스킬 4개
 
