@@ -31,7 +31,7 @@ func TestProjectViewAxisSurvivesUpsert(t *testing.T) {
 	}
 
 	pin := time.Date(2026, 8, 11, 3, 4, 5, 0, time.UTC)
-	if err := s.SetProjectView(ctx, "p1", pin, time.Time{}); err != nil {
+	if _, err := s.SetProjectView(ctx, "p1", Actor{}, time.Now, ProjectViewTo(pin, time.Time{})); err != nil {
 		t.Fatalf("핀 설정 실패: %v", err)
 	}
 
@@ -72,10 +72,10 @@ func TestProjectViewRoundTrip(t *testing.T) {
 			t.Fatalf("등록 실패: %v", err)
 		}
 	}
-	if err := s.SetProjectView(ctx, "a", pin, time.Time{}); err != nil {
+	if _, err := s.SetProjectView(ctx, "a", Actor{}, time.Now, ProjectViewTo(pin, time.Time{})); err != nil {
 		t.Fatalf("핀 실패: %v", err)
 	}
-	if err := s.SetProjectView(ctx, "b", time.Time{}, arc); err != nil {
+	if _, err := s.SetProjectView(ctx, "b", Actor{}, time.Now, ProjectViewTo(time.Time{}, arc)); err != nil {
 		t.Fatalf("보관 실패: %v", err)
 	}
 
@@ -111,10 +111,10 @@ func TestSetProjectViewClearsWithZero(t *testing.T) {
 		t.Fatalf("등록 실패: %v", err)
 	}
 	pin := time.Date(2026, 8, 11, 0, 0, 0, 0, time.UTC)
-	if err := s.SetProjectView(ctx, "p", pin, time.Time{}); err != nil {
+	if _, err := s.SetProjectView(ctx, "p", Actor{}, time.Now, ProjectViewTo(pin, time.Time{})); err != nil {
 		t.Fatalf("핀 실패: %v", err)
 	}
-	if err := s.SetProjectView(ctx, "p", time.Time{}, time.Time{}); err != nil {
+	if _, err := s.SetProjectView(ctx, "p", Actor{}, time.Now, ProjectViewTo(time.Time{}, time.Time{})); err != nil {
 		t.Fatalf("해제 실패: %v", err)
 	}
 	got, err := s.GetProject(ctx, "p")
@@ -135,7 +135,7 @@ func TestSetProjectViewClearsWithZero(t *testing.T) {
 // 모양인지를 이 시험이 실제로 잰다(notfound.go 의 타입 주석 참고).
 func TestSetProjectViewUnknownProject(t *testing.T) {
 	s := newStore(t)
-	err := s.SetProjectView(context.Background(), "없다", time.Now().UTC(), time.Time{})
+	_, err := s.SetProjectView(context.Background(), "없다", Actor{}, time.Now, ProjectViewTo(time.Now().UTC(), time.Time{}))
 	if err == nil {
 		t.Fatal("없는 프로젝트에 쓰는데 성공했다 — UPDATE 0행을 확인하지 않았다")
 	}
@@ -167,14 +167,14 @@ func TestSetProjectViewOverwritesBothAxesTogether(t *testing.T) {
 	}
 	pin := time.Date(2026, 8, 11, 0, 0, 0, 0, time.UTC)
 	arc := time.Date(2026, 8, 10, 0, 0, 0, 0, time.UTC)
-	if err := s.SetProjectView(ctx, "p", pin, arc); err != nil {
+	if _, err := s.SetProjectView(ctx, "p", Actor{}, time.Now, ProjectViewTo(pin, arc)); err != nil {
 		t.Fatalf("초기 설정 실패: %v", err)
 	}
 
 	// 핀만 새로 바꿔 부른다 — archived 자리에는 습관적으로 제로값을 넘긴다(호출자가
 	// "핀만 건드린다"고 생각하는 바로 그 실수).
 	newPin := pin.Add(time.Hour)
-	if err := s.SetProjectView(ctx, "p", newPin, time.Time{}); err != nil {
+	if _, err := s.SetProjectView(ctx, "p", Actor{}, time.Now, ProjectViewTo(newPin, time.Time{})); err != nil {
 		t.Fatalf("핀 갱신 실패: %v", err)
 	}
 

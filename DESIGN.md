@@ -2108,7 +2108,7 @@ POST   /landing/rows/{id}/release   (물린 줄 행을 사람이 회수 — 남�
 GET    /landing/queue               (줄 전체의 읽기 전용 조회 — 취득 판정은 여전히 POST 하나다)
 POST   /judgments                   GET    /judgments?q=
 POST   /counters/{name}/next        GET|PUT /snapshots/{key}
-GET    /projects                    POST   /projects/{id}/remove  (잔해 지우기 — `--yes` 없이는 세기만 한다. 관리자의 기기 토큰은 403 `admin_browser_only`)
+GET    /projects                    POST   /projects/{id}/remove  (잔해 지우기 — `--yes` 없이는 세기만 한다. 머리 전용이라 늘 거절이다: 관리자의 기기 토큰은 403 `admin_browser_only`, 공용 토큰 · 무인증은 403 `admin_account_required` - 지우기는 관리 화면)
 GET    /projects/{id}/subprojects?history&limit  (서브 프로젝트 정의 · 개정 머리 · 명부 · 요청하면 최근 개정 - 한 읽기 스냅숏, 쓰지 않는다)
 POST   /projects/{id}/subprojects   (서브 프로젝트 정의 쓰기 set · rm · ack · revert - 개정 하나를 추가 전용으로 남긴다(revert 는 그 개정 앞 값으로 지은 set · rm). 멱등은 개정 행이 정본이다)
 POST   /items/{id}/subproject       (카드의 서브 프로젝트 고정 - 이름 하나 또는 auto. 고정 · 기록 · 멱등 기록이 한 Tx, 재생은 지금 관문 뒤 첫 응답 바이트)
@@ -2234,15 +2234,21 @@ worktree 축을 빼면 그 축은 아무 데서도 복구되지 않는다** — 
   예외는 부트스트랩 · recover 가 로그인 코드를 **한 번** 보이는 자리뿐이다.
 - **누구인지와 무엇을 해도 되는지는 따로 잰다.** 모든 계정이 함께 보는 원장 행을 바꾸는 일 - 프로젝트 지우기
   (`POST /projects/{id}/remove`, 세기만 하는 것도 · 관리 화면의 `/actions/admin/project-remove`)와 화면의 핀 · 보관
-  (`/actions/project-view` · `/ui/project-view`, 핀이 보관을 풀므로 네 축 모두) - 은 관리자만 하고(403 `admin_only`), 계정 주체는
-  **브라우저 로그인**이어야 한다(`auth.JudgeProjectAdmin` - 화면 쓰기의 `auth.JudgeScreenWriter` 를 그대로 쓴다). 관리자 계정의 기기
-  토큰은 훅 · MCP 가 쥐는 값이라 되돌릴 수 없는 지우기를 못 낸다(403 `admin_browser_only`, `fd project rm` 은 관리 화면을 안내한다).
-  REST 경로는 머리 전용이라 계정 단계에서 지우기는 관리 화면뿐이다. 계정이 없는 전환 단계 주체(공용 토큰 - 머리로 와도 · 무인증)는
-  옛 동작 그대로다 - 그 서버에는 브라우저 관리자 로그인이 없고, 공용 토큰은 같은 값으로 화면 로그인도 되는 전권이라 머리만 막으면
-  경계가 아니라 CLI 만 막는다. 판정은 표면 앞 · 쓰기 Tx 안(`store.Actor.Permit` - `service.RemoveProject` · `SetProjectView` 가
-  표면과 상관없이 박는다) · 멱등 재생(`replayNeedsProjectAdmin`)의 세 자리에서 같은 함수다. 소스 감사
-  (`TestProjectWritesAllPassTheProjectAdminJudgment`)가 프로젝트 행을 지우거나 보관 축을 바꾸는 SQL 에 닿는 store 메서드를 찾아, 그것을
-  부르는 자리가 모두 이 판정을 Permit 으로 싣는지와 거기 닿는 라우트가 모두 재생에서 다시 재는지를 호출 그래프로 잰다.
+  (`/actions/project-view` · `/ui/project-view`, 핀이 보관을 풀므로 네 축 모두) - 은 **인증 단계와 상관없이 관리자의 브라우저
+  로그인(화면 세션)만** 한다(`auth.JudgeProjectAdmin` - 관리자 계정 화면의 `JudgeAccountScreen(NeedAdmin)` 과 화면 쓰기의
+  `JudgeScreenWriter` 를 둘 다 지난다). 관리자가 아니면 403 `admin_only`, 관리자 계정의 기기 토큰은 훅 · MCP 가 쥐는 값이라 되돌릴 수
+  없는 지우기를 못 낸다(403 `admin_browser_only`). 계정이 없는 전권 주체(전환 단계의 공용 토큰 - 머리로 와도 로그인 쿠키로 와도 -
+  · 무인증)도 403 `admin_account_required` 다: 전환 단계 서버도 공용 토큰과 화면 로그인을 함께 받으므로, 관리자 계정을 만들어
+  (`fd admin bootstrap` · `fd admin recover`) 브라우저로 로그인하는 길이 그 서버에도 있다(README 「계정 화면(웹)」). 공용 토큰은
+  화면 로그인도 되는 전권이라 머리만 막으면 CLI 만 막는다 - 그래서 쿠키로 온 공용 토큰도 함께 막는다. REST 경로는 머리 전용이라
+  지우기는 늘 거절로 끝나고 `fd project rm` 은 그 거절의 코드로 관리 화면을 안내한다.
+  판정은 표면 앞(REST · `/ui/project-view` 는 본문을 풀기 전) · 서비스 첫머리(`service.RemoveProject` · `SetProjectView` - 세기 ·
+  없는 프로젝트 · 모르는 축보다 먼저) · 쓰기 Tx 의 첫 일(`store.RemoveProject` · `store.SetProjectView` 가 받은 `store.Actor` 를
+  `RequireActor` 로) · 멱등 재생(`replayNeedsProjectAdmin`)에서 같은 함수(`auth.RequireProjectAdmin`)로 잰다. 관리 화면의 앞
+  판정(`NeedAdmin`)은 그보다 넓지 않다. 소스 감사(`TestProjectWritesAllPassTheProjectAdminJudgment`)가 프로젝트 행을 지우거나 표시 축을
+  바꾸는 SQL(글 상수 참조 · 이어 붙이기 · 스키마 · 따옴표 이름까지)에 닿는 store 메서드를 찾아, 그 쓰기가 모두 Tx 의 첫 주체 판정 뒤에
+  있는지, 부르는 자리가 모두 `Principal: principalOf(ctx)` · `Permit: auth.RequireProjectAdmin` 을 그 호출에 싣는지, 그 service 함수가
+  첫 문장에서 같은 판정으로 거르는지, 거기 닿는 라우트가 모두 재생에서 다시 재는지를 호출 그래프로 잰다.
 - **행위자는 토큰에서 온다**(「원칙 ①」). 이벤트 · 알림의 `actor` 는 언제나 주체의 이름이다(`auth.Principal.Label`:
   `account:<id>`, 기기면 `machine:<id>` 까지, 계정이 없으면 `shared` · `anonymous`). 본문의 `actor` 는 자기 신고라
   `claimed_actor` 로 따로 남고 `actor` 를 못 덮는다(`service.ActorPayload` 한 함수). 선점 회수 · 줄 행 놓기가 추가 전용 판단
@@ -3568,7 +3574,7 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   (`auth.JudgeScreenWriter`, `withScreenWrite` 의 출처 대조 뒤 한 판정): 출처 머리는 브라우저 밖에서 얼마든지 지어 실을 수 있어
   출처 대조로는 Bearer 를 실은 자동화를 못 거른다. 받는 주체는 꼽아 둔다 - 화면 세션과, 계정이 없는 전환 단계의 화면 주체(FD_TOKEN ·
   무인증)다. 프로젝트 지우기 · 핀 · 보관의 쓰기 Tx 안 재판정은 부른 표면과 상관없이 `auth.RequireProjectAdmin` 하나다(관리자의 브라우저
-  로그인 · 전환 단계의 전권 주체 - 「누구인지와 무엇을 해도 되는지는 따로 잰다」). 관리 화면의 앞 판정(`NeedAdmin`)은 그보다 좁다. 계정(역할 바꾸기 · 끄기(값은 `1` · `0` 만, 빈 값을 켜기로 읽지 않는다) · 재설정 링크), 초대(내기 · 철회 - 없는 초대는 404, 이미 철회된 것은 그대로 성공),
+  로그인만 - 「누구인지와 무엇을 해도 되는지는 따로 잰다」). 관리 화면의 앞 판정(`NeedAdmin`)은 그보다 넓지 않다. 계정(역할 바꾸기 · 끄기(값은 `1` · `0` 만, 빈 값을 켜기로 읽지 않는다) · 재설정 링크), 초대(내기 · 철회 - 없는 초대는 404, 이미 철회된 것은 그대로 성공),
   기기(철회), 프로젝트(지우기 - 세기 → 확인 두 걸음 · 「갈래 관리」 링크 - 보드의 갈래 관리 화면으로 간다)를 다룬다. **서버 설정은 읽기만 한다**: 인증 단계 · 가입(초대만) · TLS · 링크
   전하기 · 요청 본문 상한 · 시도 한도 · 첨부 상한(첨부가 꺼졌거나 멈췄으면 그 까닭과 함께) · 첨부 사용량(서로 다른 바이트의 합 - 전체
   상한과 맞대는 값)을 보인다.
@@ -5078,7 +5084,7 @@ YAML 전체를 들이면 그 파서가 읽는 모든 것(앵커·별칭·태그�
 | 표류 자동 탐지기 | 정밀도 미지수의 연구 과제다. §5 의 셋으로 나눠 훨씬 싸게 부분 처리한다 |
 | 열화 등급 4단계·선점의 오프라인 재생 | 재생 시 충돌 판정이 필요해 복잡도가 곱해진다. 잃어도 다시 만들면 되는 것에 재생 기구를 만들지 않는다 |
 | 러너 다중화 | Tier B 에서 "러너 1대"가 배타를 표현하는 수단이고, 공유 캐시 경합이 되살아난다. **다만 아키텍처에 못박지 않는다** — 발산하면 검증 병렬 / 병합 직렬로 여는 경로를 구조로 남긴다 |
-| ~~사람 간 권한 분리·RBAC·알림 라우팅~~ - **계정 · 역할만 열었다 (2026-11-29)** | 계정(관리자 · 회원) · 기기 토큰 · 초대로 사람을 가른다(§6 「인증은 단계(`FD_AUTH`)로 갈린다」, 옮기는 순서는 README 「계정 단계로 옮기기」). 관리자만 하는 일(계정 끄기 · 켜기, 프로젝트 지우기 등)은 403 `admin_only` 로 막는다(프로젝트 지우기 · 보관은 관리자의 기기 토큰도 403 `admin_browser_only` - 브라우저 로그인만). **프로젝트별 권한과 알림 라우팅은 아직 안 만든다** - 사람마다 다른 프로젝트를 맡는 운영이 생기면 그때 프로젝트 등록 단계와 함께 연다 |
+| ~~사람 간 권한 분리·RBAC·알림 라우팅~~ - **계정 · 역할만 열었다 (2026-11-29)** | 계정(관리자 · 회원) · 기기 토큰 · 초대로 사람을 가른다(§6 「인증은 단계(`FD_AUTH`)로 갈린다」, 옮기는 순서는 README 「계정 단계로 옮기기」). 관리자만 하는 일(계정 끄기 · 켜기, 프로젝트 지우기 등)은 403 `admin_only` 로 막는다(프로젝트 지우기 · 보관은 인증 단계와 상관없이 관리자의 브라우저 로그인만 - 관리자의 기기 토큰은 403 `admin_browser_only`, 공용 토큰 · 무인증은 403 `admin_account_required`). **프로젝트별 권한과 알림 라우팅은 아직 안 만든다** - 사람마다 다른 프로젝트를 맡는 운영이 생기면 그때 프로젝트 등록 단계와 함께 연다 |
 | 진척 판정 자동화 | 판정 자체가 적대 감사이지 계산이 아니다. `snapshot` 으로 보관하고 신선도만 파생으로 붙인다 |
 | 핸드오프 본문의 구조화 강제 | 세션들이 이미 규율의 절을 넘어 스스로 셋을 발명했다. 고정하면 그 셋이 갈 곳을 잃는다 |
 | ~~항목 본문(`title`·`body`) 수정 — 일반 amend~~ — **열었다 (2026-09-16)** | **판정의 지위가 원래 미결이었다** — 이 행은 "영구 결정으로 못박지 않는다"를 함께 적고, 열 때 물을 것까지 지정했다: "amend 를 만들까"가 아니라 **"열린 항목의 틀린 전제를 다음 `pick` 이 보게 하려면 무엇이 필요한가"**. 그 질문의 답이 실사용에서 나왔다 — 정정을 얹는 경로(`note`)가 네 자리에서 샌다: 원문이 정본처럼 읽힌다 · 제목만 나는 화면엔 안 보인다 · **닫힌 항목엔 안 닿는다**(큐가 `state='open'`) · 오타와 리네임 추종까지 판단 한 건을 쌓아 원장이 정정 잡음으로 불어난다. 그래서 `amend` 를 열되 **축 셋으로 못박는다** — `title`·`body`·`paths`. 옛 값은 `item_revision`(증분 016, 추가 전용)에 **고치기 직전의 값**으로 쌓이므로 복구 경로가 0이 아니다. **여전히 안 여는 것:** 판단 본문(트리거 그대로) · 선행(`item_after`, 아래 행) · `state`·`close_reason`. 부재를 지키던 관문은 지우지 않고 **유일 작성자 관문**으로 전환했다(`store/item_body_single_writer_test.go`) — §11 이 경고한 것은 "본문을 못 고치는 것"이 아니라 "표면마다 무엇을 고칠 수 있나가 갈리는 것"이고 그 경고는 지금 더 유효하다. 설계 정본은 `docs/superpowers/specs/2026-09-16-item-amend-surface-design.md` |

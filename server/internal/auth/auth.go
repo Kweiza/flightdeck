@@ -277,13 +277,14 @@ const (
 	KindDevice Kind = "device"
 	// KindWeb 은 화면 세션 쿠키다 - 계정이 정해지고 기기는 없다.
 	KindWeb Kind = "web"
-	// KindShared 는 transition 단계의 FD_TOKEN 이다 - 누구인지 모른다. 지금까지처럼 전권이다(Admin).
+	// KindShared 는 transition 단계의 FD_TOKEN 이다 - 누구인지 모른다. 지금까지처럼 전권이다(Admin) - 프로젝트 지우기 · 보관만 빼고(JudgeProjectAdmin).
 	KindShared Kind = "shared"
 	// KindBootstrap 은 accounts 단계에서 관리자 0명일 때 /admin/bootstrap 에 온 FD_TOKEN 이다. 첫 관리자를 만드는 일만 한다.
 	KindBootstrap Kind = "bootstrap"
 	// KindAnonymous 는 FD_TOKEN 이 빈 transition 서버의 무인증 통과다(옛 동작 - 루프백 직접 연결만, JudgeAnonymousRequest). accounts 에는 없다. 옛 동작 그대로 전권이다
-	// (Admin) - 무인증이 항목 · 판단 · 선점 쓰기를 다 받는 서버에서 프로젝트 지우기 · 계정 끄기만 막으면 경계가 아니라 막다른
-	// 길이다(그 서버에서는 부트스트랩도 못 해 관리자가 될 길이 없다). 경계가 필요하면 FD_TOKEN 을 켜거나 accounts 로 좁힌다.
+	// (Admin) - 무인증이 항목 · 판단 · 선점 쓰기를 다 받는 서버에서 계정 끄기만 막으면 경계가 아니라 막다른 길이다(그 서버에서는
+	// 부트스트랩도 못 해 관리자가 될 길이 없다). 경계가 필요하면 FD_TOKEN 을 켜거나 accounts 로 좁힌다. 프로젝트 지우기 · 보관만은
+	// 예외로 단계와 상관없이 관리자의 브라우저 로그인만 한다(JudgeProjectAdmin) - FD_TOKEN 을 주고 다시 띄워 부트스트랩하는 길이 있다.
 	KindAnonymous Kind = "anonymous"
 )
 

@@ -27,7 +27,7 @@ func TestProjectViewReturn(t *testing.T) {
 func TestProjectViewBackToAdmin(t *testing.T) {
 	f := newFixture(t)
 	f.addProject(testProject)
-	rec := f.post(screen.ProjectViewPath, url.Values{
+	rec := f.postAs(f.browserAdmin(), screen.ProjectViewPath, url.Values{
 		"project": {testProject}, "axis": {"archive:" + testProject}, "back": {"admin"},
 	})
 	if rec.Code != http.StatusSeeOther {
@@ -38,7 +38,7 @@ func TestProjectViewBackToAdmin(t *testing.T) {
 		t.Fatalf("Location 이 %s 에 착지한다 - 접두 안의 /admin?notice=archive&item=%s 여야 한다", landed, testProject)
 	}
 	// 화이트리스트 밖이면 보드 뿌리다(접두 안).
-	rec = f.post(screen.ProjectViewPath, url.Values{
+	rec = f.postAs(f.browserAdmin(), screen.ProjectViewPath, url.Values{
 		"project": {testProject}, "axis": {"unarchive:" + testProject}, "back": {"https://evil.example/"},
 	})
 	if landed := resolveFrom(t, screen.ProjectViewPath, rec.Header().Get("Location")); landed.Path != "/dcp-dev-board/" ||

@@ -373,7 +373,7 @@ func TestObservationAndProjectRemoval(t *testing.T) {
 	if got := e.obsState(); !strings.HasPrefix(got, "1/2/2/0/") {
 		t.Fatalf("관측 뒤 상태 %s", got)
 	}
-	e.okBody(t, e.write(http.MethodPost, "/api/v1/projects/"+testProject+"/remove", map[string]any{"reason": "관측 뒤 지우기", "confirm": true}, bearer(sharedToken)), "지우기") // 관리자 기기 토큰은 못 지운다(auth.JudgeProjectAdmin)
+	e.adminRemove(testProject, "관측 뒤 지우기") // 지우기는 관리자의 화면 세션만 한다(auth.JudgeProjectAdmin)
 	if got := e.obsState(); got != "0/0/0/0/-" {
 		t.Fatalf("지운 뒤 관측 고아 %s", got)
 	}

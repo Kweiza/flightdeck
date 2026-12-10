@@ -26,10 +26,11 @@ func (s *server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 // 없으면 세기만 한다 — 그 두 안전판은 service.RemoveProject 가 지킨다(여기서 다시 판정하지
 // 않는다. 두 벌이 되면 반드시 표류한다).
 //
-// ★ 관리자의 브라우저 로그인만 한다(세기도) - auth.JudgeProjectAdmin. 프로젝트는 모든 계정이 함께 보는 원장 행이라 회원이 남의 판단 ·
-// 항목째 지우게 두지 않고, 관리자 계정의 기기 토큰(훅 · MCP 가 쥔다)도 거절한다(403 admin_browser_only). 이 REST 경로는 머리 전용이라
-// 계정 단계에서는 사실상 닫히고(화면 세션 쿠키는 여기 안 온다), 관리자의 지우기는 관리 화면(/actions/admin/project-remove)이다. 전환
-// 단계의 공용 토큰 · 무인증은 옛 동작 그대로 여기서 지운다(fd project rm).
+// ★ 관리자의 브라우저 로그인만 한다(세기도, 인증 단계와 상관없이) - auth.JudgeProjectAdmin. 프로젝트는 모든 계정이 함께 보는 원장
+// 행이라 회원이 남의 판단 · 항목째 지우게 두지 않고, 관리자 계정의 기기 토큰(훅 · MCP 가 쥔다)은 403 admin_browser_only, 전환 단계의
+// 공용 토큰 · 무인증도 403 admin_account_required 다. 이 REST 경로는 머리 전용이라(화면 세션 쿠키는 여기서 401) 지우기는 늘 거절로
+// 끝나고, 거절이 관리 화면(/actions/admin/project-remove)으로 가는 길을 안내한다(fd project rm 이 그 안내를 보인다). 라우트를 지우지
+// 않는 까닭: 옛 fd 가 부르면 404 가 아니라 그 안내를 받아야 한다.
 // 행위자는 본문이 아니라 인증 주체에서 고른다(서비스가 ctx 에서). 본문의 actor 는 자기 신고로 따로 남는다(claimed_actor) - 공유 토큰 ·
 // 무인증이 적은 이름도 행위자 칸에 안 섞인다.
 func (s *server) handleRemoveProject(w http.ResponseWriter, r *http.Request) {

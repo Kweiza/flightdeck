@@ -527,18 +527,20 @@ func TestJudgeScreenWriterTakesBrowserPrincipalsOnly(t *testing.T) {
 	}
 }
 
-// TestJudgeProjectAdminTakesBrowserAdminsAndTransitionPrincipals 는 프로젝트 지우기 · 보관의 주체 판정을 잠근다: 관리자의 화면 세션과
-// 계정이 없는 전환 단계 주체(공용 토큰 - 머리로 와도 · 무인증)만 받고, 관리자 계정의 기기 토큰은 admin_browser_only, 관리자가 아닌
-// 주체는 admin_only 로 거절한다.
-func TestJudgeProjectAdminTakesBrowserAdminsAndTransitionPrincipals(t *testing.T) {
+// TestJudgeProjectAdminTakesOnlyBrowserAdmins 는 프로젝트 지우기 · 보관의 주체 판정을 잠근다: 인증 단계와 상관없이 관리자의 화면 세션만
+// 받는다. 계정이 없는 전권 주체(공용 토큰 - 머리로 와도 쿠키로 와도 · 무인증)는 admin_account_required(사유가 관리자 계정을 만드는 길을
+// 말한다), 관리자 계정의 기기 토큰 · 머리로 온 자격증명 · 모르는 꼴은 admin_browser_only, 관리자가 아닌 주체는 admin_only 다.
+func TestJudgeProjectAdminTakesOnlyBrowserAdmins(t *testing.T) {
 	cases := []struct {
 		p    Principal
 		code string // 빈 글이면 받는다
 	}{
 		{Principal{Kind: KindWeb, AccountID: "a", Role: RoleAdmin, WebSession: "s"}, ""},
-		{Principal{Kind: KindShared, Role: RoleAdmin}, ""},
-		{Principal{Kind: KindShared, Role: RoleAdmin, Bearer: true}, ""},
-		{Principal{Kind: KindAnonymous, Role: RoleAdmin}, ""},
+		{Principal{Kind: KindShared, Role: RoleAdmin}, CodeAdminAccountRequired},
+		{Principal{Kind: KindShared, Role: RoleAdmin, Bearer: true}, CodeAdminAccountRequired},
+		{Principal{Kind: KindAnonymous, Role: RoleAdmin}, CodeAdminAccountRequired},
+		{Principal{Kind: KindAnonymous, Role: RoleAdmin, Mode: ModeTransition}, CodeAdminAccountRequired},
+		{Principal{Kind: KindWeb, Role: RoleAdmin, WebSession: "s"}, CodeAdminBrowserOnly},
 		{Principal{Kind: KindDevice, AccountID: "a", Role: RoleAdmin, MachineID: "m", Bearer: true}, CodeAdminBrowserOnly},
 		{Principal{Kind: KindWeb, AccountID: "a", Role: RoleAdmin, WebSession: "s", Bearer: true}, CodeAdminBrowserOnly},
 		{Principal{Kind: "someday", AccountID: "a", Role: RoleAdmin}, CodeAdminBrowserOnly},
@@ -551,6 +553,9 @@ func TestJudgeProjectAdminTakesBrowserAdminsAndTransitionPrincipals(t *testing.T
 		v := JudgeProjectAdmin(c.p)
 		if v.OK != (c.code == "") || v.Code != c.code || v.Reason == "" || v.Login {
 			t.Errorf("%+v: %+v - 기대 코드 %q(빈 글이면 받기, 사유는 늘 채우고 로그인 거절은 아니다)", c.p, v, c.code)
+		}
+		if c.code == CodeAdminAccountRequired && !strings.Contains(v.Reason, ProjectAdminHowTo) {
+			t.Errorf("%+v: 사유 %q 가 관리자 계정을 만드는 길(ProjectAdminHowTo)을 안 말한다", c.p, v.Reason)
 		}
 		err := RequireProjectAdmin(c.p)
 		var sr *ScreenRefusedError

@@ -26,7 +26,7 @@ func TestFormsTakeTheWritePathInputRule(t *testing.T) {
 		"축의 깨진 UTF-8":    {"UTF-8", url.Values{"project": {testProject}, "axis": {"pin:" + testProject + "\xc3"}}},
 		"프로젝트의 깨진 UTF-8": {"UTF-8", url.Values{"project": {testProject + "\xff"}, "axis": {"pin:" + testProject}}},
 	} {
-		rec := f.post(screen.ProjectViewPath, form.v)
+		rec := f.postAs(f.browserAdmin(), screen.ProjectViewPath, form.v)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), form.want) {
 			t.Errorf("%s: %d %s, 바라는 것 400 · %q", name, rec.Code, rec.Body.String(), form.want)
 		}

@@ -8,13 +8,14 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 프로젝트의 표시 축(핀 · 보관)을 바꾼다. 화면 둘 - 옛 대시보드의 /actions/project-view(폼)와 서버 보드의 /ui/project-view(fetch) - 가
-// 이 한 함수로 쓴다. 판정(관리자) · 읽기 · 쓰기가 한 Tx 이고, 이벤트 꼴도 하나다(web.project.view).
+// 이 한 함수로 쓴다. 판정(관리자의 브라우저 로그인) · 읽기 · 쓰기가 한 Tx 이고, 이벤트 꼴도 하나다(web.project.view).
 //
-// ★ 관리자만 한다. 핀 · 보관은 프로젝트 행 하나에 걸리고 그 행은 모든 계정의 프로젝트 줄이 함께 읽는다 - 한 회원의 클릭이 남의 화면에서
+// ★ 관리자의 브라우저 로그인만 한다(auth.JudgeProjectAdmin). 핀 · 보관은 프로젝트 행 하나에 걸리고 그 행은 모든 계정의 프로젝트 줄이 함께 읽는다 - 한 회원의 클릭이 남의 화면에서
 // 프로젝트를 빼거나 되살린다. 핀이 보관을 풀므로 네 축을 한꺼번에 막는다(보관만 막으면 핀이 풀기의 뒷문이 된다).
 //
 // ★ 토글이 아니라 **명시적 값**이다(pin · unpin · archive · unarchive). 같은 키의 재전송 · 같은 단추의 두 번 클릭이 상태를 뒤집지 않는다.
@@ -62,40 +63,28 @@ func projectViewAxes(axis string, pinned, archived, now time.Time) (time.Time, t
 
 // SetProjectView 는 프로젝트 target 의 표시 축 하나를 바꾼다.
 //
-// ★ 관리자 판정을 쓰기 Tx 안에서 지금 주체로 잰다(store.Tx.RequireActor - Permit: auth.RequireProjectAdmin, 프로젝트 지우기와 같은 판정). 요청 때 관리자였다는 것이 쓸
-// 때도 관리자라는 보장이 아니다 - 그사이 강등 · 로그아웃 · 끄기가 커밋됐으면 아무것도 안 바꾼다.
-// ★ 읽기(GetProject)와 쓰기(SetProjectView)를 **같은 Tx 안**에서 한다 - store 의 SetProjectView 는 두 축을 함께 덮으므로, 따로 읽으면
-// 그 사이 다른 클릭이 정한 축이 이 쓰기에 덮여 사라진다.
+// ★ 판정(auth.RequireProjectAdmin - 관리자의 브라우저 로그인만, 프로젝트 지우기와 같은 판정)을 두 번 잰다: 첫머리에서 요청의 주체로
+// (축을 읽기 전 · 쓰기 Tx 를 열기 전 - 권한 없는 요청이 전역 쓰기 잠금을 다투지 않고, 모르는 축의 400 보다 403 이 먼저다), 그리고
+// store.SetProjectView 의 Tx 첫 일로 지금 주체로(store.Actor.Permit). 요청 때 관리자였다는 것이 쓸 때도 관리자라는 보장이 아니다 -
+// 그사이 강등 · 로그아웃 · 끄기가 커밋됐으면 아무것도 안 바꾼다. 지금 행 읽기와 쓰기도 그 한 Tx 다(store.SetProjectView).
 func (s *Service) SetProjectView(ctx context.Context, target, axis string) (ProjectViewResult, error) {
+	if err := auth.RequireProjectAdmin(principalOf(ctx)); err != nil {
+		return ProjectViewResult{}, err
+	}
 	if !slices.Contains(ProjectViewAxes, axis) {
 		return ProjectViewResult{}, &ProjectViewAxisError{Axis: axis}
 	}
-	p := principalOf(ctx)
-	var res ProjectViewResult
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
-		// ★ 시각은 쓰기 잠금을 얻은 **뒤**에 읽는다 - 잠금을 기다리는 사이 끝난 화면 세션이 잠금 전 시각으로 RequireActor 를 지나면 안 된다
-		//   (핀 · 보관 시각도 같은 값이다).
-		now := s.now()
-		if _, err := t.RequireActor(store.Actor{Principal: p, Permit: auth.RequireProjectAdmin}, now); err != nil {
-			return err
-		}
-		cur, err := t.GetProject(target)
-		if err != nil {
-			return err
-		}
-		pinned, archived := projectViewAxes(axis, cur.PinnedAt, cur.ArchivedAt, now)
-		if err := t.SetProjectView(cur.ID, pinned, archived); err != nil {
-			return err
-		}
-		res = ProjectViewResult{ID: cur.ID, Pinned: !pinned.IsZero(), Archived: !archived.IsZero()}
-		return nil
-	})
+	cur, err := s.st.SetProjectView(ctx, target, store.Actor{Principal: principalOf(ctx), Permit: auth.RequireProjectAdmin}, s.now,
+		func(cur model.Project, now time.Time) (time.Time, time.Time) {
+			return projectViewAxes(axis, cur.PinnedAt, cur.ArchivedAt, now)
+		})
 	if err != nil {
 		return ProjectViewResult{}, err
 	}
+	res := ProjectViewResult{ID: cur.ID, Pinned: !cur.PinnedAt.IsZero(), Archived: !cur.ArchivedAt.IsZero()}
 	// ★ 누가 바꿨는지를 싣는다(store.ActorPayload - 다른 쓰기 이벤트와 같은 칸). 관리자가 여럿이면 축만으로는 누가 보관했는지 원장이
 	//   말하지 못한다.
-	s.st.LogEvent(ctx, "web.project.view", res.ID, "", store.ActorPayload(p, "", map[string]any{"axis": axis}))
+	s.st.LogEvent(ctx, "web.project.view", res.ID, "", store.ActorPayload(principalOf(ctx), "", map[string]any{"axis": axis}))
 	s.log.InfoContext(ctx, "프로젝트 표시 축", "project", clip(res.ID, 64), "axis", axis)
 	return res, nil
 }

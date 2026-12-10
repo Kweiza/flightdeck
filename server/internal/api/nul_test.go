@@ -274,25 +274,20 @@ func TestWriteNULComposedCellsAreOneImportCell(t *testing.T) {
 		}
 	}
 
-	// 프로젝트 지우기: 항목 · 판단이 없는 프로젝트라야 지운다.
+	// 프로젝트 지우기: 항목 · 판단이 없는 프로젝트라야 지운다. 지우기는 관리자의 화면 세션만 한다(auth.JudgeProjectAdmin) - 관리 화면 폼으로
+	// 낸다(본문의 자기 신고 칸이 없는 길이다).
 	e.openIn(t, "nulgone", "cc-gone")
-	gone := e.okBody(t, e.write(http.MethodPost, "/api/v1/projects/nulgone/remove", map[string]any{
-		"actor": actor, "reason": reason, "confirm": true,
-	}), "project remove")
-	if gone["removed"] != true {
-		t.Fatalf("프로젝트를 안 지웠다: %v", gone)
-	}
+	e.adminRemove("nulgone", reason)
 	p := e.rawCell("SELECT payload FROM event WHERE kind = 'project.removed'")
 	noNUL(t, "project.removed payload", p)
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(p), &doc); err != nil {
 		t.Fatalf("project.removed payload: %v", err)
 	}
-	// 이 이벤트는 사유를 clip(제어 문자를 공백으로)해 싣는다 - NUL 이 칸에 닿지 않는 갈래다. 재는 것은 지우기가
-	// 끝까지 가고(500 이 아니다) 본문의 자기 신고(claimed_actor)의 `\x00` 네 글자가 그대로라는 것이다. 행위자 칸은
-	// 주체(무인증)다(auth.Principal.Label).
-	if doc["claimed_actor"] != actor || doc["actor"] != "anonymous" {
-		t.Errorf("project.removed payload = %s, 자기 신고는 그대로 %q · 행위자는 anonymous 여야 한다", p, actor)
+	// 이 이벤트는 사유를 clip(제어 문자를 공백으로)해 싣는다 - NUL 이 칸에 닿지 않는 갈래다. 재는 것은 지우기가 끝까지 가고(500 이
+	// 아니다) 행위자 칸이 주체(관리자 계정)라는 것이다(auth.Principal.Label).
+	if doc["actor"] != "account:a-project-remover" {
+		t.Errorf("project.removed payload = %s, 행위자는 관리자 계정이어야 한다", p)
 	}
 }
 

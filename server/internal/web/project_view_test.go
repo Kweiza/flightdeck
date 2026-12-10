@@ -10,6 +10,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/screen"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // TestParseProjectAxis 는 버튼 값의 해석이다. 순수 함수라 표로 본다.
@@ -85,7 +86,7 @@ func TestProjectViewWritePinsAndRedirects(t *testing.T) {
 	f.addProject(testProject)
 	f.addProject("dead")
 
-	rec := f.post(screen.ProjectViewPath, url.Values{
+	rec := f.postAs(f.browserAdmin(), screen.ProjectViewPath, url.Values{
 		"project": {testProject},
 		"axis":    {"pin:" + testProject},
 	})
@@ -106,12 +107,13 @@ func TestProjectViewWritePinsAndRedirects(t *testing.T) {
 	}
 }
 
-// TestProjectViewIsAdminOnly 는 핀 · 보관이 관리자만의 일인가다. 프로젝트 행은 모든 계정의 프로젝트 줄이 함께 읽으므로 회원의 클릭이
+// TestProjectViewIsAdminOnly 는 핀 · 보관이 관리자의 브라우저 로그인만의 일인가다(인증 단계와 상관없이 - 기기 토큰 · 공용 토큰 · 무인증도
+// 거절이고 거절 문구가 그 사유를 말한다). 프로젝트 행은 모든 계정의 프로젝트 줄이 함께 읽으므로 회원의 클릭이
 // 남의 화면에서 프로젝트를 빼거나 되살리면 안 된다. 핀이 보관을 풀므로 네 축 모두 막혀야 한다(보관만 막으면 핀이 뒷문이다).
 func TestProjectViewIsAdminOnly(t *testing.T) {
 	f := newFixture(t).withRepo("feat")
 	f.addProject(testProject)
-	if rec := f.post(screen.ProjectViewPath, url.Values{"project": {testProject}, "axis": {"archive:" + testProject}}); rec.Code != 303 {
+	if rec := f.postAs(f.browserAdmin(), screen.ProjectViewPath, url.Values{"project": {testProject}, "axis": {"archive:" + testProject}}); rec.Code != 303 {
 		t.Fatalf("관리자의 보관이 %d 다", rec.Code)
 	}
 	ctx := context.Background()
@@ -119,12 +121,21 @@ func TestProjectViewIsAdminOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	member := auth.Principal{Kind: auth.KindDevice, AccountID: "a-member", Role: auth.RoleMember, MachineID: "m1"}
-	for _, who := range []auth.Principal{member, {}} {
+	// 거절 문구는 그 판정의 사유다(auth.JudgeProjectAdmin) - 관리자가 아님 · 기기 토큰 · 계정 없는 전권 주체는 처방이 다르다.
+	for _, c := range []struct {
+		who  auth.Principal
+		says string
+	}{
+		{auth.Principal{Kind: auth.KindDevice, AccountID: "a-member", Role: auth.RoleMember, MachineID: "m1"}, "관리자만"},
+		{auth.Principal{Kind: auth.KindDevice, AccountID: "a-admin", Role: auth.RoleAdmin, MachineID: "m2"}, "기기 토큰"},
+		{auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin, Screen: true}, "fd admin bootstrap"},
+		{auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin, Screen: true}, "fd admin bootstrap"},
+		{auth.Principal{}, "관리자만"},
+	} {
 		for _, axis := range []string{"pin", "unpin", "archive", "unarchive"} {
-			rec := f.postAs(who, screen.ProjectViewPath, url.Values{"project": {testProject}, "axis": {axis + ":" + testProject}})
-			if rec.Code != http.StatusForbidden {
-				t.Errorf("%+v 의 %s 가 %d 다 - 403 이어야 한다", who, axis, rec.Code)
+			rec := f.postAs(c.who, screen.ProjectViewPath, url.Values{"project": {testProject}, "axis": {axis + ":" + testProject}})
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), c.says) {
+				t.Errorf("%+v 의 %s 가 %d %q 다 - 403 과 사유(%s)여야 한다", c.who, axis, rec.Code, rec.Body.String(), c.says)
 			}
 		}
 	}
@@ -140,7 +151,7 @@ func TestProjectViewIsAdminOnly(t *testing.T) {
 // TestProjectViewWriteRefusesUnknownTarget 은 없는 프로젝트를 400 으로 거절한다는 단정이다.
 func TestProjectViewWriteRefusesUnknownTarget(t *testing.T) {
 	f := newFixture(t).withRepo("feat")
-	rec := f.post(screen.ProjectViewPath, url.Values{
+	rec := f.postAs(f.browserAdmin(), screen.ProjectViewPath, url.Values{
 		"project": {testProject},
 		"axis":    {"pin:없는프로젝트"},
 	})
@@ -160,7 +171,7 @@ func TestProjectViewArchiveThenUnarchive(t *testing.T) {
 	f.addProject("junk")
 	f.pin(testProject)
 
-	if rec := f.post(screen.ProjectViewPath, url.Values{
+	if rec := f.postAs(f.browserAdmin(), screen.ProjectViewPath, url.Values{
 		"project": {testProject}, "axis": {"archive:junk"},
 	}); rec.Code != 303 {
 		t.Fatalf("보관 응답 %d, 기대 303", rec.Code)
@@ -169,7 +180,7 @@ func TestProjectViewArchiveThenUnarchive(t *testing.T) {
 		t.Fatalf("보관 뒤 junk = %+v %v, 바라는 것 보관", p, err)
 	}
 
-	if rec := f.post(screen.ProjectViewPath, url.Values{
+	if rec := f.postAs(f.browserAdmin(), screen.ProjectViewPath, url.Values{
 		"project": {testProject}, "axis": {"unarchive:junk"},
 	}); rec.Code != 303 {
 		t.Fatalf("되돌리기 응답 %d, 기대 303", rec.Code)
@@ -198,11 +209,11 @@ func TestProjectViewOnlyTouchesTheAxisItChanges(t *testing.T) {
 	f := newFixture(t).withRepo("feat")
 	f.addProject(testProject)
 	f.addProject("both")
-	if err := f.st.SetProjectView(context.Background(), "both", time.Now().UTC(), time.Now().UTC()); err != nil {
+	if _, err := f.st.SetProjectView(context.Background(), "both", store.Actor{}, time.Now, store.ProjectViewTo(time.Now().UTC(), time.Now().UTC())); err != nil {
 		t.Fatalf("표시 축 직접 설정 실패: %v", err)
 	}
 
-	if rec := f.post(screen.ProjectViewPath, url.Values{
+	if rec := f.postAs(f.browserAdmin(), screen.ProjectViewPath, url.Values{
 		"project": {testProject}, "axis": {"unarchive:both"},
 	}); rec.Code != 303 {
 		t.Fatalf("되돌리기 응답 %d, 기대 303", rec.Code)

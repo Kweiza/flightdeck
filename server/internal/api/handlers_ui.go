@@ -203,8 +203,14 @@ func (s *server) handleUIAdd(w http.ResponseWriter, r *http.Request) {
 	s.writeBody(w, r, out.Status, out.ContentType, out.Body)
 }
 
-// handleUIProjectView 는 프로젝트 핀 · 보관이다 - 옛 대시보드의 /actions/project-view 와 같은 service.SetProjectView(관리자만).
+// handleUIProjectView 는 프로젝트 핀 · 보관이다 - 옛 대시보드의 /actions/project-view 와 같은 service.SetProjectView(관리자의 브라우저
+// 로그인만). 판정(auth.JudgeProjectAdmin)은 본문을 풀기 전이다 - 권한 없는 요청은 모르는 축의 400 이 아니라 403 을 받는다(서비스 첫머리 ·
+// 쓰기 Tx 도 같은 판정을 다시 잰다).
 func (s *server) handleUIProjectView(w http.ResponseWriter, r *http.Request) {
+	if v := auth.JudgeProjectAdmin(principal(r)); !v.OK {
+		s.fail(w, r, &auth.ScreenRefusedError{Verdict: v})
+		return
+	}
 	var req uiProjectViewRequest
 	if !s.decode(w, r, &req) {
 		return

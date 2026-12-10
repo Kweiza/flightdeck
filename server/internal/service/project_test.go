@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -34,7 +33,7 @@ func TestListProjectSummariesCounts(t *testing.T) {
 			t.Fatalf("항목 등록 실패(%s): %v", itemID, err)
 		}
 	}
-	if err := st.SetProjectView(ctx, "empty", time.Time{}, time.Now().UTC()); err != nil {
+	if _, err := st.SetProjectView(ctx, "empty", store.Actor{}, time.Now, store.ProjectViewTo(time.Time{}, time.Now().UTC())); err != nil {
 		t.Fatalf("보관 실패: %v", err)
 	}
 
@@ -65,7 +64,7 @@ func TestListProjectSummariesCounts(t *testing.T) {
 // 비우므로 응답 · 기록 모두 1 이어야 한다 - Tx 앞의 2 를 내면 이번 지우기가 한 일과 다르다.
 func TestRemoveProjectReportsWhatItsTxCleared(t *testing.T) {
 	svc, st := newSvc(t)
-	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin})
+	ctx := browserAdmin(t, st)
 	for _, id := range []string{"q", "b"} {
 		if err := st.UpsertProject(ctx, model.Project{ID: id, Path: "/repo/" + id}); err != nil {
 			t.Fatal(err)

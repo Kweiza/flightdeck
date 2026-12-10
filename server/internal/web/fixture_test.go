@@ -37,6 +37,8 @@ type fixture struct {
 	h    http.Handler
 	repo string
 	wt   string
+	// admin 은 browserAdmin 이 처음 만든 관리자의 화면 세션 주체다(한 번만 만든다 - 부트스트랩은 관리자가 0명일 때만 통한다).
+	admin *auth.Principal
 }
 
 const testProject = "cp"
@@ -123,6 +125,25 @@ func (f *fixture) post(path string, form url.Values) *httptest.ResponseRecorder 
 	return f.postAs(auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin, Screen: true}, path, form)
 }
 
+// browserAdmin 은 관리자 계정과 그 화면 세션을 원장에 만들고 그 주체를 낸다 - 프로젝트 지우기 · 보관(auth.JudgeProjectAdmin)은 인증
+// 단계와 상관없이 이 주체만 한다(post 의 전권 주체는 거절된다). 쓰기 Tx 가 그 계정 · 세션 행을 다시 읽으므로 행이 실제로 있어야 한다.
+func (f *fixture) browserAdmin() auth.Principal {
+	f.t.Helper()
+	if f.admin == nil {
+		ctx := context.Background()
+		g, err := f.st.BootstrapAdmin(ctx, "adm", "", "", time.Now())
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		login, err := f.st.ExchangeLoginCode(ctx, g.Code, "", time.Now)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		f.admin = &auth.Principal{Kind: auth.KindWeb, AccountID: login.AccountID, Role: auth.RoleAdmin, WebSession: login.IDHash, Screen: true}
+	}
+	return *f.admin
+}
+
 // postAs 는 그 주체로 폼을 낸다. 영값 주체는 게이트를 안 지난 요청이다. 화면 경로라 게이트는 Screen 을 켠다 - 시험 주체도
 // 그렇게 적는다(post).
 func (f *fixture) postAs(p auth.Principal, path string, form url.Values) *httptest.ResponseRecorder {
@@ -194,7 +215,7 @@ func (f *fixture) addProject(id string) {
 // pin 은 프로젝트 하나에 핀을 찍는다(원장 직접).
 func (f *fixture) pin(id string) {
 	f.t.Helper()
-	if err := f.st.SetProjectView(context.Background(), id, time.Now().UTC(), time.Time{}); err != nil {
+	if _, err := f.st.SetProjectView(context.Background(), id, store.Actor{}, time.Now, store.ProjectViewTo(time.Now().UTC(), time.Time{})); err != nil {
 		f.t.Fatalf("핀 실패(%s): %v", id, err)
 	}
 }

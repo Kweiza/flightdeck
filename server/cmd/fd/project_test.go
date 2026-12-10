@@ -2,14 +2,12 @@ package main
 
 import (
 	"context"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
-	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -32,7 +30,7 @@ func TestProjectLsPrintsAxisAndCounts(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("프로젝트 등록 실패: %v", err)
 	}
-	if err := h.st.SetProjectView(ctx, "junk", time.Time{}, time.Now().UTC()); err != nil {
+	if _, err := h.st.SetProjectView(ctx, "junk", store.Actor{}, time.Now, store.ProjectViewTo(time.Time{}, time.Now().UTC())); err != nil {
 		t.Fatalf("보관 실패: %v", err)
 	}
 
@@ -128,49 +126,6 @@ func TestProjectRmNeedsReason(t *testing.T) {
 	}
 }
 
-// TestProjectRmWithoutYesOnlyCounts 는 --yes 없이는 세기만 한다는 단정이다.
-// 되돌릴 수 없는 일이라 이 한 단계가 이 명령의 절반이다.
-//
-// ★ 리뷰 #6: 브리프 원안은 자식 행이 하나도 없는 프로젝트를 썼다 — 그러면 카운트 루프가
-// 한 줄도 안 찍혀 "무엇이 함께 지워질지 먼저 보여준다"는 이 명령의 절반이 어떤 시험에서도
-// 0 아닌 값으로 검증된 적이 없었다. 세션을 하나 열어 표 이름과 수가 실제로 출력에
-// 찍히는지, 그리고 event 는 안 지운다는 안내가 실제로 나오는지 함께 잰다.
-func TestProjectRmWithoutYesOnlyCounts(t *testing.T) {
-	h := newHarness(t)
-	ctx := context.Background()
-	if err := h.st.UpsertProject(ctx, model.Project{
-		ID: "junk", Path: "/tmp/junk", DefaultBranch: "main",
-	}); err != nil {
-		t.Fatalf("등록 실패: %v", err)
-	}
-	if err := h.st.UpsertMachine(ctx, model.Machine{ID: "m1", Hostname: "h"}); err != nil {
-		t.Fatalf("머신 등록 실패: %v", err)
-	}
-	if _, _, err := h.st.OpenSession(ctx, "junk", "m1", "/tmp/junk", "cc1", "", time.Time{}); err != nil {
-		t.Fatalf("세션 열기 실패: %v", err)
-	}
-
-	code, out := h.run("", "project", "rm", "--project", "junk", "--reason", "워크트리 잔해다")
-	if code != 1 {
-		t.Fatalf("종료코드 %d, 기대 1(안 지웠다)\n%s", code, out)
-	}
-	if !strings.Contains(out, "--yes") {
-		t.Fatalf("어떻게 실제로 지우는지를 안 말한다\n%s", out)
-	}
-	// 무엇이 함께 지워질지 먼저 보여주는 것이 이 명령의 절반이다 — 표 이름과 수가
-	// 실제로 출력에 찍히는지 잰다(cmd/fd/project.go 의 `padDisplay(k, 20)` + "  %s %d\n").
-	if !regexp.MustCompile(`(?m)^\s*session\s+1\s*$`).MatchString(out) {
-		t.Fatalf("자식 행 카운트(session 1)가 출력에 안 보인다\n%s", out)
-	}
-	if !strings.Contains(out, "event 는 안 지운다") {
-		t.Fatalf("event 를 안 지운다는 안내가 없다\n%s", out)
-	}
-	// ★ 실물 서버라 여기서 원장을 직접 본다 — "안 지웠다"가 출력이 아니라 사실이어야 한다.
-	if _, err := h.st.GetProject(ctx, "junk"); err != nil {
-		t.Fatalf("--yes 가 없는데 지워졌다: %v", err)
-	}
-}
-
 // TestProjectRmRefusesUnknownProjectWithoutSuggestingYes 는 리뷰 #5 다: 등록되지 않은
 // 프로젝트는 카운트가 전부 0이라 판정만 보면 통과하는데, 존재 확인이 없으면 "확인이
 // 없다 … --yes 를 붙여라"가 그대로 나가 **없는 것을 지우라고 권하는** 꼴이 된다.
@@ -185,131 +140,51 @@ func TestProjectRmRefusesUnknownProjectWithoutSuggestingYes(t *testing.T) {
 	}
 }
 
-// TestProjectRmRefusesWhenJudgmentsExist 는 판단이 있으면 --yes 로도 안 지워진다는 단정이다.
-// 이것은 정책이 아니라 원장이 정한 제약이다(judgment_no_delete + FK).
-func TestProjectRmRefusesWhenJudgmentsExist(t *testing.T) {
+// TestProjectRmPointsAtTheAdminScreen 은 CLI → REST → 판정 이음매를 잰다: 프로젝트 지우기는 인증 단계와 상관없이 관리자의 브라우저
+// 로그인만 하므로(auth.JudgeProjectAdmin), 이 하네스의 무인증 전환 서버에서 fd project rm 은 세기(--yes 없이)도 지우기도 거절되고, 서버
+// 셈 대신 관리자 계정을 만들어 관리 화면에서 하는 길을 말하며, 원장은 그대로다. 셈 · 판단 막힘 · 참조 무결성 사유 · 실제 지우기는 관리
+// 화면 길(api 의 TestProjectRemoveInTransitionModeIsBrowserAdminOnlyToo · store 의 지우기 시험)이 잰다.
+func TestProjectRmPointsAtTheAdminScreen(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	// ★ 브리프 원안은 h.project 를 등록하지 않고 곧장 h.svc.Note 를 불렀다 —
-	// judgment.project 가 project(id) 를 FK 로 참조하므로(schema.sql:230), 등록 안 된
-	// 프로젝트로 판단을 쓰면 AddJudgment 자체가 FK 위반으로 실패한다(TestProjectLsPrintsAxisAndCounts
-	// 가 같은 이유로 이미 고쳐 둔 전제와 같다 — harness 는 프로젝트를 자동 등록하지 않는다).
-	if err := h.st.UpsertProject(ctx, model.Project{
-		ID: h.project, Path: "/tmp/" + h.project, DefaultBranch: "main",
-	}); err != nil {
-		t.Fatalf("프로젝트 등록 실패: %v", err)
-	}
-	// 하네스의 기본 프로젝트에 판단을 하나 남긴다.
-	// ★ 판단을 만드는 경로는 service 의 공개 API 를 쓴다 — store 직접 INSERT 로 만들면
-	//   이 시험이 실제 사용 경로와 다른 모양의 행을 두고 단정하게 된다.
-	if _, err := h.svc.Note(ctx, service.NoteInput{
-		Project: h.project, Kind: model.JudgmentDecision,
-		Title: "판단 하나", Body: "이 프로젝트는 지울 수 없어야 한다",
-	}); err != nil {
-		t.Fatalf("판단 남기기 실패: %v", err)
-	}
-
-	code, out := h.run("", "project", "rm", "--project", h.project,
-		"--reason", "지워질 리 없다", "--yes")
-	if code != 1 {
-		t.Fatalf("종료코드 %d, 기대 1(거절)\n%s", code, out)
-	}
-	if !strings.Contains(out, "판단") {
-		t.Fatalf("무엇이 막았는지를 안 말한다\n%s", out)
-	}
-	if _, err := h.st.GetProject(ctx, h.project); err != nil {
-		t.Fatalf("판단이 있는데 지워졌다: %v", err)
-	}
-}
-
-// TestProjectRmDeletesJunkProject 는 항목도 판단도 없는 프로젝트가 --yes 로 실제로
-// 지워진다는 단정이다 — 이 명령의 존재 이유(잔해를 실제로 지운다)를 CLI 경로로도 잰다.
-// store 쪽 실물 확인(TestRemoveProjectDeletesChildrenAndKeepsEvents)과 짝이다: 그쪽은
-// store.RemoveProject 를 직접 재고, 이쪽은 CLI → REST → service → store 전체 이음매를 잰다.
-func TestProjectRmDeletesJunkProject(t *testing.T) {
-	h := newHarness(t)
-	ctx := context.Background()
-	if err := h.st.UpsertProject(ctx, model.Project{
-		ID: "junk", Path: "/tmp/junk", DefaultBranch: "main",
-	}); err != nil {
+	if err := h.st.UpsertProject(ctx, model.Project{ID: "junk", Path: "/tmp/junk", DefaultBranch: "main"}); err != nil {
 		t.Fatalf("등록 실패: %v", err)
 	}
-
-	code, out := h.run("", "project", "rm", "--project", "junk",
-		"--reason", "워크트리 잔해다", "--yes")
-	if code != 0 {
-		t.Fatalf("종료코드 %d, 기대 0(지웠다)\n%s", code, out)
-	}
-	if !strings.Contains(out, "지웠다") {
-		t.Fatalf("지웠다는 사실을 안 말한다\n%s", out)
-	}
-	if _, err := h.st.GetProject(ctx, "junk"); err == nil {
-		t.Fatal("--yes 를 줬는데 프로젝트가 그대로 있다")
-	}
-}
-
-// TestProjectRmSurfacesBlockedRemovalReasonNotRawFK 는 리뷰 #2 를 **CLI 출력까지** 잰다.
-// removalFKMessage(지금은 *store.RemovalBlockedError)가 번역한 사유가 실제로 사람에게
-// 닿는지 — 이전에는 타입 없는 fmt.Errorf 라 internal/api 의 ClassifyError 가 못 가리고
-// 마지막 default(500 + "서버 내부 오류다")로 떨어져, 공들여 쓴 한글 사유가 서버 로그에만
-// 남고 CLI 는 "지우지 못했다: 서버 내부 오류다…"만 찍었다.
-//
-// ★ "other" 프로젝트의 랜딩 줄 행이 "junk" 의 세션을 가리키게 만든다 — landing_queue 는
-// ProjectRefCounts 가 미리 안 세는 축이라(ProjectRefCounts 의 그 주석, 리뷰 #4) 사전
-// 판정도 RemoveProject 안의 재-판정(리뷰 #1)도 못 잡고, 실제 DELETE 가 걸려야 2차 방어를
-// 탄다 — TestRemoveProjectTranslatesForeignLandingQueueFKViolation 과 같은 픽스처다.
-func TestProjectRmSurfacesBlockedRemovalReasonNotRawFK(t *testing.T) {
-	h := newHarness(t)
-	ctx := context.Background()
-	for _, id := range []string{"junk", "other"} {
-		if err := h.st.UpsertProject(ctx, model.Project{
-			ID: id, Path: "/tmp/" + id, DefaultBranch: "main",
-		}); err != nil {
-			t.Fatalf("등록 실패(%s): %v", id, err)
+	for _, args := range [][]string{
+		{"project", "rm", "--project", "junk", "--reason", "워크트리 잔해다"},
+		{"project", "rm", "--project", "junk", "--reason", "워크트리 잔해다", "--yes"},
+	} {
+		code, out := h.run("", args...)
+		if code != 1 || !strings.Contains(out, projectRmAccountRequired) {
+			t.Fatalf("%v: 종료코드 %d - 1 과 관리 화면 안내여야 한다\n%s", args, code, out)
+		}
+		if strings.Contains(out, "event 는 안 지운다") || strings.Contains(out, "지웠다\n") {
+			t.Fatalf("%v: 거절인데 셈 · 지운 결과를 찍었다\n%s", args, out)
 		}
 	}
-	if err := h.st.UpsertMachine(ctx, model.Machine{ID: "m1", Hostname: "h"}); err != nil {
-		t.Fatalf("머신 등록 실패: %v", err)
-	}
-	sess, _, err := h.st.OpenSession(ctx, "junk", "m1", "/tmp/junk", "cc1", "", time.Time{})
-	if err != nil {
-		t.Fatalf("세션 열기 실패: %v", err)
-	}
-	if err := h.st.Tx(ctx, func(tx *store.Tx) error {
-		_, err := tx.EnqueueLanding("other", sess.ID, []string{"landing"}, time.Now().UTC())
-		return err
-	}); err != nil {
-		t.Fatalf("랜딩 줄 등록 실패: %v", err)
-	}
-
-	code, out := h.run("", "project", "rm", "--project", "junk", "--reason", "지워 본다", "--yes")
-	if code != 1 {
-		t.Fatalf("종료코드 %d, 기대 1\n%s", code, out)
-	}
-	low := strings.ToLower(out)
-	if strings.Contains(low, "foreign key") {
-		t.Fatalf("드라이버 원문(FOREIGN KEY)이 새어 나왔다\n%s", out)
-	}
-	if strings.Contains(out, "서버 내부 오류") {
-		t.Fatalf("500(내부 오류)으로 접혔다 — ClassifyError 가 RemovalBlockedError 를 "+
-			"못 가렸다는 뜻이다\n%s", out)
-	}
-	if !strings.Contains(out, "참조 무결성") {
-		t.Fatalf("무엇이 막았는지를 안 말한다\n%s", out)
-	}
-	// junk 프로젝트는 실패 뒤에도 그대로 있어야 한다(트랜잭션 롤백).
-	if _, gerr := h.st.GetProject(ctx, "junk"); gerr != nil {
-		t.Fatalf("실패했는데 프로젝트가 지워졌다: %v", gerr)
+	if _, err := h.st.GetProject(ctx, "junk"); err != nil {
+		t.Fatalf("거절했는데 프로젝트가 없다: %v", err)
 	}
 }
 
-// TestProjectRmRefusalPointsBrowserOnlyAtTheAdminScreen 은 관리자 기기 토큰의 지우기 거절(403 admin_browser_only)이 서버 글이 아니라 관리
-// 화면으로 보내는 고정 안내로 나오는지, 그 밖의 거절은 오류 글 그대로인지 잰다.
+// TestProjectRmRefusalPointsBrowserOnlyAtTheAdminScreen 은 관리자 기기 토큰의 지우기 거절(403 admin_browser_only)과 공용 토큰 · 무인증의
+// 거절(403 admin_account_required)이 서버 글이 아니라 관리 화면으로 보내는(계정이 없으면 만드는 길까지) 고정 안내로 나오는지, 그 밖의
+// 거절은 오류 글 그대로인지 잰다.
 func TestProjectRmRefusalPointsBrowserOnlyAtTheAdminScreen(t *testing.T) {
 	browser := &APIError{Status: 403, Code: auth.CodeAdminBrowserOnly, Message: "서버 글"}
 	line := FailureLine("지우지 못했다", browser, projectRmRefusal)
 	if line != "지우지 못했다: "+projectRmBrowserOnly || !strings.Contains(line, "/admin") || strings.Contains(line, "서버 글") {
 		t.Fatalf("admin_browser_only 안내 = %q", line)
+	}
+	account := &APIError{Status: 403, Code: auth.CodeAdminAccountRequired, Message: "서버 글"}
+	line = FailureLine("지우지 못했다", account, projectRmRefusal)
+	if line != "지우지 못했다: "+projectRmAccountRequired || strings.Contains(line, "서버 글") {
+		t.Fatalf("admin_account_required 안내 = %q", line)
+	}
+	for _, want := range []string{"fd admin bootstrap --login", "fd admin recover", "/login", "/admin"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("admin_account_required 안내에 길(%s)이 없다: %q", want, line)
+		}
 	}
 	other := &APIError{Status: 403, Code: auth.CodeAdminOnly, Message: "관리자만 한다"}
 	if got := FailureLine("지우지 못했다", other, projectRmRefusal); got != "지우지 못했다: "+other.Error() {

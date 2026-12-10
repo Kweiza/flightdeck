@@ -73,6 +73,14 @@ type Graph struct {
 // Store 는 store 꾸러미에서 읽은 쓰기 메서드다.
 type Store struct {
 	Writes map[string]*StoreMethod
+	// Reach 는 씨앗(그 SQL 을 품은 함수)에 (같은 꾸러미 호출을 따라) 닿는 함수 이름 전부다(비공개 포함 - Writes 는 그 중 공개 메서드).
+	Reach map[string]bool
+	// Decls 는 store 꾸러미 함수 선언이다(이름마다 - *Store 와 *Tx 의 같은 이름이 함께 든다). Fset 은 그 자리표다.
+	Decls map[string][]*ast.FuncDecl
+	Fset  *token.FileSet
+	// lit 은 씨앗을 고른 SQL 판정이고 consts 는 꾸러미의 글 상수 · 변수다(TxFirstRequiresActor 가 같은 규칙으로 SQL 을 읽는다).
+	lit    func(string) bool
+	consts map[string]ast.Expr
 }
 
 // Root 는 server 모듈 뿌리(internal 의 부모)다.
@@ -160,9 +168,9 @@ func LoadStoreReaching(root, target string, except ...string) (*Store, error) {
 	return loadStore(root, map[string]bool{target: true}, block)
 }
 
-// LoadStoreMatching 은 store 꾸러미에서 match 가 참인 SQL 글자(따옴표 포함)를 품은 함수에 (같은 꾸러미 호출을 따라) 닿는 공개 메서드를
-// Writes 로 담은 Store 다. 특정 표의 특정 쓰기(프로젝트 행 지우기 · 표시 축)에 닿는 처리기를 이름이 아니라 SQL 로 찾을 때 Load 에 넘긴다 -
-// 같은 SQL 을 품은 새 메서드가 생겨도 감사가 그것을 안다.
+// LoadStoreMatching 은 store 꾸러미에서 match 가 참인 SQL 글(SqlTexts - 따옴표를 푼 글자, 꾸러미 글 상수 참조, 글 이어 붙이기)을 품은
+// 함수에 (같은 꾸러미 호출을 따라) 닿는 공개 메서드를 Writes 로 담은 Store 다. 특정 표의 특정 쓰기(프로젝트 행 지우기 · 표시 축)에 닿는
+// 처리기를 이름이 아니라 SQL 로 찾을 때 Load 에 넘긴다 - 같은 SQL 을 품은 새 메서드가 생겨도(SQL 을 상수로 빼도) 감사가 그것을 안다.
 func LoadStoreMatching(root string, match func(lit string) bool) (*Store, error) {
 	return loadStoreBy(root, match, nil, nil)
 }
@@ -172,13 +180,14 @@ func loadStore(root string, seed, block map[string]bool) (*Store, error) {
 	return loadStoreBy(root, writesSQL, seed, block)
 }
 
-// loadStoreBy 는 셋의 한 몸이다. seed 가 nil 이면 lit 이 참인 SQL 글자를 품은 함수가 씨앗이다.
+// loadStoreBy 는 셋의 한 몸이다. seed 가 nil 이면 lit 이 참인 SQL 글(SqlTexts)을 품은 함수가 씨앗이다.
 func loadStoreBy(root string, lit func(string) bool, seed, block map[string]bool) (*Store, error) {
 	fset := token.NewFileSet()
 	files, err := parseDir(fset, filepath.Join(root, "internal", "store"))
 	if err != nil {
 		return nil, err
 	}
+	consts := stringDecls(files)
 	modelFiles, err := parseDir(fset, filepath.Join(root, "internal", "model"))
 	if err != nil {
 		return nil, err
@@ -226,10 +235,10 @@ func loadStoreBy(root string, lit func(string) bool, seed, block map[string]bool
 				}
 				return true
 			})
+			if mentionsSQL(fn.Body, consts, lit) {
+				direct[name] = true
+			}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if bl, ok := n.(*ast.BasicLit); ok && bl.Kind == token.STRING && lit(bl.Value) {
-					direct[name] = true
-				}
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
 					return true
@@ -268,7 +277,7 @@ func loadStoreBy(root string, lit func(string) bool, seed, block map[string]bool
 			}
 		}
 	}
-	st := &Store{Writes: map[string]*StoreMethod{}}
+	st := &Store{Writes: map[string]*StoreMethod{}, Reach: writes, Decls: decls, Fset: fset, lit: lit, consts: consts}
 	for name := range writes {
 		if !ast.IsExported(name) {
 			continue
@@ -311,7 +320,94 @@ func loadStoreBy(root string, lit func(string) bool, seed, block map[string]bool
 	return st, nil
 }
 
-// writesSQL 은 글자(따옴표 포함) 하나가 원장을 바꾸는 SQL 문장인가다: 공백 · 주석 줄을 건너 첫 낱말이 INSERT · UPDATE · DELETE ·
+// stringDecls 는 꾸러미 맨 위의 const · var 중 값이 있는 이름과 그 식이다(SqlTexts 가 글 상수 참조를 푼다).
+func stringDecls(files []*ast.File) map[string]ast.Expr {
+	out := map[string]ast.Expr{}
+	for _, af := range files {
+		for _, d := range af.Decls {
+			gd, ok := d.(*ast.GenDecl)
+			if !ok || (gd.Tok != token.CONST && gd.Tok != token.VAR) {
+				continue
+			}
+			for _, sp := range gd.Specs {
+				vs, ok := sp.(*ast.ValueSpec)
+				if !ok || len(vs.Values) != len(vs.Names) {
+					continue
+				}
+				for i, nm := range vs.Names {
+					out[nm.Name] = vs.Values[i]
+				}
+			}
+		}
+	}
+	return out
+}
+
+// foldString 은 e 를 글로 접는다: 글자(따옴표를 푼다) · 꾸러미 글 상수 이름 · 괄호 · `+` 이어 붙이기. 접을 수 없는 조각(변수 · 호출)은
+// 빈칸 하나로 둔다 - `"DELETE FROM " + tbl` 도 앞뒤 글은 남는다. 글 조각이 하나도 없으면 거짓이다.
+func foldString(e ast.Expr, consts map[string]ast.Expr, depth int) (string, bool) {
+	if depth > 16 {
+		return " ", false
+	}
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind != token.STRING {
+			return " ", false
+		}
+		v, err := strconv.Unquote(x.Value)
+		if err != nil {
+			return x.Value, true
+		}
+		return v, true
+	case *ast.ParenExpr:
+		return foldString(x.X, consts, depth+1)
+	case *ast.Ident:
+		if c, ok := consts[x.Name]; ok {
+			return foldString(c, consts, depth+1)
+		}
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			a, okA := foldString(x.X, consts, depth+1)
+			b, okB := foldString(x.Y, consts, depth+1)
+			return a + b, okA || okB
+		}
+	}
+	return " ", false
+}
+
+// SqlTexts 는 n 안의 SQL 후보 글 전부다(foldString): 글자 하나하나, 꾸러미 글 상수 · 변수 참조, `+` 이어 붙이기 식(가장 바깥 것과
+// 그 조각들). 같은 꾸러미의 글 상수로 SQL 을 빼도, 조각으로 나눠 이어 붙여도 감사가 그 글을 본다.
+func SqlTexts(n ast.Node, consts map[string]ast.Expr) []string {
+	var out []string
+	ast.Inspect(n, func(m ast.Node) bool {
+		switch x := m.(type) {
+		case *ast.BasicLit, *ast.BinaryExpr:
+			if v, ok := foldString(x.(ast.Expr), consts, 0); ok {
+				out = append(out, v)
+			}
+		case *ast.Ident:
+			if _, ok := consts[x.Name]; ok {
+				if v, ok := foldString(x, consts, 0); ok {
+					out = append(out, v)
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// mentionsSQL 은 n 이 lit 이 참인 SQL 글을 품는가다.
+func mentionsSQL(n ast.Node, consts map[string]ast.Expr, lit func(string) bool) bool {
+	for _, v := range SqlTexts(n, consts) {
+		if lit(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// writesSQL 은 글(따옴표를 푼 것) 하나가 원장을 바꾸는 SQL 문장인가다: 공백 · 주석 줄을 건너 첫 낱말이 INSERT · UPDATE · DELETE ·
 // REPLACE 이거나, WITH 로 시작해 그 낱말을 품는다.
 func writesSQL(lit string) bool {
 	body := strings.Trim(lit, "`\"")
@@ -506,7 +602,21 @@ func compositeSessionEmpty(fset *token.FileSet, cl *ast.CompositeLit) bool {
 // 거절이 **실제로 함수를 끝내는가**를 본다(고침 2 의 항목 8). 판정 결과를 `_` 로 버리거나, 조건이 거절이 아니거나(`err == nil`),
 // 거절 분기가 return 하지 않거나(로그만 남기고 지나간다), return 이 그 거절을 안 나르면(`return nil`) 거짓이다.
 func firstIsGuard(fset *token.FileSet, fn *ast.FuncDecl, recv string, guard map[string]bool) bool {
-	if len(fn.Body.List) == 0 {
+	return firstGuardBy(fn, func(call *ast.CallExpr) bool {
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		return ok && render(fset, sel.X) == recv && guard[sel.Sel.Name]
+	})
+}
+
+// FirstIsCallGuard 는 fn 의 첫 문장이 `if err := <call>; err != nil { return …err… }` 이고 그 호출을 글로 옮기면 call 인가다(예:
+// "auth.RequireProjectAdmin(principalOf(ctx))"). 판정 결과를 버리거나 조건이 뒤집히거나 거절을 안 나르면 거짓이다(firstIsGuard 와 같은 꼴).
+func FirstIsCallGuard(fset *token.FileSet, fn *ast.FuncDecl, call string) bool {
+	return firstGuardBy(fn, func(c *ast.CallExpr) bool { return render(fset, c) == call })
+}
+
+// firstGuardBy 는 두 첫 문장 판정의 한 몸이다 - isGuard 가 그 호출을 인가로 보는가.
+func firstGuardBy(fn *ast.FuncDecl, isGuard func(*ast.CallExpr) bool) bool {
+	if fn.Body == nil || len(fn.Body.List) == 0 {
 		return false
 	}
 	is, ok := fn.Body.List[0].(*ast.IfStmt)
@@ -522,14 +632,178 @@ func firstIsGuard(fset *token.FileSet, fn *ast.FuncDecl, recv string, guard map[
 		return false
 	}
 	call, ok := as.Rhs[0].(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || render(fset, sel.X) != recv || !guard[sel.Sel.Name] {
+	if !ok || !isGuard(call) {
 		return false
 	}
 	return refusesOn(is.Cond, errID.Name) && returnsIdent(is.Body.List[0], errID.Name)
+}
+
+// TxFirstRequiresActor 는 store 메서드 name(Writes 의 하나)의 선언마다 「그 SQL(Reach)에 닿는 일이 모두, Tx 의 첫 일로 store.Actor
+// 인자를 RequireActor 로 재고 거절이면 return 하는 Tx 클로저 안의 그 판정 뒤에 있다」를 잰다. 어긋난 자리를 낸다(비면 통과).
+//
+// 어긋남: *Tx 수신자의 공개 메서드(판정 없이 남의 Tx 에서 부를 수 있다) · Actor 인자가 없다 · 클로저 밖(별도 Tx · Tx 앞)이나 판정
+// 앞에서 그 SQL 에 닿는다 · 판정 앞에 Tx 를 쓰는 다른 일이 있다 · 판정이 다른 Actor 를 잰다 · 판정 결과를 버린다 · 닿는 자리를 못 찾았다.
+func (st *Store) TxFirstRequiresActor(name string) []string {
+	var bad []string
+	fset := st.Fset
+	reaches := func(n ast.Node) bool {
+		hit := mentionsSQL(n, st.consts, st.lit)
+		ast.Inspect(n, func(m ast.Node) bool {
+			if call, ok := m.(*ast.CallExpr); ok {
+				switch f := call.Fun.(type) {
+				case *ast.SelectorExpr:
+					hit = hit || st.Reach[f.Sel.Name]
+				case *ast.Ident:
+					hit = hit || st.Reach[f.Name]
+				}
+			}
+			return !hit
+		})
+		return hit
+	}
+	// leafReaches 는 마디 하나만 본다(자식으로 안 내려간다 - 호출은 그 이름, 글은 그 글) - Tx 를 여는 호출이 클로저째 닿음으로 잡히지 않게.
+	leafReaches := func(m ast.Node) bool {
+		switch x := m.(type) {
+		case *ast.CallExpr:
+			switch f := x.Fun.(type) {
+			case *ast.SelectorExpr:
+				return st.Reach[f.Sel.Name]
+			case *ast.Ident:
+				return st.Reach[f.Name]
+			}
+		case *ast.BasicLit, *ast.BinaryExpr:
+			v, ok := foldString(x.(ast.Expr), st.consts, 0)
+			return ok && st.lit(v)
+		case *ast.Ident:
+			if _, ok := st.consts[x.Name]; ok {
+				v, ok := foldString(x, st.consts, 0)
+				return ok && st.lit(v)
+			}
+		}
+		return false
+	}
+	for _, fn := range st.Decls[name] {
+		at := fset.Position(fn.Pos()).String()
+		if fn.Recv == nil || len(fn.Recv.List) == 0 || render(fset, fn.Recv.List[0].Type) != "*Store" {
+			bad = append(bad, at+": *Store 메서드가 아니다 - 판정 없이 남의 Tx 에서 부를 수 있다")
+			continue
+		}
+		actor := ""
+		for _, fl := range fn.Type.Params.List {
+			if render(fset, fl.Type) == "Actor" && len(fl.Names) == 1 {
+				actor = fl.Names[0].Name
+			}
+		}
+		if actor == "" {
+			bad = append(bad, at+": store.Actor 인자가 없다 - Tx 안에서 잴 주체가 없다")
+			continue
+		}
+		guarded := 0
+		var walk func(n ast.Node)
+		walk = func(n ast.Node) {
+			ast.Inspect(n, func(m ast.Node) bool {
+				lit, ok := m.(*ast.FuncLit)
+				if !ok {
+					if m != nil && leafReaches(m) {
+						bad = append(bad, fset.Position(m.Pos()).String()+": 주체 판정을 먼저 지난 Tx 밖(또는 판정 앞)에서 그 쓰기에 닿는다")
+						return false
+					}
+					return true
+				}
+				tx := txParam(fset, lit)
+				i := -1
+				if tx != "" {
+					i = requireActorAt(fset, lit.Body.List, tx, actor)
+				}
+				if i < 0 {
+					return true // 판정 없는 클로저 - 그 안의 닿음은 이 걷기가 그대로 잡는다
+				}
+				for _, s := range lit.Body.List[:i] {
+					if reaches(s) || mentionsIdent(s, tx) {
+						bad = append(bad, fset.Position(s.Pos()).String()+": 주체 판정 앞에서 Tx 를 쓰거나 그 쓰기에 닿는다")
+					}
+				}
+				for _, s := range lit.Body.List[i:] {
+					if reaches(s) {
+						guarded++
+					}
+				}
+				return false
+			})
+		}
+		walk(fn.Body)
+		if guarded == 0 {
+			bad = append(bad, at+": 주체 판정 뒤에서 그 쓰기에 닿는 자리를 못 찾았다 - 판정을 안 지나는 길로 닿는다")
+		}
+	}
+	return bad
+}
+
+// txParam 은 클로저의 *Tx 인자 이름이다(없으면 빈 글).
+func txParam(fset *token.FileSet, lit *ast.FuncLit) string {
+	for _, fl := range lit.Type.Params.List {
+		if render(fset, fl.Type) == "*Tx" && len(fl.Names) == 1 {
+			return fl.Names[0].Name
+		}
+	}
+	return ""
+}
+
+// requireActorAt 은 문장들에서 Tx(tx)를 쓰는 첫 문장이 actor 를 재는 RequireActor 판정(거절이면 그 오류를 나르며 return)인가를 보고,
+// 맞으면 그 판정의 자리(첫 문장 번호)를, 아니면 -1 을 낸다. 꼴은 둘이다: `if _, err := tx.RequireActor(actor, …); err != nil { return …err… }`
+// 와 `x, err := tx.RequireActor(actor, …)` 뒤 바로 `if err != nil { return …err… }`.
+func requireActorAt(fset *token.FileSet, list []ast.Stmt, tx, actor string) int {
+	isCall := func(as *ast.AssignStmt) (string, bool) {
+		if len(as.Lhs) != 2 || len(as.Rhs) != 1 {
+			return "", false
+		}
+		call, ok := as.Rhs[0].(*ast.CallExpr)
+		if !ok || render(fset, call.Fun) != tx+".RequireActor" || len(call.Args) == 0 || render(fset, call.Args[0]) != actor {
+			return "", false
+		}
+		errID, ok := as.Lhs[1].(*ast.Ident)
+		if !ok || errID.Name == "_" {
+			return "", false
+		}
+		return errID.Name, true
+	}
+	refuses := func(is *ast.IfStmt, errName string) bool {
+		return is.Else == nil && len(is.Body.List) == 1 && refusesOn(is.Cond, errName) && returnsIdent(is.Body.List[0], errName)
+	}
+	for i, s := range list {
+		if !mentionsIdent(s, tx) {
+			continue
+		}
+		if is, ok := s.(*ast.IfStmt); ok {
+			if as, ok := is.Init.(*ast.AssignStmt); ok {
+				if e, ok := isCall(as); ok && refuses(is, e) {
+					return i
+				}
+			}
+			return -1
+		}
+		if as, ok := s.(*ast.AssignStmt); ok && i+1 < len(list) {
+			if e, ok := isCall(as); ok {
+				if is, ok := list[i+1].(*ast.IfStmt); ok && is.Init == nil && refuses(is, e) {
+					return i
+				}
+			}
+		}
+		return -1
+	}
+	return -1
+}
+
+// mentionsIdent 는 n 이 이름 name 을 쓰는가다.
+func mentionsIdent(n ast.Node, name string) bool {
+	found := false
+	ast.Inspect(n, func(m ast.Node) bool {
+		if id, ok := m.(*ast.Ident); ok && id.Name == name {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // refusesOn 은 조건이 `<name> != nil` 인가다(거절일 때 참인 조건).

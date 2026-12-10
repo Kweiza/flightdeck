@@ -347,10 +347,29 @@ func TestSessionWritesAuthorizeFirst(t *testing.T) {
 	}
 }
 
-// TestProjectWritesRecheckTheProjectAdminJudgmentInTx 는 프로젝트 지우기 · 보관의 쓰기 Tx 재판정이 부르는 표면과 상관없이
-// auth.RequireProjectAdmin 하나로 서는지 본다: 관리자 계정의 기기 토큰(표면 앞 판정을 건너뛴 길이라도)은 Tx 에서 거절되고 원장이 안
-// 바뀌며, 관리자의 화면 세션과 전환 단계의 공용 토큰(머리로 와도)은 선다.
-func TestProjectWritesRecheckTheProjectAdminJudgmentInTx(t *testing.T) {
+// browserAdmin 은 관리자 계정을 만들고 그 화면 세션의 주체를 실은 ctx 를 낸다 - 프로젝트 지우기 · 보관(auth.JudgeProjectAdmin)을 하는
+// 유일한 주체다.
+func browserAdmin(t *testing.T, st *store.Store) context.Context {
+	t.Helper()
+	ctx := context.Background()
+	g, err := st.BootstrapAdmin(ctx, "adm", "", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := st.ExchangeLoginCode(ctx, g.Code, "", time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return auth.WithPrincipal(ctx, auth.Principal{Kind: auth.KindWeb, AccountID: login.AccountID, Role: auth.RoleAdmin, WebSession: login.IDHash})
+}
+
+// TestProjectWritesJudgeFirstAndRecheckInTx 는 프로젝트 지우기 · 보관의 판정(auth.RequireProjectAdmin - 관리자의 브라우저 로그인만)이
+// 서비스 첫머리와 쓰기 Tx 에서 따로 서는지 본다.
+//   - 첫머리: 관리자 계정의 기기 토큰 · 공용 토큰 · 무인증 · 회원의 화면 세션은 세기(confirm=false) · 없는 프로젝트 · 지우기 막힘 · 빈
+//     사유 · 모르는 축 어느 것에서도 셈 · 존재 여부 · 축 오류가 아니라 판정 거절을 받고 원장이 그대로다.
+//   - Tx: 요청의 주체가 관리자 화면 세션이어도 원장이 그 뒤 회원으로 내렸으면(첫머리는 지난다) Tx 재판정이 거절하고 원장이 그대로다.
+//   - 관리자의 화면 세션은 보관 · 지우기가 선다.
+func TestProjectWritesJudgeFirstAndRecheckInTx(t *testing.T) {
 	svc, st := newSvc(t)
 	ctx := context.Background()
 	g, err := st.BootstrapAdmin(ctx, "adm", "", "", time.Now())
@@ -361,36 +380,73 @@ func TestProjectWritesRecheckTheProjectAdminJudgmentInTx(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stamp := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
-	if _, err := st.DB().Exec(`INSERT INTO machine (id, hostname, first_seen, last_seen, account_id, token_hash) VALUES ('m-adm', 'h', $1, $2, $3, $4)`,
-		stamp, stamp, g.AccountID, auth.Hash("fdd_project-admin-device")); err != nil {
-		t.Fatal(err)
-	}
-	device := auth.WithPrincipal(ctx, auth.Principal{Kind: auth.KindDevice, AccountID: g.AccountID, Role: auth.RoleAdmin, MachineID: "m-adm", Bearer: true})
-	for _, id := range []string{"p", "q"} {
+	for _, id := range []string{"p", "q", "busy"} {
 		if err := st.UpsertProject(ctx, model.Project{ID: id, Path: "/repo/" + id}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var sr *auth.ScreenRefusedError
-	if _, err := svc.RemoveProject(device, "p", "", "정리", true); !errors.As(err, &sr) || sr.Verdict.Code != auth.CodeAdminBrowserOnly {
-		t.Fatalf("관리자 기기 토큰의 지우기가 %v 다 - Tx 재판정이 admin_browser_only 로 거절해야 한다", err)
+	if _, err := svc.OpenSession(ctx, OpenSessionInput{Project: "busy", ProjectPath: "/repo/busy", MachineID: "m1", Hostname: "h",
+		Worktree: "/repo/busy", CCSessionID: "cc-busy"}); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := svc.SetProjectView(device, "p", ProjectArchive); !errors.As(err, &sr) || sr.Verdict.Code != auth.CodeAdminBrowserOnly {
-		t.Fatalf("관리자 기기 토큰의 보관이 %v 다 - Tx 재판정이 admin_browser_only 로 거절해야 한다", err)
+	web := auth.Principal{Kind: auth.KindWeb, AccountID: login.AccountID, Role: auth.RoleAdmin, WebSession: login.IDHash}
+	for _, c := range []struct {
+		name string
+		p    auth.Principal
+		code string
+	}{
+		{"관리자 기기 토큰", auth.Principal{Kind: auth.KindDevice, AccountID: g.AccountID, Role: auth.RoleAdmin, MachineID: "m-adm", Bearer: true}, auth.CodeAdminBrowserOnly},
+		{"공용 토큰(머리)", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin, Bearer: true}, auth.CodeAdminAccountRequired},
+		{"공용 토큰(로그인 쿠키)", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, auth.CodeAdminAccountRequired},
+		{"무인증", auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin}, auth.CodeAdminAccountRequired},
+		{"회원 화면 세션", auth.Principal{Kind: auth.KindWeb, AccountID: g.AccountID, Role: auth.RoleMember, WebSession: login.IDHash}, auth.CodeAdminOnly},
+	} {
+		pc := auth.WithPrincipal(ctx, c.p)
+		for _, call := range []struct {
+			what string
+			do   func() (any, error)
+		}{
+			{"세기", func() (any, error) { return svc.RemoveProject(pc, "p", "", "정리", false) }},
+			{"지우기", func() (any, error) { return svc.RemoveProject(pc, "p", "", "정리", true) }},
+			{"없는 프로젝트 세기", func() (any, error) { return svc.RemoveProject(pc, "없다", "", "정리", false) }},
+			{"막힌 프로젝트 세기", func() (any, error) { return svc.RemoveProject(pc, "busy", "", "정리", false) }},
+			{"빈 사유", func() (any, error) { return svc.RemoveProject(pc, "p", "", " ", false) }},
+			{"보관", func() (any, error) { return svc.SetProjectView(pc, "p", ProjectArchive) }},
+			{"모르는 축", func() (any, error) { return svc.SetProjectView(pc, "p", "nope") }},
+		} {
+			res, err := call.do()
+			var sr *auth.ScreenRefusedError
+			if !errors.As(err, &sr) || sr.Verdict.Code != c.code {
+				t.Fatalf("%s 의 %s: %+v · %v - 첫머리 판정이 %s 로 거절해야 한다", c.name, call.what, res, err, c.code)
+			}
+			if r, ok := res.(ProjectRemoval); ok && (r.Counts != nil || r.Project != "") {
+				t.Fatalf("%s 의 %s 가 셈을 실었다: %+v", c.name, call.what, r)
+			}
+		}
+	}
+	// Tx 재판정: 요청의 주체(관리자 화면 세션)는 첫머리를 지나지만 원장은 회원이다.
+	if _, err := st.DB().Exec(`UPDATE account SET role = 'member' WHERE id = $1`, login.AccountID); err != nil {
+		t.Fatal(err)
+	}
+	demoted := auth.WithPrincipal(ctx, web)
+	var sr *auth.ScreenRefusedError
+	if _, err := svc.RemoveProject(demoted, "p", "", "정리", true); !errors.As(err, &sr) || sr.Verdict.Code != auth.CodeAdminOnly {
+		t.Fatalf("원장이 회원으로 내린 뒤 지우기 %v - Tx 재판정이 admin_only 로 거절해야 한다", err)
+	}
+	if _, err := svc.SetProjectView(demoted, "p", ProjectArchive); !errors.As(err, &sr) || sr.Verdict.Code != auth.CodeAdminOnly {
+		t.Fatalf("원장이 회원으로 내린 뒤 보관 %v - Tx 재판정이 admin_only 로 거절해야 한다", err)
 	}
 	if got, err := st.GetProject(ctx, "p"); err != nil || !got.ArchivedAt.IsZero() {
 		t.Fatalf("거절된 지우기 · 보관 뒤 프로젝트 %+v · %v - 그대로여야 한다", got, err)
 	}
-	shared := auth.WithPrincipal(ctx, auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin, Bearer: true})
-	if res, err := svc.SetProjectView(shared, "p", ProjectArchive); err != nil || !res.Archived {
-		t.Fatalf("공용 토큰의 보관: %+v · %v", res, err)
+	if _, err := st.DB().Exec(`UPDATE account SET role = 'admin' WHERE id = $1`, login.AccountID); err != nil {
+		t.Fatal(err)
 	}
-	if res, err := svc.RemoveProject(shared, "p", "", "정리", true); err != nil || res.Refusal != "" || !res.Removed {
-		t.Fatalf("공용 토큰의 지우기: %+v · %v", res, err)
+	admin := auth.WithPrincipal(ctx, web)
+	if res, err := svc.SetProjectView(admin, "p", ProjectArchive); err != nil || !res.Archived {
+		t.Fatalf("관리자 화면 세션의 보관: %+v · %v", res, err)
 	}
-	web := auth.WithPrincipal(ctx, auth.Principal{Kind: auth.KindWeb, AccountID: login.AccountID, Role: auth.RoleAdmin, WebSession: login.IDHash})
-	if res, err := svc.RemoveProject(web, "q", "", "정리", true); err != nil || !res.Removed {
+	if res, err := svc.RemoveProject(admin, "q", "", "정리", true); err != nil || !res.Removed {
 		t.Fatalf("관리자 화면 세션의 지우기: %+v · %v", res, err)
 	}
 }

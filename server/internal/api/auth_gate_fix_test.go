@@ -201,10 +201,11 @@ func TestProjectRemoveIsAdminOnlyAndActorComesFromThePrincipal(t *testing.T) {
 	}
 }
 
-// TestProjectRemoveRecordsAccountlessPrincipalsByKind 는 고침 2 의 중요 6 이다: 계정이 없는 주체(공유 토큰 · 무인증)가 지운 기록의
-// 행위자도 본문의 자기 신고가 아니라 그 주체의 종류(shared · anonymous)다. 고치기 전에는 본문 actor 가 행위자 칸에 그대로 들어가
-// 누구든 남의 계정 이름(account:… 꼴까지)을 적어 계정 행위처럼 보이는 감사 기록을 남겼다. 자기 신고는 claimed_actor 로 따로 남는다.
-func TestProjectRemoveRecordsAccountlessPrincipalsByKind(t *testing.T) {
+// TestProjectRemoveRefusesAccountlessPrincipals 는 계정이 없는 주체(공유 토큰 · 무인증)가 전환 단계에서도 프로젝트를 못 지우는지 본다
+// (auth.JudgeProjectAdmin - 인증 단계와 상관없이 관리자의 브라우저 로그인만): 본문에 남의 계정 이름을 적어도 403 admin_account_required
+// 이고 프로젝트 · 이벤트가 그대로다(project.removed 가 없으니 자기 신고가 행위자 칸에 들 자리도 없다). 지운 기록의 행위자가 주체에서
+// 온다는 것은 관리자 화면 지우기(TestProjectRemoveIsAdminOnlyAndActorComesFromThePrincipal)가 잰다.
+func TestProjectRemoveRefusesAccountlessPrincipals(t *testing.T) {
 	for _, c := range []struct {
 		kind  string
 		tune  func(*Options)
@@ -221,18 +222,18 @@ func TestProjectRemoveRecordsAccountlessPrincipalsByKind(t *testing.T) {
 			}, c.creds...); w.Code != http.StatusCreated && w.Code != http.StatusOK {
 				t.Fatalf("세션 열기 %d %s", w.Code, w.Body.String())
 			}
+			events := e.rawCell("SELECT count(*) FROM event")
 			forged := "account:someone-else machine:m-x"
-			gone := e.okBody(t, e.write(http.MethodPost, "/api/v1/projects/gone/remove",
-				map[string]any{"actor": forged, "reason": "시험 정리", "confirm": true}, c.creds...), "지우기")
-			if gone["removed"] != true {
-				t.Fatalf("못 지웠다: %v", gone)
+			w := e.write(http.MethodPost, "/api/v1/projects/gone/remove",
+				map[string]any{"actor": forged, "reason": "시험 정리", "confirm": true}, c.creds...)
+			if w.Code != http.StatusForbidden || errorOf(t, w)["code"] != auth.CodeAdminAccountRequired {
+				t.Fatalf("%s 의 지우기 %d %s - 403 admin_account_required 여야 한다", c.kind, w.Code, w.Body.String())
 			}
-			var doc map[string]any
-			if err := json.Unmarshal([]byte(e.rawCell("SELECT payload FROM event WHERE kind = 'project.removed'")), &doc); err != nil {
-				t.Fatal(err)
+			if _, err := e.st.GetProject(context.Background(), "gone"); err != nil {
+				t.Fatalf("거절했는데 프로젝트가 없어졌다: %v", err)
 			}
-			if doc["actor"] != c.kind || doc["claimed_actor"] != forged {
-				t.Fatalf("행위자 %v · 자기 신고 %v 다 - 행위자는 주체의 종류 %q, 본문은 claimed_actor 여야 한다", doc["actor"], doc["claimed_actor"], c.kind)
+			if got := e.rawCell("SELECT count(*) FROM event"); got != events {
+				t.Fatalf("거절된 지우기가 이벤트를 남겼다: %s → %s", events, got)
 			}
 		})
 	}

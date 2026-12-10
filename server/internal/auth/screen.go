@@ -149,32 +149,42 @@ func RequireAdmin(p Principal) error {
 	return nil
 }
 
-// CodeAdminBrowserOnly 는 관리자 계정이지만 브라우저 로그인이 아닌 주체(기기 토큰)의 프로젝트 지우기 · 보관 거절이다(JudgeProjectAdmin).
-// 클라이언트(fd project rm)는 이 코드를 보고 「보드의 관리 화면에서 하라」를 안내한다.
-const CodeAdminBrowserOnly = "admin_browser_only"
+// 프로젝트 지우기 · 보관 거절 사유(JudgeProjectAdmin).
+const (
+	// CodeAdminBrowserOnly 는 관리자 계정이지만 브라우저 로그인이 아닌 주체(기기 토큰 · 머리로 온 자격증명)의 거절이다.
+	CodeAdminBrowserOnly = "admin_browser_only"
+	// CodeAdminAccountRequired 는 계정이 없는 전권 주체(전환 단계의 공용 토큰 FD_TOKEN · 무인증)의 거절이다 - 단계와 상관없이 관리자
+	// 계정을 만들어 브라우저로 로그인해야 한다.
+	CodeAdminAccountRequired = "admin_account_required"
+)
+
+// ProjectAdminHowTo 는 계정이 없는 서버에서 프로젝트 지우기 · 보관에 이르는 길이다(거절 사유 · fd project rm 안내 · README 「계정
+// 화면(웹)」이 같은 절차를 말한다).
+const ProjectAdminHowTo = "관리자 계정이 없으면 서버 호스트에서 FD_TOKEN 을 실어 fd admin bootstrap --login <이름> 으로 첫 관리자를 " +
+	"만들고(FD_TOKEN 없이 뜬 무인증 서버는 FD_TOKEN 을 주고 다시 띄운 뒤), 이미 있으면 서버 컨테이너 안에서 fd admin recover <login> 으로 " +
+	"로그인 코드를 받는다. 그 코드를 브라우저 <서버 주소>/login 에 넣고 관리 화면(/admin)의 「프로젝트 지우기」로 해라"
 
 // JudgeProjectAdmin 은 이 주체가 모든 계정이 함께 보는 프로젝트 행을 지우거나(세기 포함) 그 표시 축(핀 · 보관)을 바꿀 수 있는가다. 순수
-// 함수다. 그 쓰기의 모든 길(REST 지우기 · 관리 화면 지우기 · 보드와 옛 대시보드의 핀 · 보관)이 표면 앞 · 쓰기 Tx 안 · 멱등 재생에서 이 한
-// 판정을 지난다(RequireProjectAdmin).
+// 함수다. 그 쓰기의 모든 길(REST 지우기 · 관리 화면 지우기 · 보드와 옛 대시보드의 핀 · 보관)이 표면 앞 · 서비스 첫머리 · 쓰기 Tx 안 ·
+// 멱등 재생에서 이 한 판정을 지난다(RequireProjectAdmin).
 //
-// ★ 관리자여야 하고(아니면 admin_only), 계정 주체는 **브라우저 로그인**이어야 한다 - 화면 쓰기와 같은 판정(JudgeScreenWriter)을 그대로
-// 쓴다. 관리자 계정의 기기 토큰은 훅 · MCP 가 쥐는 값이라, 그것을 훔친 쪽이 되돌릴 수 없는 지우기를 내는 길이 되면 안 된다(403
-// admin_browser_only). 계정 주체의 화면 세션은 쿠키로만 오고 쿠키는 화면 경로에서만 인정되므로, 계정 단계에서 이 쓰기는 관리 화면
-// (/admin)과 보드의 핀 · 보관뿐이다.
-//
-// ★ 계정이 없는 전환 단계 주체(공용 토큰 FD_TOKEN · 무인증)는 옛 동작 그대로다(머리로 온 공용 토큰도) - 그 서버에는 계정 로그인이
-// 없어 브라우저 관리자 로그인이라는 길 자체가 없고, 공용 토큰은 같은 값으로 화면 로그인도 되는 전권이라 머리만 막으면 경계가 아니라
-// CLI 만 막는다. 좁히려면 계정 단계(FD_AUTH=accounts)로 옮긴다 - 거기서는 공용 토큰이 부트스트랩 전용이다. 부트스트랩 · 모르는 꼴은
-// 거절한다(새 주체 꼴이 생겨도 조용히 열리지 않게).
+// ★ **인증 단계와 상관없이 브라우저의 관리자 로그인(화면 세션 KindWeb)만** 받는다 - 관리자 계정 화면의 판정(JudgeAccountScreen
+// NeedAdmin)과 화면 쓰기의 판정(JudgeScreenWriter - 머리로 온 자격증명 거절)을 둘 다 지나야 한다.
+//   - 관리자 계정의 기기 토큰은 403 admin_browser_only 다. 훅 · MCP 가 쥐는 값이라, 그것을 훔친 쪽이 되돌릴 수 없는 지우기를 내는 길이
+//     되면 안 된다.
+//   - 계정이 없는 전권 주체(전환 단계의 공용 토큰 - 머리로 와도 로그인 쿠키로 와도 KindShared, 무인증)는 전환 단계에서도 403
+//     admin_account_required 다. 그 서버에서도 관리자 계정을 만들어 브라우저로 로그인하는 길이 있다(ProjectAdminHowTo - 전환 단계는
+//     공용 토큰과 화면 로그인을 함께 받는다).
+//   - 관리자가 아닌 계정 · 부트스트랩 · 모르는 꼴은 admin_only 다(새 주체 꼴이 생겨도 조용히 열리지 않게).
 func JudgeProjectAdmin(p Principal) ScreenVerdict {
-	if !p.Admin() {
+	switch {
+	case p.Kind == KindShared || p.Kind == KindAnonymous:
+		return ScreenVerdict{Code: CodeAdminAccountRequired,
+			Reason: "프로젝트 지우기 · 보관은 관리자 계정의 브라우저 로그인에서만 한다 - 공용 토큰 · 무인증으로는 전환 단계에서도 못 한다. " +
+				ProjectAdminHowTo}
+	case !p.Admin():
 		return ScreenVerdict{Code: CodeAdminOnly, Reason: "프로젝트 지우기 · 보관은 관리자만 한다"}
-	}
-	switch p.Kind {
-	case KindShared, KindAnonymous:
-		return ScreenVerdict{OK: true, Reason: "전환 단계의 전권 주체다(옛 동작)"}
-	}
-	if !JudgeScreenWriter(p).OK {
+	case !JudgeAccountScreen(p, NeedAdmin).OK || !JudgeScreenWriter(p).OK:
 		return ScreenVerdict{Code: CodeAdminBrowserOnly,
 			Reason: "프로젝트 지우기 · 보관은 브라우저의 관리자 로그인에서만 한다 - 서버 보드의 관리 화면(/admin)에서 해라. " +
 				"기기 토큰(훅 · MCP · fd 명령)으로는 관리자 계정이어도 못 한다"}
@@ -182,8 +192,8 @@ func JudgeProjectAdmin(p Principal) ScreenVerdict {
 	return ScreenVerdict{OK: true, Reason: "관리자의 브라우저 로그인이다"}
 }
 
-// RequireProjectAdmin 은 JudgeProjectAdmin 을 오류로 옮긴 판정이다 - 프로젝트 지우기 · 보관의 store.Actor.Permit 과 멱등 재생에 그대로
-// 꽂는다.
+// RequireProjectAdmin 은 JudgeProjectAdmin 을 오류로 옮긴 판정이다 - 프로젝트 지우기 · 보관의 서비스 첫머리 · store.Actor.Permit · 멱등
+// 재생에 그대로 꽂는다.
 func RequireProjectAdmin(p Principal) error {
 	if v := JudgeProjectAdmin(p); !v.OK {
 		return &ScreenRefusedError{Verdict: v}

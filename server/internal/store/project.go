@@ -163,19 +163,54 @@ func (s *Store) ListProjects(ctx context.Context) ([]model.Project, error) {
 	return out, nil
 }
 
-// SetProjectView 는 프로젝트의 표시 축(핀·보관)을 정한다. 제로값은 NULL 이다.
+// ProjectViewNext 는 같은 Tx 에서 읽은 지금 행과 잠금 안의 시각으로 새 표시 축(핀 · 보관 - 제로값은 NULL)을 정한다(SetProjectView).
+type ProjectViewNext func(cur model.Project, now time.Time) (pinned, archived time.Time)
+
+// ProjectViewTo 는 지금 값과 상관없이 두 축을 그 값으로 덮는 ProjectViewNext 다(서버 안 명령 · 시험).
+func ProjectViewTo(pinned, archived time.Time) ProjectViewNext {
+	return func(model.Project, time.Time) (time.Time, time.Time) { return pinned, archived }
+}
+
+// SetProjectView 는 프로젝트 id 의 표시 축(핀 · 보관)을 정하고 바꾼 뒤의 행을 낸다. 그 축을 쓰는 길은 이것 하나다(setProjectView 는
+// 꾸러미 밖에 안 열린다).
 //
-// ★ 이 축은 표시 계층이라 사유를 안 받는다. 이 화면에서 사유가 필수인 셋(선점 회수 ·
-// 항목 폐기 · 줄 회수)은 전부 남의 일을 뺏거나 되돌릴 수 없는 것인데, 핀과 보관은 둘 다
-// 아니다 — 내 판이고 클릭 하나로 돌아온다. 되짚을 거리는 시각과 event 가 남긴다.
+// ★ by 는 바꾸는 주체다 - Tx 의 첫 일로 그 세션 · 역할을 다시 읽어 판정한다(RequireActor, RemoveProject 와 같다). 요청을 받은 뒤
+// 강등 · 로그아웃이 먼저 커밋됐으면 아무것도 안 바꾼다. 시각(clock)은 쓰기 잠금을 얻은 뒤에 읽는다 - 잠금을 기다리는 사이 끝난 화면
+// 세션이 잠금 전 시각으로 판정을 지나면 안 된다(핀 · 보관 시각도 같은 값이다).
 //
-// ★ 이 UPDATE 는 두 축을 **통째로** 덮어쓴다 — "핀만 바꾼다"는 계약이 아니다. 호출자가
-// archived 자리에 제로값을 넘기면 기존 보관이 있어도 조용히 풀린다(TestSetProjectViewOverwritesBothAxesTogether
-// 가 그 동작을 의도로 못박아 둔다). 한 축만 바꾸고 싶으면 이 함수를 부르기 전에 같은 Tx
-// 안에서 GetProject 로 다른 축의 현재 값을 읽어 그대로 함께 실어야 한다 — 그러지 않으면
-// UpsertProject 에 대해 이미 막은 것과 같은 모양의 손실이 난다(핀 토글 처리기가
-// `SetProjectView(ctx, id, time.Now(), time.Time{})` 라고만 쓰면 보관이 날아간다).
-func (t *Tx) SetProjectView(id string, pinned, archived time.Time) error {
+// ★ 지금 행을 같은 Tx 안에서 읽어 next 에 넘긴다 - 이 UPDATE 는 두 축을 함께 덮으므로, 따로 읽으면 그 사이 다른 클릭이 정한 축이
+// 이 쓰기에 덮여 사라진다.
+//
+// ★ 이 축은 표시 계층이라 사유를 안 받는다. 이 화면에서 사유가 필수인 셋(선점 회수 · 항목 폐기 · 줄 회수)은 전부 남의 일을 뺏거나
+// 되돌릴 수 없는 것인데, 핀과 보관은 둘 다 아니다 — 클릭 하나로 돌아온다. 되짚을 거리는 시각과 event 가 남긴다.
+func (s *Store) SetProjectView(ctx context.Context, id string, by Actor, clock Clock, next ProjectViewNext) (model.Project, error) {
+	var out model.Project
+	err := s.Tx(ctx, func(t *Tx) error {
+		at := atStamp(clock())
+		if _, err := t.RequireActor(by, at); err != nil {
+			return err
+		}
+		cur, err := t.GetProject(id)
+		if err != nil {
+			return err
+		}
+		pinned, archived := next(cur, at)
+		if err := t.setProjectView(cur.ID, pinned, archived); err != nil {
+			return err
+		}
+		cur.PinnedAt, cur.ArchivedAt = pinned, archived
+		out = cur
+		return nil
+	})
+	return out, err
+}
+
+// setProjectView 는 두 축을 쓴다. 제로값은 NULL 이다. 판정 · 지금 행 읽기는 부르는 쪽(SetProjectView)의 같은 Tx 다.
+//
+// ★ 이 UPDATE 는 두 축을 **통째로** 덮어쓴다 — "핀만 바꾼다"는 계약이 아니다. archived 자리에 제로값을 넘기면 기존 보관이 있어도
+// 조용히 풀린다(TestSetProjectViewOverwritesBothAxesTogether 가 그 동작을 의도로 못박아 둔다). 한 축만 바꾸려면 next 가 지금 행의 다른
+// 축을 그대로 싣는다 — 그러지 않으면 UpsertProject 에 대해 이미 막은 것과 같은 모양의 손실이 난다.
+func (t *Tx) setProjectView(id string, pinned, archived time.Time) error {
 	res, err := t.tx.ExecContext(t.ctx, `
 		UPDATE project SET pinned_at = ?, archived_at = ? WHERE id = ?`,
 		nullTime(pinned), nullTime(archived), id)
@@ -196,11 +231,6 @@ func (t *Tx) SetProjectView(id string, pinned, archived time.Time) error {
 		return notFound(NFProject, "", id)
 	}
 	return nil
-}
-
-// SetProjectView 는 단발 트랜잭션으로 감싼 것이다.
-func (s *Store) SetProjectView(ctx context.Context, id string, pinned, archived time.Time) error {
-	return s.Tx(ctx, func(t *Tx) error { return t.SetProjectView(id, pinned, archived) })
 }
 
 // projectRefTables 는 project(id) 를 참조하거나 project 컬럼으로 프로젝트에 묶이는 표 중
@@ -738,7 +768,7 @@ func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Cl
 			return fmt.Errorf("프로젝트 삭제 결과 확인 실패(id=%q): %w", clip(id, 64), err)
 		}
 		if n == 0 {
-			// ★ fmt.Errorf(...ErrNotFound...) 로 직접 감싸지 않는다 — SetProjectView 의 그
+			// ★ fmt.Errorf(...ErrNotFound...) 로 직접 감싸지 않는다 — setProjectView 의 그
 			// 주석과 같은 이유다. notFound 로 보내야 internal/api 의 errors.As(*NotFoundError)
 			// 가 좌표·처방을 붙일 수 있다.
 			return notFound(NFProject, "", id)
@@ -782,7 +812,7 @@ func removalFKMessage(project, tbl string, err error) *RemovalBlockedError {
 			"표 %s 를 지우는 중 참조 무결성 위반이 났다 — 아마 다른 프로젝트의 claim·"+
 				"resource_hold·job·landing_queue 중 하나가 이 프로젝트의 세션을 아직 "+
 				"가리키고 있다(미리 세지 않는 축이다 — ProjectRefCounts 의 그 주석). "+
-				"`fd project rm` 을 다시 실행해 다시 확인하라", tbl),
+				"관리 화면(/admin)의 「프로젝트 지우기」로 다시 세어 확인하라", tbl),
 		Err: err,
 	}
 }

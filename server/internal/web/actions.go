@@ -119,11 +119,12 @@ func JudgeProjectView(in ProjectViewInput, known []string) ActionVerdict {
 //
 // ★ 관리자만 한다. 핀 · 보관은 프로젝트 행 하나에 걸리고 그 행은 모든 계정의 프로젝트 줄이 함께 읽는다 - 한 회원의 클릭이 남의
 // 화면에서 프로젝트를 빼거나 되살린다. 핀이 보관을 풀므로 네 축을 한꺼번에 막는다(보관만 막으면 핀이 풀기의 뒷문이 된다).
-// 판정은 API 의 프로젝트 지우기와 같은 주체 축(auth.Principal.Admin)이다.
+// 판정은 API 의 프로젝트 지우기와 같은 한 판정(auth.JudgeProjectAdmin - 관리자의 브라우저 로그인만)이고, 폼을 읽기 전이다. 거절 문구는
+// 그 판정의 사유다(관리자가 아님 · 기기 토큰 · 계정 없는 공용 토큰은 처방이 다르다).
 func (h *handler) projectView(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.FromContext(r.Context())
-	if !principal.Admin() {
-		http.Error(w, "핀 · 보관은 관리자만 바꾼다 - 프로젝트 줄은 모든 계정이 함께 본다.", http.StatusForbidden)
+	if v := auth.JudgeProjectAdmin(principal); !v.OK {
+		http.Error(w, "핀 · 보관을 못 바꾼다: "+v.Reason, http.StatusForbidden)
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -165,9 +166,14 @@ func (h *handler) projectView(w http.ResponseWriter, r *http.Request) {
 		// ★ "없는 대상"과 "서버 결함"은 처방이 다르다. JudgeProjectView 가 이미 known 목록으로 존재를 확인했으므로
 		// 여기서 나는 NotFound 는 그 확인과 이 Tx 사이에 프로젝트가 지워진 경합뿐이다. 클라이언트가 들고 있던 목록이 낡았다는 뜻이라
 		// 400 이 맞다 — 서버 결함이 아니다.
+		// 판정 거절은 그 사유를 그대로 싣는다(강등 · 기기 토큰 · 공용 토큰은 처방이 다르다). 로그인이 끝났으면 그 사실이다.
 		var refused *auth.ScreenRefusedError
-		if errors.As(err, &refused) || errors.Is(err, auth.ErrActorGone) {
-			http.Error(w, "핀 · 보관은 관리자만 바꾼다 - 요청을 받은 뒤 관리자가 아니게 됐거나 로그인이 끝났다.", http.StatusForbidden)
+		if errors.As(err, &refused) {
+			http.Error(w, "핀 · 보관을 못 바꾼다: "+refused.Verdict.Reason, http.StatusForbidden)
+			return
+		}
+		if errors.Is(err, auth.ErrActorGone) {
+			http.Error(w, "핀 · 보관을 못 바꾼다: "+auth.ErrActorGone.Error(), http.StatusForbidden)
 			return
 		}
 		var nf *store.NotFoundError

@@ -53,12 +53,7 @@ func TestRemoveProjectWhoseItemMovedAway(t *testing.T) {
 	if got := e.cellOrNull("SELECT created_session FROM item WHERE id = 'mv-away'"); got != husk {
 		t.Fatalf("전제가 깨졌다 - 옮긴 항목의 created_session 이 %q 다(%q 여야 한다)", got, husk)
 	}
-	gone := e.okBody(t, e.write(http.MethodPost, "/api/v1/projects/husk/remove", map[string]any{
-		"reason": "옮기고 남은 빈 프로젝트", "confirm": true,
-	}), "빈 껍데기 지우기")
-	if gone["removed"] != true {
-		t.Fatalf("빈 껍데기를 안 지웠다: %v", gone)
-	}
+	e.adminRemove("husk", "옮기고 남은 빈 프로젝트")
 	if n := e.rawCell("SELECT count(*) FROM session WHERE project = 'husk'"); n != "0" {
 		t.Errorf("지운 프로젝트의 세션이 %s행 남았다", n)
 	}

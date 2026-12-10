@@ -96,11 +96,15 @@ type ProjectRemoval struct {
 // 모양(ProjectRemoval.Refusal)으로 보여야 CLI 가 문구를 새로 안 만든다.
 //
 // 행위자는 ctx 의 주체다(principalOf). claimed 는 요청 본문이 적은 이름이고 claimed_actor 로만 남는다(ActorPayload).
-// 쓰기 Tx 안의 주체 재판정은 부르는 표면과 상관없이 auth.RequireProjectAdmin 하나다(store.Actor.Permit) - 판정을 인자로 받으면 새 표면이
-// 더 넓은 판정(RequireAdmin)을 넘겨 관리자 기기 토큰이 지나는 길이 된다. 표면 앞 판정(REST 의 JudgeProjectAdmin, 관리 화면의
-// JudgeAccountScreen(NeedAdmin))은 이것보다 넓지 않다.
+//
+// ★ 판정은 부르는 표면과 상관없이 auth.RequireProjectAdmin 하나이고 두 번 잰다: **첫머리**에서 요청의 주체로(세기 · confirm=false
+// · 지우기 막힘도 그 뒤라, 권한 없는 주체는 존재 여부도 셈도 못 받는다), 그리고 store.RemoveProject 의 쓰기 Tx 안에서 지금 주체로
+// (store.Actor.Permit). 판정을 인자로 받으면 새 표면이 더 넓은 판정(RequireAdmin)을 넘겨 관리자 기기 토큰이 지나는 길이 된다. 표면
+// 앞 판정(REST 의 JudgeProjectAdmin, 관리 화면의 JudgeAccountScreen(NeedAdmin))은 이것보다 넓지 않다.
 func (s *Service) RemoveProject(ctx context.Context, id string, claimed, reason string, confirm bool) (ProjectRemoval, error) {
-
+	if err := auth.RequireProjectAdmin(principalOf(ctx)); err != nil {
+		return ProjectRemoval{}, err
+	}
 	if strings.TrimSpace(reason) == "" {
 		return ProjectRemoval{}, &RefusedError{What: "project remove",
 			Reason:   "사유가 비었다",

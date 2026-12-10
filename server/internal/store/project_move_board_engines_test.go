@@ -38,7 +38,7 @@ func TestProjectWorkspaceInboxDeploySQLRuns(t *testing.T) {
 			t.Fatalf("다시 등록한 프로젝트가 안 읽힌다: %+v %v", p, err)
 		}
 		pinned := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-		if err := s.SetProjectView(ctx, "p", pinned, time.Time{}); err != nil {
+		if _, err := s.SetProjectView(ctx, "p", Actor{}, time.Now, ProjectViewTo(pinned, time.Time{})); err != nil {
 			t.Fatalf("보기 표시 실패: %v", err)
 		}
 		if p, err := s.GetProject(ctx, "p"); err != nil || !p.PinnedAt.Equal(pinned) || !p.ArchivedAt.IsZero() {

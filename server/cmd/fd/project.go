@@ -21,7 +21,7 @@ import (
 // 자동 등록이고 그것은 여기 없다 — 여기 있는 것은 등록된 것을 보고, 접고, 치우는 길뿐이다.
 func (a *App) runProject(ctx context.Context, args []string, out io.Writer) int {
 	const help = "fd project ls  — 등록된 프로젝트와 그 실적을 낸다\n" +
-		"  fd project rm --project <id> --reason \"...\" [--yes]  — 잔해를 지운다\n" +
+		"  fd project rm --project <id> --reason \"...\" [--yes]  — 잔해를 지운다(관리자의 브라우저 로그인만 - 거절되면 관리 화면 /admin 을 안내한다)\n" +
 		"  fd project sub <ls|set|rm|ack> …  - 서브 프로젝트(프로젝트 안의 이름 붙은 경로 범위)를 보고 고친다\n" +
 		"  fd project register [--server <서버>] [--as <이름>]  — 이 저장소를 설정의 서버 항목에 묶는다\n" +
 		"  fd project unregister  — 이 저장소의 묶기를 지운다"
@@ -148,12 +148,22 @@ func (a *App) runProjectLs(ctx context.Context, args []string, out io.Writer) in
 const projectRmBrowserOnly = "프로젝트 지우기는 브라우저의 관리자 로그인에서만 한다(세기도) - 서버 보드의 관리 화면(/admin)에서 " +
 	"「프로젝트 지우기」로 해라. 이 기기의 토큰(fd login)으로는 관리자 계정이어도 못 한다."
 
-// projectRmRefusal 은 fd project rm 의 실패 상세다(FailureLine 의 detail). 순수 함수다. admin_browser_only 거절이면 관리 화면으로
-// 보내는 고정 안내, 그 밖은 오류 글 그대로다.
+// projectRmAccountRequired 는 공용 토큰(FD_TOKEN) · 무인증 서버의 지우기가 admin_account_required 로 거절됐을 때의 안내다 - 인증 단계와
+// 상관없이 관리자 계정의 브라우저 로그인만 지운다. 길은 auth.ProjectAdminHowTo 한 글이다(서버 사유와 같은 글).
+const projectRmAccountRequired = "프로젝트 지우기는 관리자 계정의 브라우저 로그인에서만 한다(세기도) - 공용 토큰 · 무인증으로는 " +
+	"전환 단계에서도 못 한다. " + auth.ProjectAdminHowTo + "."
+
+// projectRmRefusal 은 fd project rm 의 실패 상세다(FailureLine 의 detail). 순수 함수다. 프로젝트 지우기 판정의 거절(admin_browser_only ·
+// admin_account_required)이면 관리 화면으로 보내는 고정 안내, 그 밖은 오류 글 그대로다.
 func projectRmRefusal(err error) string {
 	var ae *APIError
-	if errors.As(err, &ae) && ae.Status == 403 && ae.Code == auth.CodeAdminBrowserOnly {
-		return projectRmBrowserOnly
+	if errors.As(err, &ae) && ae.Status == 403 {
+		switch ae.Code {
+		case auth.CodeAdminBrowserOnly:
+			return projectRmBrowserOnly
+		case auth.CodeAdminAccountRequired:
+			return projectRmAccountRequired
+		}
 	}
 	return err.Error()
 }

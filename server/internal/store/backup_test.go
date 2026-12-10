@@ -691,7 +691,7 @@ func TestWriteLedgerRestoresProjectViewAxisInOrder(t *testing.T) {
 		}
 		pin := time.Date(2026, 8, 11, 1, 2, 3, 0, time.UTC)
 		arc := time.Date(2026, 8, 12, 4, 5, 6, 0, time.UTC)
-		if err := src.SetProjectView(ctx, "p", pin, arc); err != nil {
+		if _, err := src.SetProjectView(ctx, "p", Actor{}, time.Now, ProjectViewTo(pin, arc)); err != nil {
 			t.Fatalf("p 표시 축 설정 실패: %v", err)
 		}
 

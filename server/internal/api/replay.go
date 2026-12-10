@@ -23,8 +23,8 @@ const (
 	replayAsIs replayRule = iota
 	// replayNeedsAdmin 은 처음 처리가 관리자를 요구한 쓰기다(auth.RequireAdmin).
 	replayNeedsAdmin
-	// replayNeedsProjectAdmin 은 프로젝트 지우기 · 보관이다 - 처음 처리의 쓰기 Tx 와 같은 판정(auth.RequireProjectAdmin: 관리자의 브라우저
-	// 로그인 · 전환 단계의 전권 주체)을 지금 주체로 다시 잰다. 프로젝트 행을 지우거나 그 표시 축을 바꾸는 라우트는 전부 이 갈래다
+	// replayNeedsProjectAdmin 은 프로젝트 지우기 · 보관이다 - 처음 처리의 쓰기 Tx 와 같은 판정(auth.RequireProjectAdmin: 인증 단계와
+	// 상관없이 관리자의 브라우저 로그인만)을 지금 주체로 다시 잰다. 프로젝트 행을 지우거나 그 표시 축을 바꾸는 라우트는 전부 이 갈래다
 	// (TestProjectWritesAllPassTheProjectAdminJudgment 가 호출 그래프로 잰다).
 	replayNeedsProjectAdmin
 	// replayNeedsDeviceOwner 는 기기 철회다 - 관리자는 누구의 기기든, 계정은 자기 기기만(JudgeRevokeDevice).

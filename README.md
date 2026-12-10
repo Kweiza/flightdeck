@@ -819,11 +819,20 @@ run `fd login <server>`.
   account's role, disable it or issue a password reset link; revoke devices; remove a project (count first, then confirm). Server
   settings are read-only (the attachment limits, whether attachments are running and attachment usage show here too).
 
-**Removing and archiving projects happens only from an admin's web sign-in.** With an admin account's device token (the value
-`fd login` issues and hooks, MCP and `fd` commands use), `fd project rm` (counting too) is refused with 403 `admin_browser_only`, and
-`fd` points at "remove project" on the admin screen (`/admin`). Pinning and archiving from the board header also take an admin's web
-sign-in. A transition-mode (`FD_AUTH=transition`) server with the shared token (`FD_TOKEN`) or no auth still removes with
-`fd project rm` as before - that server has no account sign-in.
+**Removing and archiving projects happens only from an admin's web sign-in, in every auth mode.** With an admin account's device
+token (the value `fd login` issues and hooks, MCP and `fd` commands use), `fd project rm` (counting too) is refused with 403
+`admin_browser_only`. In transition mode (`FD_AUTH` empty or `transition`) the shared token (`FD_TOKEN`) and no-auth are refused too,
+as a header or as a sign-in cookie, with 403 `admin_account_required`. Either way `fd` points at "remove project" on the admin screen
+(`/admin`), and pinning and archiving from the board header also take an admin's web sign-in. A transition-mode server accepts web
+sign-in as well, so on a server with no accounts yet:
+
+1. Create the first admin on the server host (works only while there are no admins). In a container:
+   `docker exec flightdeck fd admin bootstrap --login <name>`; for `fd serve` outside a container:
+   `FD_URL=http://127.0.0.1:7420 FD_TOKEN="$(cat ~/.flightdeck/token)" fd admin bootstrap --login <name>`. A no-auth server started
+   without `FD_TOKEN` cannot call bootstrap, so restart it with `FD_TOKEN` first. If an admin already exists,
+   `fd admin recover <login>` inside the server container issues a new sign-in code.
+2. Enter the sign-in code (single use, one hour) at `<server address>/login` in a browser.
+3. On `/admin`, use "remove project": count first, then confirm.
 
 An issued invite or reset link is shown **once** on the result page. Copy it and hand it to the recipient yourself (the server does
 not send mail yet). If the admin opens that link and submits it, the link is used up, so only copy it. Demoting or disabling an admin
