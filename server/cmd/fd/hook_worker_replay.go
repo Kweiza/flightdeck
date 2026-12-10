@@ -11,9 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -70,7 +72,22 @@ type workerBind struct {
 	SentSHA256 string `json:"sent_sha256"`
 	Definite   bool   `json:"definite"`
 	Result     string `json:"result,omitempty"`
+	// Step 은 처음 거절된 단계(workerStep*)다: finish 묶음이면 pick · unlabel · finish 가운데 처음 확정 거절된 것(앞 단계가 거절돼도 뒤
+	// 단계는 이어 간다), 사람 차례 돌림 · 막힘 묶음이면 owner · blocked 다. Code 는 그 거절의 코드, Turn 은 그 거절 current 의 차례(물은
+	// 차례 관문의 409 asker_only 가 싣는 처음 진입 id, 없으면 0)다. 이 칸이 없는 옛 묶음은 지금처럼 다룬다(고치지 않은 확정 거절은 막는다).
+	Step string `json:"step,omitempty"`
+	Code string `json:"code,omitempty"`
+	Turn int64  `json:"turn,omitempty"`
 }
+
+// 묶음의 단계(workerBind.Step)다.
+const (
+	workerStepPick    = "pick"
+	workerStepUnlabel = "unlabel"
+	workerStepFinish  = "finish"
+	workerStepOwner   = "owner"
+	workerStepBlocked = "blocked"
+)
 
 // requestDigest 는 요청의 지문이다(칸 순서 · 공백 · 후속 배열의 들여쓰기와 무관하게 - 다시 직렬화한 바이트로 잰다).
 func requestDigest(w workerFinish) string {
@@ -113,6 +130,19 @@ type workerFinishResult struct {
 	Restored bool
 	// LabelNote 는 꼬리표 떼기 · 되달기의 덧말이다(없으면 빈 글).
 	LabelNote string
+	// Step · Code · Turn 은 pick · unlabel · finish 가운데 처음 확정 거절된 단계와 그 코드 · current 의 차례다(workerBind 의 같은 칸).
+	Step string
+	Code string
+	Turn int64
+}
+
+// refused 는 단계 step 의 쓰기 결과 rec 가 확정 거절이고 앞서 거절된 단계가 없으면 그것을 처음 거절로 남긴다.
+func (r *workerFinishResult) refused(step string, rec *writeRecord) {
+	if r.Step != "" || !rec.definitelyRefused() {
+		return
+	}
+	_, r.Code, _ = rec.refusalCodes()
+	r.Step, r.Turn = step, rec.refusalTurn()
 }
 
 // fdCallW 는 fdCall 에 그 호출의 마지막 쓰기 결과를 더한다(Client.lastWrite). 출력 글을 해석하지 않고 값으로 읽는다.
@@ -123,13 +153,14 @@ func (a *App) fdCallW(ctx context.Context, run func(*App, context.Context, []str
 }
 
 // runWorkerFinish 는 작업자 카드 하나를 닫는다: pick → status:running 떼기 → finish → (확정 거절이면) 되달기. 훅과 worker-replay 가 이
-// 하나를 지난다. sess 는 `--cc-session` 인자다(비면 없음). 세 쓰기 모두 같은 프로젝트(project)로 간다.
+// 하나를 지난다. sess 는 `--cc-session` 인자다(비면 없음). 세 쓰기 모두 같은 프로젝트(project)로 간다. expectTurn 이 0 이 아니면 finish 에
+// 차례 조건(--expect-turn)을 싣는다(다시 태우기가 관문 표지를 확인한 뒤에만 준다). 셋 가운데 처음 확정 거절된 단계를 결과에 남긴다.
 //
 // ★ 되달기는 셋이 모두 설 때만이다: (1) 실제로 뗐다(label 응답의 removed), (2) finish 가 확정 거절이다(결과 모름이면 서버가 이미 닫았을 수
 // 있어 건드리지 않는다), (3) 이 세션이 그 카드를 쥐었고(처음 pick 성공) 지금 그 카드에 running 이 없다(되달기 직전 다시 읽음) - 그 사이 다른
 // 세션이 다시 띄웠으면(running 을 달았으면) 되달아 띄운 세션(dispatched_by)을 덮지 않는다. (3) 은 서버 조건부가 아니라 직전 읽기다 - 남는
 // 틈은 읽기와 쓰기 사이 한 왕복이다.
-func (a *App) runWorkerFinish(ctx context.Context, item, project string, w workerFinish, sess []string) workerFinishResult {
+func (a *App) runWorkerFinish(ctx context.Context, item, project string, w workerFinish, sess []string, expectTurn int64) workerFinishResult {
 	with := func(args ...string) []string {
 		if project != "" {
 			args = append(args, "--project", project)
@@ -137,21 +168,28 @@ func (a *App) runWorkerFinish(ctx context.Context, item, project string, w worke
 		return append(args, sess...)
 	}
 	// 이미 쥐었으면 재개로 성공한다. 남이 쥐었으면 실패 - 닫힘 여부는 finish 결과가 정한다
-	picked, _ := a.fdCall(ctx, (*App).runPick, "", with(item)...)
-	// 꼬리표는 finish 앞에서 뗀다: 서버는 끝난 항목의 꼬리표를 고치지 않는다(400)
 	var r workerFinishResult
+	picked, _, rec := a.fdCallW(ctx, (*App).runPick, "", with(item)...)
+	r.refused(workerStepPick, rec)
+	// 꼬리표는 finish 앞에서 뗀다: 서버는 끝난 항목의 꼬리표를 고치지 않는다(400)
 	removed := false
 	code, o, rec := a.fdCallW(ctx, (*App).runLabel, "", with(item, "--rm", judge.StatusRunning)...)
 	if code != 0 {
 		r.LabelNote = " (꼬리표 실패 " + runeHead(o, 120) + ")"
+		r.refused(workerStepUnlabel, rec)
 	} else {
 		removed = labelRemoved(rec, judge.StatusRunning)
 	}
-	code, r.Out, r.Rec = a.fdCallW(ctx, (*App).runFinish, w.Body, with(w.finishArgs(item, "")...)...)
+	args := w.finishArgs(item, "")
+	if expectTurn > 0 {
+		args = append(args, "--expect-turn", strconv.FormatInt(expectTurn, 10))
+	}
+	code, r.Out, r.Rec = a.fdCallW(ctx, (*App).runFinish, w.Body, with(args...)...)
 	if code == 0 {
 		r.OK = true
 		return r
 	}
+	r.refused(workerStepFinish, r.Rec)
 	// 아예 안 보냈으면(인자 거절 · 세션을 못 엶) 닫히지 않은 것이 확정이다
 	r.Definite = r.Rec == nil || r.Rec.Cmd != finishCmd || r.Rec.definitelyRefused()
 	switch {
@@ -192,16 +230,25 @@ func (a *App) labelsNow(ctx context.Context, item, project string, sess []string
 	return res.Item.Labels, ""
 }
 
+// labelResult 는 그 label 쓰기의 응답이다. 보내서 성공한 쓰기만 ok 다.
+func labelResult(rec *writeRecord) (service.LabelResult, bool) {
+	var res service.LabelResult
+	if rec == nil || rec.Cmd != CmdLabel || rec.Err != nil || !rec.Sent || json.Unmarshal(rec.Body, &res) != nil {
+		return service.LabelResult{}, false
+	}
+	return res, true
+}
+
 // labelRemoved 는 그 label 쓰기가 꼬리표 l 을 실제로 뗐나다(응답의 removed).
 func labelRemoved(rec *writeRecord, l string) bool {
-	if rec == nil || rec.Cmd != CmdLabel || rec.Err != nil || !rec.Sent {
-		return false
-	}
-	var res service.LabelResult
-	if json.Unmarshal(rec.Body, &res) != nil {
-		return false
-	}
-	return slices.Contains(res.Removed, l)
+	res, ok := labelResult(rec)
+	return ok && slices.Contains(res.Removed, l)
+}
+
+// labelAdded 는 그 label 쓰기가 꼬리표 l 을 실제로 달았나다(응답의 added - 이미 있던 꼬리표는 없다).
+func labelAdded(rec *writeRecord, l string) bool {
+	res, ok := labelResult(rec)
+	return ok && slices.Contains(res.Added, l)
 }
 
 // sentRequest 는 그 finish 가 전송에 실은 요청에서 고칠 칸을 옮긴다(첨부를 바꾼 뒤 본문 · 후속). 보내기 전에 멈췄으면 w 그대로다 -
@@ -414,6 +461,13 @@ func (a *App) runWorkerReplay(ctx context.Context, args []string, out io.Writer)
 	if err := decodeStrict(string(braw), &b); err != nil {
 		return refuse("묶음을 해석하지 못했다: %v", err)
 	}
+	report := strings.TrimSuffix(path, ".replay.json") + ".report.txt"
+	if b.Step == workerStepOwner || b.Step == workerStepBlocked {
+		fmt.Fprintln(out, b.Result)
+		fmt.Fprintf(out, "작업자의 %s 꼬리표 쓰기가 거절된 묶음이라 자동으로 다시 보내지 않는다 - 그 답은 물은 세션이 정할 일이다. 인계: 보고는 %s\n",
+			b.Step, report)
+		return 1
+	}
 	switch {
 	case !ValidWorkerCardID(b.Item):
 		return refuse("묶음의 item 이 카드 id 꼴이 아니다")
@@ -427,7 +481,9 @@ func (a *App) runWorkerReplay(ctx context.Context, args []string, out io.Writer)
 			return refuse("followups 를 못 읽었다: %v", err)
 		}
 	}
-	if b.Definite && requestDigest(w) == b.SentSHA256 {
+	// ★ 「아직 준비 안 됨」 거절(api.IsNotReadyCode - 물은 차례 관문의 asker_only 등)은 고치지 않아도 다시 보낸다: 서버는 그 거절을 멱등 표에
+	//   안 남겨 같은 요청이 지금 관문을 다시 지난다. 그 밖의 확정 거절은 첫 거절이 되돌아올 뿐이라 막는다(코드 없는 옛 묶음도).
+	if b.Definite && requestDigest(w) == b.SentSHA256 && !api.IsNotReadyCode(b.Code) {
 		fmt.Fprintln(out, b.Result)
 		fmt.Fprintln(out, "고치지 않은 요청이다 - 서버는 같은 요청에 첫 거절을 되돌려 줄 뿐이라 보내지 않았다. 위 거절대로 "+filepath.Base(path)+
 			" 를 고친 뒤 다시 불러라(한 번만 막는 관문이면 본문에 그대로 두는 까닭 한 줄을 더한다)")
@@ -454,9 +510,24 @@ func (a *App) runWorkerReplay(ctx context.Context, args []string, out io.Writer)
 			return refuse("지금 fd 세션이 훅의 세션과 다르다 - FD_SESSION 을 비우고 불러라")
 		}
 	}
-	r := a.runWorkerFinish(ctx, b.Item, b.Project, w, sess)
+	// ★ 물은 차례에 막혔던 묶음(Turn)은 그 차례일 때만 닫는다(expect_turn). 그 조건을 아는 서버(관문 표지)에만 보낸다 - 옛 서버는 모르는
+	//   조건을 버리고 닫아, 그 사이 새로 물은 차례를 옛 보고로 닫는다.
+	if b.Turn > 0 {
+		h, err := a.cli.Healthz(ctx)
+		switch {
+		case err != nil:
+			return refuse("서버의 물은 차례 관문 표지를 못 읽었다(%s) - 인계: 보고는 %s", runeHead(err.Error(), 120), report)
+		case !h.AskerGate:
+			return refuse("서버가 물은 차례 조건(expect_turn)을 모른다(관문 표지 없음) - 인계: 보고는 %s", report)
+		}
+	}
+	r := a.runWorkerFinish(ctx, b.Item, b.Project, w, sess, b.Turn)
 	fmt.Fprintln(out, r.Out)
 	if !r.OK {
+		if _, code, _ := r.Rec.refusalCodes(); code == service.CodeTurnChanged {
+			fmt.Fprintln(out, "차례가 바뀌었다 - 인계: 보고는 "+report)
+			return 1
+		}
 		fmt.Fprintln(out, "다시 보냈으나 닫지 못했다"+r.LabelNote)
 		return 1
 	}
@@ -493,6 +564,7 @@ func (a *App) workerFinishFailure(report string, w workerFinish, b workerBind, r
 		logged += fmt.Sprintf(" problems=%d [%s]", len(sub), strings.Join(slices.Compact(slices.Sorted(slices.Values(sub))), ","))
 	}
 	b.Definite, b.Result = r.Definite, runeHead(r.Out, workerFinishFailMax)
+	b.Step, b.Code, b.Turn = r.Step, r.Code, r.Turn
 	tail := ""
 	if path, err := a.saveWorkerRecovery(report, sentRequest(w, r.Rec), b); err != nil {
 		tail = " | 복구 파일을 못 남겼다(" + runeHead(err.Error(), 160) + ") - 작업자 보고를 조정 세션이 직접 옮겨라"
@@ -509,6 +581,24 @@ func (a *App) workerFinishFailure(report string, w workerFinish, b workerBind, r
 		logged += " running=되담"
 	}
 	return head + " " + runeHead(r.Out, workerFinishFailMax) + r.LabelNote + tail, logged
+}
+
+// workerStepRecovery 는 작업자의 사람 차례 돌림(owner) · 막힘(blocked) 꼬리표 쓰기가 실패했을 때 원보고와 묶음을 남기고 결과 줄 꼬리를
+// 낸다. 이 묶음은 다시 태우기가 자동으로 보내지 않는다 - 그 답(사람에게 돌릴지 · 막혔다고 적을지)은 물은 세션이 정할 일이라 인계 글만 낸다.
+// w 는 남길 요청 칸이다(막힘이면 그 사유를 본문으로 - 사람이 옮겨 적을 재료).
+func (a *App) workerStepRecovery(report string, w workerFinish, b workerBind, step string, rec *writeRecord) string {
+	b.Step, b.Definite = step, rec.definitelyRefused()
+	_, b.Code, _ = rec.refusalCodes()
+	b.Turn = rec.refusalTurn()
+	if rec != nil && rec.Err != nil {
+		b.Result = runeHead(rec.Err.Error(), workerFinishFailMax)
+	}
+	path, err := a.saveWorkerRecovery(report, w, b)
+	if err != nil {
+		return " | 원보고를 못 남겼다(" + runeHead(err.Error(), 160) + ") - 작업자 보고를 조정 세션이 직접 옮겨라"
+	}
+	return " | 원보고를 남겼다(" + filepath.Base(strings.TrimSuffix(path, ".replay.json")) + ") - 자동으로 다시 보내지 않는다, 인계: " +
+		strings.TrimSuffix(path, ".replay.json") + ".report.txt"
 }
 
 // followupsCarryCard 는 --followups 값에 카드 칸 있는 후속이 있나다(알림용). 못 읽으면 거짓이다.

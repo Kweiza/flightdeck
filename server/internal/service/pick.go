@@ -533,6 +533,12 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 			if s.pickGap != nil {
 				s.pickGap(pickGapInTx) // 시험의 끼움 자리 - 쓰기 잠금을 쥔 채, 열린 자식을 다시 읽기 직전
 			}
+			// ★ 물은 차례 관문 - 열린 물은 차례 카드의 새 선점(재개 아님)만 잰다. 시도 이벤트 예약 · 선점 쓰기 앞이다(asker_gate.go).
+			if !fresh.State.Closed() && judge.AskedTurnOpen(fresh.Labels) {
+				if err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID); err != nil {
+					return err
+				}
+			}
 			if err := s.refuseOpenChildren(ctx, t, fresh, in.SessionID); err != nil {
 				return err
 			}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -487,7 +488,7 @@ func (a *App) sessionCoord(ccSession string) url.Values {
 }
 
 // readSession 은 `GET /sessions?<q>` 한 번이다(찾기만 한다 - 만들지 않는다). fresh 는 서버에서 방금 읽은 값인가다(미도달이면 캐시라
-// 거짓). FindSession 과 사람 계정 쓰기의 세션 탐지(humanWriteSession - 신선한 값만 쓴다)가 이 하나를 지난다.
+// 거짓). FindSession 과 쓰기의 세션 탐지(writeSession - 신선한 값만 쓴다)가 이 하나를 지난다.
 func (a *App) readSession(ctx context.Context, q url.Values) (model.Session, bool, error) {
 	res, err := a.cli.Read(ctx, "/api/v1/sessions?"+q.Encode())
 	if err != nil {
@@ -500,6 +501,80 @@ func (a *App) readSession(ctx context.Context, q url.Values) (model.Session, boo
 		return model.Session{}, false, fmt.Errorf("세션 조회 응답 해석 실패: %w", uerr)
 	}
 	return body.Session, res.Fresh, nil
+}
+
+// writeSession 은 쓰기 요청이 실을 세션 몫이다 - 카드 꼬리표(fd label) · 사람이 치는 계정 쓰기(서브 프로젝트 정의 · 고정 · 카드 부모)가
+// 이 하나를 지난다. flag 는 --cc-session 값(없으면 빈 글), cmd 는 그 명령(세션 환경이 부딪힐 때의 말), open 은 단서의 cc 로 세션을 열어도
+// 되는가(에이전트의 카드 쓰기 - 세션 열기가 곧 등록이다), fail 은 세션을 서버에서 못 찾은 실패 한 줄이다(nil 이면 오류 글 그대로). 순서:
+//
+//   - 세션 단서(FD_SESSION · --cc-session · 하네스의 세션 변수)가 하나도 없으면 빈 글이다 - 세션 밖의 사람 쓰기다.
+//   - 있으면 그 세션을 서버에서 **방금** 찾는다(캐시 값은 안 쓴다). FD_SESSION 은 id 로 찾고, cc 는 open 이면서 FD_SESSION 이 없을
+//     때만 열고(지금 sessionID 와 같은 등록) 아니면 이 워크트리 좌표로 찾기만 한다. 못 찾거나 미도달 · 캐시뿐이거나, 둘 다 있는데 서로
+//     다른 세션이면 오류다 - 부르는 쪽은 아무것도 안 보내고 멈춘다.
+//
+// ★ 단서가 있는데 빈 세션으로 떨어지면 그 세션의 쓰기가 사람의 쓰기로 남는다 - 서버의 물은 차례 관문은 세션 없는 쓰기를 사람의 쓰기로
+// 보고 연다(DESIGN 「처리 자격 관문」). 그래서 탐지 실패는 빈 세션이 아니라 쓰지 않음이다.
+func (a *App) writeSession(ctx context.Context, flag, cmd string, open bool, fail func(error) string) (string, error) {
+	if fail == nil {
+		fail = func(err error) string { return err.Error() }
+	}
+	if s := strings.TrimSpace(flag); s != "" {
+		a.flagCC = s // 이 쓰기의 세션 cc(첨부 허용 뿌리 - attachCC)
+	}
+	fdSess := ""
+	if v, ok := a.env("FD_SESSION"); ok {
+		fdSess = strings.TrimSpace(v)
+	}
+	cc, why := a.sessionAxis(flag, cmd)
+	if why != "" {
+		return "", errors.New(why)
+	}
+	if fdSess == "" && cc == "" {
+		return "", nil
+	}
+	find := func(q url.Values, what string) (string, error) {
+		sess, fresh, err := a.readSession(ctx, q)
+		switch {
+		case err != nil:
+			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 못 찾았다: %s", what, fail(err))
+		case !fresh:
+			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 확인하지 못했다(미도달 - 캐시 값은 안 쓴다)", what)
+		case sess.ID == "":
+			return "", fmt.Errorf("세션 환경(%s)의 세션이 서버에 없다", what)
+		}
+		return sess.ID, nil
+	}
+	byID, byCC := "", ""
+	var err error
+	if fdSess != "" {
+		if byID, err = find(url.Values{"id": {fdSess}}, "FD_SESSION"); err != nil {
+			return "", err
+		}
+	}
+	switch {
+	case cc == "":
+	case open && fdSess == "":
+		res, stale, oerr := a.OpenSession(ctx, cc, "")
+		switch {
+		case oerr != nil:
+			return "", fmt.Errorf("세션 환경(%s)의 세션을 열지 못했다: %s", a.sessionEnvName(), fail(oerr))
+		case stale:
+			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 확인하지 못했다(미도달 - 캐시 값은 안 쓴다)", a.sessionEnvName())
+		}
+		byCC = res.Session.ID
+	default:
+		if byCC, err = find(a.sessionCoord(cc), a.sessionEnvName()); err != nil {
+			return "", err
+		}
+	}
+	if byID != "" && byCC != "" && byID != byCC {
+		return "", fmt.Errorf("세션 환경 둘이 다른 세션을 가리킨다(FD_SESSION %s · %s %s) - 어느 세션의 쓰기인지 모른다",
+			clip(byID, 40), a.sessionEnvName(), clip(byCC, 40))
+	}
+	if byID != "" {
+		return byID, nil
+	}
+	return byCC, nil
 }
 
 // SessionByID 는 카드 한 장을 **id 로** 읽는다. 3중키 좌표를 안 보낸다.

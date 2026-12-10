@@ -176,13 +176,16 @@ func DoorbellLadder(in LadderInput) []Rung {
 	return out
 }
 
+// conversation 은 후보의 대화 열쇠(기계, cc)다.
+func (c LadderCandidate) conversation() CardSession { return CardSession{Machine: c.Machine, CC: c.CC} }
+
 // askerLadder 는 물은 세션 a 가 있는 차례의 사다리다(cands 는 조정 판정을 통과해 세션 id 순으로 놓인 후보): 같은 대화(기계 · cc 가 a 와
 // 같은 후보)만 남기고 그 안에서 ① 의 규칙(cardRung - 직접 키 먼저, 없으면 보조 키)을 쓴다. 같은 cc 의 --resume(다른 워크트리 · 다른
 // 원장 행)은 보조 키로 서고, 같은 원장 행이라도 cc 가 바뀌었으면(/clear 뒤 rekey) 다른 대화라 서지 않는다. 남는 후보가 없으면 빈 사다리다.
 func askerLadder(a CardSession, cands []LadderCandidate) []Rung {
 	same := make([]LadderCandidate, 0, 1)
 	for _, c := range cands {
-		if a.Machine != "" && a.CC != "" && c.Machine == a.Machine && c.CC == a.CC {
+		if a.SameConversation(c.conversation()) {
 			same = append(same, c)
 		}
 	}
@@ -277,11 +280,8 @@ func cardRung(sessions []CardSession, cands []LadderCandidate) map[string]bool {
 			out[cs.ID] = true
 			continue
 		}
-		if cs.Machine == "" || cs.CC == "" {
-			continue
-		}
 		for _, c := range cands {
-			if c.Machine == cs.Machine && c.CC == cs.CC {
+			if cs.SameConversation(c.conversation()) {
 				out[c.Inbox.SessionID] = true
 			}
 		}

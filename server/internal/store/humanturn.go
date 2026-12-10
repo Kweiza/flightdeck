@@ -97,6 +97,12 @@ func (t *Tx) insertHumanTurnEntry(project, itemID, sess string, mark turnMark) e
 	return t.insertEvent(time.Now(), project, sess, EventItemHumanTurn, body)
 }
 
+// turnLaunchedQuery 는 한 대화(기계, cc)에서 마지막으로 띄운 원장 행의 띄움 관측이다. 전역 쓰기 잠금 안에서 돌아 색인
+// session_by_conversation(증분 037)을 탄다 - 3중키 UNIQUE(machine_id, worktree, cc_session_id)는 worktree 를 건너뛰지 못해 기계의 행을
+// 다 훑는다(TestConversationQueriesUseTheConversationIndex).
+const turnLaunchedQuery = `SELECT harness, launched_attended FROM session
+	WHERE machine_id = ? AND cc_session_id = ? AND launched_at IS NOT NULL ORDER BY launched_at DESC, id DESC LIMIT 1`
+
 // turnSession 은 세션 id 의 물은 세션 판정 재료다(judge.TurnSession). 빈 id · 원장에 없는 id 는 nil 이다(오류가 아니다). cc 가 비지 않으면
 // 물은 대화의 cc 를 그것으로 둔다(띄운 순간의 부모 대화 - item.dispatched_cc). 조정 세션인가는 그 행의 **지금** 대화(기계 · 지금 cc)에서
 // 마지막으로 띄운 원장 행의 띄움 관측으로 잰다 - 띄운 뒤 /clear 한 부모 행도 같은 행이 다시 띄움 관측을 남겨 조정 세션으로 선다.
@@ -104,18 +110,15 @@ func (t *Tx) turnSession(id, cc string) (*judge.TurnSession, error) {
 	if id == "" {
 		return nil, nil
 	}
-	var machine, cur string
-	switch err := t.tx.QueryRowContext(t.ctx, `SELECT machine_id, cc_session_id FROM session WHERE id = ?`, id).Scan(&machine, &cur); {
-	case errors.Is(err, sql.ErrNoRows):
-		return nil, nil
-	case err != nil:
-		return nil, fmt.Errorf("사람 차례 세션 조회 실패(session=%q): %w", clip(id, 64), err)
+	conv, ok, err := t.sessionConversation(id)
+	if err != nil || !ok {
+		return nil, err
 	}
+	machine, cur := conv.Machine, conv.CC
 	var harness sql.NullString
 	var launched sql.NullBool
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT harness, launched_attended FROM session
-		WHERE machine_id = ? AND cc_session_id = ? AND launched_at IS NOT NULL ORDER BY launched_at DESC, id DESC LIMIT 1`, machine, cur).
-		Scan(&harness, &launched); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := t.tx.QueryRowContext(t.ctx, turnLaunchedQuery, machine, cur).Scan(&harness, &launched); err != nil &&
+		!errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("사람 차례 세션의 띄움 관측 조회 실패(session=%q): %w", clip(id, 64), err)
 	}
 	if cc == "" {
@@ -128,12 +131,11 @@ func (t *Tx) turnSession(id, cc string) (*judge.TurnSession, error) {
 // markDispatched 는 카드의 띄운 세션이 session 으로 정해진 쓰기와 같은 Tx 에서 그 세션 행의 지금 cc 를 item.dispatched_cc 에 남긴다(증분
 // 035) - 그 카드의 작업자가 나중에 물으면 물은 대화는 띄운 순간의 이 대화다(부모가 그 사이 /clear 로 rekey 돼도 바뀌지 않는다).
 func (t *Tx) markDispatched(project, itemID, session string) error {
-	var cc sql.NullString
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT cc_session_id FROM session WHERE id = ?`, session).Scan(&cc); err != nil &&
-		!errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("띄운 대화 조회 실패(session=%q): %w", clip(session, 64), err)
+	conv, _, err := t.sessionConversation(session)
+	if err != nil {
+		return err
 	}
-	if _, err := t.tx.ExecContext(t.ctx, `UPDATE item SET dispatched_cc = ? WHERE project = ? AND id = ?`, nullStr(str(cc)), project,
+	if _, err := t.tx.ExecContext(t.ctx, `UPDATE item SET dispatched_cc = ? WHERE project = ? AND id = ?`, nullStr(conv.CC), project,
 		itemID); err != nil {
 		return fmt.Errorf("띄운 대화 기록 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}

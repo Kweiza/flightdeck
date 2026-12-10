@@ -191,6 +191,25 @@ func (r *writeRecord) definitelyRefused() bool {
 	return errors.As(r.Err, &ae) && ae.Status >= 400 && ae.Status < 500
 }
 
+// refusalTurn 은 거절 본문 current 의 차례(turn - 물은 차례 관문의 409 asker_only 가 싣는 처음 진입 id)다. 없으면 0 이다.
+func (r *writeRecord) refusalTurn() int64 {
+	var ae *APIError
+	if r == nil || !errors.As(r.Err, &ae) {
+		return 0
+	}
+	var body struct {
+		Error struct {
+			Current struct {
+				Turn int64 `json:"turn"`
+			} `json:"current"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(ae.Raw), &body) != nil {
+		return 0
+	}
+	return body.Error.Current.Turn
+}
+
 // refusalCodes 는 거절의 코드와 하위 코드들이다(로그용 - 서버가 정한 식별자 꼴만, 글은 안 싣는다).
 func (r *writeRecord) refusalCodes() (status int, code string, sub []string) {
 	var ae *APIError

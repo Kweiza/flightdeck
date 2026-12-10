@@ -466,6 +466,19 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 물은 대화가 살아 있는 카드를 남이 처리하려 했다(service.askerGate - 쓰기 잠금 안 판정). 아무것도 안 쓴 거절이고 물은 대화가 조용해지면
+	// 같은 요청이 선다 - 멱등 표에 안 남긴다(notReadyCodes). current 는 차례 · 물은 대화(앞 8자) · 살아 있는 끝이다.
+	var askerOnly *service.AskerOnlyError
+	if errors.As(err, &askerOnly) {
+		return Classified{
+			Status:   http.StatusConflict,
+			Code:     service.CodeAskerOnly,
+			Message:  askerOnly.Message(),
+			Guidance: askerOnly.Guidance(),
+			Current:  askerOnly.Current(),
+		}
+	}
+
 	var claimRefused *store.ClaimRefusedError
 	if errors.As(err, &claimRefused) {
 		return Classified{

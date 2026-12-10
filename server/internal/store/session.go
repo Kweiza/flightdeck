@@ -859,6 +859,9 @@ func (s *Store) ListWorkspaces(ctx context.Context, sessionID string) ([]model.W
 // ★ 시각을 **뒤로 되돌리지 않는다**. 훅은 비동기라 순서가 뒤집혀 도착할 수 있고,
 // 뒤늦게 온 옛 비트가 최신 시각을 덮으면 살아 있는 세션이 남에게 낡은 것으로 보인다.
 // 기존 도구에서 정확히 그 모양의 사고가 났다(419분 무갱신으로 표시된 세션이 실제로는 17초 전).
+//
+// ★ prompt · tool · mcp 신호는 같은 Tx 에서 그 세션 행의 지금 대화(기계, cc)의 관측(conversation_seen.signal_at)에도 남는다
+// (seeConversation - 물은 차례 관문의 생존 재료). commit · push 는 워크트리의 일이라 안 남긴다.
 func (t *Tx) Beat(sessionID string, kind model.SignalKind, at time.Time) error {
 	if at.IsZero() {
 		at = nowStamp()
@@ -874,6 +877,9 @@ func (t *Tx) Beat(sessionID string, kind model.SignalKind, at time.Time) error {
 			RefHint: "세션 " + clip(sessionID, 64),
 		}, "신호 기록 실패(session_id=%q kind=%q)",
 			clip(sessionID, 64), clip(string(kind), 32))
+	}
+	if signalSeesConversation(kind) {
+		return t.seeConversation(sessionID, seenSignal, at)
 	}
 	return nil
 }

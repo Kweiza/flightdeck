@@ -2467,7 +2467,7 @@ switched the selection file on), go back to the old version with "Stopped before
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
-  version knows". The thirteen versions above the import version change no existing records - version 23 is one index, version
+  version knows". The fifteen versions above the import version change no existing records - version 23 is one index, version
   24 is the two new tables for subproject definitions and their revision history, version 25 is three NULL columns on
   existing tables (an item's subproject pin, and the two pin counts on a definition-removal revision) and their partial
   index, version 26 is two NULL columns on sessions (the launch place, and whether a person opened the session), version 27
@@ -2479,15 +2479,19 @@ switched the selection file on), go back to the old version with "Stopped before
   (attachments and attachment references), version 33 is the four new tables of device observations (observation, worktrees,
   issued questions, answers), version 34 is one new table of server secrets (the tail of the board mount name), version 35 is three
   NULL columns on existing tables (the asking-conversation binding - the conversation that dispatched a card, the turn a notification was
-  given in, the conversation an attempt chose). Lower in
+  given in, the conversation an attempt chose), version 36 is one new table of conversation sightings (the input for whether the asking
+  conversation is alive), version 37 is one index on sessions (finding sessions by conversation). Lower in
   this order: (1) stop this version's server
   and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
   writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
   tables being lowered can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the
   timeout, and after the lowering that server fails looking for the dropped tables and columns. (2) With a runner that knows
-  version 35 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 34 for an old version that
-  knows 34, 33 for one that knows 33, 32 for one that knows 32, 31 for one that knows 31, 30 for one that knows 30, 29 for one that knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
-  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 35 first clears the three
+  version 37 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 36 for an old version that
+  knows 36, 35 for one that knows 35, 34 for one that knows 34, 33 for one that knows 33, 32 for one that knows 32, 31 for one that knows 31, 30 for one that knows 30, 29 for one that knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
+  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 37 only drops
+  the index. Lowering version 36 first clears the conversation sightings table in the same transaction - it is a shadow of signals and
+  device observations, so the next sightings fill it again once raised (an empty table is the open side of the asker gate). A version 35
+  binary does not open a version 36 ledger. Lowering version 35 first clears the three
   asking-conversation binding columns in the same transaction - they are hints decided at write time, so once cleared they are built from
   current values as before this version, and only the bindings made in between are lost (the parent conversation a card was dispatched from
   before a `/clear`, stopping a stale answer's doorbell after asking again, the conversation an attempt chose). A version 34 binary does not

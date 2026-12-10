@@ -61,7 +61,7 @@ func (a *App) runParent(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintln(out, err.Error())
 		return 1
 	}
-	sess, err := a.humanWriteSession(ctx, "fd parent", parentFailure)
+	sess, err := a.writeSession(ctx, "", "fd parent", false, parentFailure)
 	if err != nil {
 		fmt.Fprintf(out, "바꾸지 않았다(쓰기 0): %v\n", err)
 		return 1

@@ -64,6 +64,7 @@ var wantTables = []string{
 	"board_view_pref", // 증분 028 - 사람마다 보기 탭 순서 · 숨김
 	"change_set",
 	"claim",
+	"conversation_seen", // 증분 036 - 대화(기계, cc)의 마지막 관측(물은 차례 관문의 생존 재료)
 	"counter",
 	"device_code",    // 증분 020 - 기기 코드 흐름(`fd login`) 한 번
 	"device_report",  // 증분 031 - 기기 점유(fd agent 실행 하나가 기기의 세션 목록을 맡긴 상태)
@@ -115,7 +116,7 @@ var wantTables = []string{
 // 이름 목록을 통째로 못박는다(수만 세지 않는다). 표 하나를 지우고 하나를 더하면
 // 수는 그대로인데 데이터 모델은 달라지고, 그 변경이 리뷰에서 안 보이면 안 된다.
 //
-// PG 사다리의 선언 = wantTables(47). DESIGN 「데이터 모델」 절의 「테이블 N개」가 이 수다.
+// PG 사다리의 선언 = wantTables(48). DESIGN 「데이터 모델」 절의 「테이블 N개」가 이 수다.
 func TestDeclaredTablesMatchDesign(t *testing.T) {
 	if got := pgDeclaredTables(t); !slices.Equal(got, wantTables) {
 		t.Errorf("선언한 표가 %d개다 — 이 시험은 %d개를 안다.\n"+

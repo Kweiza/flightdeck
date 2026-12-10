@@ -91,6 +91,10 @@ func TestMigrate031(t *testing.T) {
 	var sess model.Session
 	var n int64
 	t.Run("생존 행만 있으면 비우고 내린다", func(t *testing.T) {
+		// 기기 세션 쓰기는 지금 판의 표(증분 036 의 대화 관측)까지 쓴다 - 꼭대기로 올린 뒤 쓰고, 30 으로 내린다(그 위 판의 생존 표도 비운다).
+		if err := raiseLedger(t, path, SchemaVersion, nil); err != nil {
+			t.Fatalf("31→%d: %v", SchemaVersion, err)
+		}
 		sess, n = bellLedger(t, s)
 		if got := rows(t, s); !slices.Equal(got, []int64{1, 1, 0}) {
 			t.Fatalf("전제: 생존 행 %v", got)

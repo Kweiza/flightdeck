@@ -229,6 +229,12 @@ func (t *Tx) replaceSessions(machine string, obs []model.DeviceSessionObs, have 
 		if err := t.writeDeviceSession(machine, s.ID, next); err != nil {
 			return out, err
 		}
+		// 관측 오름은 그 세션 행의 지금 대화에도 남긴다(conversation_seen.device_at) - 이 행은 목록에서 빠져 위의 철회가 지워도 남는다.
+		if rose {
+			if err := t.seeConversation(s.ID, seenDevice, next.ObservedAt); err != nil {
+				return out, err
+			}
+		}
 	}
 	return out, nil
 }

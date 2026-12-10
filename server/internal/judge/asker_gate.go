@@ -1,0 +1,258 @@
+package judge
+
+import (
+	"slices"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/model"
+)
+
+// 물은 차례 관문 - 열린 물은 차례 카드의 처리(새 선점 · finish · 사람 상태 꼬리표 · 답 처리 확인)를 그 차례를 물은 대화에 묶는 판정이다.
+// 순수 함수만 둔다. 재료(카드의 물은 차례 · 쓴 세션 행 · 선점 행 · 대화 관측)는 store 가 쓰기 Tx 안에서 읽고(store 의 AskerGateInput),
+// 판정은 이 파일 하나가 한다(DESIGN 「처리 자격 관문」).
+//
+// ★ 대변 인정은 「쓴 세션 행의 지금 (기계, cc) = 물은 세션의 (기계, cc)」 하나다(CardSession.SameConversation). 진입 기록의 접기(AskerOf - 무인
+// 작업자를 띄운 조정 대화로 접는다)는 「누가 물었나」를 적는 데만 쓰고 여기서 부르지 않는다: 그 접기는 카드의 띄운 대화를 돌려줄 뿐 쓴
+// 세션과 그 대화의 관계를 재지 않는다 - 무관한 무인 세션이 띄운 카드에 쓰면 띄운 대화로 접혀 지나간다.
+// ★ 살아 있음(AskerAliveUntil)은 이 관문의 입력으로만 쓴다. 세션 상태 · 선점 · 레인 · 받는 곳을 바꾸지 않고 회수 · 반납 · 닫기 · 추천
+// 순위 · 기아 가중의 입력이 아니다(DESIGN §4 「생존」의 예외 범위). 틀리면 열리는 쪽이다 - 관측이 없거나 유예가 지나면 연다.
+
+// AskerGrace 는 물은 대화의 마지막 관측 뒤 그 대화의 몫으로 두는 유예다. 명시적 끝(/clear · fd close)도 같은 유예를 받는다.
+const AskerGrace = 15 * time.Minute
+
+// SameConversation 은 두 세션 열쇠가 같은 대화인가다: 둘 다 기계 · cc 가 차 있고 같다. 순수 함수다. 물은 세션 사다리(askerLadder ·
+// cardRung 의 보조 키) · 관문 · 수신함 몫이 이 하나로 잰다. 같은 cc 의 --resume(다른 원장 행)과 그 대화가 띄운 하위 작업자(부모 cc)는
+// 같은 대화이고, 같은 원장 행이라도 /clear 로 cc 가 바뀌었으면 다른 대화다. 기계 · cc 가 빈 열쇠(CLI 세션)는 어느 대화와도 같지 않다.
+// ★ 원장 열쇠를 원문 그대로 맞댄다(인가 판정이다). 훅이 배달한 cc 글끼리의 판정(패키지 함수 SameConversation - 앞뒤 공백을 걷는다)과
+// 다르다 - 이쪽은 기계까지 한 열쇠다.
+func (a CardSession) SameConversation(b CardSession) bool {
+	return a.Machine != "" && a.CC != "" && a.Machine == b.Machine && a.CC == b.CC
+}
+
+// HumanState 는 꼬리표의 사람 상태 하나다(정규 철자 - 옛 철자는 CanonStatus 로 접힌다): StatusHuman · StatusHumanDone · StatusHumanAsk,
+// 없으면 빈 글. 순수 함수다. 쓰기는 사람 셋을 하나만 남기므로(PlanHumanLabels) 원장의 꼬리표에는 많아야 하나다 - 그래도 둘이면 꼬리표
+// 순서의 처음 것이다.
+func HumanState(labels []string) string {
+	for _, l := range labels {
+		if c := CanonStatus(l); slices.Contains(HumanStatuses, c) {
+			return c
+		}
+	}
+	return ""
+}
+
+// EndsAskedTurn 은 꼬리표가 before 에서 after 로 바뀌며 열린 물은 차례가 끝나는가다: before 가 물은 차례이고, after 는 차례 밖(진행 중 ·
+// 할 일 · 사람이 맡긴 새 일)이거나 다시 묻기(새 차례 - EntersHumanTurn)다. 순수 함수다.
+func EndsAskedTurn(before, after []string) bool {
+	return AskedTurnOpen(before) && (!AskedTurnOpen(after) || EntersHumanTurn(before, after))
+}
+
+// TouchesAskedTurn 은 세션을 실은 꼬리표 쓰기가 물은 차례 관문을 타는가다: before 가 물은 차례이고, 정규화 전후 사람 상태가 바뀌거나
+// (「사람이 답했다」를 세션이 만드는 human → human-done 포함) 차례가 끝난다(EndsAskedTurn). 순수 함수다. 사람 상태 그대로인 다른
+// 꼬리표 · 철자만 바뀜 · 차례 밖 카드(running 떼기 포함) · 처음 묻기(진입 기록이 물은 세션을 정한다)는 안 탄다. after 는 서버가 쓸
+// 정규화된 꼬리표다(planLabelWrite 뒤).
+func TouchesAskedTurn(before, after []string) bool {
+	return AskedTurnOpen(before) && (HumanState(before) != HumanState(after) || EndsAskedTurn(before, after))
+}
+
+// ConversationSeen 은 대화 하나(기계, cc)의 마지막 관측이다(원장 conversation_seen 의 행 - 증분 036). SignalAt 은 마지막 prompt · tool ·
+// mcp 신호, DeviceAt 은 마지막 기기 관측 오름이다(없으면 nil).
+type ConversationSeen struct {
+	SignalAt *time.Time
+	DeviceAt *time.Time
+}
+
+// LastSeen 은 두 관측 가운데 늦은 시각이다(기기 관측의 생존 창은 안 더한다 - 표시용). 둘 다 없으면 nil 이다.
+func (c ConversationSeen) LastSeen() *time.Time {
+	switch {
+	case c.SignalAt == nil:
+		return c.DeviceAt
+	case c.DeviceAt == nil || c.SignalAt.After(*c.DeviceAt):
+		return c.SignalAt
+	}
+	return c.DeviceAt
+}
+
+// AskerAliveUntil 은 그 대화를 살아 있다고 보는 마지막 시각(이 시각 앞까지 산다)이다: max(SignalAt, DeviceAt + 기기 생존 창) + AskerGrace.
+// 관측이 하나도 없으면 거짓이다. 순수 함수다. 시각 비교는 해석한 값으로 한다(원장 글의 사전순에 기대지 않는다).
+func AskerAliveUntil(seen ConversationSeen) (time.Time, bool) {
+	var last time.Time
+	ok := false
+	if seen.SignalAt != nil {
+		last, ok = *seen.SignalAt, true
+	}
+	if seen.DeviceAt != nil {
+		if d := seen.DeviceAt.Add(model.DeviceAliveSeconds * time.Second); !ok || d.After(last) {
+			last = d
+		}
+		ok = true
+	}
+	if !ok {
+		return time.Time{}, false
+	}
+	return last.Add(AskerGrace), true
+}
+
+// GateOp 는 관문이 걸리는 쓰기다.
+type GateOp string
+
+const (
+	GatePick   GateOp = "pick"   // 새 선점(재개 아님)
+	GateFinish GateOp = "finish" // done · dropped
+	GateLabel  GateOp = "label"  // 물은 차례의 사람 상태를 바꾸거나 차례를 끝내는 꼬리표 쓰기(TouchesAskedTurn)
+	GateAck    GateOp = "ack"    // 물은 차례 알림의 손 확인
+)
+
+// GateKind 는 관문 판정의 갈래다. Refuse 만 거절이고 나머지는 통과다.
+type GateKind string
+
+const (
+	OpenNoTurn      GateKind = "open_no_turn"     // 열린 물은 차례가 아니다(차례 밖 · 물은 세션 기록 없는 옛 차례 · 닫힌 카드 · 없는 카드)
+	OpenSessionless GateKind = "open_sessionless" // 세션 단서 없는 쓰기(사람 셸 · 보드 옛 길 - 호환 경로)
+	OpenNoAsker     GateKind = "open_no_asker"    // 그 차례의 물은 세션이 「없음」(null 기록)
+	PassAsker       GateKind = "pass_asker"       // 쓴 세션이 물은 대화다
+	PassHolder      GateKind = "pass_holder"      // finish 를 쓴 세션이 그 카드의 살아 있는 선점 행 자신이다
+	OpenAskerGone   GateKind = "open_asker_gone"  // 물은 대화의 관측이 없거나 마지막 관측 + 유예가 지났다
+	Refuse          GateKind = "refuse"           // 물은 대화가 살아 있다 - 409 asker_only
+)
+
+// GateInput 은 관문 판정의 재료다. 모두 쓰기 Tx 안(전역 쓰기 잠금 뒤)에서 읽은 값이다.
+//   - Asked · Turn: 카드의 지금 물은 차례 제한과 그 차례의 처음 진입 id(store 의 cardAsked). Only 가 거짓이면 차례 밖이다.
+//   - Writer: 쓴 세션 행의 (id, 지금 기계, 지금 cc). 세션 없는 쓰기 · 원장에 없는 세션 id 는 nil 이다.
+//   - AuthMachine: 기기 토큰의 기계(그 밖 주체는 빈 글).
+//   - HolderSession · HolderRead: 카드의 살아 있는 선점 행의 세션 id(없으면 빈 글)와, 그것을 읽었나.
+//   - Seen · SeenRead: 물은 대화의 관측 행(없으면 nil)과, 그것을 읽었나.
+//   - Now: 쓰기 잠금을 얻은 뒤 읽은 서버 시계.
+//
+// ★ 앞 층에서 판정이 나면 뒤 층의 재료를 읽지 않는다 - AskerGateStep 이 「다음 재료가 필요한가」를 낸다(물은 대화 자신의 쓰기는 관측
+// 질의를 안 탄다).
+type GateInput struct {
+	Op            GateOp
+	Asked         AskedLimit
+	Turn          int64
+	Writer        *CardSession
+	AuthMachine   string
+	HolderSession string
+	HolderRead    bool
+	Seen          *ConversationSeen
+	SeenRead      bool
+	Now           time.Time
+}
+
+// GateVerdict 는 관문 판정이다. LastSeen · AliveUntil 은 관측을 잰 갈래(OpenAskerGone · Refuse)에서만 찬다.
+type GateVerdict struct {
+	Kind       GateKind
+	LastSeen   *time.Time
+	AliveUntil time.Time
+}
+
+// Refused 는 거절(409 asker_only)인가다.
+func (v GateVerdict) Refused() bool { return v.Kind == Refuse }
+
+// GateNeed 는 판정을 마치려면 더 읽어야 할 재료다.
+type GateNeed int
+
+const (
+	NeedNothing GateNeed = iota // 판정이 났다
+	NeedHolder                  // 카드의 살아 있는 선점 행(HolderSession)
+	NeedSeen                    // 물은 대화의 관측 행(Seen)
+)
+
+// AskerGateStep 은 관문을 층 순서대로 재다가, 다음 층의 재료를 아직 안 읽었으면 그 재료를 낸다(판정은 빈 값). 순수 함수다. 층(위에서
+// 처음 맞는 것):
+//
+//  1. OpenNoTurn: 열린 물은 차례가 아니다(Asked.Only 거짓).
+//  2. OpenSessionless: 세션 없는 쓰기(Writer nil).
+//  3. OpenNoAsker: 물은 세션 기록이 「없음」.
+//  4. PassAsker: 같은 대화(CardSession.SameConversation)이고, 기기 토큰이면 쓴 세션이 그 토큰의 기계 세션이다.
+//  5. PassHolder: finish 이고 쓴 세션이 살아 있는 선점 **행** 자신이다(같은 cc 의 다른 행은 아니다 - 실제 finish 가 선점 행 id 로
+//     거절한다). 선점을 쥔 쪽까지 막으면 아무도 그 카드를 못 끝낸다.
+//  6. OpenAskerGone: 물은 대화의 관측이 없거나 Now ≥ AskerAliveUntil.
+//  7. Refuse.
+//
+// ★ 대변(4)을 살아 있음(6)보다 먼저 잰다 - 물은 대화 자신의 쓰기(흔한 길)는 관측 질의를 안 탄다.
+func AskerGateStep(in GateInput) (GateVerdict, GateNeed) {
+	switch {
+	case !in.Asked.Only:
+		return GateVerdict{Kind: OpenNoTurn}, NeedNothing
+	case in.Writer == nil:
+		return GateVerdict{Kind: OpenSessionless}, NeedNothing
+	case in.Asked.Asker == nil:
+		return GateVerdict{Kind: OpenNoAsker}, NeedNothing
+	case in.Writer.SameConversation(*in.Asked.Asker) && (in.AuthMachine == "" || in.Writer.Machine == in.AuthMachine):
+		return GateVerdict{Kind: PassAsker}, NeedNothing
+	}
+	if in.Op == GateFinish {
+		if !in.HolderRead {
+			return GateVerdict{}, NeedHolder
+		}
+		if in.HolderSession != "" && in.HolderSession == in.Writer.ID {
+			return GateVerdict{Kind: PassHolder}, NeedNothing
+		}
+	}
+	if !in.SeenRead {
+		return GateVerdict{}, NeedSeen
+	}
+	if in.Seen == nil {
+		return GateVerdict{Kind: OpenAskerGone}, NeedNothing
+	}
+	until, ok := AskerAliveUntil(*in.Seen)
+	v := GateVerdict{LastSeen: in.Seen.LastSeen(), AliveUntil: until}
+	if !ok || !in.Now.Before(until) {
+		v.Kind = OpenAskerGone
+		return v, NeedNothing
+	}
+	v.Kind = Refuse
+	return v, NeedNothing
+}
+
+// AskerGate 는 재료를 다 읽은 입력의 판정이다(읽지 않은 재료는 없음으로 본다). 순수 함수다. 판정은 AskerGateStep 하나다.
+func AskerGate(in GateInput) GateVerdict {
+	in.HolderRead, in.SeenRead = true, true
+	v, _ := AskerGateStep(in)
+	return v
+}
+
+// AskedOpen 은 카드의 지금 물은 차례다(store 의 cardAsked 가 내는 두 값): Turn 은 열린 물은 차례의 처음 진입 id(차례 밖이면 0), Asked 는
+// 그 차례의 물은 세션 제한이다.
+type AskedOpen struct {
+	Turn  int64
+	Asked AskedLimit
+}
+
+// TurnBoundAck 는 알림(그 알림이 난 순간의 차례 묶음 notifTurn - nil 은 이 판 앞, 0 은 차례 밖, 양수는 처음 진입 id)이 지금 열린 물은
+// 차례에 묶였나다. 참이면 일반 활동(판단 · 개정 · 놓기)이 그 알림을 확인하지 않는다 - 그 답은 물은 대화가 pick · finish · 손 확인으로
+// 처리한다. 순수 함수다.
+//
+// ★ 물은 세션 유무(세션 · null · 칸 없는 옛 기록)와 무관하다 - null 차례의 「받을 세션 없음」 답도 판단 하나로 확인되지 않는다.
+func TurnBoundAck(notifTurn *int64, open AskedOpen) bool {
+	return notifTurn != nil && *notifTurn > 0 && open.Turn > 0 && *notifTurn == open.Turn
+}
+
+// Share 는 수신함에서 부른 대화의 몫이다(InboxShare).
+type Share string
+
+const (
+	ShareUnsplit    Share = ""            // 부른 대화를 안 실었다 - 가르지 않는다
+	ShareMine       Share = "mine"        // 부른 대화가 물은 대화다 - 보인다
+	ShareOpen       Share = "open"        // 열린 물은 차례가 아니다(옛 기록 · 사람이 맡긴 새 일 · 진행 중) - 지금처럼 보인다
+	ShareNoReceiver Share = "no_receiver" // 받을 세션 없음(null · 유예 지남) - 「pick 하면 맡는다」 묶음
+	ShareOthers     Share = "others"      // 살아 있는 다른 대화의 몫 - 숨기고 수만 센다
+)
+
+// InboxShare 는 부른 대화가 그 카드를 pick 한다면의 관문 판정(Op 는 GatePick)을 수신함 몫으로 옮긴다. 순수 함수다.
+// 불변: 「Mine 으로 보인다」 ⇔ 「그 대화의 pick 을 관문이 대변으로 통과시킨다」. PassHolder 는 pick 판정에 안 나온다(선점자는 재개라
+// 이 표를 안 타고, 답의 수신권은 물은 대화에만 있다) - 나오면 숨긴다.
+func InboxShare(v GateVerdict) Share {
+	switch v.Kind {
+	case PassAsker:
+		return ShareMine
+	case OpenNoTurn:
+		return ShareOpen
+	case OpenSessionless:
+		return ShareUnsplit
+	case OpenNoAsker, OpenAskerGone:
+		return ShareNoReceiver
+	}
+	return ShareOthers
+}

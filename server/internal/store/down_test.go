@@ -37,18 +37,20 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 			cols = append(cols, c.Table+"."+c.Col.Name)
 		}
 	}
-	wantIdx := []string{"event_by_project_kind", "event_human_turn_by_item", "item_by_subproject_pin", "item_by_parent", "session_launched"}
+	wantIdx := []string{"event_by_project_kind", "event_human_turn_by_item", "item_by_subproject_pin", "item_by_parent", "session_launched",
+		"session_by_conversation"}
 	wantCols := []string{"item.subproject_pin", "project_subproject_revision.pinned_open", "project_subproject_revision.pinned_closed",
 		"session.launch_rel", "session.attended", "item.parent_project", "item.parent_id",
 		"session.launched_at", "session.launched_rel", "session.launched_attended",
 		"item.dispatched_cc", "notification.turn", "notification_attempt.cc_session_id"}
 	wantTables := []string{"project_subproject", "project_subproject_revision", "board_view", "board_view_pref", "notification", "notification_target",
 		"device_report", "device_session", "notification_attempt", "attachment", "attachment_ref",
-		"observation_repo", "observation_worktree", "observation_want", "observation_answer", "server_secret"}
-	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35}) || !slices.Equal(index, wantIdx) ||
+		"observation_repo", "observation_worktree", "observation_want", "observation_answer", "server_secret",
+		"conversation_seen"}
+	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37}) || !slices.Equal(index, wantIdx) ||
 		!slices.Equal(tables, wantTables) || !slices.Equal(cols, wantCols) ||
-		SchemaVersion != 35 {
-		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34 35] · %v · %v) - 내림 · 이관 판 범위가 바뀐다",
+		SchemaVersion != 37 {
+		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37] · %v · %v) - 내림 · 이관 판 범위가 바뀐다",
 			downable, index, tables, cols, SchemaVersion, wantIdx, wantCols)
 	}
 

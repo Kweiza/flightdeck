@@ -583,6 +583,7 @@ func (a *App) runFinish(ctx context.Context, args []string, out io.Writer) int {
 		`이번에 나온 후속(JSON 배열, 또는 @<파일경로>). 예: [{"id":"x","title":"t","body":"b","paths":["a.go"]}]`)
 	closeSession := fs.Bool("close", false, "항목을 끝낸 뒤 이 세션도 닫는다")
 	session := fs.String("cc-session", "", "Claude Code 세션 id")
+	expectTurn := fs.Int64("expect-turn", 0, "(fd hook worker-replay 전용) 카드의 물은 차례가 이 id 일 때만 닫는다")
 	itemID, rest := TakeFirstPositional(args)
 	if err := fs.Parse(rest); err != nil {
 		return 2
@@ -619,7 +620,7 @@ func (a *App) runFinish(ctx context.Context, args []string, out io.Writer) int {
 	a.cli.Session = sess
 	res, err := a.cli.Write(ctx, "finish", "/api/v1/items/"+urlPath(itemID)+"/finish", finishReq{
 		Project: a.TargetProject(*project), SessionID: sess, Outcome: *outcome,
-		Title: *title, Body: text, CloseReason: *closeReason, Followups: ups,
+		Title: *title, Body: text, CloseReason: *closeReason, Followups: ups, ExpectTurn: *expectTurn,
 	})
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("마무리하지 못했다", err, nil))
@@ -2294,7 +2295,12 @@ func (a *App) runLabel(ctx context.Context, args []string, out io.Writer) int {
 		return 2
 	}
 
-	sess, _ := a.sessionID(ctx, *session)
+	// ★ 세션 탐지가 실패하면 보내지 않는다(writeSession). 빈 세션으로 보내면 서버는 사람의 쓰기로 보고 물은 차례 관문을 연다.
+	sess, err := a.writeSession(ctx, *session, "fd label", true, nil)
+	if err != nil {
+		fmt.Fprintf(out, "꼬리표를 고치지 않았다(쓰기 0): %v\n", err)
+		return 1
+	}
 	a.cli.Session = sess
 	res, err := a.cli.Write(ctx, CmdLabel, labelPath(itemID), labelReq{
 		Project: a.TargetProject(*project), SessionID: sess, Add: add, Rm: rm,

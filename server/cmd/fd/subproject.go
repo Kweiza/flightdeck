@@ -229,7 +229,7 @@ func renderBranchCounts(out io.Writer, b service.SubprojectBranches) {
 
 // runProjectSubWrite 는 `fd project sub set · rm · ack` 다.
 //
-// ★ 세션 몫은 이 실행의 세션 환경에서만 온다(humanWriteSession) - 세션을 열지 않는다. 오프라인이면 거절된다(JudgeOffline).
+// ★ 세션 몫은 이 실행의 세션 환경에서만 온다(writeSession 의 찾기) - 세션을 열지 않는다. 오프라인이면 거절된다(JudgeOffline).
 func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, out io.Writer) int {
 	w, why, ok := parseSubWrite(op, args)
 	if !ok {
@@ -246,7 +246,7 @@ func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, 
 	}
 
 	// ★ 「쓰기 0」 관문(세션 확인)이 아웃박스 Flush 보다 먼저다 - 세션 확인이 실패하면 쌓인 판단 POST 도 내지 않는다.
-	sess, err := a.humanWriteSession(ctx, "fd project sub", subprojectFailure)
+	sess, err := a.writeSession(ctx, "", "fd project sub", false, subprojectFailure)
 	if err != nil {
 		fmt.Fprintf(out, "고치지 않았다(쓰기 0): %v\n", err)
 		return 1
@@ -344,7 +344,7 @@ func (a *App) runProjectSubPin(ctx context.Context, args []string, out io.Writer
 		fmt.Fprintln(out, "카드의 프로젝트를 정할 수 없다 - 프로젝트 저장소 안에서 부르거나 --project 를 줘라.")
 		return 2
 	}
-	sess, err := a.humanWriteSession(ctx, "fd project sub", subprojectFailure)
+	sess, err := a.writeSession(ctx, "", "fd project sub", false, subprojectFailure)
 	if err != nil {
 		fmt.Fprintf(out, "고치지 않았다(쓰기 0): %v\n", err)
 		return 1
@@ -454,61 +454,6 @@ func orNone(s string) string {
 		return "(없음)"
 	}
 	return s
-}
-
-// humanWriteSession 은 사람이 치는 계정 쓰기(서브 프로젝트 정의 · 고정 · 카드 부모)의 세션 몫이다. cmd 는 그 명령(세션 환경이
-// 부딪힐 때의 말), fail 은 세션을 서버에서 못 찾은 실패 한 줄이다. 순서:
-//
-//   - 세션 환경(FD_SESSION · 하네스의 세션 변수)이 하나도 없으면 빈 글이다 - 세션 밖의 사람 쓰기(via=cli)다.
-//   - 있으면 그 세션을 서버에서 **방금** 찾는다(readSession - 캐시 값은 안 쓴다). 못 찾거나 미도달 · 캐시뿐이거나, 둘 다 있는데
-//     서로 다른 세션이면 오류다 - 부르는 쪽은 아무것도 안 쓰고 멈춘다. 세션 환경이 있는데 cli 로 떨어지면 그 세션의 쓰기가 사람의
-//     쓰기로 남는다.
-//
-// ★ 세션을 열지 않는다(a.sessionID · OpenSession 을 안 쓴다) - 사람이 치는 명령이 세션 생성 쓰기를 내면 안 된다.
-func (a *App) humanWriteSession(ctx context.Context, cmd string, fail func(error) string) (string, error) {
-	fdSess := ""
-	if v, ok := a.env("FD_SESSION"); ok {
-		fdSess = strings.TrimSpace(v)
-	}
-	cc, why := a.sessionAxis("", cmd)
-	if why != "" {
-		return "", errors.New(why)
-	}
-	if fdSess == "" && cc == "" {
-		return "", nil
-	}
-	find := func(q url.Values, what string) (string, error) {
-		sess, fresh, err := a.readSession(ctx, q)
-		switch {
-		case err != nil:
-			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 못 찾았다: %s", what, fail(err))
-		case !fresh:
-			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 확인하지 못했다(미도달 - 캐시 값은 안 쓴다)", what)
-		case sess.ID == "":
-			return "", fmt.Errorf("세션 환경(%s)의 세션이 서버에 없다", what)
-		}
-		return sess.ID, nil
-	}
-	byID, byCC := "", ""
-	var err error
-	if fdSess != "" {
-		if byID, err = find(url.Values{"id": {fdSess}}, "FD_SESSION"); err != nil {
-			return "", err
-		}
-	}
-	if cc != "" {
-		if byCC, err = find(a.sessionCoord(cc), a.sessionEnvName()); err != nil {
-			return "", err
-		}
-	}
-	if byID != "" && byCC != "" && byID != byCC {
-		return "", fmt.Errorf("세션 환경 둘이 다른 세션을 가리킨다(FD_SESSION %s · %s %s) - 어느 세션의 쓰기인지 모른다",
-			clip(byID, 40), a.sessionEnvName(), clip(byCC, 40))
-	}
-	if byID != "" {
-		return byID, nil
-	}
-	return byCC, nil
 }
 
 // pinFailure 는 고정 쓰기의 실패 한 줄이다. 고정 라우트의 알려진 코드만 다듬고, 그 밖은 정의 쓰기의 실패 줄(subprojectFailure -

@@ -380,7 +380,7 @@ func AddedIndexOf(name string) (AddedIndex, bool) {
 	return ix, ok
 }
 
-// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023, NULL 칸 025 · 027 · 030)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
+// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023 · 037, NULL 칸 025 · 027 · 030)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
 var addedIndexes = map[string]AddedIndex{
 	"event_by_project_kind": {Table: "event",
 		Def: `CREATE INDEX event_by_project_kind ON public.event USING btree (project, kind, id)`},
@@ -393,6 +393,8 @@ var addedIndexes = map[string]AddedIndex{
 		Def: `CREATE INDEX item_by_parent ON public.item USING btree (parent_id, parent_project) WHERE (parent_id IS NOT NULL)`},
 	"session_launched": {Table: "session",
 		Def: `CREATE INDEX session_launched ON public.session USING btree (project, launched_at) WHERE (launched_at IS NOT NULL)`},
+	"session_by_conversation": {Table: "session",
+		Def: `CREATE INDEX session_by_conversation ON public.session USING btree (machine_id, cc_session_id)`},
 }
 
 // columnsBefore 는 판 to 바로 아래(to-1)의 카탈로그에서 표 table 의 칸 이름이다: 옮기는 표 · 그 판보다 먼저 생긴 이관 밖 표의 칸과
@@ -442,7 +444,7 @@ func PGOnlyAt(v int) []Table {
 }
 
 // pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql · 028_board_view.sql · 029_notification.sql ·
-// 031_doorbell_attempt.sql · 032_attachment.sql · 033_observation.sql · 034_server_secret.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
+// 031_doorbell_attempt.sql · 032_attachment.sql · 033_observation.sql · 034_server_secret.sql · 036_conversation_seen.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
 // 거절한다), 시도의 session_id · machine_id 는 FK 없는 기록 칸이지만 세션 · 기기를 이름으로 가리킨다.
 var pgOnly = []Table{
 	{Name: "project_subproject", Since: 24, Cols: []Column{key(txt("project")), key(txt("name")), doc(nn(txt("paths"))),
@@ -488,6 +490,8 @@ var pgOnly = []Table{
 		key(txt("b")), txt("result"), txt("content_b64"), txt("error"), ref(nn(secret(txt("cred")))), nn(txt("at"))}},
 	// 034 의 value 는 화면 탑재 이름의 짐작할 수 없는 꼬리라 비밀 칸이다 - 행 좌표에 원값을 안 싣는다.
 	{Name: "server_secret", Since: 34, Cols: []Column{key(txt("name")), nn(secret(txt("value"))), nn(txt("created_at"))}},
+	// 036 은 대화(기계, cc)의 마지막 관측 시각이다 - 열쇠 둘은 식별자다.
+	{Name: "conversation_seen", Since: 36, Cols: []Column{key(txt("machine_id")), key(txt("cc_session_id")), txt("signal_at"), txt("device_at")}},
 }
 
 // Tables 는 옮기는 표 전부다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고, 증분 020 · 021 의 계정 표는

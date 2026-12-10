@@ -390,6 +390,10 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 				return err
 			}
 		}
+		// ★ 물은 차례 관문 - 재인가 뒤 · 예약 이벤트 앞이다(asker_gate.go). 열린 물은 차례가 아닌 카드는 카드 한 줄 읽고 지난다.
+		if err := s.askerGate(ctx, t, judge.GateFinish, in.Project, in.ItemID, in.SessionID); err != nil {
+			return err
+		}
 		// ★ 시도를 **먼저** 예약한다. Tx.LogEvent 는 롤백된 뒤에도 흘러가므로
 		//   "무엇을 시도했다 실패했나"가 원장에 남는다 — 끝에 두면 성공한 것만 세게 되고,
 		//   그러면 §10 의 "세션당 쓰기 호출 수"가 실패를 못 본다.

@@ -107,6 +107,10 @@ type finishReq struct {
 	CloseReason string        `json:"close_reason,omitempty"`
 	Followups   []followupReq `json:"followups,omitempty"`
 	Links       []linkWire    `json:"links,omitempty"`
+	// ExpectTurn 은 그 카드의 물은 차례(처음 진입 id)가 이것일 때만 닫으라는 조건이다(0 이면 없음). 작업자 닫기의 다시 태우기만 싣는다 -
+	// 물은 차례 관문(409 asker_only)에 막혔던 finish 를 유예 뒤 다시 보낼 때, 그 사이 차례가 바뀌었으면 서버가 409 turn_changed 로
+	// 거절한다. 관문 표지(/healthz 의 asker_gate)가 있는 서버에만 보낸다 - 옛 서버는 모르는 조건을 버리고 닫는다.
+	ExpectTurn int64 `json:"expect_turn,omitempty"`
 }
 
 type noteReq struct {

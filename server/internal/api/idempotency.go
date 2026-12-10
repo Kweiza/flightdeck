@@ -345,7 +345,7 @@ func KeepIdemResponse(rule replayRule, status int, code string) bool {
 		return false
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return false
-	case status >= http.StatusBadRequest && (notReadyCodes[code] || judge.IsParentCode(code)):
+	case status >= http.StatusBadRequest && (IsNotReadyCode(code) || judge.IsParentCode(code)):
 		return false
 	}
 	return true
@@ -361,7 +361,14 @@ var notReadyCodes = map[string]bool{
 	// 이미 일부를 집은 묶음의 200(본문에 거절 구성원)은 이 코드가 아니라 2xx 라 남긴다 - 같은 키는 첫 부분 성공을 재생한다(재기동 너머로는
 	// 서비스가 같은 바이트를 영속 공통 표에 남긴다 - service.sealPartialClaim).
 	service.CodeOpenChildren: true,
+	// 물은 차례 관문의 409 도 같다: 아무것도 안 쓴 거절이고 물은 대화가 조용해지면(유예 뒤) 같은 요청이 선다 - 남기면 그 뒤 같은 키의
+	// 재시도가 옛 409 와 옛 current(살아 있는 끝)를 재생한다.
+	service.CodeAskerOnly: true,
 }
+
+// IsNotReadyCode 는 code 가 「아직 준비 안 됨」 거절(notReadyCodes)인가다. 순수 함수다. CLI 의 다시 태우기가 같은 표를 읽는다 - 이
+// 거절을 받은 같은 요청은 고치지 않아도 다시 보낼 수 있다(확정 거절과 다르다).
+func IsNotReadyCode(code string) bool { return notReadyCodes[code] }
 
 // RecordedErrorCode 는 응답 본문이 오류 본문(ErrorBody)이면 그 code, 아니면 빈 글이다. 순수 함수다.
 func RecordedErrorCode(body []byte) string {

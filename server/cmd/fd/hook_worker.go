@@ -378,6 +378,30 @@ type workerPayload struct {
 	LastAssistantMessage string                     `json:"last_assistant_message"`
 }
 
+// undoWorkerRunning 은 작업자 카드 훅이 이번 호출에서 단 status:running 을 뗀다(뒤 카드가 거절돼 작업자를 안 띄울 때). 덧말을 낸다(없으면
+// 빈 글).
+func (a *App) undoWorkerRunning(ctx context.Context, cards, sess []string) string {
+	if len(cards) == 0 {
+		return ""
+	}
+	var undone, failed []string
+	for _, i := range cards {
+		if code, msg := a.fdCall(ctx, (*App).runLabel, "", append([]string{i, "--rm", judge.StatusRunning}, sess...)...); code != 0 {
+			failed = append(failed, i+" ("+runeHead(msg, 120)+")")
+		} else {
+			undone = append(undone, i)
+		}
+	}
+	note := ""
+	if len(undone) > 0 {
+		note += " - 먼저 단 status:running 을 뗐다: " + strings.Join(undone, " ")
+	}
+	if len(failed) > 0 {
+		note += " - status:running 을 못 뗐다(보드에서 뗀다): " + strings.Join(failed, " · ")
+	}
+	return note
+}
+
 // fdCall 은 CLI 동사 하나를 프로세스 안에서 부르고 (종료코드, 출력)을 낸다.
 // body 가 있으면 `--body -` 의 stdin 으로 준다.
 func (a *App) fdCall(ctx context.Context, run func(*App, context.Context, []string, io.Writer) int, body string, args ...string) (int, string) {
@@ -477,11 +501,18 @@ func (a *App) hookWorkerCard(ctx context.Context, raw []byte, out io.Writer) {
 		deny(fmt.Sprintf("카드 %s 를 이 띄우기의 기록에 못 적었다(%v). 적지 못한 카드는 끝날 때 닫히지 않는다", strings.Join(cards, " "), err))
 		return
 	}
+	// ★ k 번째 카드가 거절되면(없는 항목 · 물은 차례 관문의 asker_only 등) 작업자를 안 띄우므로, 이번 호출이 **실제로 단**(응답의 added)
+	//   running 만 되돌린다 - 이미 running 이던 카드는 남의 띄우기라 건드리지 않는다. 띄우기 기록(로컬)은 작업자가 안 떠 무해하게 남는다.
+	var added []string
 	for _, i := range cards {
-		code, msg := a.fdCall(ctx, (*App).runLabel, "", append([]string{i, "--add", judge.StatusRunning}, sess...)...)
+		code, msg, rec := a.fdCallW(ctx, (*App).runLabel, "", append([]string{i, "--add", judge.StatusRunning}, sess...)...)
 		if code != 0 {
-			deny(fmt.Sprintf("fd label %s 실패: %s (항목이 없으면 fd add 로 먼저 만든다)", i, runeHead(msg, 300)))
+			deny(fmt.Sprintf("fd label %s 실패: %s (항목이 없으면 fd add 로 먼저 만든다)%s", i, runeHead(msg, 300),
+				a.undoWorkerRunning(ctx, added, sess)))
 			return
+		}
+		if labelAdded(rec, judge.StatusRunning) {
+			added = append(added, i)
 		}
 	}
 	// 지시문이 닫는 줄 규약을 이미 적었으면(손으로 쓴 지시문 · 이어 띄우기) 꼬리표만 달고 꼬리글은 다시 붙이지 않는다
@@ -756,13 +787,13 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 	call := func(run func(*App, context.Context, []string, io.Writer) int, body string, args ...string) (int, string) {
 		return a.fdCall(ctx, run, body, append(args, sess...)...)
 	}
-	// unlabel 은 status:running 을 뗀다. 못 뗐으면 결과 줄에 덧붙일 말을 낸다(옛 훅은 버렸다)
-	unlabel := func(item string, more ...string) (string, bool) {
-		code, o := call((*App).runLabel, "", append([]string{item, "--rm", judge.StatusRunning}, more...)...)
+	// unlabel 은 status:running 을 뗀다. 못 뗐으면 결과 줄에 덧붙일 말과 그 쓰기 결과를 낸다(옛 훅은 버렸다)
+	unlabel := func(item string, more ...string) (string, bool, *writeRecord) {
+		code, o, rec := a.fdCallW(ctx, (*App).runLabel, "", append(append([]string{item, "--rm", judge.StatusRunning}, more...), sess...)...)
 		if code != 0 {
-			return " (꼬리표 실패 " + runeHead(o, 120) + ")", false
+			return " (꼬리표 실패 " + runeHead(o, 120) + ")", false, rec
 		}
-		return "", true
+		return "", true, rec
 	}
 	matched := false
 	// 닫아도 되는 카드: 이 작업자를 띄운 호출(meta.json 의 toolUseId)에 이 세션의 worker-card 가 꼬리표를 단 것.
@@ -792,6 +823,13 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 			return true
 		}
 		return false
+	}
+
+	// bind 는 복구 묶음의 공통 칸이다(서버 · 자격 지문 · 프로젝트 · 세션 · 항목 · 띄우기 기록).
+	bind := func(item, project string) workerBind {
+		server, principal := OutboxBinding(a.cli.URL, a.cli.Token)
+		return workerBind{Root: root, Server: server, Principal: principal, Project: project, CCSession: strings.TrimSpace(p.SessionID),
+			FDSession: a.cli.Session, Item: item, LaunchToolUse: launch.ToolUseID}
 	}
 
 	for _, m := range workerFinishRe.FindAllStringSubmatch(msg, -1) {
@@ -830,16 +868,15 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 		}
 		project := a.TargetProject("")
 		sink, _ := a.env("FD_FOLLOWUP_SINK")
-		r := a.runWorkerFinish(ctx, item, project, w, sess)
+		r := a.runWorkerFinish(ctx, item, project, w, sess, 0)
 		if r.OK {
 			add(item+": finish "+outcome+" 완료"+r.LabelNote, true)
 			if line, ok := a.workerCloseDone(call, p.SessionID, launch.ToolUseID, item, deferred, sink); line != "" {
 				add(line, ok)
 			}
 		} else {
-			server, principal := OutboxBinding(a.cli.URL, a.cli.Token)
-			b := workerBind{Root: root, Server: server, Principal: principal, Project: project, CCSession: strings.TrimSpace(p.SessionID),
-				FDSession: a.cli.Session, Item: item, LaunchToolUse: launch.ToolUseID, Deferred: deferred, Sink: strings.TrimSpace(sink)}
+			b := bind(item, project)
+			b.Deferred, b.Sink = deferred, strings.TrimSpace(sink)
 			shown, logged := a.workerFinishFailure(m[0], w, b, r)
 			addLogged(shown, logged, false)
 		}
@@ -857,10 +894,10 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 		}
 		// 사람 차례는 옛 철자로 보낸다(judge.WireName) - 새 서버는 새 이름(status:human)으로 바꿔 적고, 옛 서버에는 옛 보드가 읽는
 		// 철자로 남는다. 담당자는 서버가 정한다(service.DefaultAssignee - 관리자 · 소유자는 자기 계정, 그 밖은 소유자 계정).
-		if note, ok := unlabel(item, "--add", judge.WireName(judge.StatusHuman)); ok {
+		if note, ok, rec := unlabel(item, "--add", judge.WireName(judge.StatusHuman)); ok {
 			add(item+": 사람 차례로 돌림", true)
 		} else {
-			add(item+": 사람 차례로 실패"+note, false)
+			add(item+": 사람 차례로 실패"+note+a.workerStepRecovery(m[0], workerFinish{}, bind(item, a.TargetProject("")), workerStepOwner, rec), false)
 		}
 	}
 
@@ -873,7 +910,10 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 		if !allowed(item) {
 			continue
 		}
-		labelNote, labelOK := unlabel(item)
+		labelNote, labelOK, rec := unlabel(item)
+		if !labelOK {
+			labelNote += a.workerStepRecovery(m[0], workerFinish{Body: why}, bind(item, a.TargetProject("")), workerStepBlocked, rec)
+		}
 		code, o := call((*App).runNote, why, "--kind", "blocked", "--item", item, "--body", "-")
 		switch {
 		case code != 0:
