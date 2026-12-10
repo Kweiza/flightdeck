@@ -117,7 +117,7 @@ type fakeDevice struct {
 
 	// 관측 경로(agent_observe_test.go). Bearer · 멱등 키 검사보다 **앞에서** 가른다 - 무자격 healthz 와 멱등 키 없는 관측 PUT 이 실제 계약이다.
 	prefixes []string    // 기준 경로 접두(이것을 떼고 경로를 고른다)
-	obsHz    []obsReq    // 자격 없는 /healthz
+	obsHz    []obsReq    // /healthz 전부(자격 유무와 무관하게 헤더로 가르기 전에 적는다 - 관측 시험은 Auth 가 빈 것만 허용한다)
 	obsPuts  []obsReq    // PUT /api/v1/observations
 	obsHzBad func() bool // 참이면 관측 healthz 가 fd 서버의 답이 아니다(판 칸 없음 - 미도달)
 	obsCap   bool        // healthz 의 observations 칸(기본 참 - newFakeDevice)
@@ -240,12 +240,17 @@ func (f *fakeDevice) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serveObs 는 관측 경로(자격 없는 /healthz · PUT /api/v1/observations)를 받아 적는다. 다른 경로면 거짓이다.
+// serveObs 는 관측 경로(/healthz · PUT /api/v1/observations)를 받아 적는다 - 적기는 헤더로 가르기 **전**이다(자격을 실은 healthz 도 obsHz 에
+// 남아 공통 단정이 잡는다). 자격 있는 healthz 는 적은 뒤 기기 API 쪽(옛 서버 판별)으로 넘긴다. 다른 경로면 거짓이다.
 func (f *fakeDevice) serveObs(w http.ResponseWriter, r *http.Request, prefix string) bool {
+	if r.Method == http.MethodGet && r.URL.Path == healthzPath {
+		f.mu.Lock()
+		f.obsHz = append(f.obsHz, obsReq{Prefix: prefix, Auth: r.Header.Get("Authorization")})
+		f.mu.Unlock()
+	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == healthzPath && r.Header.Get("Authorization") == "":
 		f.mu.Lock()
-		f.obsHz = append(f.obsHz, obsReq{Prefix: prefix})
 		cap, bad := f.obsCap, f.obsHzBad
 		f.mu.Unlock()
 		if bad != nil && bad() {
@@ -297,6 +302,12 @@ func (f *fakeDevice) obsHzCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.obsHz)
+}
+
+func (f *fakeDevice) obsHzCopy() []obsReq {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]obsReq(nil), f.obsHz...)
 }
 
 func (f *fakeDevice) reply(w http.ResponseWriter, rep *fakeReply) {

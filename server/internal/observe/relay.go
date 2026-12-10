@@ -17,8 +17,10 @@ type BeatState string
 
 const (
 	BeatServing   BeatState = "serving"   // 점유를 쥐고 관측 루프가 최근에 진척했다
-	BeatPending   BeatState = "pending"   // 아직 점유 미확인(첫 세션 목록 응답 전 · 재차지 중)
-	BeatElsewhere BeatState = "elsewhere" // 다른 실행이 이 기기를 쥐었다(409 agent_conflict)
+	BeatPending   BeatState = "pending"   // 아직 점유 미확인(시작 · 재차지 · 확인 만료 뒤) - 기한(agent 가 정한다) 안
+	BeatStuck     BeatState = "stuck"     // 점유 미확인이 기한을 넘었다 - 훅은 agent 없음으로 보고 지금처럼 자식을 띄운다
+	BeatElsewhere BeatState = "elsewhere" // 다른 실행이 이 기기를 쥐었다(409 agent_conflict) - 기한 없이 이 폴더의 훅을 막는다
+	BeatOff       BeatState = "off"       // agent 의 자동 관측이 꺼졌다(맥박은 실효 상태를 진단에 알릴 뿐 - 훅은 자식 갈래)
 )
 
 const (
@@ -45,7 +47,11 @@ type AgentBeat struct {
 	State  BeatState `json:"state"`
 	PID    int       `json:"pid"`
 	At     time.Time `json:"at"`
-	Repos  []string  `json:"repos"` // serving · pending 일 때 맡은 저장소 열쇠(정렬, 상한 BeatReposMax)
+	Repos  []string  `json:"repos"` // serving · pending · stuck 일 때 맡은 저장소 열쇠(정렬, 상한 BeatReposMax)
+	// On · OnBy 는 agent 프로세스가 본 자동 관측 스위치와 그것을 정한 자리(AutoSource)다 - 서비스 agent 는 셸의 FD_OBSERVE 를 못 보므로
+	// 진단은 셸 값이 아니라 이것으로 agent 의 실효 상태를 말한다.
+	On   bool   `json:"on"`
+	OnBy string `json:"on_by,omitempty"`
 }
 
 // Wake 는 깨움 파일의 꼴이다 - 저장소 열쇠는 이름에 있고 내용은 시각뿐이다.
@@ -59,7 +65,7 @@ type HandVerdict int
 
 const (
 	HandChild HandVerdict = iota // 맥박 없음 · 낡음 · 꼴 다름 · 이 저장소를 안 맡음 → 지금처럼 분리 자식
-	HandWake                     // serving · pending 이고 이 저장소를 맡음 → 깨움 파일만
+	HandWake                     // serving 이고 이 저장소를 맡음 · pending(기한 안 - 저장소 무관) → 깨움 파일만
 	HandNone                     // elsewhere → 아무것도 안 함(이긴 상태 폴더의 agent 가 이 기기의 관측을 맡는다)
 )
 
@@ -91,7 +97,9 @@ func BeatAlive(b AgentBeat, ok bool, dest, server string, now time.Time) bool {
 }
 
 // JudgeHand 는 맥박이 대상 t 에 무엇을 말하는가다. 순수 함수다. elsewhere 맥박에는 저장소를 안 따진다 - 진 상태 폴더의 훅은 어느 저장소에도
-// 자식을 띄우지 않는다.
+// 자식을 띄우지 않는다. pending 도 저장소를 안 따진다 - 점유가 정해지기 전(첫 차지 · 대상 목록 전)에 진 폴더가 될 수 있는 훅이 자식을
+// 띄우지 않게(깨움은 agent 가 대상을 다시 짓게 한다). stuck(기한을 넘긴 pending) · off 는 자식 갈래다 - agent 가 관측을 못 하는 동안 관측이
+// 0 이 되지 않게.
 func JudgeHand(b AgentBeat, ok bool, t Target, now time.Time) HandVerdict {
 	if !BeatAlive(b, ok, t.Dest, t.ServerName, now) {
 		return HandChild
@@ -99,7 +107,9 @@ func JudgeHand(b AgentBeat, ok bool, t Target, now time.Time) HandVerdict {
 	switch b.State {
 	case BeatElsewhere:
 		return HandNone
-	case BeatServing, BeatPending:
+	case BeatPending:
+		return HandWake
+	case BeatServing:
 		if slices.Contains(b.Repos, RepoKey(t.CommonDir)) {
 			return HandWake
 		}

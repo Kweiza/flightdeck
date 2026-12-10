@@ -53,16 +53,29 @@ func OnPath(root string) string { return filepath.Join(root, onName) }
 // AutoOn 은 자동 관측(훅 자식 · 요청 전 동기 관측)이 켜졌는가다. 기본은 꺼짐이다: FD_OBSERVE=1 이거나 켜기 파일이 있어야 켜지고,
 // FD_OBSERVE=0 은 켜기 파일이 있어도 끈다. 사람이 부르는 fd observe 는 이 스위치와 무관하게 돈다(Kind 가 KindManual).
 func AutoOn(root string, getenv func(string) string) bool {
+	on, _ := AutoSource(root, getenv)
+	return on
+}
+
+// 자동 관측 스위치를 정한 자리(AutoSource).
+const (
+	AutoByEnv  = "env"  // 그 프로세스 환경의 FD_OBSERVE(0 · 1)
+	AutoByFile = "file" // 켜기 파일(있음 · 없음)
+)
+
+// AutoSource 는 AutoOn 과 그것을 정한 자리다 - FD_OBSERVE 는 그 환경을 본 프로세스에서만 이긴다(서비스로 도는 fd agent 에는 셸의
+// FD_OBSERVE 가 안 간다). 진단은 셸의 값과 agent 맥박이 실은 값을 맞대 차이를 말한다.
+func AutoSource(root string, getenv func(string) string) (on bool, by string) {
 	if getenv != nil {
 		switch getenv("FD_OBSERVE") {
 		case "0":
-			return false
+			return false, AutoByEnv
 		case "1":
-			return true
+			return true, AutoByEnv
 		}
 	}
 	_, err := os.Lstat(OnPath(root))
-	return err == nil
+	return err == nil, AutoByFile
 }
 
 func destDir(root, destKey string) string { return filepath.Join(root, destKey) }
@@ -419,9 +432,17 @@ func loadHintFiles(root, dest string, match func(name string) bool) []Hint {
 	return out
 }
 
-// LoadHints 는 dest 아래 단서 전부를 읽는다(--status 용 - 쓰기 경로는 LoadTargetHints 만 쓴다).
+// LoadHints 는 dest 아래 단서 전부를 읽는다(--status 와 fd agent 의 대상 목록 다시 짓기 - 관측 한 번의 재료는 LoadTargetHints ·
+// LoadRepoHints 만 쓴다).
 func LoadHints(root, dest string) []Hint {
 	return loadHintFiles(root, dest, func(string) bool { return true })
+}
+
+// LoadRepoHints 는 dest 에서 저장소 열쇠 repoKey(RepoKey - 단서 이름의 꼬리)의 단서만 읽는다 - fd agent 가 열쇠 하나를 다시 지을 때
+// 다른 저장소 디렉토리를 재지 않게.
+func LoadRepoHints(root, dest, repoKey string) []Hint {
+	suffix := "-" + repoKey + hintSuffix
+	return loadHintFiles(root, dest, func(n string) bool { return strings.HasSuffix(n, suffix) })
 }
 
 // LoadProjectHints 는 dest 에서 project 를 주장하는 단서만 읽는다(이름의 프로젝트 열쇠로 고른다 - 다른 저장소 단서를 열지 않는다).

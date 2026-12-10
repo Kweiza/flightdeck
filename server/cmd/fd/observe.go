@@ -70,6 +70,8 @@ type obsPlan struct {
 	Root string
 	In   observe.TargetInput
 	Dest obsDest
+	// Home · Repo 는 이 재료를 읽은 입력이다 - 송신 경계의 재판정(onceObs)이 같은 입력으로 지금 파일을 다시 읽는다.
+	Home, Repo string
 }
 
 // loadObsPlan 은 저장소(git 공통 디렉토리 commonDir)의 관측 재료를 읽는다. 자동 계기(kind.Auto)면 켜기 스위치를 맨 앞에서 보고, 꺼졌거나
@@ -77,7 +79,7 @@ type obsPlan struct {
 // 경로(AttachDest), 자격은 그 항목이 그 주소의 origin 에서 받은 저장 토큰(TokenFor) 가운데 **기기 토큰 꼴**인 것뿐이다(옛 공용 토큰은
 // 서버가 관측에 403 이다 - 그것으로 자식 · git · healthz 를 쓰지 않는다). 단서는 이 저장소의 것과 같은 프로젝트를 주장하는 것만 읽는다.
 func loadObsPlan(get func(string) (string, bool), home, commonDir string, now time.Time, kind observe.Kind) obsPlan {
-	p := obsPlan{Root: obsRoot(get, home)}
+	p := obsPlan{Root: obsRoot(get, home), Home: home, Repo: commonDir}
 	p.In = observe.TargetInput{Off: kind.Auto() && !observe.AutoOn(p.Root, envGetter(get)), EnvOverride: obsEnvOverride(get), Now: now}
 	if p.In.Off || p.In.EnvOverride {
 		return p
@@ -130,22 +132,75 @@ func deviceGit(log *slog.Logger) func(observe.Target) observe.Git {
 
 // observeWith 는 관측 한 번의 유일한 입구다: 대상 판정(순수) → 송신 어댑터(설정의 목적지) → Once. 판정이 막으면 git · 네트워크 0 이다.
 func observeWith(ctx context.Context, p obsPlan, get func(string) (string, bool), trigger string, opt observe.Options,
-	log *slog.Logger) (observe.Target, observe.Result) {
+	log *slog.Logger, how obsHow) (observe.Target, observe.Result) {
 	t, skip, claimed := observe.JudgeTarget(p.In)
 	if skip != "" {
 		return t, observe.Result{Outcome: observe.ResSkipped, Skip: skip, Claimed: claimed}
 	}
-	return t, onceObs(ctx, p, t, get, trigger, opt, log, nil)
+	return t, onceObs(ctx, p, t, get, trigger, opt, log, how)
 }
 
-// onceObs 는 판정을 지난 대상 t 를 p 의 목적지로 한 번 관측한다(Observer.Once). clk 가 nil 이면 실제 시계다(fd agent 는 노브 시계).
-// 관측이 연 keep-alive 연결은 끝나면 닫는다(fd mcp 처럼 오래 사는 프로세스에 관측마다 연결이 남지 않게).
+// obsHow 는 onceObs 를 부르는 갈래의 차이다(영값이면 실제 시계 · 더 잴 것 없음).
+type obsHow struct {
+	clk   observe.Clock                     // nil 이면 실제 시계(fd agent 는 노브 시계)
+	guard func(observe.Target) observe.Skip // 송신 경계의 대상 재판정을 지난 뒤 더 잴 것(훅 자식: 이 상태 폴더 agent 의 맥박)
+	onGit func()                            // 시험의 끼움 자리: 채집이 git 을 짓는 순간(운영은 nil)
+}
+
+// onceObs 는 판정을 지난 대상 t 를 p 의 목적지로 한 번 관측한다(Observer.Once). 관측이 연 keep-alive 연결은 끝나면 닫는다(fd mcp 처럼
+// 오래 사는 프로세스에 관측마다 연결이 남지 않게).
+//
+// 송신 경계(healthz 직전 · PUT 직전)마다 같은 입력(p.Home · p.Repo)으로 지금 파일을 다시 읽어 대상을 다시 짓고(obsStill), 서버 이름 ·
+// 목적지(기준 경로까지 - 송신 주소에서 짓는다) · 자격 지문 · 프로젝트 · 디렉토리 정체가 시작 때와 하나라도 다르면 보내지 않는다. 사람 fd observe · 훅 자식 · 요청 전
+// 관측 · fd agent 가 모두 이 한 벌을 지난다.
 func onceObs(ctx context.Context, p obsPlan, t observe.Target, get func(string) (string, bool), trigger string, opt observe.Options,
-	log *slog.Logger, clk observe.Clock) observe.Result {
+	log *slog.Logger, how obsHow) observe.Result {
 	snd := newObsSender(p.Dest, log)
 	defer snd.close()
-	ob := &observe.Observer{Root: p.Root, Clock: clk, Git: deviceGit(log), Sender: snd, Getenv: envGetter(get), Log: log}
+	git := deviceGit(log)
+	if how.onGit != nil {
+		git = func(t observe.Target) observe.Git { how.onGit(); return deviceGit(log)(t) }
+	}
+	opt.Recheck = func() observe.Skip { return obsStill(p, t, get, opt.Kind, how) }
+	ob := &observe.Observer{Root: p.Root, Clock: how.clk, Git: git, Sender: snd, Getenv: envGetter(get), Log: log}
 	return ob.Once(ctx, t, trigger, opt)
+}
+
+// obsStill 은 송신 경계의 재판정이다: p 를 읽은 입력으로 지금 파일을 다시 읽어 대상을 짓고 시작 때의 대상 t 와 맞댄다(빈 글이면 보내도 된다).
+func obsStill(p obsPlan, t observe.Target, get func(string) (string, bool), kind observe.Kind, how obsHow) observe.Skip {
+	now := time.Now()
+	if how.clk != nil {
+		now = how.clk.Now().Wall
+	}
+	p2 := loadObsPlan(get, p.Home, p.Repo, now, kind)
+	t2, skip, _ := observe.JudgeTarget(p2.In)
+	switch {
+	case skip != "":
+		return skip
+	case !sameObsTarget(t, t2):
+		return observe.SkipTargetChanged
+	case how.guard != nil:
+		return how.guard(t2)
+	}
+	return ""
+}
+
+// sameObsTarget 은 두 대상이 같은 곳 · 같은 자격 · 같은 저장소인가다. 순수 함수다.
+func sameObsTarget(a, b observe.Target) bool {
+	return a.Dest == b.Dest && a.ServerName == b.ServerName && a.CredFP == b.CredFP && a.Project == b.Project &&
+		a.CommonDir == b.CommonDir && a.DirID == b.DirID
+}
+
+// hookBeatGuard 는 훅 자식의 송신 경계 잼이다: 이 상태 폴더의 fd agent 맥박이 지금 그 저장소를 덮으면(serving · 기한 안 pending ·
+// elsewhere) 보내지 않는다 - 자식을 띄운 뒤에 agent 가 뜨거나 점유가 정해져도 두 길이 함께 올리지 않게.
+func hookBeatGuard(env func(string) (string, bool), home string) func(observe.Target) observe.Skip {
+	return func(t observe.Target) observe.Skip {
+		b, ok := readBeat(agentRoot(env, home), t.Dest, t.ServerName)
+		if observe.JudgeHand(b, ok, t, time.Now()) != observe.HandChild {
+			return observe.SkipAgentServes
+		}
+		return ""
+	}
 }
 
 // obsExit 는 결과의 종료 코드다. 순수 함수다.
@@ -204,6 +259,8 @@ var obsSkipText = map[observe.Skip]string{
 	observe.SkipRecentPoke:       "방금 찔렀다",
 	observe.SkipSenderMismatch:   "송신 목적지가 대상과 다르다(결함 - 보내지 않았다)",
 	observe.SkipDeadline:         "기한이 이미 끝났다",
+	observe.SkipTargetChanged:    "보내기 직전에 다시 보니 묶기 · 서버 주소 · 토큰 · 저장소가 시작 때와 다르다 - 보내지 않았다",
+	observe.SkipAgentServes:      "이 상태 폴더의 fd agent 가 이 저장소를 맡았다",
 }
 
 func obsSkipLine(r observe.Result) string {
@@ -309,7 +366,7 @@ func (a *App) runObserve(ctx context.Context, args []string, out io.Writer) int 
 		plans[i] = loadObsPlan(a.env, home, repo, now, observe.KindManual)
 	}
 	results := observeRepos(ctx, plans, func(ctx context.Context, p obsPlan) (observe.Target, observe.Result) {
-		return observeWith(ctx, p, a.env, "cmd:observe", opt, a.log)
+		return observeWith(ctx, p, a.env, "cmd:observe", opt, a.log, obsHow{})
 	})
 	var rs []observe.Result
 	for i, res := range results {
@@ -480,7 +537,7 @@ func runObserveBackground(args []string, env func(string) (string, bool), home s
 			log = l
 		}
 	}
-	_, r := observeWith(ctx, p, env, *trigger, observe.Options{Kind: observe.KindHook}, log)
+	_, r := observeWith(ctx, p, env, *trigger, observe.Options{Kind: observe.KindHook}, log, obsHow{guard: hookBeatGuard(env, home)})
 	return obsExit(r)
 }
 
@@ -511,9 +568,13 @@ func runObserveStatus(env func(string) (string, bool), home string, out io.Write
 	case obsEnvOverride(env):
 		fmt.Fprintln(out, "관측: 이 환경은 FD_URL · FD_TOKEN 덮어쓰기가 있어 보내지 않는다")
 	case observe.AutoOn(root, envGetter(env)):
-		fmt.Fprintln(out, "자동 관측: 켜짐(훅 · 요청 전 관측이 돈다 - 끄려면 fd observe --off)")
+		fmt.Fprintln(out, "자동 관측(이 셸): 켜짐(훅 · 요청 전 관측이 돈다 - 끄려면 fd observe --off)")
 	default:
-		fmt.Fprintln(out, "자동 관측: 꺼짐(fd observe 는 손으로 쓸 수 있다 - 켜려면 fd observe --on)")
+		fmt.Fprintln(out, "자동 관측(이 셸): 꺼짐(fd observe 는 손으로 쓸 수 있다 - 켜려면 fd observe --on)")
+	}
+	shellOn, shellBy := observe.AutoSource(root, envGetter(env))
+	if note := obsShellNote(shellOn, shellBy, obsBeatsAlive(readBeats(agentRoot(env, home)), now)); note != "" {
+		fmt.Fprintln(out, note)
 	}
 	fmt.Fprintf(out, "이 기기의 지난 1분 관측 git: %d회(자동 관측 예산 %d)\n", observe.LoadGitLedger(root).LastMinute(now), observe.GitPerMinute)
 	path, _ := ConfigPath(env, home)

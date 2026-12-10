@@ -42,6 +42,8 @@ const (
 	SkipCollectFailed    Skip = "collect_failed"           // 워크트리 목록 · 기본 브랜치를 못 읽었다
 	SkipSenderMismatch   Skip = "sender_mismatch"          // 송신의 목적지 · 자격이 대상과 다르다(배선 결함 - 보내지 않는다)
 	SkipDeadline         Skip = "deadline"                 // 부르는 쪽 기한이 이미 끝났다(파일 · git · 네트워크 0)
+	SkipTargetChanged    Skip = "target_changed"           // 송신 경계에서 다시 지은 대상이 시작 때의 대상과 다르다(묶기 · 목적지 · 자격 · 정체)
+	SkipAgentServes      Skip = "agent_serves"             // 송신 경계에서 보니 이 상태 폴더의 fd agent 가 이 저장소를 맡았다(훅 자식)
 )
 
 // hintMaxAge 는 단서의 나이 상한이다 - 자기 단서도, 같은 좌표를 주장하는 남의 단서도 같은 창이다.

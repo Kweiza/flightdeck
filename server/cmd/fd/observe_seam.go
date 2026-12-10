@@ -153,7 +153,7 @@ func (a *App) syncObserve(ctx context.Context, now time.Time, trigger, want, cli
 	if s := observe.Gate(peekObs(p.Root, t, observe.KindSync, false, now)); s != "" {
 		return obsSaid{observe.Result{Outcome: observe.ResSkipped, Skip: s}, t, true}
 	}
-	r := onceObs(ctx, p, t, a.env, trigger, observe.Options{Kind: observe.KindSync, LockWait: syncObsLockWait}, a.log, nil)
+	r := onceObs(ctx, p, t, a.env, trigger, observe.Options{Kind: observe.KindSync, LockWait: syncObsLockWait}, a.log, obsHow{})
 	return obsSaid{r, t, !r.Sent()}
 }
 
@@ -189,7 +189,8 @@ func (a *App) pokeObserve(trigger string) {
 	}
 	state := agentRoot(a.env, homeDir(a.env))
 	b, ok := readBeat(state, t.Dest, t.ServerName)
-	switch observe.JudgeHand(b, ok, t, now) {
+	// 판정 시각은 맥박을 읽은 **뒤**의 시각이다 - 위 now 와 읽기 사이에 agent 가 새로 쓴 맥박이 「미래」로 읽혀 자식으로 가지 않게.
+	switch observe.JudgeHand(b, ok, t, time.Now()) {
 	case observe.HandNone:
 		return
 	case observe.HandWake:

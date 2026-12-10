@@ -85,10 +85,16 @@ type agentKnobs struct {
 	ObsRetry    time.Duration // 예산 · git 입장 · 잠금으로 미룬 대상의 다음 시도(5초)
 	ObsOnce     time.Duration // Once 한 번의 기한(15초)
 	ObsBeat     time.Duration // 맥박 주기(observe.BeatEvery)
-	// 시험의 끼움 자리(운영은 nil): 대상을 고른 뒤 다시 짓기 앞, 시도 하나가 끝난 뒤, 대상 다시 짓기 · 맥박 · 관측 루프 끝의 차례 기록.
+	ObsHeldFor  time.Duration // 점유 확인(유효한 세션 목록 PUT)이 이만큼 넘게 없으면 미확인으로 내린다(90초 - 서버의 인계 창 120초보다 짧게)
+	ObsPending  time.Duration // 미확인이 이만큼 넘으면 맥박이 stuck - 훅이 자식으로 돌아간다(60초)
+	ObsIOWait   time.Duration // 떼어 낸 느린 파일 작업(단서 훑기 · 대상 재판정)을 기다리는 상한(5초 - Once 는 ObsOnce 에 더한다)
+	// 시험의 끼움 자리(운영은 nil): 대상을 고른 뒤 다시 짓기 앞, 시도 하나가 끝난 뒤, 대상 다시 짓기 · 맥박 · 관측 루프 끝의 차례 기록,
+	// 떼어 낸 파일 작업의 시작, Once 의 채집이 git 을 짓는 순간.
 	ObsBeforeTry func(server, repoKey string)
 	ObsAfterTry  func(server, repoKey, trigger string, r observe.Result)
 	ObsTrace     func(op string)
+	ObsIO        func(op string)
+	ObsGit       func(server, repoKey string)
 }
 
 func defaultAgentKnobs() agentKnobs {
@@ -106,6 +112,7 @@ func defaultAgentKnobs() agentKnobs {
 
 		ObsPlatform: obsAutoPlatform, ObsTick: time.Second, ObsRetarget: 30 * time.Second, ObsLive: time.Duration(model.ObsNextActiveS) * time.Second,
 		ObsIdle: time.Duration(model.ObsNextIdleS) * time.Second, ObsRetry: 5 * time.Second, ObsOnce: obsChildDeadline, ObsBeat: observe.BeatEvery,
+		ObsHeldFor: 90 * time.Second, ObsPending: 60 * time.Second, ObsIOWait: 5 * time.Second,
 	}
 }
 
@@ -557,16 +564,23 @@ type serverAgent struct {
 
 	wakePut, wakeFetch, wakeUnacked chan struct{}
 
-	// 관측 루프(agent_observe.go). owner · obsCtx · obsLive · obsKeys · liveProjects 는 mu 아래.
+	// 관측 루프(agent_observe.go). owner · heldAt · pendingSince · obsCtx · obsLive · obsKeys · obsOn · liveProjects 는 mu 아래.
 	owner        ownState           // 기기 점유(세션 목록 PUT 의 결과)
+	heldAt       time.Time          // 마지막 유효한 점유 확인(프로세스 단조)
+	pendingSince time.Time          // 미확인으로 들어온 시각(프로세스 단조)
 	obsParent    context.Context    // 관측 범위의 부모(run 의 ctx)
 	obsCtx       context.Context    // 점유 세대마다 새로 짓는 관측 범위 - 점유를 잃으면 취소한다
 	obsCancel    context.CancelFunc //
 	obsLive      agentObsLive       // status 가 읽는 관측 모습(writer 가 스냅숏 때 값으로 복사한다)
 	obsKeys      []string           // 맥박에 실을 대상 열쇠(관측 루프가 다시 지을 때 갈음)
+	obsOn        bool               // 이 프로세스가 본 자동 관측 스위치(맥박에 싣는다)
+	obsOnBy      string             // 그것을 정한 자리(observe.AutoByEnv · AutoByFile)
 	liveProjects map[string]bool    // 지난 훑기에서 소켓으로 산 것이 확인된 받는 곳의 프로젝트
 	obsReach     chan int64         // onReady → 관측 루프: 연결 세대(버퍼 하나 - 마지막 값이 이긴다)
-	obsProgress  atomic.Int64       // 관측 루프의 마지막 진척(단조 UnixNano)
+	obsBase      time.Time          // 관측 루프가 뜬 시각(프로세스 단조 - obsSince 의 기준)
+	beatMu       sync.Mutex         // 맥박 쓰기와 관측 루프 끝(beatEnded)의 순서
+	beatEnded    bool               // 관측 루프가 끝났다 - 맥박을 더 쓰지 않는다(writer 가 지운다)
+	obsProgress  atomic.Int64       // 관측 루프의 마지막 진척(obsBase 뒤 경과, 나노초 - 프로세스 단조)
 }
 
 func newServerAgent(r *agentRunner, sp serverSpec, stopSelf context.CancelFunc) *serverAgent {
@@ -632,6 +646,7 @@ func (s *serverAgent) run(ctx context.Context) {
 	if relay != nil {
 		s.obsLive.State = obsStStopped
 	}
+	s.setOwnLocked(ownPending) // 남은 관측 범위를 닫는다
 	s.mu.Unlock()
 	s.persist(true)
 	close(s.saveCh)
@@ -1018,9 +1033,17 @@ func withoutSessions(list []model.DeviceSessionObs, drop map[string]bool) []mode
 // 유효하면: 차지는 세대를 상태 파일에 곧 쓰고(시도 처리 전), 충돌 · 거절 경고를 걷고, 서버에 적힌 목록이 뺀 세션의 관측 번호를 걷는다(서버가
 // 그 행을 지웠다 - 다시 나타나 1 부터 세어도 되감김이 아니다). 그리고 이 연결 세대의 시도 처리 범위를 연 뒤(없으면) 회수를 깨운다 - 같은
 // 연결의 유효한 PUT 마다다(plan 신호 · 회수 하나를 잃어도 다음 PUT 이 임대 90초 안에 다시 회수한다).
+//
+// 세대가 양수가 아니거나(빈 `{}` · 0) 차지 아닌 요청과 세대가 다르면 점유 증명이 아니다: 아무것도 바꾸지 않고 곧 다시 보낸다(참 - 같은 훑기
+// 안에서 되풀이하지 않는다). 점유는 미확인이면 그대로, 쥐었으면 확인 만료(ObsHeldFor)까지다.
 func (s *serverAgent) putAccepted(req *model.DeviceSessionsPut, res model.DeviceSessionsResult, connID int64) bool {
 	if res.Stale {
 		return false
+	}
+	if res.Gen <= 0 || req.Gen != 0 && res.Gen != req.Gen {
+		s.log.Warn("fd agent: 세션 목록 응답의 세대가 점유 증명이 아니다 - 곧 다시 보낸다", "gen", res.Gen, "want", req.Gen)
+		s.putSoon(s.k.FirstRetry)
+		return true
 	}
 	s.mu.Lock()
 	charge := req.Gen == 0
@@ -1032,7 +1055,7 @@ func (s *serverAgent) putAccepted(req *model.DeviceSessionsPut, res model.Device
 		}
 	}
 	if s.charged {
-		s.setOwnLocked(ownHeld) // 세대를 쥐었다 - 관측은 이 뒤에만(시작 경합에서 진 쪽이 첫 409 전에 올리는 길이 없다)
+		s.setOwnLocked(ownHeld) // 세대를 쥐었다(확인 시각 갱신) - 관측은 이 뒤에만(시작 경합에서 진 쪽이 첫 409 전에 올리는 길이 없다)
 	}
 	// 받아들여졌으니 「다른 agent 가 쥐고 있다」 · 「세션 목록이 거절됐다」는 더 참이 아니다(다음 충돌 · 거절은 다시 알린다).
 	cleared := s.clearWarnLocked(func(k string) bool { return k == warnConflictKey || strings.HasPrefix(k, warnPutKey) })

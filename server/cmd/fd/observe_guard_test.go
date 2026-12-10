@@ -212,22 +212,24 @@ func TestOnceObsClosesIdleConnections(t *testing.T) {
 	var mu sync.Mutex
 	open := map[net.Conn]bool{}
 	a := newObsFake(t)
-	a.srv.Config.ConnState = func(c net.Conn, s http.ConnState) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch s {
-		case http.StateNew:
-			open[c] = true
-		case http.StateClosed, http.StateHijacked:
-			delete(open, c)
+	a.set(func(f *obsFake) {
+		f.conn = func(c net.Conn, s http.ConnState) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch s {
+			case http.StateNew:
+				open[c] = true
+			case http.StateClosed, http.StateHijacked:
+				delete(open, c)
+			}
 		}
-	}
+	})
 	e := newObsEnv(t)
 	e.server("a", a, tokA)
 	repo, cd := obsGitRepo(t)
 	e.bind(cd, repo, "a", a, "p1")
 	p := loadObsPlan(envOf(e.env), e.env["HOME"], cd, time.Now(), observe.KindManual)
-	if _, r := observeWith(context.Background(), p, envOf(e.env), "cmd:observe", observe.Options{LockWait: time.Second}, quietLogger()); !r.Sent() {
+	if _, r := observeWith(context.Background(), p, envOf(e.env), "cmd:observe", observe.Options{LockWait: time.Second}, quietLogger(), obsHow{}); !r.Sent() {
 		t.Fatal(r)
 	}
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {

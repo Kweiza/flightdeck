@@ -126,7 +126,8 @@ func TestGateAgentGitFloor(t *testing.T) {
 	}
 }
 
-// 넘기기 판정: 살아 있는 serving · pending 이 이 저장소를 맡았으면 깨움, elsewhere 는 저장소와 무관하게 아무것도 안 함, 그 밖은 자식.
+// 넘기기 판정: 살아 있는 serving 이 이 저장소를 맡았으면 깨움, pending 은 저장소와 무관하게 깨움(점유가 정해지기 전 진 폴더가 될 수 있다),
+// elsewhere 는 저장소와 무관하게 아무것도 안 함, stuck · off · 그 밖은 자식.
 func TestJudgeHand(t *testing.T) {
 	tg := testTarget()
 	mk := func(st BeatState, age time.Duration, repos ...string) AgentBeat {
@@ -143,6 +144,11 @@ func TestJudgeHand(t *testing.T) {
 		{"serving · 맡음", mk(BeatServing, time.Second, mine), true, HandWake},
 		{"serving · 안 맡음", mk(BeatServing, time.Second, RepoKey("/other/.git")), true, HandChild},
 		{"pending · 맡음", mk(BeatPending, time.Second, mine), true, HandWake},
+		{"pending · 대상 0 개", mk(BeatPending, time.Second), true, HandWake},
+		{"pending · 안 맡음", mk(BeatPending, time.Second, RepoKey("/other/.git")), true, HandWake},
+		{"stuck · 맡음", mk(BeatStuck, time.Second, mine), true, HandChild},
+		{"off", mk(BeatOff, time.Second), true, HandChild},
+		{"16초 pending", mk(BeatPending, 16*time.Second), true, HandChild},
 		{"elsewhere · 저장소 무관", mk(BeatElsewhere, time.Second), true, HandNone},
 		{"14초", mk(BeatServing, 14*time.Second, mine), true, HandWake},
 		{"16초", mk(BeatServing, 16*time.Second, mine), true, HandChild},
@@ -191,7 +197,48 @@ func TestOnceRecheckCap(t *testing.T) {
 	}
 	s.cap = Capability{Observations: true}
 	c.step(11*time.Second, 11*time.Second) // agent 갈래의 최근 시도 10초 겹을 비운다
-	if r := once(o, Options{Kind: KindResync, RecheckCap: true}); !r.Sent() || s.capCalls != 2 {
+	if r := once(o, Options{Kind: KindResync, RecheckCap: true}); !r.Sent() || s.capCalls != 2 || !r.Healthz {
 		t.Fatalf("재확인 다시 붙음 %+v healthz %d", r, s.capCalls)
+	}
+	c.step(11*time.Second, 11*time.Second)
+	if r := once(o, Options{Kind: KindAgent}); !r.Sent() || r.Healthz || s.capCalls != 2 {
+		t.Fatalf("능력 기억이 신선하면 healthz 0 이고 Healthz 칸도 거짓 %+v healthz %d", r, s.capCalls)
+	}
+}
+
+// E1 송신 경계: Recheck 는 healthz 직전과 PUT 직전에 한 번씩 불린다. healthz 직전에 막히면 healthz · PUT 0(시도 아님), PUT 직전에 막히면
+// healthz 는 갔어도 PUT 0 이고 사유는 Recheck 가 낸 것이다. 막지 않으면 두 번 불리고 올린다.
+func TestOnceRecheckAtSendBoundaries(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		failAt     int // 몇 번째 부름에서 막나(0 = 안 막음)
+		calls, hz  int
+		puts       int
+		wantSkip   Skip
+		wantRecord bool // 시도 기록(AttemptAt)이 남는가
+	}{
+		{"안 막음", 0, 2, 1, 1, "", true},
+		{"healthz 직전", 1, 1, 0, 0, SkipTargetChanged, false},
+		{"PUT 직전", 2, 2, 1, 0, SkipTargetChanged, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			o, _, s, _ := newObs(t)
+			turnOn(t, o.Root)
+			s.cap = Capability{Observations: true}
+			n := 0
+			r := once(o, Options{Kind: KindAgent, Recheck: func() Skip {
+				n++
+				if n == c.failAt {
+					return SkipTargetChanged
+				}
+				return ""
+			}})
+			if n != c.calls || s.capCalls != c.hz || s.puts() != c.puts || r.Skip != c.wantSkip {
+				t.Fatalf("부름 %d healthz %d PUT %d 결과 %+v", n, s.capCalls, s.puts(), r)
+			}
+			if got := !LoadRepoState(o.Root, testTarget()).AttemptAt.IsZero(); got != c.wantRecord {
+				t.Fatalf("시도 기록 %v, %v 여야 한다", got, c.wantRecord)
+			}
+		})
 	}
 }

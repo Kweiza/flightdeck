@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,7 +34,9 @@ type obsRig struct {
 	trace  []string
 	before func(server, key string)
 	after  func(obsTried)
-	tokens []string // 관측 PUT 이 실어도 되는 Bearer 토큰
+	git    func(server, key string) // Once 의 채집이 git 을 짓는 순간(ObsGit)
+	io     func(op string)          // 떼어 낸 파일 작업의 시작(ObsIO)
+	tokens []string                 // 관측 PUT 이 실어도 되는 Bearer 토큰
 }
 
 // newObsRig 는 관측 루프를 켠 agent 받침이다(켜기 파일 · 짧은 틱, 대상은 아직 없다).
@@ -68,6 +71,22 @@ func newObsRigOn(t *testing.T, r *agentRig) *obsRig {
 		o.mu.Lock()
 		o.trace = append(o.trace, op)
 		o.mu.Unlock()
+	}
+	r.k.ObsGit = func(server, key string) {
+		o.mu.Lock()
+		fn := o.git
+		o.mu.Unlock()
+		if fn != nil {
+			fn(server, key)
+		}
+	}
+	r.k.ObsIO = func(op string) {
+		o.mu.Lock()
+		fn := o.io
+		o.mu.Unlock()
+		if fn != nil {
+			fn(op)
+		}
 	}
 	o.on(true)
 	t.Cleanup(func() { o.assertObsClean(t) })
@@ -170,9 +189,14 @@ func (o *obsRig) beat(server string) (observe.AgentBeat, bool) {
 
 func (o *obsRig) obsState() *agentObsLive { return o.state().Live.Obs }
 
-// assertObsClean 은 공통 단정이다: 관측 PUT 은 허용 토큰의 Bearer 를 싣고 멱등 키가 없다. healthz 는 자격 없이만 온다(가짜 서버가 자격 있는
-// healthz 를 관측 경로로 세지 않는다 - 관측 송신이 자격을 실으면 그 요청은 관측 기록에 안 남고 아래 수가 어긋난다).
+// assertObsClean 은 공통 단정이다: 관측 PUT 은 허용 토큰의 Bearer 를 싣고 멱등 키가 없다. healthz 는 자격 없이만 온다(가짜 서버는 healthz 를
+// 헤더로 가르기 전에 모두 적는다 - 관측 시험의 agent 는 스트림이 404 가 아니라 자기 healthz 를 안 부른다).
 func (o *obsRig) assertObsClean(t *testing.T) {
+	for _, h := range o.f.obsHzCopy() {
+		if h.Auth != "" {
+			t.Errorf("healthz 에 Authorization 이 실렸다")
+		}
+	}
 	for _, p := range o.f.obsPutsCopy() {
 		if p.Idem != "" {
 			t.Errorf("관측 PUT 에 멱등 키가 실렸다")
@@ -205,7 +229,7 @@ func TestAgentObservesAfterCharge(t *testing.T) {
 	waitFor(t, "상태 줄 serving", func() bool { s := o.obsState(); return s != nil && s.State == obsStServing && s.Targets == 1 })
 }
 
-// 12. 꺼짐: PUT 0 · git 장부 없음 · 맥박 없음. 켜면 다음 틱 안에 agent:fresh.
+// 12. 꺼짐: PUT 0 · git 장부 없음 · 맥박은 off(훅은 자식 갈래 - 진단이 agent 의 실효 상태를 읽는다). 켜면 다음 틱 안에 agent:fresh.
 func TestAgentObserveOffThenOn(t *testing.T) {
 	o := newObsRig(t)
 	o.on(false)
@@ -216,8 +240,8 @@ func TestAgentObserveOffThenOn(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(o.obsRoot(), "git-v1.json")); err == nil {
 		t.Fatal("꺼진 동안 git 장부가 생겼다")
 	}
-	if _, ok := o.beat(agentTestServer); ok {
-		t.Fatal("꺼진 동안 맥박이 있다")
+	if b, ok := o.beat(agentTestServer); !ok || b.State != observe.BeatOff || b.On || b.OnBy != observe.AutoByFile {
+		t.Fatalf("꺼진 동안 맥박 %+v %v", b, ok)
 	}
 	o.on(true)
 	if p := o.waitPut(t, 1, "켠 뒤 PUT"); p.Trigger != "agent:fresh" && p.Trigger != "agent:resync" {
@@ -387,7 +411,7 @@ func TestAgentObserveResync(t *testing.T) {
 		}
 		o.noPut(t, 300*time.Millisecond, 1, "충돌 물러섬 안 다시 붙음")
 	})
-	t.Run("음성 능력 · 대상 다섯 · ready 두 번 → healthz 2 이하", func(t *testing.T) {
+	t.Run("음성 능력 · 대상 다섯 · ready 두 번 → healthz 정확히 2", func(t *testing.T) {
 		o := newObsRig(t)
 		o.f.set(func() { o.f.obsCap = false })
 		for i := range 5 {
@@ -410,8 +434,8 @@ func TestAgentObserveResync(t *testing.T) {
 			waitFor(t, "다시 붙음 시도", func() bool { return len(o.triesCopy()) >= n+5 })
 		}
 		time.Sleep(200 * time.Millisecond)
-		if d := o.f.obsHzCount() - base; d > 2 {
-			t.Fatalf("ready 두 번에 healthz %d", d)
+		if d := o.f.obsHzCount() - base; d != 2 {
+			t.Fatalf("ready 두 번에 healthz %d, 정확히 2 여야 한다", d)
 		}
 	})
 	t.Run("ready 직전 올림 · 직후 ready → 세대 뒤 하나 더", func(t *testing.T) {
@@ -668,6 +692,7 @@ func TestAgentObserveBarrier(t *testing.T) {
 // 뒤의 마지막 쓰기이고, 새 서버 agent 가 다시 올린다.
 func TestAgentObserveRestartOrder(t *testing.T) {
 	o := newObsRig(t)
+	o.k.ObsOnce = 10 * time.Minute // Once 의 자연 기한 · 송신 상한(10초)보다 훨씬 먼저 끊겨야 한다 - 끊김이 신호 때문인지 잰다
 	o.repo("p1", "")
 	held := make(chan struct{}, 1)
 	var first sync.Once
@@ -694,7 +719,12 @@ func TestAgentObserveRestartOrder(t *testing.T) {
 		t.Fatal("관측 PUT 이 안 왔다")
 	}
 	waitFor(t, "맥박 serving", func() bool { b, ok := o.beat(agentTestServer); return ok && b.State == observe.BeatServing })
+	signal := time.Now()
 	o.saveConfig("acct-2") // 서버 항목이 바뀌었다 - supervise 가 다시 띄운다
+	waitFor(t, "막힌 관측 PUT 이 끊긴다", func() bool { return len(o.f.obsPutsCopy()) >= 1 })
+	if d := time.Since(signal); d > 5*time.Second {
+		t.Fatalf("설정 바뀜 뒤 %s 에야 끊겼다 - 취소가 아니라 자연 기한이다", d)
+	}
 	waitFor(t, "새 서버 agent 의 PUT", func() bool { return len(o.f.obsPutsCopy()) >= 2 })
 	puts := o.f.obsPutsCopy()
 	if !puts[0].Canceled {
@@ -751,11 +781,6 @@ func TestAgentObserveGitAdmission(t *testing.T) {
 			t.Fatalf("장부 45 에서 agent 가 들어갔다: %+v", tr)
 		}
 	}
-	dest := o.dest()
-	tg := observe.Target{Dest: dest, DestKey: observe.DestKey(dest), CommonDir: cd, Project: "p"}
-	if s := observe.Gate(peekObs(o.obsRoot(), tg, observe.KindSync, false, o.k.Wall())); s == observe.SkipGitBudget {
-		t.Fatal("장부 45 에서 요청 전 관측이 git_budget 이다")
-	}
 	o.advance(6 * time.Second) // 미룬 대상의 다음 시도(ObsRetry 5초)
 	ledger(44)
 	var execs int64
@@ -771,6 +796,17 @@ func TestAgentObserveGitAdmission(t *testing.T) {
 		return len(o.f.obsPutsCopy()) >= 3 && sent >= 3
 	})
 	t.Logf("44 에서 함께 들어간 agent 셋의 git 실행 합 %d, 장부 %d", execs, observe.LoadGitLedger(o.obsRoot()).LastMinute(o.k.Wall()))
+	// 장부 45 에서 같은 목적지의 실제 요청 전 동기 관측(Client.Write 앞의 몸통)은 git_budget 이 아니고 올린다(그 문턱은 60).
+	ledger(45)
+	app := hookApp(t, o.env, repo, new(int32), &sync.Mutex{})
+	app.cliRepo = cd
+	said := app.syncObserve(t.Context(), time.Now(), "cmd:pick", "p", o.dest())
+	if said.r.Skip == observe.SkipGitBudget || !said.r.Sent() {
+		t.Fatalf("장부 45 에서 요청 전 관측 %+v", said.r)
+	}
+	if ps := o.f.obsPutsCopy(); ps[len(ps)-1].Trigger != "cmd:pick" {
+		t.Fatalf("요청 전 관측 PUT %+v", ps[len(ps)-1])
+	}
 }
 
 // hookApp 은 상태 폴더 root 의 훅 App 이다(자식 띄우기를 센다).
@@ -788,6 +824,7 @@ func hookApp(t *testing.T, env map[string]string, repo string, spawned *int32, m
 // 받은 폴더는 맥박 elsewhere · 그 폴더 훅은 자식 0 · 깨움 0. 진행 중 Once 가 있을 때 재차지 신호면 그 PUT 이 끊긴다.
 func TestAgentObserveOwnership(t *testing.T) {
 	a := newObsRig(t)
+	a.k.ObsOnce = 10 * time.Minute // 끊김이 재차지 신호 때문인지 잰다(자연 기한 · 송신 상한 10초보다 훨씬 먼저)
 	b := newObsRigOn(t, newAgentRigOn(t, a.f))
 	repo, cd := obsGitRepo(t)
 	a.hint(cd, repo, "p1", "")
@@ -826,6 +863,12 @@ func TestAgentObserveOwnership(t *testing.T) {
 			return nil
 		}
 	})
+	var pendingTries atomic.Int32 // 점유 확인 전 시작한 시도 - 가짜 서버가 세션 PUT 을 붙잡은 동안 관측 요청도 줄을 서므로 PUT 수만으로는 못 잰다
+	a.setIO(func(op string) {
+		if op == "try" {
+			pendingTries.Add(1)
+		}
+	})
 	a.start()
 	waitFor(t, "A 맥박 pending", func() bool { bt, ok := a.beat(agentTestServer); return ok && bt.State == observe.BeatPending })
 	var spawned int32
@@ -836,6 +879,10 @@ func TestAgentObserveOwnership(t *testing.T) {
 		t.Fatalf("pending 동안 훅: 깨움 %d 자식 %d", len(ents), spawned)
 	}
 	a.noPut(t, 200*time.Millisecond, 0, "점유 확인 전 관측 PUT 0")
+	if n := pendingTries.Load(); n != 0 {
+		t.Fatalf("점유 확인 전 관측 시도 %d, 0 이어야 한다", n)
+	}
+	a.setIO(nil)
 	open()
 	a.waitPut(t, 1, "점유 뒤 관측")
 
@@ -871,10 +918,14 @@ func TestAgentObserveOwnership(t *testing.T) {
 	mu.Lock()
 	supersedeA = true
 	mu.Unlock()
+	signal := time.Now()
 	waitFor(t, "재차지 신호로 진행 중 PUT 이 끊긴다", func() bool {
 		ps := a.f.obsPutsCopy()
 		return len(ps) >= 2 && ps[len(ps)-1].Canceled
 	})
+	if d := time.Since(signal); d > 5*time.Second {
+		t.Fatalf("재차지 신호 뒤 %s 에야 끊겼다 - 취소가 아니라 자연 기한이다", d)
+	}
 	a.f.set(func() { a.f.obsHold = nil })
 }
 

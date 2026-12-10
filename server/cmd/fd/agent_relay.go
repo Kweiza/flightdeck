@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -19,8 +20,10 @@ const (
 	wakeDirName  = "wake"
 )
 
-// agentRelay 는 서버 agent 가 띄울 때 연 넘기기 폴더 둘이다(맥박은 쓰고, 깨움은 읽는다).
+// agentRelay 는 서버 agent 가 띄울 때 연 넘기기 폴더 둘이다(맥박은 쓰고, 깨움은 읽는다). parent 는 agent 상태 폴더 핸들이다(runner 가
+// 쥐고 닫는다 - 폴더가 갈렸을 때 다시 열 자리).
 type agentRelay struct {
+	parent     *privDir
 	beat, wake *privDir
 }
 
@@ -35,8 +38,31 @@ func openAgentRelay(agentDir *privDir) (*agentRelay, error) {
 		beat.close()
 		return nil, err
 	}
-	return &agentRelay{beat: beat, wake: wake}, nil
+	return &agentRelay{parent: agentDir, beat: beat, wake: wake}, nil
 }
+
+// reopenIfMoved 는 *d 가 연 폴더와 그 경로의 지금 폴더가 같은가를 재고(장치 · inode), 다르면 같은 잼으로 다시 연다. 다시 열었으면 참이다.
+// 훅은 쓸 때마다 경로를 새로 열므로, 실행 중 폴더가 같은 사용자의 다른 0700 폴더로 바뀌면 agent 가 옛 핸들만 보며 깨움을 영영 못 읽는다.
+func (r *agentRelay) reopenIfMoved(d **privDir, sub string) bool {
+	held, err := (*d).f.Stat()
+	if err != nil {
+		return false
+	}
+	if cur, err := os.Lstat((*d).path); err == nil && os.SameFile(held, cur) {
+		return false
+	}
+	next, err := r.parent.sub(relayDirName, sub)
+	if err != nil {
+		return false
+	}
+	(*d).close()
+	*d = next
+	return true
+}
+
+// refreshWake · refreshBeat 는 깨움 · 맥박 폴더를 재고 갈렸으면 다시 연다(각각 관측 루프 · 맥박 writer 하나만 부른다).
+func (r *agentRelay) refreshWake() bool { return r.reopenIfMoved(&r.wake, wakeDirName) }
+func (r *agentRelay) refreshBeat() bool { return r.reopenIfMoved(&r.beat, beatDirName) }
 
 func (r *agentRelay) close() {
 	if r != nil {
@@ -68,11 +94,12 @@ func (r *agentRelay) wakeStamp() time.Time {
 	return fi.ModTime()
 }
 
-// readWakes 는 목적지 dest 의 깨움 전부다(저장소 열쇠 → 시각). 못 읽은 파일(꼴 · 권한 · 심볼릭)은 건너뛴다.
-func (r *agentRelay) readWakes(dest string) map[string]time.Time {
+// readWakes 는 목적지 dest 의 깨움 전부다(저장소 열쇠 → 시각). 못 읽은 파일(꼴 · 권한 · 심볼릭)은 건너뛴다. 폴더를 못 읽으면 오류다 - 부르는
+// 쪽은 그 스캔을 처리한 것으로 치지 않는다.
+func (r *agentRelay) readWakes(dest string) (map[string]time.Time, error) {
 	names, err := r.wake.names()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := map[string]time.Time{}
 	for _, n := range names {
@@ -84,7 +111,7 @@ func (r *agentRelay) readWakes(dest string) map[string]time.Time {
 			out[k] = w.At
 		}
 	}
-	return out
+	return out, nil
 }
 
 func readWakeIn(d *privDir, name string) (observe.Wake, bool) {

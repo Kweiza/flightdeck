@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,11 +38,12 @@ type obsFake struct {
 	put   func(w http.ResponseWriter, r *http.Request)
 	other func(w http.ResponseWriter, r *http.Request)
 	hz    func(w http.ResponseWriter, r *http.Request)
+	conn  func(c net.Conn, s http.ConnState) // 연결 상태 관찰(서버가 뜬 뒤 Config 를 고치면 경합이라 이 자리로 바꾼다)
 }
 
 func newObsFake(t *testing.T) *obsFake {
 	f := &obsFake{t: t}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.seen = append(f.seen, obsSeen{Method: r.Method, Path: r.URL.Path, Auth: r.Header.Get("Authorization"), Body: b, At: time.Now()})
@@ -63,6 +65,15 @@ func newObsFake(t *testing.T) *obsFake {
 			w.Write([]byte(`{}`))
 		}
 	}))
+	f.srv.Config.ConnState = func(c net.Conn, s http.ConnState) {
+		f.mu.Lock()
+		fn := f.conn
+		f.mu.Unlock()
+		if fn != nil {
+			fn(c, s)
+		}
+	}
+	f.srv.Start()
 	t.Cleanup(f.srv.Close)
 	return f
 }

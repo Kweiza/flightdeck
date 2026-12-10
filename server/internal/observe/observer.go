@@ -38,6 +38,10 @@ type Options struct {
 	// RecheckCap 은 음성 능력 기억을 넘어 healthz 를 다시 잰다(GateInput.RecheckCap) - agent 가 목적지 · 연결 세대당 첫 다시 붙음 시도
 	// 하나에만 참으로 넘긴다.
 	RecheckCap bool
+	// Recheck 는 송신 경계의 재판정이다: healthz 요청 직전과 PUT 직전에 한 번씩 부른다. 빈 글이 아니면 그 요청을 보내지 않고 그 사유로
+	// 끝낸다(healthz · PUT · Authorization 0). 시작 때 대상을 정한 뒤 채집하는 사이 묶기 · 기준 경로 · 자격 · 디렉토리 정체가 바뀌면
+	// 옛 목적지로 본문 · 토큰이 가지 않게 - 부르는 쪽이 지금 파일로 대상을 다시 지어 맞댄다(nil 이면 재지 않는다).
+	Recheck func() Skip
 }
 
 // Result 의 Outcome 가운데 Classify 의 갈래가 아닌 것.
@@ -67,6 +71,9 @@ type Result struct {
 	NextAfterS  int
 	Refused     int // 허용 판정이 버린 물음 수
 	Claimed     []string
+	// Healthz 는 이 시도가 healthz 요청을 실제로 냈는가다(fd agent 가 연결 세대의 능력 재확인을 이것으로 소비한다 - 잠금 · 예산에서
+	// 빠진 시도는 소비하지 않는다).
+	Healthz bool
 
 	tried bool // git · 네트워크를 썼다(시도 기록 · 최근 시도 문턱 · 다시 시도 물러섬의 대상)
 }
@@ -101,6 +108,14 @@ func skipped(s Skip) Result { return Result{Outcome: ResSkipped, Skip: s} }
 
 // off 는 이 계기가 지금 꺼져 있는가다(자동 계기만 켜기 스위치를 본다).
 func (o *Observer) off(k Kind) bool { return k.Auto() && !AutoOn(o.Root, o.Getenv) }
+
+// recheck 는 송신 경계의 재판정(Options.Recheck)이다.
+func recheck(opt Options) Skip {
+	if opt.Recheck == nil {
+		return ""
+	}
+	return opt.Recheck()
+}
 
 // Once 는 대상 t 를 한 번 관측해 올린다. 흐름(설계 「Observer.Once 흐름」):
 //
@@ -168,10 +183,15 @@ func (o *Observer) attempt(ctx context.Context, clk Clock, t Target, trigger str
 	}
 	// 능력: 기억이 없거나 지났으면 healthz. 사람 관측은 음성 기억을 믿지 않고 다시 잰다 - 서버를 올린 뒤 fd observe 한 번이 자동 관측의
 	// 15분 음성 기억을 새 답(빌드 좌표 포함)으로 바꾼다. agent 의 다시 붙음은 연결 세대당 한 번(RecheckCap)만 그렇게 한다.
+	healthz := false
 	if !opt.DryRun && (!capFresh(*sv, now) || (opt.Kind == KindManual || opt.RecheckCap) && !sv.Observations) {
+		if s := recheck(opt); s != "" {
+			return skipped(s)
+		}
 		c, err := o.Sender.Capability(ctx)
+		healthz = true
 		if err != nil {
-			return Result{Outcome: OutUnreachable, Reason: "healthz", tried: true}
+			return Result{Outcome: OutUnreachable, Reason: "healthz", Healthz: true, tried: true}
 		}
 		if sv.CapKnown && sv.CapBuild != c.Build {
 			o.log().Info("서버 빌드 좌표가 바뀌어 능력을 새로 적는다", "observations", c.Observations)
@@ -180,7 +200,7 @@ func (o *Observer) attempt(ctx context.Context, clk Clock, t Target, trigger str
 		sv.Unreach = Retry{}
 		if !c.Observations {
 			r := skipped(SkipNoCapability)
-			r.tried = true
+			r.tried, r.Healthz = true, true
 			return r
 		}
 	}
@@ -197,7 +217,7 @@ func (o *Observer) attempt(ctx context.Context, clk Clock, t Target, trigger str
 	if budget <= 0 {
 		budget = collectBudget
 	}
-	res := Result{Refused: plan.Refused, tried: true}
+	res := Result{Refused: plan.Refused, Healthz: healthz, tried: true}
 	done := func() Result { res.GitExecs = g.Execs() - execs0; return res }
 	known := [][]string{t.Fingerprint, rs.Fingerprint}
 	for again := false; ; again = true {
@@ -237,6 +257,10 @@ func (o *Observer) attempt(ctx context.Context, clk Clock, t Target, trigger str
 		res.Seq = seq
 		if o.afterSeq != nil {
 			o.afterSeq()
+		}
+		if s := recheck(opt); s != "" { // 채집하는 사이 대상이 바뀌었다 - 순번은 쓰였지만 아무것도 안 보낸다(다음 순번이 더 크다)
+			res.Outcome, res.Skip = ResSkipped, s
+			return done()
 		}
 		var offAtSend bool
 		var why string

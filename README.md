@@ -488,8 +488,10 @@ fd agent run             # run it in the foreground without a service (ends on C
     (automatic observation on or off · observation git runs in the last minute · backoffs · the last attempt and skip).
   - **Automatic observation is off by default.** Turn it on with `fd observe --on` (or `FD_OBSERVE=1`) and the hooks (SessionStart ·
     PostToolUse · Stop) start an observation child (`fd observe --background`), and pick · finish · land · `fd project sub` upload once
-    before the request (within 3 seconds). Automatic observation runs on linux · darwin only. `fd observe --off` turns it off, and
-    `FD_OBSERVE=0` wins over the on file. A person's `fd observe` runs even while it is off.
+    before the request (within 3 seconds). Automatic observation runs on linux · darwin only. `fd observe --off` turns it off.
+    `FD_OBSERVE=0` wins over the on file **only in processes that see that environment** (that shell's hooks and commands) - an `fd agent`
+    running as a service does not see the shell, so turn the agent off with `fd observe --off`. A person's `fd observe` runs even while it
+    is off.
   - Automatic observation throttles itself: the hook waits 60 seconds after the last attempt per repository, the pre-request observation
     waits 30 seconds after the last upload, an unreachable server, an unknown result or a failed collection backs off from 30 seconds,
     doubling, up to 5 minutes, and observation git across this whole device stays within 60 runs a minute. The hook child logs to
@@ -501,11 +503,16 @@ fd agent run             # run it in the foreground without a service (ends on C
   - First use: open a session in that repository once, upload once by hand, then turn it on.
     `( set -eu; cd <repository>; fd open; fd observe; fd observe --on; fd observe --status )` - if `fd observe` does not upload (exit 0) it
     stops there and automatic observation stays off.
-  - While `fd agent` runs, it takes over automatic observation: once that server has accepted its session list it uploads each bound
-    repository every 30 seconds while active and every 5 minutes otherwise, and the hooks wake the agent instead of spawning a child. The
-    observation line of `fd agent status` · `fd observe --status` · `fd doctor` shows its state.
-  - An agent running as a service does not see the shell's `FD_OBSERVE` - turn its automatic observation on only with the on file of
-    `fd observe --on`.
+  - While `fd agent` runs, it takes over automatic observation: while that server accepts its session list and so confirms ownership (last
+    confirmation within 90 seconds) it uploads each repository that opened a session with that server in 7 days every 30 seconds while
+    active and every 5 minutes otherwise, and the hooks wake the agent instead of spawning a child. While wakes keep coming each repository
+    uploads roughly every 10 seconds (the per-repository recent-attempt threshold). If ownership stays unconfirmed for over 60 seconds,
+    hook children · pre-request observation run instead.
+  - If an agent in another state folder with the same device id wins (`fd doctor`'s "lost this device to another run"), the hooks of this
+    folder start no observation - the winning agent serves only the repositories that opened sessions in its own state folder.
+  - An agent running as a service does not see the shell's `FD_OBSERVE` - its automatic observation follows the on file (`fd observe --on`
+    · `--off`). `fd observe --status` · `fd doctor` report the agent's effective state carried in its heartbeat rather than the shell
+    value, and add one line when the two differ.
 
 ### 4 skills
 

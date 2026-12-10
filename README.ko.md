@@ -414,7 +414,8 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
     켜짐 · 지난 1분 관측 git 수 · 물러섬 · 마지막 시도와 건너뜀)를 본다.
   - **자동 관측은 기본 꺼짐이다.** `fd observe --on` 으로 켜면(또는 `FD_OBSERVE=1`) 훅(SessionStart · PostToolUse · Stop)이 관측 자식(`fd
     observe --background`)을 띄우고, pick · finish · land · `fd project sub` 는 요청 전에 한 번(3초 안) 올린다. 자동 관측은 linux ·
-    darwin 만이다. `fd observe --off` 로 끄고, `FD_OBSERVE=0` 은 켜기 파일을 이긴다. 꺼져 있어도 사람 `fd observe` 는 돈다.
+    darwin 만이다. `fd observe --off` 로 끈다. `FD_OBSERVE=0` 은 **그 환경을 본 프로세스에서만**(그 셸의 훅 · 명령) 켜기 파일을 이긴다 -
+    서비스로 도는 `fd agent` 는 셸 환경을 못 보므로 agent 를 끄려면 `fd observe --off` 다. 꺼져 있어도 사람 `fd observe` 는 돈다.
   - 자동 관측은 스스로 줄인다: 훅은 저장소마다 마지막 시도 뒤 60초, 요청 전 관측은 마지막 올림 뒤 30초를 쉬고, 서버에 닿지 못하거나 결과를
     모르거나 채집이 실패하면 30초에서 5분까지 두 배씩 물러서며, 이 기기 전체의 관측 git 은 1분에 60회를 넘지 않는다. 훅 자식의 로그는
     `${FD_STATE_DIR:-~/.flightdeck}/obs/child.log`(256 KiB 넘으면 하나 밀어 둔다).
@@ -424,9 +425,13 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
   - 처음 쓸 때: 그 저장소에서 세션을 한 번 열고, 손으로 한 번 올려 본 뒤 켠다.
     `( set -eu; cd <저장소>; fd open; fd observe; fd observe --on; fd observe --status )` - `fd observe` 가 「관측 올림」으로 0 이 아니면
     거기서 멈추고 자동 관측은 꺼진 채다.
-  - `fd agent` 가 돌면 자동 관측을 agent 가 맡는다: 그 서버의 세션 목록을 받은 뒤 묶인 저장소를 활동이 있으면 30초, 없으면 5분마다 올리고,
-    훅은 자식을 띄우는 대신 agent 를 깨운다. `fd agent status` · `fd observe --status` · `fd doctor` 의 관측 줄이 그 상태다.
-  - 서비스로 도는 agent 에는 셸의 `FD_OBSERVE` 가 가지 않는다 - agent 의 자동 관측은 `fd observe --on` 의 켜기 파일로만 켠다.
+  - `fd agent` 가 돌면 자동 관측을 agent 가 맡는다: 그 서버가 세션 목록을 받아 점유를 확인한 동안(마지막 확인 90초 안) 그 서버로 7일 안에
+    세션을 연 저장소를 활동이 있으면 30초, 없으면 5분마다 올리고, 훅은 자식을 띄우는 대신 agent 를 깨운다. 깨움이 이어지면 저장소마다 대략
+    10초 간격으로 올라간다(같은 저장소의 최근 시도 문턱). 점유를 60초 넘게 확인 못 하면 훅 자식 · 요청 전 관측이 대신 돈다.
+  - 같은 기기 id 의 다른 상태 폴더에서 도는 agent 에 밀리면(`fd doctor` 의 「다른 실행에 밀림」) 이 폴더의 훅은 관측을 안 띄운다 - 이긴 쪽
+    agent 는 자기 상태 폴더에서 세션을 연 저장소만 맡는다.
+  - 서비스로 도는 agent 에는 셸의 `FD_OBSERVE` 가 가지 않는다 - agent 의 자동 관측은 켜기 파일(`fd observe --on` · `--off`)로 켜고 끈다.
+    `fd observe --status` · `fd doctor` 는 셸 값이 아니라 agent 맥박이 실은 실효 상태를 말하고, 셸 값과 다르면 그 차이를 한 줄로 알린다.
 
 ### 스킬 4개
 
