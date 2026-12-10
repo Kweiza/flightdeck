@@ -429,14 +429,10 @@ type HumanTurn struct {
 	// Note 는 그 동작이 남긴 노트다(동작 기록이 저장한 판단 id 로 읽는다 - 배포 전 카드는 그 고르기 노트). 고른 보기는 이 노트에서
 	// 읽는다(board.ViewOf). 동작이 없거나 기록에 노트가 없으면 nil 이다.
 	Note *Judgment
-	// Asker 는 이 차례를 연 쓰기의 물은 세션이다(진입 기록 payload 의 asker - 무인 작업자가 물었으면 그 카드를 띄운 조정 세션으로 접힌
-	// 값). 이동이 이어 남긴 동작 기록에 asker 가 있으면 그것이 이긴다(이동 앞 차례의 물은 세션). 기록이 없거나(배포 전 차례 · 세션 없는
-	// 쓰기) 못 읽으면 nil 이다 - 그 차례의 알림은 예전 사다리로 간다.
-	Asker *TurnAsker
 }
 
-// TurnAsker 는 사람 차례의 물은 세션이다: 원장 세션 id 와 그 대화의 열쇠(기계 · cc - 묻는 순간의 값). 같은 대화는 (기계, cc) 로 맞댄다
-// (judge.DoorbellLadder 의 askerLadder). 셋 다 비지 않는다.
+// TurnAsker 는 사람 차례 진입 기록(payload 의 asker)에 싣는 물은 세션이다: 원장 세션 id 와 그 대화의 열쇠(기계 · cc - 묻는 순간의 값,
+// 작업자가 물었으면 띄운 순간의 부모 대화). 같은 대화는 (기계, cc) 로 맞댄다(judge.DoorbellLadder 의 askerLadder). 셋 다 비지 않는다.
 type TurnAsker struct {
 	Session string `json:"session"`
 	Machine string `json:"machine"`

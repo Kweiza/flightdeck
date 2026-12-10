@@ -71,6 +71,7 @@ var eventPlanStatements = []eventPlanStatement{
 	{"QueueReproduction 추가", reproAddsSQL, "'p03', 1", planProjectKindFromID, false},
 	{"사람 차례 진입(humanTurnOf)", humanTurnEntrySQL, "'p03', 'i63'", planHumanTurnByItem, false},
 	{"사람 차례 동작(humanTurnOf)", humanTurnActSQL, "'p03', 'i63', 1", planHumanTurnByItem, false},
+	{"물은 차례 경계(askedTurnOf)", humanTurnBoundarySQL, "'p03', 'i63', 1", planHumanTurnByItem, false},
 	{"마지막 사람 차례 진입 · 동작(칸반 turn_at · back_at)", lastHumanTurnsSQL, "ARRAY['i63','i64'], 'p03', 'p03'", planHumanTurnByItem, false},
 	{"AckReach", ackReachSQL, "chr(31), 'p03'" + strings.Repeat(", "+planWindowStart, 4), planProjectKindOrWindow, false},
 	{"ConversationLifecycle 카드 하나", convFinishesSQL("?"), "'p03', 's3', " + planWindowStart, planWindow, true},

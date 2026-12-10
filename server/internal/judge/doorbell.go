@@ -24,10 +24,11 @@ import (
 // ★ 한 세션은 처음 든 칸에만 선다(세션 id 로 중복 제거). 그 뒤 빈 칸은 빠진다. 「⑤ 는 위 칸의 합집합 이상」은 중복 제거 **전**의
 // 성질이다. 칸 안 순서는 세션 id 오름차순, 칸은 번호 순이다 - 입력 순서 · map 순회에 기대지 않는다.
 //
-// ★ 물은 세션(Asker)이 있으면 위 다섯 칸을 걷지 않는다: 카드가 열린 사람 차례(AskedTurnOpen)이고 그 차례에 들어간 쓰기가 물은 세션을
-// 남겼으면, 사다리는 그 세션 한 칸(① 번호 · 이름 그대로)이거나 빈 사다리(「받을 세션 없음」)다. 답(고르기 · 했어 · 그 차례의 댓글)은
-// 물은 대화로만 간다 - 만든 세션 · 띄운 세션 · ②~⑤ 로 떨어지지 않는다. 칸 번호를 새로 만들지 않는 까닭: 옛 보드는 계약 밖 칸 번호 ·
-// 이름을 망가진 route 로 읽고 한 곳에도 안 보낸다(board/README 「세션에 알림」).
+// ★ 물은 세션 제한(Asked.Only)이면 위 다섯 칸을 걷지 않는다: 카드가 열린 물은 차례(AskedTurnOpen)이고 그 차례의 진입 기록이 물은 세션을
+// 정했으면(세션 또는 「없음」), 사다리는 그 대화 한 칸(① 번호 · 이름 그대로)이거나 빈 사다리(「받을 세션 없음」)다. 답(고르기 · 했어 · 그
+// 차례의 댓글)은 물은 대화로만 간다 - 만든 세션 · 띄운 세션 · ②~⑤ 로 떨어지지 않는다. 물은 세션이 「없음」인 차례(세션 없는 쓰기 · 조정
+// 세션을 못 정한 쓰기가 연 차례)는 늘 빈 사다리다. 칸 번호를 새로 만들지 않는 까닭: 옛 보드는 계약 밖 칸 번호 · 이름을 망가진 route 로
+// 읽고 한 곳에도 안 보낸다(board/README 「세션에 알림」).
 
 // 칸 번호와 이름이다(응답의 rung · name).
 const (
@@ -79,11 +80,11 @@ type LadderCandidate struct {
 //   - BranchesKnown: 갈래 재료를 읽었는가. 거짓이면 Attach · ScopeP · Root · ScopeR 를 안 본다.
 //   - Attach: 카드의 갈래(AttachOf - 사라지거나 가려진 고정은 현재 paths 로 다시 분류된 결과다). ScopeP: P 의 판정 색인.
 //   - Root: P 가 속한 워크스페이스의 루트(비거나 P 자신이면 ④ 없음). ScopeR: 루트의 판정 색인.
-//   - Asker: 열린 사람 차례의 물은 세션(없으면 nil - 물은 세션 기록이 없는 옛 차례 · 차례 밖 카드). 있으면 위 칸을 걷지 않는다.
+//   - Asked: 열린 물은 차례의 제한(AskedLimit). 제한이면 위 칸을 걷지 않는다.
 type LadderInput struct {
 	Project       string
 	CardSessions  []CardSession
-	Asker         *CardSession
+	Asked         AskedLimit
 	BranchesKnown bool
 	Attach        SubprojectAttach
 	ScopeP        SubprojectScope
@@ -112,8 +113,11 @@ func DoorbellLadder(in LadderInput) []Rung {
 	}
 	slices.SortFunc(cands, func(a, b LadderCandidate) int { return strings.Compare(a.Inbox.SessionID, b.Inbox.SessionID) })
 
-	if in.Asker != nil {
-		return askerLadder(*in.Asker, cands)
+	if in.Asked.Only {
+		if in.Asked.Asker == nil {
+			return []Rung{}
+		}
+		return askerLadder(*in.Asked.Asker, cands)
 	}
 	card := cardRung(in.CardSessions, cands)
 	sub := ""
@@ -195,31 +199,64 @@ func askerLadder(a CardSession, cands []LadderCandidate) []Rung {
 	return []Rung{rung}
 }
 
-// TurnSession 은 사람 차례에 들어가는 쓰기에 걸린 세션 하나의 원장 재료다(열쇠 · 하네스 · attended - 세션 행의 값).
+// AskedLimit 은 카드 하나의 물은 세션 제한이다(사다리 · 계획 · 옛 등록 답이 같은 값을 읽는다).
+//   - Only 거짓: 제한 없음 - 위 다섯 칸 그대로다(차례 밖 카드 · 물은 세션 기록이 없는 옛 차례 · 진행 중 카드).
+//   - Only 참 · Asker 있음: 그 대화(기계 · cc)의 한 칸이거나 빈 사다리다.
+//   - Only 참 · Asker nil: 「물은 세션 없음」 - 늘 빈 사다리다(세션 없는 쓰기 · 조정 세션을 못 정한 쓰기가 연 차례).
+type AskedLimit struct {
+	Only  bool
+	Asker *CardSession
+}
+
+// NotificationAsked 는 알림 하나의 계획이 쓸 물은 세션 제한이다. 순수 함수다. bound 는 그 알림이 난 순간의 차례 묶음(notification.turn -
+// nil 은 묶음이 없는 이 판 앞의 알림, 0 은 열린 물은 차례 밖에서 난 알림, 양수는 그 차례의 처음 진입 기록 id), turn · card 는 카드의
+// 지금 차례 묶음(열린 물은 차례가 아니거나 기록이 없으면 0)과 지금 제한이다.
+//
+//   - 묶음 없음: 지금 카드의 제한 그대로다.
+//   - 0: 제한 없음(그 알림이 난 때 카드는 물은 차례 밖이었다 - 나중에 누가 물어도 그 알림의 받는 쪽이 바뀌지 않는다).
+//   - 지금 차례와 같음: 지금 제한(그 차례의 물은 세션)이다.
+//   - 다름(다시 물음 · 진행 중 · 사람 차례 밖 · 닫힘): stop - 그 알림의 초인종을 멈춘다. 낡은 답을 새 물은 세션이나 예전 사다리로 울리지 않는다.
+func NotificationAsked(bound *int64, turn int64, card AskedLimit) (limit AskedLimit, stop bool) {
+	switch {
+	case bound == nil:
+		return card, false
+	case *bound == 0:
+		return AskedLimit{}, false
+	case *bound == turn:
+		return card, false
+	}
+	return AskedLimit{}, true
+}
+
+// TurnSession 은 사람 차례에 들어가는 쓰기에 걸린 세션 하나의 판정 재료다: 원장 세션 id 와 물은 대화의 열쇠(기계 · cc), 그 대화의 마지막
+// 띄움 관측(하네스 · launched_attended - 같은 (기계, cc) 의 원장 행 가운데 마지막으로 띄운 것).
 type TurnSession struct {
 	CardSession
 	Harness  string
-	Attended *bool
+	Launched *bool
 }
 
 // AskerOf 는 사람 차례에 들어가는 쓰기의 물은 세션이다. 순수 함수다. writer 는 쓴 세션(원장에 없거나 세션 없는 쓰기면 nil), dispatcher
-// 는 쓴 뒤 카드를 띄운 세션(없으면 nil)이다.
+// 는 쓴 뒤 카드를 띄운 세션(그 열쇠의 cc 는 띄운 순간의 대화 - 없으면 nil)이다. authMachine 은 기기 토큰 쓰기의 인증된 기계다(그 밖의
+// 주체는 빈 글).
 //
-//   - 쓴 세션이 조정 세션이면 그 세션이다.
-//   - 쓴 세션이 조정 세션이 아니면(무인 작업자 · 다른 하네스 · cc 없는 CLI) 카드를 띄운 조정 세션으로 접는다 - 작업자가 물은 것의 답은
-//     그 작업자를 띄운 대화가 받는다. 띄운 세션도 조정 세션이 아니거나 없으면 물은 세션이 없다.
-//   - 세션 없는 쓰기(보드의 사람 동작 · 원장에 없는 세션)는 물은 세션이 없다 - 예전 사다리 그대로다.
+//   - 쓴 세션의 대화가 조정 세션이면 그 세션이다.
+//   - 아니면(무인 작업자 · 다른 하네스 · 띄움 관측 없음) 카드를 띄운 조정 세션으로 접는다 - 작업자가 물은 것의 답은 그 작업자를 띄운
+//     대화가 받는다. 띄운 세션도 조정 세션이 아니거나 없으면 물은 세션이 없다.
+//   - 세션 없는 쓰기(보드의 사람 동작 · 원장에 없는 세션)는 물은 세션이 없다.
+//   - 기기 토큰 쓰기의 쓴 세션이 인증된 기계의 것이 아니면 물은 세션이 없다 - 쓴 세션을 그 쓰기에 결박할 수 없다(띄운 세션으로도 접지
+//     않는다). 공용 토큰 · 무인증 · 서버 안 호출은 단일 소유자 신뢰 경로라 기계를 가르지 않는다.
 //
-// 조정 판정은 사다리 후보와 같은 CoordinatorWhy(기존 등록 행 - 미상 하네스 · attended 는 호환 예외로 통과)이고, 받는 소켓은 묻는 순간의
-// 일이 아니라 답할 때(사다리)의 일이라 여기서는 있다고 친다. 기계 · cc 가 빈 세션은 나중에 같은 대화를 찾을 열쇠가 없어 조정 세션으로
-// 치지 않는다.
-func AskerOf(writer, dispatcher *TurnSession) *CardSession {
-	if writer == nil {
+// ★ 조정 판정은 받는 계정 고르기와 같은 띄움 관측 하나(LaunchedCoordinator - 하네스 claude · attended 가 참으로 관측된 띄움)다. 받는 곳
+// 소켓 분류의 호환 규칙(CoordinatorWhy 의 CoordRegistered - 미상을 통과시킨다)을 쓰면 받는 곳을 적지 않는 무인 작업자(attended 미상)가
+// 제 자신을 물은 세션으로 남긴다. 대화 단위로 재는 까닭: 조정 세션의 하위 작업자(Agent)는 같은 cc 의 다른 워크트리 행으로 쓰고 그 행에는
+// 띄움 관측이 없다 - 그 쓰기도 같은 조정 대화의 물음이다. 기계 · cc 가 빈 세션은 나중에 같은 대화를 찾을 열쇠가 없어 치지 않는다.
+func AskerOf(writer, dispatcher *TurnSession, authMachine string) *CardSession {
+	if writer == nil || authMachine != "" && writer.Machine != authMachine {
 		return nil
 	}
 	for _, s := range []*TurnSession{writer, dispatcher} {
-		if s != nil && s.ID != "" && s.Machine != "" && s.CC != "" &&
-			CoordinatorWhy(CoordinatorInput{Source: CoordRegistered, Harness: s.Harness, Attended: s.Attended, HasSocket: true}).OK() {
+		if s != nil && s.ID != "" && s.Machine != "" && s.CC != "" && LaunchedCoordinator(s.Harness, s.Launched) {
 			out := s.CardSession
 			return &out
 		}

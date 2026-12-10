@@ -376,13 +376,8 @@ func (s *Service) ladderRead(ctx context.Context, r store.Reader, project string
 	if _, err := s.doorbellBranches(ctx, r, card, &in); err != nil {
 		return in, nil, err
 	}
-	var ccs []string
-	for _, k := range ladderKeys(card, keys) {
-		if k.CC != "" {
-			ccs = append(ccs, k.CC)
-		}
-	}
-	cands, err := store.CoordinatorCandidatesIn(ctx, r, project, ccs)
+	sc := ladderScopeOf(project, card, keys)
+	cands, err := store.CoordinatorCandidatesIn(ctx, r, sc.Project, sc.ccs(""))
 	if err != nil {
 		return in, nil, err
 	}

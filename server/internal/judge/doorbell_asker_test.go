@@ -21,24 +21,27 @@ func TestDoorbellLadderAskerTable(t *testing.T) {
 	far.Machine = "m2"
 	unattended := rcand("s-ask", "p", "cc-a", "")
 	unattended.Attended = bp(false)
+	only := AskedLimit{Only: true, Asker: asker}
 	cases := []struct {
 		name  string
-		asker *CardSession
+		asked AskedLimit
 		cands []LadderCandidate
 		want  string
 	}{
-		{"물은 세션 없음 - 예전 사다리", nil, []LadderCandidate{made, proj, self}, "1[card]:s-made 3[project]:s-ask,s-proj"},
-		{"물은 세션만 선다", asker, []LadderCandidate{made, proj, self}, "1[card]:s-ask"},
-		{"직접 키 먼저(같은 cc 의 다른 행은 안 선다)", asker, []LadderCandidate{self, resumed}, "1[card]:s-ask"},
-		{"직접 키가 없으면 같은 대화의 --resume", asker, []LadderCandidate{made, proj, resumed}, "1[card]:s-res"},
-		{"rekey 로 cc 가 바뀐 같은 원장 행은 다른 대화", asker, []LadderCandidate{made, proj, cleared}, ""},
-		{"다른 기계의 같은 cc 는 다른 대화", asker, []LadderCandidate{far, proj}, ""},
-		{"조정 세션이 아닌 후보는 안 선다", asker, []LadderCandidate{unattended, proj}, ""},
-		{"받을 세션이 없으면 빈 사다리(아래로 안 떨어진다)", asker, []LadderCandidate{made, proj}, ""},
+		{"제한 없음(차례 밖 · 물은 세션 기록이 없는 옛 차례) - 예전 사다리", AskedLimit{}, []LadderCandidate{made, proj, self},
+			"1[card]:s-made 3[project]:s-ask,s-proj"},
+		{"물은 세션 「없음」(세션 없는 쓰기가 연 차례)은 빈 사다리", AskedLimit{Only: true}, []LadderCandidate{made, proj, self}, ""},
+		{"물은 세션만 선다", only, []LadderCandidate{made, proj, self}, "1[card]:s-ask"},
+		{"직접 키 먼저(같은 cc 의 다른 행은 안 선다)", only, []LadderCandidate{self, resumed}, "1[card]:s-ask"},
+		{"직접 키가 없으면 같은 대화의 --resume", only, []LadderCandidate{made, proj, resumed}, "1[card]:s-res"},
+		{"rekey 로 cc 가 바뀐 같은 원장 행은 다른 대화", only, []LadderCandidate{made, proj, cleared}, ""},
+		{"다른 기계의 같은 cc 는 다른 대화", only, []LadderCandidate{far, proj}, ""},
+		{"조정 세션이 아닌 후보는 안 선다", only, []LadderCandidate{unattended, proj}, ""},
+		{"받을 세션이 없으면 빈 사다리(아래로 안 떨어진다)", only, []LadderCandidate{made, proj}, ""},
 	}
 	for _, c := range cases {
 		in := ladderIn(board, "", keys, c.cands...)
-		in.Asker = c.asker
+		in.Asked = c.asked
 		got := DoorbellLadder(in)
 		if s := ladderString(got); s != c.want {
 			t.Errorf("%s: 사다리 = %q, want %q", c.name, s, c.want)
@@ -49,13 +52,15 @@ func TestDoorbellLadderAskerTable(t *testing.T) {
 	}
 }
 
-// 물은 세션 판정 표: 조정 세션이 쓰면 그 세션, 아니면 띄운 조정 세션으로 접고, 세션 없는 쓰기는 없음.
+// 물은 세션 판정 표: 쓴 세션의 대화가 띄움 관측으로 조정 세션이면 그 세션, 아니면 띄운 조정 세션으로 접고, 세션 없는 쓰기 · 다른 기계
+// 토큰의 쓰기는 없음. 띄움 관측이 없는(미상) 세션은 조정 세션이 아니다 - 받는 곳 소켓 분류의 호환 예외를 여기 쓰지 않는다.
 func TestAskerOfTable(t *testing.T) {
-	ts := func(id, cc, harness string, attended *bool) *TurnSession {
-		return &TurnSession{CardSession: CardSession{ID: id, Machine: "m", CC: cc}, Harness: harness, Attended: attended}
+	ts := func(id, cc, harness string, launched *bool) *TurnSession {
+		return &TurnSession{CardSession: CardSession{ID: id, Machine: "m", CC: cc}, Harness: harness, Launched: launched}
 	}
 	coord := ts("w", "cc-w", model.HarnessClaude, bp(true))
-	legacy := ts("w", "cc-w", "", nil) // 옛 판 행 - 호환 예외로 조정 세션
+	unobserved := ts("w", "cc-w", model.HarnessClaude, nil) // 띄움 관측 없음(-p 의 MCP 열기 · 옛 판 행)
+	noHarness := ts("w", "cc-w", "", bp(true))
 	worker := ts("w", "cc-w", model.HarnessClaude, bp(false))
 	codex := ts("w", "cc-w", model.HarnessCodex, bp(true))
 	nocc := ts("w", "", model.HarnessClaude, bp(true))
@@ -64,24 +69,58 @@ func TestAskerOfTable(t *testing.T) {
 	cases := []struct {
 		name               string
 		writer, dispatcher *TurnSession
+		auth               string
 		want               string
 	}{
-		{"조정 세션", coord, disp, "w"},
-		{"옛 판 행(미상)", legacy, disp, "w"},
-		{"무인 작업자 → 띄운 세션", worker, disp, "d"},
-		{"다른 하네스 → 띄운 세션", codex, disp, "d"},
-		{"cc 없는 세션 → 띄운 세션", nocc, disp, "d"},
-		{"무인 작업자 · 띄운 세션 없음", worker, nil, ""},
-		{"무인 작업자 · 띄운 세션도 작업자", worker, dispWorker, ""},
-		{"세션 없는 쓰기는 띄운 세션이 있어도 없음", nil, disp, ""},
+		{"조정 세션", coord, disp, "", "w"},
+		{"띄움 관측 없는 세션 → 띄운 세션", unobserved, disp, "", "d"},
+		{"하네스 미상 → 띄운 세션", noHarness, disp, "", "d"},
+		{"무인 작업자 → 띄운 세션", worker, disp, "", "d"},
+		{"다른 하네스 → 띄운 세션", codex, disp, "", "d"},
+		{"cc 없는 세션 → 띄운 세션", nocc, disp, "", "d"},
+		{"무인 작업자 · 띄운 세션 없음", worker, nil, "", ""},
+		{"무인 작업자 · 띄운 세션도 작업자", worker, dispWorker, "", ""},
+		{"세션 없는 쓰기는 띄운 세션이 있어도 없음", nil, disp, "", ""},
+		{"기기 토큰의 기계 = 쓴 세션의 기계", coord, disp, "m", "w"},
+		{"기기 토큰의 기계 ≠ 쓴 세션의 기계 - 없음(띄운 세션으로도 안 접는다)", coord, disp, "m2", ""},
+		{"기기 토큰의 기계 ≠ 작업자의 기계 - 없음", worker, disp, "m2", ""},
 	}
 	for _, c := range cases {
 		got := ""
-		if a := AskerOf(c.writer, c.dispatcher); a != nil {
+		if a := AskerOf(c.writer, c.dispatcher, c.auth); a != nil {
 			got = a.ID
 		}
 		if got != c.want {
 			t.Errorf("%s: 물은 세션 = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// 알림 하나의 계획이 쓸 제한: 묶음 없는 옛 알림은 지금 카드, 차례 밖에서 난 알림은 제한 없음, 같은 차례면 지금 제한, 다른 차례(다시 물음 ·
+// 진행 중 · 차례 밖)면 멈춘다.
+func TestNotificationAskedTable(t *testing.T) {
+	a := &CardSession{ID: "s", Machine: "m", CC: "cc"}
+	card := AskedLimit{Only: true, Asker: a}
+	n := func(v int64) *int64 { return &v }
+	cases := []struct {
+		name  string
+		bound *int64
+		turn  int64
+		card  AskedLimit
+		want  AskedLimit
+		stop  bool
+	}{
+		{"묶음 없음(이 판 앞의 알림) - 지금 카드", nil, 7, card, card, false},
+		{"묶음 없음 · 지금 차례 밖", nil, 0, AskedLimit{}, AskedLimit{}, false},
+		{"차례 밖에서 난 알림 - 뒤에 누가 물어도 제한 없음", n(0), 7, card, AskedLimit{}, false},
+		{"같은 차례", n(7), 7, card, card, false},
+		{"다시 물은 새 차례", n(7), 9, card, AskedLimit{}, true},
+		{"차례가 끝났다(진행 중 · 차례 밖)", n(7), 0, AskedLimit{}, AskedLimit{}, true},
+	}
+	for _, c := range cases {
+		got, stop := NotificationAsked(c.bound, c.turn, c.card)
+		if stop != c.stop || got.Only != c.want.Only || got.Asker != c.want.Asker {
+			t.Errorf("%s: = %+v, %v, want %+v, %v", c.name, got, stop, c.want, c.stop)
 		}
 	}
 }
@@ -93,6 +132,15 @@ func TestAskedTurnOpen(t *testing.T) {
 	} {
 		if got := AskedTurnOpen([]string{"x:y", labels}); got != want {
 			t.Errorf("AskedTurnOpen(%q) = %v, want %v", labels, got, want)
+		}
+	}
+	// 진행 중(status:running)이 같이 붙은 카드는 보드의 「진행 중」 열이라 물은 차례 밖이다 - 사람 꼬리표가 남아 있어도.
+	for _, labels := range [][]string{{StatusHumanDone, StatusRunning}, {StatusRunning, "status:owner-done"}, {StatusHuman, " status:running "}} {
+		if AskedTurnOpen(labels) {
+			t.Errorf("AskedTurnOpen(%q) = true, 진행 중이면 차례 밖이어야 한다", labels)
+		}
+		if !InRunning(labels) {
+			t.Errorf("InRunning(%q) = false", labels)
 		}
 	}
 }

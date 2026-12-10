@@ -722,7 +722,7 @@ func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Cl
 		}
 		// item.dispatched_by(증분 022)도 같은 까닭 · 같은 뜻이다 - 띄운 세션이 다른 프로젝트로 옮겨 간 항목을 가리켜도 세션 삭제를 막지 않게.
 		if _, err := t.tx.ExecContext(t.ctx, `
-			UPDATE item SET dispatched_by = NULL
+			UPDATE item SET dispatched_by = NULL, dispatched_cc = NULL
 			WHERE dispatched_by IN (SELECT id FROM session WHERE project = ?)`, id); err != nil {
 			return fmt.Errorf("지울 세션을 가리키는 항목의 띄운 세션 비우기 실패(project=%q): %w", clip(id, 64), err)
 		}

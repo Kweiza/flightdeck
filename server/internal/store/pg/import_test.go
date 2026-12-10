@@ -121,11 +121,14 @@ func TestPGOnlyColumnsAreTheNewColumnSteps(t *testing.T) {
 		"session.launched_at text session_launched_at_shape@30",
 		"session.launched_rel text session_launched_rel_shape@30",
 		"session.launched_attended boolean @30",
+		"item.dispatched_cc text @35",
+		"notification.turn bigint notification_turn_shape@35",
+		"notification_attempt.cc_session_id text @35",
 	}
 	if !slices.Equal(fromSteps, fromCatalog) || !slices.Equal(fromCatalog, want) {
 		t.Fatalf("증분이 더한 칸 %v 와 PGOnlyColumns %v 가 다르거나 기대 %v 가 아니다", fromSteps, fromCatalog, want)
 	}
-	for _, c := range []struct{ v, want int }{{pg.ImportVersion, 0}, {24, 0}, {25, 3}, {26, 5}, {27, 7}, {29, 7}, {30, 10}} {
+	for _, c := range []struct{ v, want int }{{pg.ImportVersion, 0}, {24, 0}, {25, 3}, {26, 5}, {27, 7}, {29, 7}, {30, 10}, {34, 10}, {35, 13}} {
 		if got := len(pg.PGOnlyColumnsAt(c.v)); got != c.want {
 			t.Errorf("PGOnlyColumnsAt(%d) 가 %d 개다(기대 %d)", c.v, got, c.want)
 		}
@@ -152,7 +155,7 @@ func TestPGOnlyColumnsAreTheNewColumnSteps(t *testing.T) {
 	for _, c := range a.Cols[min(before, len(a.Cols)):] {
 		added = append(added, c.Name)
 	}
-	if want := []string{"subproject_pin", "parent_project", "parent_id"}; len(a.Cols) != before+len(want) || len(b.Cols) != len(a.Cols) ||
+	if want := []string{"subproject_pin", "parent_project", "parent_id", "dispatched_cc"}; len(a.Cols) != before+len(want) || len(b.Cols) != len(a.Cols) ||
 		after != before || !slices.Equal(added, want) {
 		t.Fatalf("TableOf(item) 칸 %d · %d, 옮기는 item 칸 %d → %d, 뒤에 이은 칸 %q - 더한 칸 %q 만 더한 판 순서로 뒤에 이어야 한다",
 			len(a.Cols), len(b.Cols), before, after, added, want)
@@ -278,7 +281,7 @@ func TestAdditionOfPicksOneBranch(t *testing.T) {
 		}
 		got = append(got, fmt.Sprintf("%d %s %d", st.To, branch, len(add.Indexes)))
 	}
-	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1", "26 칸 0", "27 칸 1", "28 표 0", "29 표 0", "30 칸 1", "31 표 0", "32 표 0", "33 표 0", "34 표 0"}; !slices.Equal(got, want) {
+	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1", "26 칸 0", "27 칸 1", "28 표 0", "29 표 0", "30 칸 1", "31 표 0", "32 표 0", "33 표 0", "34 표 0", "35 칸 0"}; !slices.Equal(got, want) {
 		t.Fatalf("더하기만 한 증분 %v(기대 %v)", got, want)
 	}
 	low := pg.Step{To: 21, SQL: "CREATE TABLE n21 (x text);"}
@@ -1134,8 +1137,8 @@ func TestIndexOnly(t *testing.T) {
 // 표만(기기 점유 · 기기 세션 관측 · 알림 시도) 더했으므로 대상의 꼭대기는 31 이다. 아래쪽은 새 표 증분을 건너지 않는다.
 func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	top := pg.Steps[len(pg.Steps)-1].To
-	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 34 || pg.BaselineVersion != 18 {
-		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 34 이어야 한다",
+	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 35 || pg.BaselineVersion != 18 {
+		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 35 이어야 한다",
 			got, pg.ImportCeiling(), pg.BaselineVersion, pg.ImportVersion, top)
 	}
 	for _, c := range []struct {
@@ -1165,7 +1168,7 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 			t.Errorf("증분 %d(%s)의 「새 표만」 판정이 %v 다(기대 %v)", s.To, s.Name, fresh, want)
 		}
 		_, _, cols := pg.NewColumnsOnly(s.SQL, s.To)
-		if want := s.To == 25 || s.To == 26 || s.To == 27 || s.To == 30; cols != want { // 022 는 칸을 더했지만 이관 판(옮기는 칸)이고 채움 · 기본값이 있다
+		if want := s.To == 25 || s.To == 26 || s.To == 27 || s.To == 30 || s.To == 35; cols != want { // 022 는 칸을 더했지만 이관 판(옮기는 칸)이고 채움 · 기본값이 있다
 			t.Errorf("증분 %d(%s)의 「NULL 칸만」 판정이 %v 다(기대 %v)", s.To, s.Name, cols, want)
 		}
 	}

@@ -108,6 +108,7 @@ const (
 	WhyLapsed            = "lapsed"             // expired: 관측이 120초 넘게 끊겼다
 	WhySuperseded        = "superseded"         // expired: 점유(agent 실행)가 바뀌었다
 	WhyClosed            = "closed"             // expired: 대상이 닫혔다(확인 · 처리됨)
+	WhyTurnEnded         = "turn_ended"         // expired: 알림이 난 물은 차례가 끝났다(다시 물음 · 진행 중 · 사람 차례 밖)
 	WhyActor             = "actor"              // skipped: 행동한 세션뿐
 )
 

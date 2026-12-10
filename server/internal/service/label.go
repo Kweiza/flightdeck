@@ -147,7 +147,8 @@ func (s *Service) SetLabels(ctx context.Context, in LabelInput) (LabelResult, er
 			return perr
 		}
 		before, after = cur.Labels, lw.Labels
-		return t.SetLabels(in.Project, in.ItemID, in.SessionID, lw)
+		// 이벤트 세션 칸 · 물은 세션의 쓴 세션은 이 잠금 안에서 다시 잰 세션이다(원장에 없으면 빈 글 - requireWriter).
+		return t.SetLabels(in.Project, in.ItemID, w.session, lw)
 	})
 	if err != nil {
 		return res, err

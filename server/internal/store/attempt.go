@@ -77,17 +77,20 @@ type PairMaterial struct {
 	Item         string
 	Kind         string
 	ActorSession string
-	Attempts     []AttemptRow
+	// Turn 은 알림이 난 차례의 묶음이다(notification.turn - nil 은 묶음 없는 이 판 앞의 알림, judge.NotificationAsked).
+	Turn     *int64
+	Attempts []AttemptRow
 }
 
 // PairMaterialIn 은 읽는 면 r 에서 읽은 쌍 하나의 계획 재료다. 대상 행이 없으면 ErrNotFound(NFNotification)다.
 func PairMaterialIn(ctx context.Context, r Reader, key PairKey) (PairMaterial, error) {
 	m := PairMaterial{Key: key, Attempts: []AttemptRow{}}
 	var created string
+	var turn sql.NullInt64
 	err := r.QueryRowContext(ctx, `SELECT t.acked_at IS NOT NULL, t.handled_at IS NOT NULL, n.created_at, n.ring_by, n.project, n.item_id,
-		n.kind, coalesce(n.actor_session, '') FROM notification_target t JOIN notification n ON n.id = t.notification_id
+		n.kind, coalesce(n.actor_session, ''), n.turn FROM notification_target t JOIN notification n ON n.id = t.notification_id
 		WHERE t.notification_id = ? AND t.account_id = ?`, key.Notification, key.Account).Scan(&m.Target.Acked, &m.Target.Handled, &created,
-		&m.RingBy, &m.Project, &m.Item, &m.Kind, &m.ActorSession)
+		&m.RingBy, &m.Project, &m.Item, &m.Kind, &m.ActorSession, &turn)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return PairMaterial{}, notFound(NFNotification, "", fmt.Sprint(key.Notification))
@@ -96,6 +99,9 @@ func PairMaterialIn(ctx context.Context, r Reader, key PairKey) (PairMaterial, e
 	}
 	if m.Target.CreatedAt, err = parseTime(created); err != nil {
 		return PairMaterial{}, err
+	}
+	if turn.Valid {
+		m.Turn = &turn.Int64
 	}
 	err = eachRow(ctx, r, `SELECT `+attemptCols+` FROM notification_attempt a WHERE a.notification_id = ? AND a.account_id = ?
 		ORDER BY a.round, a.id`, []any{key.Notification, key.Account}, "쌍의 시도", func(rs *rowSet) error {
@@ -164,6 +170,9 @@ type DeviceAttemptsQuery struct {
 
 // DeviceAttemptsIn 은 기기가 울릴 시도 한 쪽이다: 이 기기 · 이 계정 · planned · holder_gen = 지금 세대 · 기한 안 · 대상 열림 · 원장 발송,
 // id 오름. (Agent, Gen) 이 기기의 지금 점유가 아니면 *judge.DeviceRefusal(agent_superseded)이다. age_s · expires_in_ms 는 서버 시계로 잰다.
+// ★ 시도의 cc 는 계획이 고른 대화의 cc(notification_attempt.cc_session_id - 물은 세션 제한 차례)이고, 없으면 지금 세션 행의 cc 다. 고른 뒤
+// 그 세션 행이 /clear 로 rekey 돼도 고른 대화의 cc 를 낸다 - 기기는 지금 등록의 cc 와 다르면 보내지 않고 cc_mismatch 로 끝낸다(다른 대화에
+// 울리지 않는다).
 func DeviceAttemptsIn(ctx context.Context, r Reader, q DeviceAttemptsQuery) (model.DeviceAttemptsPage, error) {
 	page := model.DeviceAttemptsPage{Attempts: []model.DeviceAttempt{}}
 	if q.Limit < 1 || q.Limit > model.AttemptsPageMax {
@@ -178,7 +187,7 @@ func DeviceAttemptsIn(ctx context.Context, r Reader, q DeviceAttemptsQuery) (mod
 	}
 	now := atStamp(q.Now)
 	err = eachRow(ctx, r, `SELECT a.id, a.holder_gen, a.lease, a.notification_id, n.created_at, a.round, a.rung, a.session_id,
-		coalesce(s.cc_session_id, ''), n.kind, n.project, n.item_id, a.expires_at
+		coalesce(a.cc_session_id, s.cc_session_id, ''), n.kind, n.project, n.item_id, a.expires_at
 		FROM notification_attempt a JOIN notification_target t ON t.notification_id = a.notification_id AND t.account_id = a.account_id
 		JOIN notification n ON n.id = a.notification_id LEFT JOIN session s ON s.id = a.session_id
 		WHERE a.machine_id = ? AND a.account_id = ? AND a.outcome IS NULL AND a.holder_gen = ? AND a.expires_at > ? AND a.id > ?
@@ -302,11 +311,12 @@ func (t *Tx) PlanAttempts(p AttemptPlan) (AttemptPlanned, error) {
 		if err != nil {
 			return out, err
 		}
-		// 칸도 다시 적는다 - 세션이 칸을 옮긴 뒤(직접 열쇠를 잃음)의 재임대면 행의 칸이 그 회차에 실제로 고른 칸이어야 한다.
+		// 칸 · 대화도 다시 적는다 - 세션이 칸을 옮긴 뒤(직접 열쇠를 잃음)의 재임대면 행의 칸이 그 회차에 실제로 고른 칸이어야 하고, 고른
+		// 대화의 cc 는 이번에 고른 것이다(제한 없는 사다리면 NULL - 지금 세션 행의 cc).
 		if err := t.execOne(fmt.Sprintf("시도 %d 다시 내기", c.ID), `UPDATE notification_attempt SET lease = lease + 1, holder_gen = ?,
-			rung = ?, leased_at = ?, expires_at = ?, outcome = NULL, why = NULL, settled_at = NULL
+			rung = ?, cc_session_id = ?, leased_at = ?, expires_at = ?, outcome = NULL, why = NULL, settled_at = NULL
 			WHERE id = ? AND notification_id = ? AND account_id = ? AND machine_id = ? AND outcome IN ('failed', 'expired')`,
-			append([]any{gen, c.Rung, stamp, expires, c.ID}, append(key, c.Machine)...)...); err != nil {
+			append([]any{gen, c.Rung, nullStr(c.CC), stamp, expires, c.ID}, append(key, c.Machine)...)...); err != nil {
 			return out, err
 		}
 		out.IDs, out.Machines = append(out.IDs, c.ID), append(out.Machines, c.Machine)
@@ -351,9 +361,10 @@ func (t *Tx) holderGen(machine string) (int64, error) {
 func (t *Tx) insertAttempt(k PairKey, n judge.PlanChoice, gen int64, stamp, expires, outcome, why, settled string) (int64, error) {
 	var id int64
 	err := t.tx.QueryRowContext(t.ctx, `INSERT INTO notification_attempt(notification_id, account_id, round, rung, session_id, machine_id,
-		chosen_at, lease, holder_gen, leased_at, expires_at, outcome, why, settled_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
-		RETURNING id`, k.Notification, k.Account, n.Round, n.Rung, n.Session, n.Machine, stamp, gen, stamp, expires, nullStr(outcome),
-		nullStr(why), nullStr(settled)).Scan(&id)
+		cc_session_id, chosen_at, lease, holder_gen, leased_at, expires_at, outcome, why, settled_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+		RETURNING id`, k.Notification, k.Account, n.Round, n.Rung, n.Session, n.Machine, nullStr(n.CC), stamp, gen, stamp, expires,
+		nullStr(outcome), nullStr(why), nullStr(settled)).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("시도 쓰기 실패(알림 %d · 회차 %d · 세션 %s): %w", k.Notification, n.Round, clip(n.Session, 64), err)
 	}

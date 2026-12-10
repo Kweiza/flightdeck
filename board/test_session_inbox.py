@@ -786,6 +786,23 @@ class Mixed(Base):
         old.wait(1)
         self.assertEqual((out["rung"], out["rung_name"], out["sent"]), (5, "project_all", 1))
 
+    def test_asked_turn_reply_is_the_final_destination(self):
+        """물은 차례의 응답(README 「세션에 알림」의 물은 세션): 서버가 사다리와 옛 등록 답을 함께 좁힌다. 빈 사다리 · 빈 legacy 면 살아 있는
+        옛 등록 파일이 있어도 아무 데도 안 보내고, legacy 가 물은 대화의 cc 하나면 그 세션에만 보낸다(⑤ 를 새로 세워도 그 하나다)."""
+        asker, other = self.fake(), self.fake()
+        self.legacy("sid-asker", asker.path)
+        self.legacy("sid-other", other.path)
+        route = {"project": "proj", "item": "card-1", "attach": "inside", "rungs": [], "delete_generation": True}
+        self.fd.reply = (200, {"inbox": [], "legacy": [], "route": route})
+        out, _ = self.notify()
+        time.sleep(0.1)
+        self.assertEqual((out["sent"], out.get("rung"), asker.lines, other.lines), (0, None, [], []))
+        self.fd.reply = (200, {"inbox": [], "legacy": ["sid-asker"], "route": route})
+        out, _ = self.notify()
+        asker.wait(1)
+        time.sleep(0.1)
+        self.assertEqual((out["sent"], [l["session_id"] for l in asker.lines], other.lines), (1, ["sid-asker"], []))
+
 
 class RealHttp(unittest.TestCase):
     """board.fd_get · drop_inbox 의 실제 HTTP 길(urllib)로: 느린 GET 이 한 알림의 남은 예산에서 끊기고, DELETE 가 읽은 세대를 싣는다."""

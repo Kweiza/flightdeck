@@ -107,6 +107,11 @@ func TestMigrate031(t *testing.T) {
 		}
 	})
 	t.Run("시도 행이 있으면 거절 - 생존 행도 그대로", func(t *testing.T) {
+		// 시도 쓰기는 지금 판의 칸(증분 035 의 시도 대화 cc)까지 쓴다 - 꼭대기로 올린 뒤 쓰고, 30 으로의 내림이 증분 31 에서 서는지 잰다(그
+		// 위 판들은 비우거나 빈 것이라 서지 않는다 - 한 트랜잭션이라 선 내림은 아무것도 안 바꾼다).
+		if err := raiseLedger(t, path, SchemaVersion, nil); err != nil {
+			t.Fatalf("31→%d: %v", SchemaVersion, err)
+		}
 		chargeBell(t, s, sess)
 		mustPlan(t, s, PairKey{Notification: n, Account: "a"}, judge.Plan{New: []judge.PlanChoice{choice(1, sess)}}, bellT0)
 		mustRefuseDown(t, path, s, 30, "증분 31", "notification_attempt 1행", "전달 시도 기록을", "fd migrate --rollback")

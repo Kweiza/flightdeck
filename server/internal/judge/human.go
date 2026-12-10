@@ -174,10 +174,26 @@ func InHumanTurn(labels []string) bool {
 	return false
 }
 
-// AskedTurnOpen 은 열린 카드의 꼬리표가 물은 차례 안인가다: 사람이 할 차례(status:human)이거나 사람이 답해 조정자에게 돌아간
-// 것(status:human-done)이다(옛 철자도). 사람이 보드에서 맡긴 새 일(status:human-ask)과 그 밖은 차례 밖이다 - 그 카드의 알림은 물은
-// 세션이 아니라 예전 사다리로 간다. 순수 함수다. 닫힘은 부른 쪽이 본다.
+// InRunning 은 꼬리표가 진행 중(status:running)인가다. 순수 함수다. 보드의 열(board.Column - 꼬리표나 선점)과 물은 차례(AskedTurnOpen)가
+// 꼬리표 쪽 진행 중을 이 하나로 읽는다.
+func InRunning(labels []string) bool {
+	for _, l := range labels {
+		if CanonStatus(l) == StatusRunning {
+			return true
+		}
+	}
+	return false
+}
+
+// AskedTurnOpen 은 닫히지 않은 카드의 꼬리표가 물은 차례 안인가다: 진행 중(InRunning)이 아니고, 사람이 할 차례(status:human)이거나 사람이
+// 답해 조정자에게 돌아간 것(status:human-done)이다(옛 철자도). 사람이 보드에서 맡긴 새 일(status:human-ask) · 진행 중 카드(사람 상태가 남아
+// 있어도 - 보드는 진행 중 열에 둔다)와 그 밖은 차례 밖이다 - 그 카드의 알림은 물은 세션이 아니라 예전 사다리로 간다. 순수 함수다.
+// ★ 닫힘은 부른 쪽이 본다. 선점은 보지 않는다 - 선점은 보드에서 열을 진행 중으로 보일 뿐 사람 차례를 막지 않는다(쥔 채 묻고 답할 수 있다,
+// board/README 「사람 동작」). 그래서 선점한 채 물은 카드도 물은 세션에만 간다.
 func AskedTurnOpen(labels []string) bool {
+	if InRunning(labels) {
+		return false
+	}
 	for _, l := range labels {
 		if c := CanonStatus(l); c == StatusHuman || c == StatusHumanDone {
 			return true

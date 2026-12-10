@@ -114,7 +114,7 @@ func (t *Tx) WriteConvention(project, itemID string, labels []string, assignee s
 		return err
 	}
 	// 규약 이관은 묻기가 아니다 - 세션 없는 쓰기라 물은 세션이 없다.
-	if err := t.logHumanTurnEntry(project, itemID, before.Labels, labels, "", ""); err != nil {
+	if err := t.logHumanTurnEntry(project, itemID, before.Labels, labels, ""); err != nil {
 		return err
 	}
 	body, err := json.Marshal(markTxOutcome(payload, true)) // 같은 Tx 라 이 행이 남으면 커밋된 것이다

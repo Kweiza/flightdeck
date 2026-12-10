@@ -300,14 +300,15 @@ type CardSessions struct {
 // ★ PathsErr 는 paths 칸을 해석하지 못했다는 것이다. 경로는 ② 의 갈래 재료라 그 실패는 갈래 재료 실패로 접힌다(① · ⑤ 만, degraded) -
 // 손으로 고친 원장 한 행이 그 카드의 알림을 모두 막지 않게. 그때 Paths 는 nil 이고 판정에 쓰지 않는다.
 //
-// ★ Asker 는 열린 사람 차례(열린 카드 · judge.AskedTurnOpen)의 물은 세션이다(model.HumanTurn.Asker - 진입 기록에서). 차례 밖 카드 · 물은
-// 세션 기록이 없는 차례는 nil 이고, 그 카드는 예전 사다리로 간다. 꼬리표 칸을 해석하지 못하면 차례를 모르므로 nil 이다(예전 사다리).
+// ★ Asked 는 물은 세션 제한이고 Turn 은 그 차례의 처음 진입 기록 id 다(cardAsked - 닫히지 않은 물은 차례만, 아니면 제한 없음 · 0).
+// 알림의 계획은 Turn 을 그 알림이 난 차례(notification.turn)와 맞댄다(judge.NotificationAsked).
 type DoorbellCard struct {
 	Sessions CardSessions
 	Paths    []string
 	PathsErr error
 	Pin      string
-	Asker    *judge.CardSession
+	Asked    judge.AskedLimit
+	Turn     int64
 }
 
 // DoorbellCardIn 은 읽는 면 q 에서 카드 (project, item) 의 DoorbellCard 를 읽는다. (project, item) 정확 일치다 - 다른 프로젝트의 같은
@@ -319,9 +320,9 @@ type DoorbellCard struct {
 func DoorbellCardIn(ctx context.Context, q Reader, project, itemID string) (DoorbellCard, error) {
 	var out DoorbellCard
 	var disp, created, pin sql.NullString
-	var paths, labels, state string
-	err := q.QueryRowContext(ctx, `SELECT dispatched_by, created_session, paths, subproject_pin, labels, state FROM item WHERE project = ? AND id = ?`,
-		project, itemID).Scan(&disp, &created, &paths, &pin, &labels, &state)
+	var paths, labels, state, born string
+	err := q.QueryRowContext(ctx, `SELECT dispatched_by, created_session, paths, subproject_pin, labels, state, created_at FROM item
+		WHERE project = ? AND id = ?`, project, itemID).Scan(&disp, &created, &paths, &pin, &labels, &state, &born)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return out, notFound(NFItem, project, itemID)
@@ -332,15 +333,12 @@ func DoorbellCardIn(ctx context.Context, q Reader, project, itemID string) (Door
 		out.Paths, out.PathsErr = nil, fmt.Errorf("항목 paths 해석 실패(id=%q): %w", clip(itemID, 64), err)
 	}
 	out.Sessions.Dispatched, out.Sessions.Created, out.Pin = str(disp), str(created), str(pin)
-	var ls []string
-	if state == string(model.ItemOpen) && json.Unmarshal([]byte(labels), &ls) == nil && judge.AskedTurnOpen(ls) {
-		turn, err := humanTurnOf(ctx, q, project, itemID)
-		if err != nil {
-			return DoorbellCard{}, err
-		}
-		if a := turn.Asker; a != nil {
-			out.Asker = &judge.CardSession{ID: a.Session, Machine: a.Machine, CC: a.CC}
-		}
+	bornAt, err := parseTime(born)
+	if err != nil {
+		return DoorbellCard{}, fmt.Errorf("카드 생성 시각 해석 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	}
+	if out.Asked, out.Turn, err = cardAsked(ctx, q, project, itemID, labels, state, bornAt); err != nil {
+		return DoorbellCard{}, err
 	}
 	c, err := liveClaim(ctx, q, project, itemID)
 	switch {

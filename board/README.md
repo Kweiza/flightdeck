@@ -482,16 +482,24 @@ hook records with the address: `CLAUDE_PROJECT_DIR` relative to its repository r
 an unknown session stands only on ① and ⑤). The fd server chooses (`GET /api/v1/inbox?project&item`), and which project a session belongs to is
 what the fd ledger already decided (git-common-dir); the board does not judge it again by folder (nested repositories such as `~/a` and
 `~/a/repos/b` are each their own project).
-**The asking session** (2026-12-11): when the card is in an open human turn (`status:human`, or `status:human-done` after the human answered, old
-spellings too) and the write that entered that turn recorded an asking session, the ladder is not the five steps above but that one session (step ①,
-same number and name) or an empty ladder ("no session to receive"). A choice, done, or a comment in that turn goes only to the asking conversation,
-never down to the creating or dispatching session or ②-⑤. The asking session is the session of the label write (registration included) that entered
-the human turn; when that session is not a coordinating session (an unattended worker, another harness) it is the coordinating session that dispatched
-the card. A write without a session (a move on the board) records none. The same conversation is matched by (machine, cc): `--resume` with the same cc
-is the same session, `/clear` or a new window (new cc) is another one. Asking again starts a new turn with a new asking session. Moving the card to
-another project keeps the turn's asking session. A turn without the record (before this version) and actions outside the turn (a new job
-`status:human-ask`, a comment on a running card, a new card) keep the five steps. Even with an empty ladder the answer is in the ledger and still
-shows in the inbox a session reads when it wakes (see the receiving-session rules below).
+**The asking session** (2026-12-11): when the card is in an open asked turn (`status:human`, or `status:human-done` after the human answered, old
+spellings too - but a card that also carries `status:running` is "running" in the table above and outside the turn), the ladder is not the five
+steps above but that turn's asking session (step ①, same number and name) or an empty ladder ("no session to receive"). A choice, done, or a
+comment in that turn goes only to the asking conversation, never down to the creating or dispatching session or ②-⑤. A claim does not end the turn
+(a claimed card shows in the running column, but the answer in that turn still goes to the asking conversation). The asking session is the
+session of the label write (registration included) that entered the human turn, counted only when it is a claude session a person launched (a
+conversation whose SessionStart recorded it as person-launched - its subagents too). Otherwise (`claude -p` or SDK workers, another harness, a
+session without a launch observation) it is the coordinating session that dispatched the card, in the conversation it had **when it dispatched**
+(a later `/clear` does not change it). A write without a session (a move on the board, `fd label` without a session) and a write whose asking
+session cannot be decided record "no asking session": an empty ladder (nothing is sent; the answer stays in the inbox). The same conversation is
+matched by (machine, cc): `--resume` with the same cc is the same session, `/clear` or a new window (new cc) is another one. Asking again (taking
+the card out of the turn and adding `status:human` again) starts a new turn with a new asking session - writing `status:human` again on a card
+already in the human turn does not change it. Moving the card to another project keeps the turn's asking session. A turn asked before this
+version (no asking-session field) and actions outside the turn (a new job `status:human-ask`, a comment on a running card, a new card) keep the
+five steps. An answer is bound to the turn it was given in: if the card is asked again or goes running, that answer's doorbell stops (a stale
+answer does not ring the new asking session). In an asked turn the response's legacy answer (`legacy`) is also only the asking conversation's cc
+or an empty array - the board appends `legacy` to ⑤ (creating ⑤ when the ladder is empty), so the server narrows that answer too. Even with an
+empty ladder the answer is in the ledger and still shows in the inbox a session reads when it wakes (see the receiving-session rules below).
 It uses Claude Code's
 [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging). Registration is the fd hook (`server/cmd/fd/inbox.go`),
 sending is `session_inbox.py`, the unread warning is `inbox_watch.py`.

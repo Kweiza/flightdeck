@@ -337,7 +337,7 @@ func PGOnlyColumnsAt(v int) []AddedColumn {
 }
 
 // pgOnlyColumns 는 이관 판 위 증분이 더한 칸이다. 칸 뜻은 증분 SQL(025_item_subproject_pin.sql · 026_session_launch.sql ·
-// 027_item_parent.sql · 030_session_launched.sql)이 정본이다. subproject_pin 은 정의 이름을, launch_rel · launched_rel 은 저장소 안 자리를, parent_project · parent_id 는 부모
+// 027_item_parent.sql · 030_session_launched.sql · 035_asker_binding.sql)이 정본이다. subproject_pin 은 정의 이름을, launch_rel · launched_rel 은 저장소 안 자리를, parent_project · parent_id 는 부모
 // 항목 좌표를 가리키는 칸이라 식별자다(NUL 을 바꿔 넣지 않고 거절한다 - Column.Identifier). 바꿔 넣은 `\x00` 은 다른 경로 · 다른
 // 항목과 같아진다.
 // ★ 이 목록은 칸 관문(TableOf) · 이관 · 대조의 「이관 밖 칸」 판정만 쓴다. SQLite 이관이 옮기는 item 칸 목록(tables)에는 넣지 않는다 -
@@ -359,6 +359,10 @@ var pgOnlyColumns = []AddedColumn{
 	{Table: "session", Col: ref(txt("launched_rel")), Since: 30, Check: "session_launched_rel_shape",
 		CheckDef: `CHECK (((launched_rel IS NULL) OR (launched_rel ~ '^([^/[:cntrl:]]+(/[^/[:cntrl:]]+)*)?$'::text)))`},
 	{Table: "session", Col: Column{Name: "launched_attended", Kind: Bool}, Since: 30},
+	{Table: "item", Col: ref(txt("dispatched_cc")), Since: 35},
+	{Table: "notification", Col: num("turn"), Since: 35, Check: "notification_turn_shape",
+		CheckDef: `CHECK (((turn IS NULL) OR (turn >= 0)))`},
+	{Table: "notification_attempt", Col: ref(txt("cc_session_id")), Since: 35},
 }
 
 // AddedIndex 는 내릴 수 있는 증분(AdditionOf)이 더한 인덱스 하나다: 그 인덱스가 걸린 표와 Postgres 가 그것을 되읽는 꼴

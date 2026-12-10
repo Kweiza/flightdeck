@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
@@ -139,13 +140,9 @@ func (s *Service) Doorbell(ctx context.Context, q DoorbellQuery) (InboxRoute, er
 		if err != nil {
 			return err
 		}
-		var ccs []string // ① 의 보조 키 - 후보는 이 기계의 것뿐이라 이 기계 열쇠의 cc 만 좁힘에 쓴다
-		for _, k := range ladderKeys(card, keys) {
-			if k.Machine == machine && k.CC != "" {
-				ccs = append(ccs, k.CC)
-			}
-		}
-		cands, err := store.DoorbellCandidatesIn(ctx, r, machine, q.Project, ccs)
+		// 후보는 이 기계의 것뿐이라 이 기계 열쇠의 cc 만 좁힘에 쓴다. 범위가 비면(「물은 세션 없음」 · 다른 기계의 물은 대화) 후보도 없다.
+		sc := ladderScopeOf(q.Project, card, keys)
+		cands, err := store.DoorbellCandidatesIn(ctx, r, machine, sc.Project, sc.ccs(machine))
 		if err != nil {
 			return err
 		}
@@ -154,6 +151,7 @@ func (s *Service) Doorbell(ctx context.Context, q DoorbellQuery) (InboxRoute, er
 		if err != nil {
 			return err
 		}
+		legacy = askedLegacy(card.Asked, machine, legacy)
 		s.doorbellStep("legacy")
 		in := ladderInputOf(q.Project, card, keys)
 		in.Candidates = ladderCandidates(cands)
@@ -179,6 +177,20 @@ func (s *Service) Doorbell(ctx context.Context, q DoorbellQuery) (InboxRoute, er
 		return InboxRoute{}, err
 	}
 	return out, nil
+}
+
+// askedLegacy 는 옛 등록 답(legacy - 이 기계에서 그 프로젝트의 산 옛 등록 cc)을 물은 세션 제한으로 좁힌다. 순수 함수다. 제한이면 물은
+// 대화(기계 · cc 가 같은 것) 하나만 남기고, 「없음」이거나 물은 대화가 다른 기계면 비운다 - 옛 보드는 옛 등록 답을 사다리 밖 ⑤ 에 덧붙여
+// (사다리가 비면 ⑤ 를 새로 세워) 울리므로, 서버가 사다리만 좁히면 물은 세션 밖의 옛 등록 세션이 울린다. 제한이 없으면 그대로다.
+func askedLegacy(asked judge.AskedLimit, machine string, legacy []string) []string {
+	if !asked.Only {
+		return legacy
+	}
+	out := []string{}
+	if a := asked.Asker; a != nil && a.Machine == machine && slices.Contains(legacy, a.CC) {
+		out = append(out, a.CC)
+	}
+	return out
 }
 
 // doorbellStep 은 시험 끼움 자리를 부른다(nil 이면 아무것도 안 한다).

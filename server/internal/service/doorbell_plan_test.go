@@ -64,6 +64,10 @@ func newPlanFixture(t *testing.T, opts ...PlannerOption) *planFixture {
 	f := &planFixture{humanFixture: newHumanFixture(t, true, WithClock(clk.now)), clk: clk}
 	addActItem(t, f.humanFixture, "d")
 	addActItem(t, f.humanFixture, "d2")
+	// 계획 기계 시험의 두 카드는 이 판 앞에 물은 차례다(물은 세션 칸 없음 - 예전 사다리): 회차 · 칸 오르기 · 임대를 여러 칸 사다리에서 잰다.
+	// 물은 세션 제한은 doorbell_asker_test 가 잰다.
+	legacyTurn(t, f.st, "p", "d")
+	legacyTurn(t, f.st, "p", "d2")
 	if err := f.st.UpsertMachine(ctx(), model.Machine{ID: "mb", Hostname: "hb"}); err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +556,7 @@ func TestPlannerCandidatesMatchCardPreview(t *testing.T) {
 		}
 		preview = shape(judge.DoorbellLadder(in))
 		var pin judge.PlanInput
-		if _, err := f.s.deviceLadder(ctx(), r, "p", "d", "bob", f.clk.now(), &pin); err != nil {
+		if _, err := f.s.deviceLadder(ctx(), r, "p", "d", "bob", f.clk.now(), nil, &pin); err != nil {
 			return err
 		}
 		plan = shape(pin.Ladder)

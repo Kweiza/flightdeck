@@ -82,11 +82,12 @@ func (t *Tx) Notify(w NotifyWrite) (*NotifyRecord, error) {
 		return nil, fmt.Errorf("모르는 알림 종류 %q", clip(w.Kind, 32))
 	}
 	in := judge.NotifyInput{Kind: w.Kind}
-	var paths string
+	var paths, labels, state, born string
 	var pin, creator sql.NullString
-	err := t.tx.QueryRowContext(t.ctx, `SELECT i.paths, i.subproject_pin, coalesce(i.created_by, s.account_id, m.account_id)
+	err := t.tx.QueryRowContext(t.ctx, `SELECT i.paths, i.subproject_pin, coalesce(i.created_by, s.account_id, m.account_id),
+		i.labels, i.state, i.created_at
 		FROM item i LEFT JOIN session s ON s.id = i.created_session LEFT JOIN machine m ON m.id = s.machine_id
-		WHERE i.project = ? AND i.id = ?`, w.Project, w.ItemID).Scan(&paths, &pin, &creator)
+		WHERE i.project = ? AND i.id = ?`, w.Project, w.ItemID).Scan(&paths, &pin, &creator, &labels, &state, &born)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, notFound(NFItem, w.Project, w.ItemID)
@@ -112,6 +113,16 @@ func (t *Tx) Notify(w NotifyWrite) (*NotifyRecord, error) {
 	if len(accounts) == 0 {
 		return nil, nil
 	}
+	// 알림을 그 동작 뒤의 차례에 묶는다(증분 035 의 notification.turn): 닫히지 않은 물은 차례면 그 차례의 처음 진입 id, 아니면 0. 계획은
+	// 이 값이 지금 차례와 다르면 그 알림의 초인종을 멈춘다(judge.NotificationAsked) - 다시 물은 뒤 낡은 답이 새 물은 세션에 울리지 않게.
+	bornAt, err := parseTime(born)
+	if err != nil {
+		return nil, fmt.Errorf("알림 재료(카드 생성 시각) 해석 실패(project=%q id=%q): %w", clip(w.Project, 64), clip(w.ItemID, 64), err)
+	}
+	_, turn, err := cardAsked(t.ctx, t.tx, w.Project, w.ItemID, labels, state, bornAt)
+	if err != nil {
+		return nil, err
+	}
 	at := w.At
 	if at.IsZero() {
 		at = time.Now()
@@ -119,11 +130,11 @@ func (t *Tx) Notify(w NotifyWrite) (*NotifyRecord, error) {
 	ring := model.RingOf(t.ctx)
 	var id int64
 	if err := t.tx.QueryRowContext(t.ctx, `
-		INSERT INTO notification(project, item_id, kind, rule, actor, actor_session, judgment_id, ring_by, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO notification(project, item_id, kind, rule, actor, actor_session, judgment_id, ring_by, created_at, turn)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`,
 		w.Project, w.ItemID, w.Kind, rule, nullStr(w.Actor), nullStr(w.ActorSession), nullStr(w.JudgmentID), ring,
-		fmtTime(atStamp(at))).Scan(&id); err != nil {
+		fmtTime(atStamp(at)), turn).Scan(&id); err != nil {
 		return nil, fmt.Errorf("알림 쓰기 실패(project=%q item=%q kind=%s): %w", clip(w.Project, 64), clip(w.ItemID, 64), w.Kind, err)
 	}
 	for i, a := range accounts {

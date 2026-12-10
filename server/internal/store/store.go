@@ -36,7 +36,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 34
+const SchemaVersion = 35
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -1415,7 +1415,14 @@ var downVolatileColumns = map[string]string{
 	"session.launched_at":       launchVolatile,
 	"session.launched_rel":      launchVolatile,
 	"session.launched_attended": launchVolatile,
+	// 물은 대화의 묶음(증분 035)은 쓸 때 정한 힌트다 - 비우면 이 판 앞처럼 지금 값(띄운 세션 행의 cc · 지금 카드 · 지금 세션 행의 cc)으로
+	// 짓는다. 잃는 것은 비운 동안 쌓인 묶음뿐이다.
+	"item.dispatched_cc":                 askerBindingVolatile,
+	"notification.turn":                  askerBindingVolatile,
+	"notification_attempt.cc_session_id": askerBindingVolatile,
 }
+
+const askerBindingVolatile = "물은 대화의 묶음 - 비우면 지금 값으로 짓는다(이 판 앞의 동작)"
 
 const launchVolatile = "24시간 창의 띄움 기록 - 다음 세션 열기가 다시 적는다"
 

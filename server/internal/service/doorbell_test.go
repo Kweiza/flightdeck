@@ -80,19 +80,22 @@ func newBellFixture(t *testing.T) bellFixture {
 
 func strp(v string) *string { return &v }
 
-// coord 는 사람이 연 claude 세션을 열고 받는 곳을 적는다(rel nil 이면 띄운 자리 모름).
+// coord 는 사람이 연 claude 세션을 실제 세션 열기 길(SessionStart 훅의 attended=true - 띄움 관측)로 열고 받는 곳을 적는다(rel nil 이면
+// 띄운 자리 모름).
 func (f bellFixture) coord(t *testing.T, name, project, machine, cc string, rel *string) {
 	t.Helper()
 	c := context.Background()
-	sess, _, err := f.st.OpenSessionAs(c, project, machine, "/w/"+name, cc, "", model.HarnessClaude, time.Time{})
+	yes := true
+	res, err := f.s.OpenSession(c, OpenSessionInput{Project: project, MachineID: machine, Hostname: machine, Worktree: "/w/" + name,
+		CCSessionID: cc, Harness: model.HarnessClaude, LaunchRel: rel, Attended: &yes})
 	if err != nil {
 		t.Fatal(err)
 	}
-	yes := true
-	if _, err := f.st.PutInbox(c, sess.ID, "/s/"+name, "default", store.LaunchObs{Observed: true, Rel: rel, Attended: &yes}, time.Now()); err != nil {
+	if _, err := f.st.PutInbox(c, res.Session.ID, "/s/"+name, "default", store.LaunchObs{Observed: true, Rel: rel, Attended: &yes},
+		time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	f.id[name] = sess.ID
+	f.id[name] = res.Session.ID
 }
 
 // ladder 는 응답의 사다리를 이름으로 접는다: 「번호:이름,이름」.

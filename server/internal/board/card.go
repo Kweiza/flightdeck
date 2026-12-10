@@ -52,10 +52,10 @@ func Column(it model.Item, claimed bool) string {
 	if it.State.Closed() {
 		return ColumnDone
 	}
-	set := canonSet(it.Labels)
-	if set[judge.StatusRunning] || claimed {
+	if judge.InRunning(it.Labels) || claimed {
 		return ColumnRunning
 	}
+	set := canonSet(it.Labels)
 	for _, h := range judge.HumanStatuses {
 		if set[h] {
 			return ColumnHuman

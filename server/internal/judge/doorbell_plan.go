@@ -80,6 +80,9 @@ type PlanSession struct {
 //   - Now: 서버 시계의 지금. Target: 대상. Attempts: 그 쌍의 시도 전부(순서 무관).
 //   - Ladder: DoorbellLadder 가 낸 칸(번호 순 · 한 세션은 한 칸에만 선다). 칸 번호와 세션 id 만 읽는다.
 //   - Sessions: 세션 id → 생존 재료. ActorSession: 알림을 낸 세션(세션 없는 동작이면 빈 글).
+//   - Pin: 물은 세션 제한 사다리다 - 고른 시도에 그 세션의 대화 cc(사다리 칸의 CCSessionID)를 박는다(PlanChoice.CC). 고른 뒤 그 세션 행이
+//     rekey 돼도 기기는 고른 대화로만 보낸다.
+//   - Stop: 비지 않으면 그 알림의 초인종을 멈춘다(그 까닭 - model.WhyTurnEnded): planned 를 그 까닭으로 끝내고 더 고르지 않는다.
 type PlanInput struct {
 	Now          time.Time
 	Target       PlanTarget
@@ -87,6 +90,8 @@ type PlanInput struct {
 	Ladder       []Rung
 	Sessions     map[string]PlanSession
 	ActorSession string
+	Pin          bool
+	Stop         string
 }
 
 // PlanState 는 계획을 적용한 뒤 그 쌍의 상태다.
@@ -99,19 +104,21 @@ const (
 	PlanDone    PlanState = "done"    // 끝 - 이 쌍은 더 울리지 않는다(닫힘 · 회차 끝 · 창 끝 · 고른 칸이 행동한 세션뿐)
 )
 
-// PlanExpire 는 끝낼 planned 시도 하나다(expired + Why: model.WhyLease · WhyWithdrawn · WhyLapsed · WhyClosed).
+// PlanExpire 는 끝낼 planned 시도 하나다(expired + Why: model.WhyLease · WhyWithdrawn · WhyLapsed · WhyClosed · WhyTurnEnded).
 type PlanExpire struct {
 	ID  int64
 	Why string
 }
 
-// PlanChoice 는 고른 (회차, 칸, 세션) 하나다. Machine 은 세션 재료의 기계다. ID 는 재임대일 때만 그 시도 행이고 새 행이면 0 이다.
+// PlanChoice 는 고른 (회차, 칸, 세션) 하나다. Machine 은 세션 재료의 기계다. ID 는 재임대일 때만 그 시도 행이고 새 행이면 0 이다. CC 는
+// 고른 대화의 cc 다(PlanInput.Pin 일 때만 - 아니면 빈 글, 기기는 지금 세션 행의 cc 로 찾는다).
 type PlanChoice struct {
 	ID      int64
 	Round   int
 	Rung    int
 	Session string
 	Machine string
+	CC      string
 }
 
 // Plan 은 한 쌍의 다음 일이다. store 는 Expire → Relet → New → Skip 순서로 한 Tx 에 적용한다(같은 id 가 Expire 와 Relet 에 함께 오면
@@ -142,6 +149,18 @@ func PlanNext(in PlanInput) Plan {
 		for _, a := range atts {
 			if a.planned() {
 				p.Expire = append(p.Expire, PlanExpire{ID: a.ID, Why: model.WhyClosed})
+			}
+		}
+		p.State = PlanDone
+		return p
+	}
+
+	// 알림이 난 물은 차례가 끝났으면(다시 물음 · 진행 중 - PlanInput.Stop) planned 를 그 까닭으로 끝내고 더 울리지 않는다. 낡은 답을 새 물은
+	// 세션이나 예전 사다리로 울리지 않는다 - 그 답은 원장 · 수신함에 남는다.
+	if in.Stop != "" {
+		for _, a := range atts {
+			if a.planned() {
+				p.Expire = append(p.Expire, PlanExpire{ID: a.ID, Why: in.Stop})
 			}
 		}
 		p.State = PlanDone
@@ -205,6 +224,7 @@ func PlanNext(in PlanInput) Plan {
 // planCand 는 칸 고르기의 후보 하나다. again 이 nil 이면 새것(회차 r 에 그 세션의 시도가 없다), 아니면 다시 임대할 그 시도다.
 type planCand struct {
 	session string
+	cc      string
 	live    PlanSession
 	again   *PlanAttempt
 }
@@ -243,11 +263,15 @@ func (in PlanInput) choose(p Plan, atts []PlanAttempt, r int) Plan {
 				continue
 			}
 			a, tried := had[s]
+			cc := ""
+			if in.Pin {
+				cc = si.CCSessionID
+			}
 			switch {
 			case !tried:
-				rungs[i].cands = append(rungs[i].cands, planCand{session: s, live: live})
+				rungs[i].cands = append(rungs[i].cands, planCand{session: s, cc: cc, live: live})
 			case canRelet(a, live, r):
-				rungs[i].cands = append(rungs[i].cands, planCand{session: s, live: live, again: &a})
+				rungs[i].cands = append(rungs[i].cands, planCand{session: s, cc: cc, live: live, again: &a})
 			}
 		}
 		rungs[i].actorOnly = rungs[i].actor != nil && len(rungs[i].cands) == 0 && !triedRung[rg.Rung]
@@ -276,7 +300,7 @@ func (in PlanInput) choose(p Plan, atts []PlanAttempt, r int) Plan {
 		return p
 	}
 	for _, c := range rungs[pick].cands {
-		ch := PlanChoice{Round: r, Rung: rung, Session: c.session, Machine: c.live.Machine}
+		ch := PlanChoice{Round: r, Rung: rung, Session: c.session, Machine: c.live.Machine, CC: c.cc}
 		if c.again == nil {
 			p.New = append(p.New, ch)
 		} else {

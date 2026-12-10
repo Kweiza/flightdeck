@@ -176,7 +176,7 @@ var ringWhy = map[string][]string{
 	model.OutcomeUnknown:   {model.WhyWriteTimeout, model.WhyWriteBroken},
 	model.OutcomeFailed: {model.WhyDeadNoSocket, model.WhyDeadRefused, model.WhyTimeout, model.WhyStaleRegistration, model.WhyNotLocal,
 		model.WhyCCMismatch},
-	model.OutcomeExpired: {model.WhyLease, model.WhyWithdrawn, model.WhyLapsed, model.WhySuperseded, model.WhyClosed},
+	model.OutcomeExpired: {model.WhyLease, model.WhyWithdrawn, model.WhyLapsed, model.WhySuperseded, model.WhyClosed, model.WhyTurnEnded},
 	model.OutcomeSkipped: {model.WhyActor},
 }
 
