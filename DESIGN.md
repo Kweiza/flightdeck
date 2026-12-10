@@ -2841,7 +2841,8 @@ flightdeck 안쪽(이벤트 여섯의 async·이름·SessionEnd 의 폭)을 계�
 Python 보드(`board/`)를 서버 안으로 들이는 판이다. **로컬 Python 보드는 0.104 에서 걷었다** - 보드는 이 서버 보드(`GET /`) 하나이고, 걷은
 보드의 책갈피 `GET /index.html?project=&item=` 은 그 두 인자만 원값 그대로 실어 `/?project=&item=` 으로 303 넘긴다(`web.indexMoved` - 목적지는
 늘 보드 뿌리, 상대 참조). 그 주소는 브라우저가 여는 옛 링크라 화면 경로다 - `JudgeScreenPath` 의 정확 목록에 `screen.BoardBookmarkPath`
-로 들어 있어 계정 단계의 화면 쿠키로 넘어간다(빠지면 쿠키 요청이 401 로그인으로 돌아와 넘김이 영영 안 일어난다). `board/` 에는 카드 본문 규약의 정본(`board/README.md`)만 남았다. 페이지는 `GET /` 의 정적 문서 하나(`internal/web/assets/board/index.html`, go:embed,
+로 들어 있어 계정 단계의 화면 쿠키로 넘어간다(빠지면 쿠키 요청이 401 로그인으로 돌아와 넘김이 영영 안 일어난다). 사람이 여는 페이지라
+탑재 밖에서 온 그 책갈피는 탑재 안의 같은 자리로 보낸다(`mountPage` - 아래 「화면 탑재 경로」의 303 · 안내 스크립트). `board/` 에는 카드 본문 규약의 정본(`board/README.md`)만 남았다. 페이지는 `GET /` 의 정적 문서 하나(`internal/web/assets/board/index.html`, go:embed,
 스크립트도 그 안 - 빌드 도구 없음)이고, 데이터는 화면 데이터 경로 셋(`/ui/projects.json` · `/ui/board.json` · `/ui/item.json`, api 의
 `handlers_ui.go`)에서 읽는다. 쓰기는 화면 쓰기 경로 넷이다(아래 「화면 쓰기」). 진행 · 레인 · 회수는 같은 문서의 진행 화면이다
 (아래 「진행 화면」 - 옛 `/dashboard` 한 장을 흡수했다). 결정 목록 · 거르기 · 검색은 같은 문서의 결정 화면이다(아래 「결정 화면」).
@@ -3645,7 +3646,7 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   꼴이고, 화면은 처음부터 상대 주소로만 지어져 있다. 접근 로그는 벗긴 경로를 적는다.
 - **알리기**: 이름은 인증된 요청자에게만 간다.
   - `withMountRedirect`(인증 게이트 **안**): 게이트를 통과한 요청(옛 `Path=/` 쿠키를 가진 브라우저 · 무인증 단계의 루프백)의 탑재 밖 화면 페이지
-    (뿌리 · 옛 대시보드 · 기기 승인 · 관리 · 갈래 화면)와 머리 없는 첨부 링크(`/att/<sha256>`)의 GET · HEAD 를 303 상대 주소로 탑재 안의 같은
+    (뿌리 · 옛 대시보드 · 걷은 로컬 보드의 책갈피 `/index.html` · 기기 승인 · 관리 · 갈래 화면)와 머리 없는 첨부 링크(`/att/<sha256>`)의 GET · HEAD 를 303 상대 주소로 탑재 안의 같은
     자리로(`no-store`). 머리(`Authorization`)로 온 요청은 안 보낸다 - Bearer 의 첨부 직접 내려받기는 그 자리에서 답한다. 화면 데이터(`/ui` ·
     `/events` · `/actions`)는 안 보낸다(갱신 전 탭이 옛 쿠키로 계속 돈다), 초대 · 재설정(경로에 토큰)도 안 보낸다(Location 에 토큰).
   - 끝 `/` 없는 탑재 이름은 인증 앞에서 탑재 뿌리로 303(`withMountSlash`) - 이름을 이미 아는 요청자다.

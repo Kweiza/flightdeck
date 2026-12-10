@@ -1,9 +1,6 @@
 package blob
 
 import (
-	"encoding/json"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -84,7 +81,7 @@ var secretHeads = []struct {
 	{"-----BEGIN rsa private key-----\n", false}, // PEM 머리는 대문자뿐
 	{"\x89PNG\r\n\x1a\n-----BEGIN", false},
 	{"", false},
-	{"aws_ſecret_access_key = " + awsValue, false}, // 긴 s - 유니코드 접기로 넓히지 않는다(board.py 와 같게)
+	{"aws_ſecret_access_key = " + awsValue, false}, // 긴 s - 유니코드 접기로 넓히지 않는다
 	// UTF-16: 글자마다 NUL - NUL 을 뺀 머리로 잰다
 	{utf16le("-----BEGIN RSA PRIVATE KEY-----\n"), true},
 	{utf16le("plain notes\n"), false},
@@ -122,46 +119,5 @@ func TestSecretHeadTable(t *testing.T) {
 	}
 	if len(awsLongest) != 128 || len(beginLongest) != 77 {
 		t.Fatalf("가장 긴 표지 길이: aws %d · BEGIN %d", len(awsLongest), len(beginLongest))
-	}
-}
-
-// TestSecretHeadMatchesBoardPy 는 내용 머리 판정이 board.py secret_head 와 한 벌인지 같은 말뭉치(바이트 그대로)로 맞댄다(파이썬이 없으면
-// 실패 - 건너뛰면 두 판이 조용히 갈린다).
-func TestSecretHeadMatchesBoardPy(t *testing.T) {
-	py, err := exec.LookPath("python3")
-	if err != nil {
-		t.Fatal("python3 가 없다 - 내용 머리 대조를 못 한다")
-	}
-	heads := [][]byte{}
-	for _, c := range secretHeads {
-		heads = append(heads, []byte(c.head))
-	}
-	in, _ := json.Marshal(map[string]any{"heads": heads}) // []byte 는 base64 로 간다
-	cmd := exec.Command(py, "-I", "-B", "-c", `
-import base64, json, sys
-sys.path.insert(0, sys.argv[1])
-import board
-req = json.load(sys.stdin)
-print(json.dumps({"got": [board.secret_head(base64.b64decode(h)) for h in req["heads"]], "len": board.HEAD_LEN, "scan": board.HEAD_SCAN_LEN}))
-`, filepath.Join("..", "..", "..", "board"))
-	cmd.Stdin = strings.NewReader(string(in))
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("board.py 를 못 돌렸다: %v", err)
-	}
-	var want struct {
-		Got       []bool
-		Len, Scan int
-	}
-	if err := json.Unmarshal(out, &want); err != nil || len(want.Got) != len(heads) {
-		t.Fatalf("파이썬 답을 못 읽었다(%v): %s", err, out)
-	}
-	if want.Len != HeadLen || want.Scan != HeadScanLen {
-		t.Fatalf("폭이 다르다: board.py %d/%d · Go %d/%d", want.Len, want.Scan, HeadLen, HeadScanLen)
-	}
-	for i, h := range heads {
-		if got := SecretHead(h); got != want.Got[i] {
-			t.Errorf("%q: Go %v · board.py %v", h, got, want.Got[i])
-		}
 	}
 }

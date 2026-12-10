@@ -145,7 +145,7 @@ var codeText = map[string][2]string{
 	CodeDecisionTwice:        {"decision 칸과 함께 보낸 본문(body)에 결정 꼴 줄이 있다 - 칸과 손 꼴을 섞지 않는다", "본문에서 결정 꼴 줄을 빼라"},
 	CodeChoiceWithout:        {"결정 없이 `선택:` 줄을 썼다 - 보드가 고를 보기가 없다", "고를 일이면 decision 칸으로, 아니면 그 줄을 빼라"},
 	CodeChoiceTwice:          {"결정 덩이 밖에 `선택:` 줄이 또 있다", "그 줄을 빼라 - 선택: 줄은 서버가 짓는다"},
-	CodeLinePreview:          {"미리보기 값은 공백 없는 절대 http(s) 주소이거나 `?` · `/` · `#` 로 시작한다", "주소를 고쳐라"},
+	CodeLinePreview:          {"미리보기 값은 공백 없는 절대 http(s) 주소다(주소 뒤만 적은 `?` · `/` · `#` 꼴은 붙일 바탕 주소가 없어 받지 않는다)", "전체 주소로 고쳐라"},
 	CodeLineMediaValue:       {"그림 · 영상 · 파일 줄 값은 첨부 참조 · http(s) 주소 · 로컬 경로다", "값을 파일 경로나 주소로 고쳐라"},
 	CodeLineMediaExt:         {"로컬 경로의 확장자가 그 줄 종류가 받는 것이 아니다", "확장자에 맞는 줄 머리(그림 · 영상 · 파일)로 써라"},
 	CodeLineLink:             {"링크 줄은 `이름 | 절대 http(s) 주소` 이고 주소에 공백 · `|` · 사용자 정보가 없다", "`링크: 이름 | https://…` 꼴로 써라"},
@@ -395,15 +395,13 @@ func CheckLines(l LinesInput) []Problem {
 	return capProblems(out)
 }
 
-// previewValue 는 미리보기 값 꼴이다: 공백 없는 절대 http(s)(SafeLink) 또는 `?` · `/` · `#` 로 시작(공백 없음).
+// previewValue 는 미리보기 값 꼴이다: 공백 없는 절대 http(s)(SafeLink). 주소 뒤만 적은 꼴(`?` · `/` · `#` 머리)은 보드가 붙일 프로젝트
+// 미리보기 주소가 원장에 없어 그리지 못한다(Directives 의 PreviewMissing) - 규약 밖이라 받지 않는다.
 func previewValue(v string) bool {
-	if strings.ContainsFunc(v, isSpace) {
-		return false
-	}
-	return SafeLink(v) || strings.HasPrefix(v, "?") || strings.HasPrefix(v, "/") || strings.HasPrefix(v, "#")
+	return SafeLink(v)
 }
 
-// mediaExts 는 로컬 경로 첨부 줄 종류마다 받는 확장자다(board.py 의 MEDIA_TYPES · TEXT_TYPES).
+// mediaExts 는 로컬 경로 첨부 줄 종류마다 받는 확장자다.
 var mediaExts = map[string][]string{
 	"그림": {".png", ".jpg", ".jpeg", ".gif", ".webp"},
 	"영상": {".mp4", ".m4v", ".webm", ".mov", ".ogg", ".wav", ".mp3"},

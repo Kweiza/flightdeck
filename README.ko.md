@@ -521,7 +521,8 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
 알림 규약 전문은 [board/README.ko.md](board/README.ko.md).
 
 **로컬 보드는 0.104 에서 걷었다.** 그 전 판에서 기기마다 따로 띄우던 파이썬 보드(`board/board.py`)와 그 설치 스크립트(`board/install.sh`)는
-이 판에 없다. 옛 책갈피 `/index.html?project=<id>&item=<id>` 는 서버 보드의 `/?project=<id>&item=<id>` 로 넘어간다(303). 그 보드를 깔았던
+이 판에 없다. 옛 책갈피 `/index.html?project=<id>&item=<id>` 는 서버 보드(`fd whoami` 의 보드 주소)의 `?project=<id>&item=<id>` 로
+넘어간다(303 - 보드 주소 밖에서 열면 그 안의 같은 자리를 거친다). 그 보드를 깔았던
 기기는 남은 것을 손으로 치운다 - 플러그인 갱신은 이것들을 지우지 않는다:
 
 - launchd 에이전트 `com.<사용자 이름>.flightdeck-board` - 내리고(`launchctl bootout`) `~/Library/LaunchAgents/` 의 그 plist 와 로그

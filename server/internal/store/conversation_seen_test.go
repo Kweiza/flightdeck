@@ -79,7 +79,7 @@ func TestMigrate036And037WithData(t *testing.T) {
 		t.Fatalf("내린 원장(판 %d)을 판 35 바이너리가 못 연다: %+v", dbv, plan)
 	}
 
-	if err := raiseLedger(t, path, SchemaVersion, nil); err != nil {
+	if err := raiseLedger(t, path, 37, nil); err != nil {
 		t.Fatalf("다시 올리기: %v", err)
 	}
 	if got := catalogSnapshot(t, s); !slices.Equal(got, want[37]) {

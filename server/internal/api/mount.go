@@ -146,16 +146,16 @@ func (s *server) withMountSlash(next http.Handler) http.Handler {
 	})
 }
 
-// mountPage 는 사람이 주소 줄 · 북마크 · 링크로 여는 화면 **페이지**인가다(이스케이프된 경로): 보드 뿌리(/), 옛 대시보드, 기기 승인, 관리,
-// 갈래 관리 화면. 순수 함수다. 탑재 밖에서 온 그 요청을 탑재 안으로 보내는 두 길(303 - JudgeMountRedirect, 안내 화면의 스크립트 -
-// JudgeLandingTarget)이 이 한 목록을 쓴다.
+// mountPage 는 사람이 주소 줄 · 북마크 · 링크로 여는 화면 **페이지**인가다(이스케이프된 경로): 보드 뿌리(/), 옛 대시보드, 걷은 로컬 보드의
+// 책갈피(/index.html - 알림 글 · 옛 링크), 기기 승인, 관리, 갈래 관리 화면. 순수 함수다. 탑재 밖에서 온 그 요청을 탑재 안으로 보내는
+// 두 길(303 - JudgeMountRedirect, 안내 화면의 스크립트 - JudgeLandingTarget)이 이 한 목록을 쓴다.
 func mountPage(escaped string) bool {
 	path, err := url.PathUnescape(escaped)
 	if err != nil {
 		return false
 	}
 	switch path {
-	case "/", screen.DashboardPath, DeviceVerifyPath, AdminPath:
+	case "/", screen.DashboardPath, screen.BoardBookmarkPath, DeviceVerifyPath, AdminPath:
 		return true
 	}
 	return screen.IsSubprojectsPath(escaped)

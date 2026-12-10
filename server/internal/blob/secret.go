@@ -5,8 +5,8 @@ import (
 	"regexp"
 )
 
-// 내용 머리 비밀 꼴 판정이다. board/board.py 의 SECRET_HEAD · secret_head 와 **한 벌**이다(대조 시험 secret_py_test.go 가 맞댄다 -
-// 한쪽을 고치면 다른 쪽도 고친다). 클라이언트(올리기 전 사본 머리)와 서버가 같은 이 함수를 쓰도록 Sniff 곁에 둔다.
+// 내용 머리 비밀 꼴 판정이다(걷은 옛 Python 보드의 secret_head 와 한 벌이던 규칙 그대로 - 이제 이 함수가 정본이고 secret_test.go 의 표가
+// 잠근다). 클라이언트(올리기 전 사본 머리)와 서버가 같은 이 함수를 쓰도록 Sniff 곁에 둔다.
 
 // HeadLen 은 표지가 **시작**할 수 있는 앞 바이트 수다(Sniff 와 같은 512).
 const HeadLen = SniffLen

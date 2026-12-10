@@ -17,7 +17,7 @@ import (
 )
 
 // 카드의 답은 물은 세션에만 간다(1/3): 사람 차례에 들어가는 쓰기가 그 차례의 물은 세션을 진입 기록에 늘 싣고(세션 또는 「없음」), 열린
-// 물은 차례의 사다리는 그 대화 한 칸이거나 빈 사다리다. 원장에서 잰다 - 기록(누가 · 접기 · 다시 묻기 · 이동) · 사다리(두 초인종이 같은 판정) ·
+// 물은 차례의 사다리는 그 대화 한 칸이거나 빈 사다리다. 원장에서 잰다 - 기록(누가 · 접기 · 다시 묻기 · 이동) · 사다리(계획과 화면이 같은 판정) ·
 // 알림의 차례 묶음 · 시도의 대화 고정.
 
 // relabel 은 세션 sess 의 꼬리표 쓰기(store 의 SetLabels - 진입 기록이 서는 자리)로 카드의 꼬리표를 labels 로 통째로 바꾼다. 사람
@@ -235,18 +235,16 @@ func TestAskerIsBoundToTheTokenMachine(t *testing.T) {
 // 갈린다 - 이 판 앞의 옛 차례(칸 없음)는 예전 사다리, 세션 없는 쓰기가 연 차례(「없음」)는 빈 사다리, 세션이 연 차례는 그 대화. 선점은 차례를
 // 끊지 않고, 진행 중(status:running)이 붙으면 사람 꼬리표가 남아도 차례 밖이다. 같은 cc 의 --resume 은 같은 대화이고, rekey(/clear)로 cc 가
 // 바뀐 원장 행은 다른 대화다.
-func TestDoorbellRouteGoesOnlyToTheAsker(t *testing.T) {
+func TestAskedLadderGoesOnlyToTheAsker(t *testing.T) {
 	f := newBellFixture(t)
+	f.watch(t)
 	route := func() string {
 		t.Helper()
-		got, err := f.s.Doorbell(ownerDevice(), DoorbellQuery{Project: "p", Item: "card"})
+		got, err := f.route(t, "card")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got.Route.Rungs) > 0 && !slices.Equal(got.Inbox, got.Route.Rungs[0].Sessions) {
-			t.Fatalf("inbox 는 첫 칸이어야 한다: %+v", got)
-		}
-		return f.ladder(got)
+		return got
 	}
 	const legacy = "1:disp 2:sub 3:proj 4:root 5:null"
 	const claimed = "1:disp,sub 3:proj 4:root 5:null" // sub 가 선점한 카드의 예전 사다리(선점 세션도 ①)
@@ -274,9 +272,7 @@ func TestDoorbellRouteGoesOnlyToTheAsker(t *testing.T) {
 			relabel(t, f.st, "p", "card", f.id["proj"], "owner", judge.StatusHuman)
 		}, "1:proj"},
 		{"선점된 채 사람이 답했다", func() { relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone) }, "1:proj"},
-		{"물은 세션의 받는 곳이 없다 - 아래 칸으로 안 떨어진다", func() {
-			rawExec(t, f.st, `DELETE FROM session_inbox WHERE session_id = '`+f.id["proj"]+`'`)
-		}, ""},
+		{"물은 세션의 관측이 끊겼다 - 아래 칸으로 안 떨어진다", func() { f.unobserve(t, "proj") }, ""},
 		{"같은 cc 의 --resume(다른 프로젝트 행)", func() { f.coord(t, "resumed", "q", "m", "cc-p", strp("")) }, "1:resumed"},
 		{"물은 원장 행이 돌아오면 직접 키 먼저", func() { f.coord(t, "proj", "p", "m", "cc-p", strp("")) }, "1:proj"},
 		{"/clear 의 rekey 로 cc 가 바뀐 원장 행은 다른 대화", func() {
@@ -284,10 +280,8 @@ func TestDoorbellRouteGoesOnlyToTheAsker(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "1:resumed"},
-		{"같은 대화가 다 사라지면 빈 사다리", func() {
-			rawExec(t, f.st, `DELETE FROM session_inbox WHERE session_id = '`+f.id["resumed"]+`'`)
-		}, ""},
-		{"다른 기계 세션이 물으면 이 기계의 보드에는 빈 사다리", func() { ask(t, f.st, "p", "card", f.id["far"], "owner") }, ""},
+		{"같은 대화가 다 사라지면 빈 사다리", func() { f.unobserve(t, "resumed") }, ""},
+		{"다른 계정 기기의 세션이 물으면 소유자 몫은 빈 사다리", func() { ask(t, f.st, "p", "card", f.id["far"], "owner") }, ""},
 	}
 	for _, s := range steps {
 		s.do()
@@ -297,52 +291,15 @@ func TestDoorbellRouteGoesOnlyToTheAsker(t *testing.T) {
 	}
 }
 
-// 옛 등록 답(legacy)도 물은 세션 제한을 따른다: 옛 보드는 그 답을 사다리 밖 ⑤ 에 덧붙여 울리므로, 제한이면 물은 대화(같은 기계 · cc) 하나만
-// 남고 「없음」 · 다른 기계의 물은 세션이면 빈 배열이다. 차례 밖 · 옛 차례는 그대로다.
-func TestDoorbellLegacyAnswerFollowsTheAsker(t *testing.T) {
-	f := newBellFixture(t)
-	q := DoorbellQuery{Project: "p", Item: "card", Legacy: []store.LegacyAsk{{CC: "cc-p", Dir: "/w/proj"}, {CC: "cc-s", Dir: "/w/sub"}}}
-	legacyOf := func() string {
-		t.Helper()
-		got, err := f.s.Doorbell(ownerDevice(), q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.Legacy == nil {
-			t.Fatal("legacy 는 빈 배열이어야 한다(null 이 아니라)")
-		}
-		return fmt.Sprint(got.Legacy)
-	}
-	steps := []struct {
-		name string
-		do   func()
-		want string
-	}{
-		{"차례 밖", func() {}, "[cc-p cc-s]"},
-		{"proj 가 물었다", func() { ask(t, f.st, "p", "card", f.id["proj"], "owner") }, "[cc-p]"},
-		{"사람이 답했다", func() { relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone) }, "[cc-p]"},
-		{"물은 대화가 옛 등록에 없다(qq)", func() { ask(t, f.st, "p", "card", f.id["qq"], "owner") }, "[]"},
-		{"다른 기계 세션이 물었다", func() { ask(t, f.st, "p", "card", f.id["far"], "owner") }, "[]"},
-		{"세션 없는 쓰기가 연 차례", func() { ask(t, f.st, "p", "card", "", "owner") }, "[]"},
-		{"이 판 앞의 옛 차례", func() { legacyTurn(t, f.st, "p", "card") }, "[cc-p cc-s]"},
-	}
-	for _, s := range steps {
-		s.do()
-		if got := legacyOf(); got != s.want {
-			t.Fatalf("%s: legacy = %s, want %s", s.name, got, s.want)
-		}
-	}
-}
-
 // 무인 작업자가 물은 카드는 그 카드를 띄운 조정 세션이 받는다(실제 세션 열기 길 - claude -p 의 SessionStart 가 attended=false 를 싣는다):
-// 띄운 원장 행(origin)은 받는 곳이 없고 같은 cc 의 받는 곳(disp - 다른 프로젝트 행)이 ① 이다. 작업자가 다른 세션을 깨우지 않는다(②~⑤ 없음).
-func TestDoorbellRouteFoldsAWorkerToItsDispatcher(t *testing.T) {
+// 띄운 원장 행(origin)은 관측되지 않고 같은 cc 의 관측된 세션(disp - 다른 프로젝트 행)이 ① 이다. 작업자가 다른 세션을 깨우지 않는다(②~⑤ 없음).
+func TestAskedLadderFoldsAWorkerToItsDispatcher(t *testing.T) {
 	f := newBellFixture(t)
+	f.watch(t)
 	no := false
 	ask(t, f.st, "p", "card", f.launchWorker(t, "worker", "p", "cc-w", model.HarnessClaude, &no), "owner")
-	got, err := f.s.Doorbell(ownerDevice(), DoorbellQuery{Project: "p", Item: "card"})
-	if err != nil || f.ladder(got) != "1:disp" {
-		t.Fatalf("작업자가 물은 카드 = %q, %v - 띄운 세션의 대화(disp)만이어야 한다", f.ladder(got), err)
+	if got, err := f.route(t, "card"); err != nil || got != "1:disp" {
+		t.Fatalf("작업자가 물은 카드 = %q, %v - 띄운 세션의 대화(disp)만이어야 한다", got, err)
 	}
 }
 
@@ -350,6 +307,7 @@ func TestDoorbellRouteFoldsAWorkerToItsDispatcher(t *testing.T) {
 // 새 대화가 아니라 띄운 순간의 대화로 간다 - 그 대화가 없으면 빈 사다리다.
 func TestAskerIsTheDispatchTimeConversation(t *testing.T) {
 	f := newBellFixture(t)
+	f.watch(t)
 	c := context.Background()
 	if err := f.st.AddItem(c, model.Item{Project: "p", ID: "h8", Title: "t", Body: "b", Paths: []string{"x.go"}, CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
@@ -365,9 +323,8 @@ func TestAskerIsTheDispatchTimeConversation(t *testing.T) {
 	if got := shown(askedOf(t, f.st, "p", "h8"), f.names()); got != "proj@m/cc-p" {
 		t.Fatalf("물은 세션 = %s, want proj@m/cc-p(띄운 순간의 대화)", got)
 	}
-	got, err := f.s.Doorbell(ownerDevice(), DoorbellQuery{Project: "p", Item: "h8"})
-	if err != nil || f.ladder(got) != "" {
-		t.Fatalf("사다리 = %q, %v - rekey 뒤의 새 대화로 가면 안 된다(빈 사다리)", f.ladder(got), err)
+	if got, err := f.route(t, "h8"); err != nil || got != "" {
+		t.Fatalf("사다리 = %q, %v - rekey 뒤의 새 대화로 가면 안 된다(빈 사다리)", got, err)
 	}
 }
 
@@ -442,32 +399,19 @@ func TestAskerFollowsTheCardAcrossProjects(t *testing.T) {
 	}
 }
 
-// 제한 차례의 후보는 물은 대화 하나만 읽는다: 그 프로젝트에 받는 곳이 상한(store.DoorbellCandidateMax)보다 많아도 물은 대화가 살아 있으면
-// 그 한 칸이다(무관한 후보가 상한을 채워 읽기가 실패하지 않는다). 제한이 없으면 지금처럼 상한을 넘는 것이 오류다.
+// 제한 차례의 후보는 물은 대화 하나만 읽는다: 그 프로젝트에 소유자 계정 기기의 관측이 상한(store.DoorbellCandidateMax)보다 많아도 물은
+// 대화가 살아 있으면 그 한 칸이다(무관한 후보가 상한을 채워 읽기가 실패하지 않는다). 제한이 없으면 지금처럼 상한을 넘는 것이 오류다. 원장
+// 계획(deviceLadder)과 카드 상세의 「알림이 갈 칸」(accountLadders - 카드의 지금 제한)이 같다.
 func TestRestrictedLadderReadsOnlyTheAskedConversation(t *testing.T) {
 	f := newBellFixture(t)
+	f.watch(t)
 	c := context.Background()
-	yes := true
-	for i := range store.DoorbellCandidateMax {
-		sess, _, err := f.st.OpenSessionAs(c, "p", "m", fmt.Sprintf("/w/bulk%03d", i), fmt.Sprintf("cc-bulk%03d", i), "", model.HarnessClaude,
-			time.Time{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.st.PutInbox(c, sess.ID, fmt.Sprintf("/s/bulk%03d", i), "default", store.LaunchObs{Observed: true, Rel: strp(""),
-			Attended: &yes}, time.Now()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	read := func() (string, error) {
-		got, err := f.s.Doorbell(ownerDevice(), DoorbellQuery{Project: "p", Item: "card"})
-		return f.ladder(got), err
-	}
-	if got, err := read(); err == nil {
+	observeRoot(t, f.s, f.st, store.OwnerAccountID, "p", store.DoorbellCandidateMax, f.s.now())
+	if got, err := f.route(t, "card"); err == nil {
 		t.Fatalf("차례 밖 카드 = %q - 상한을 넘으면 오류여야 한다(이 시험의 전제)", got)
 	}
 	ask(t, f.st, "p", "card", f.id["proj"], "owner")
-	if got, err := read(); err != nil || got != "1:proj" {
+	if got, err := f.route(t, "card"); err != nil || got != "1:proj" {
 		t.Fatalf("물은 차례 = %q, %v - 물은 대화 하나만 읽어야 한다", got, err)
 	}
 	var preview string
@@ -476,31 +420,22 @@ func TestRestrictedLadderReadsOnlyTheAskedConversation(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		in, _, err := f.s.ladderRead(c, r, "p", card, keys)
+		_, per, err := f.s.accountLadders(c, r, "p", card, keys, []string{store.OwnerAccountID}, f.s.now())
 		if err != nil {
 			return err
 		}
-		for _, rg := range judge.DoorbellLadder(in) {
-			for _, s := range rg.Sessions {
-				preview += fmt.Sprintf("%d:%s", rg.Rung, f.names()[s.SessionID])
-			}
-		}
+		preview = ladderNames(judge.DoorbellLadder(per[0].In), f.names())
 		return nil
 	}); err != nil || preview != "1:proj" {
 		t.Fatalf("카드 상세의 알림이 갈 칸 = %q, %v", preview, err)
 	}
 }
 
-// 두 초인종(옛 보드의 카드별 받는 곳 읽기 · 원장 초인종 계획)과 카드 상세의 「알림이 갈 칸」은 같은 판정 하나를 쓴다: 물은 세션이 서면
-// 셋이 함께 그 한 칸으로 바뀐다. 계획의 후보도 물은 대화 하나만 읽는다.
-func TestBothDoorbellsFollowTheAsker(t *testing.T) {
+// 원장 초인종 계획과 카드 상세의 「알림이 갈 칸」은 같은 판정 하나를 쓴다(accountLadders): 물은 세션이 서면 둘이 함께 그 한 칸으로
+// 바뀐다. 계획의 후보도 물은 대화 하나만 읽는다.
+func TestPlannerAndPreviewFollowTheAsker(t *testing.T) {
 	f := newPlanFixture(t)
 	f.put(t, planRun1, 0, 0, 1, map[string]int64{f.sb1: 1, f.sb2: 1})
-	for _, id := range []string{f.sb1, f.sb2} {
-		if _, err := f.st.PutInbox(ctx(), id, "/tmp/sock-"+f.names[id], "socket", store.LaunchObs{}, f.clk.now()); err != nil {
-			t.Fatal(err)
-		}
-	}
 	read := func() (preview, plan, cands []string) {
 		t.Helper()
 		shape := func(rungs []judge.Rung) []string {
@@ -517,11 +452,11 @@ func TestBothDoorbellsFollowTheAsker(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			in, _, err := f.s.ladderRead(ctx(), r, "p", card, keys)
+			_, per, err := f.s.accountLadders(ctx(), r, "p", card, keys, []string{"bob"}, f.clk.now())
 			if err != nil {
 				return err
 			}
-			preview = shape(judge.DoorbellLadder(in))
+			preview = shape(judge.DoorbellLadder(per[0].In))
 			var pin judge.PlanInput
 			cs, err := f.s.deviceLadder(ctx(), r, "p", "d", "bob", f.clk.now(), nil, &pin)
 			if err != nil {

@@ -75,7 +75,7 @@ func TestHeaderlessWriteRingsTheSessionOnce(t *testing.T) {
 	sock := r.sock("s-a")
 	r.register(ringE2ECC, sess.ID, sock)
 	r.start()
-	waitFor(t, 20*time.Second, "fd agent 가 세션 관측을 원장에 맡긴다", func() bool {
+	waitFor(t, "fd agent 가 세션 관측을 원장에 맡긴다", func() bool {
 		var n int
 		_ = db.QueryRow(`SELECT count(*) FROM device_session WHERE machine_id = 'm-a' AND session_id = $1`, sess.ID).Scan(&n)
 		return n == 1
@@ -104,7 +104,7 @@ func TestHeaderlessWriteRingsTheSessionOnce(t *testing.T) {
 		t.Fatalf("첫 댓글이 재생(%q)이다", replayed)
 	}
 
-	waitFor(t, 20*time.Second, "받는 세션 소켓에 초인종 줄이 온다", func() bool { return len(sock.lines()) > 0 })
+	waitFor(t, "받는 세션 소켓에 초인종 줄이 온다", func() bool { return len(sock.lines()) > 0 })
 	hold(t, 1500*time.Millisecond, "받는 세션 소켓의 줄은 하나다(중복 0)", func() bool { return len(sock.lines()) == 1 })
 	if replayed := comment(); replayed != "true" {
 		t.Fatalf("같은 키의 다시 보냄이 재생이 아니다(%q)", replayed)
@@ -121,7 +121,7 @@ func TestHeaderlessWriteRingsTheSessionOnce(t *testing.T) {
 	if notes != 1 || ledger != 1 {
 		t.Errorf("알림 행 %d(그중 ledger 댓글 %d) - 머리 없는 쓰기 하나(재생 포함)는 ledger 알림 하나다", notes, ledger)
 	}
-	waitFor(t, 10*time.Second, "시도가 delivered 로 닫힌다", func() bool {
+	waitFor(t, "시도가 delivered 로 닫힌다", func() bool {
 		var n int
 		_ = db.QueryRow(`SELECT count(*) FROM notification_attempt a JOIN notification n ON n.id = a.notification_id
 			WHERE n.item_id = 'ring-e2e' AND a.session_id = $1 AND a.outcome = 'delivered'`, sess.ID).Scan(&n)

@@ -80,9 +80,10 @@ func TestInboxContract(t *testing.T) {
 	}
 }
 
-// TestBoardBookmarkTakesTheScreenCookie 는 걷은 로컬 보드의 책갈피(screen.BoardBookmarkPath)가 화면이라 계정 단계의 화면 쿠키로 보드(web,
-// 여기서는 Fallback)에 닿는가다 - 옛 링크를 여는 것은 브라우저다. 쿠키로 /index.html 이 401 이면 로그인 뒤에도 같은 자리로 돌아와
-// 넘김이 영영 안 일어난다. 같은 쿠키로 REST(/api/v1)는 여전히 Fallback 에 안 닿는다.
+// TestBoardBookmarkTakesTheScreenCookie 는 걷은 로컬 보드의 책갈피(screen.BoardBookmarkPath)가 화면이라 계정 단계의 화면 쿠키로 탑재 안의
+// 보드(web, 여기서는 Fallback)에 닿는가다 - 옛 링크를 여는 것은 브라우저다. 쿠키로 /index.html 이 401 이면 로그인 뒤에도 같은 자리로 돌아와
+// 넘김이 영영 안 일어난다. 탑재 밖의 같은 책갈피는 탑재 안으로 보낸다(mountPage - TestJudgeMountRedirect · TestJudgeLandingTarget).
+// 같은 쿠키로 REST(/api/v1)는 여전히 Fallback 에 안 닿는다.
 func TestBoardBookmarkTakesTheScreenCookie(t *testing.T) {
 	reached := ""
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +94,7 @@ func TestBoardBookmarkTakesTheScreenCookie(t *testing.T) {
 	cookie := withCookie(SessionCookieName, e.exchange(e.bootstrapOn("admin").LoginCode))
 	for _, path := range []string{screen.BoardBookmarkPath + "?project=" + testProject + "&item=card", screen.DashboardPath} {
 		reached = ""
-		if w := e.do(http.MethodGet, path, nil, cookie); w.Code != 299 || reached == "" {
+		if w := e.do(http.MethodGet, testMount+path, nil, cookie); w.Code != 299 || reached == "" {
 			t.Errorf("화면 쿠키로 GET %s = %d(Fallback %q) - 보드에 닿아야 한다: %s", path, w.Code, reached, w.Body.String())
 		}
 	}

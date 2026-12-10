@@ -630,7 +630,8 @@ The full card body convention, person actions and session notification rules: [b
 
 **The local board was retired in 0.104.** The Python board each device ran on its own before (`board/board.py`) and its install
 script (`board/install.sh`) are not in this version. An old bookmark `/index.html?project=<id>&item=<id>` forwards to the server
-board's `/?project=<id>&item=<id>` (303). On a device that had that board installed, clear what is left by hand - a plugin update
+board's `?project=<id>&item=<id>` (the board address from `fd whoami`; 303 - opened outside the board address, it goes through the same
+place inside it). On a device that had that board installed, clear what is left by hand - a plugin update
 does not remove it:
 
 - The launchd agent `com.<user name>.flightdeck-board` - take it down (`launchctl bootout`) and remove its plist in

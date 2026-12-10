@@ -539,7 +539,6 @@ func TestJudgeProjectAdminTakesOnlyBrowserAdmins(t *testing.T) {
 		{Principal{Kind: KindShared, Role: RoleAdmin}, CodeAdminAccountRequired},
 		{Principal{Kind: KindShared, Role: RoleAdmin, Bearer: true}, CodeAdminAccountRequired},
 		{Principal{Kind: KindAnonymous, Role: RoleAdmin}, CodeAdminAccountRequired},
-		{Principal{Kind: KindAnonymous, Role: RoleAdmin, Mode: ModeTransition}, CodeAdminAccountRequired},
 		{Principal{Kind: KindWeb, Role: RoleAdmin, WebSession: "s"}, CodeAdminBrowserOnly},
 		{Principal{Kind: KindDevice, AccountID: "a", Role: RoleAdmin, MachineID: "m", Bearer: true}, CodeAdminBrowserOnly},
 		{Principal{Kind: KindWeb, AccountID: "a", Role: RoleAdmin, WebSession: "s", Bearer: true}, CodeAdminBrowserOnly},

@@ -386,8 +386,7 @@
    "영상: /v.mp4\u2029사람: 확인"
   ],
   "bases": {
-   "repo": "",
-   "preview": ""
+   "repo": ""
   },
   "want": {
    "previews": [],
@@ -428,8 +427,7 @@
    "```"
   ],
   "bases": {
-   "repo": "",
-   "preview": ""
+   "repo": ""
   },
   "want": {
    "previews": [],
@@ -455,8 +453,7 @@
    "링크: 됨 | https://ok.example/"
   ],
   "bases": {
-   "repo": "",
-   "preview": ""
+   "repo": ""
   },
   "want": {
    "previews": [],
@@ -2866,8 +2863,7 @@
    },
    "claimed": false,
    "bases": {
-    "repo": "",
-    "preview": ""
+    "repo": ""
    },
    "want": {
     "id": "x",

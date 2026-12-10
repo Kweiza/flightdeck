@@ -620,7 +620,7 @@ function progV(o) {
     blocked: [{ ID: "jb", Kind: "blocked", Title: "키가 없다", Body: "**본문** 글", At: AGO10, Links: [{ TargetKind: "item", TargetID: "k1" }],
       cards: [{ id: "k1", title: "서버가 준 제목", project: "p", here: true }] }],
     asks: [],
-    coordinator: { rung: 3, sessions: [] },
+    coordinator: { rule: "coordinators", degraded: false, accounts: [{ account_id: "u1", account: { id: "u1", login: "al", name: "앨리스" }, rung: 3, name: "", sessions: [] }] },
     people: [{ account: { id: "u1", login: "al", name: "앨리스" }, sessions: [Object.assign({ claimed: [{ id: "k1", title: "선점 카드", since: AGO10 }], workers: [] }, sess)] }],
     footless: ["s9"], out_of_window: 2, window_sec: 7200, oldest_outside: "2026-01-01T12:00:00Z",
     claims: [{ item: "k1", title: "선점 카드", holder: "s1", since: AGO10, session: sess, close_declared: { Done: 0, Dropped: 0 } }],
@@ -807,8 +807,10 @@ test("결정 기록: 거르기 수 · on, 쪽 글, 줄은 상태 칸 없이 시�
 function subsV(o) {
   return Object.assign({ project: "p", at: NOW, rev: 3, root: "/ws", failures: [], shadowed: [],
     subprojects: [{ name: "web", paths: ["web/"] }], members: [{ id: "m1", path: "libs/m1" }],
-    branches: { branches: [{ kind: "subproject", name: "web", text: "web", open: 2, pinned: 1, coordinator: 0 }, { kind: "member", name: "m1", text: "m1", open: 1, coordinator: 0 }],
-      coordinators: [{ rung: 3, sessions: [] }], project_share_open: 4, project_coordinator: 0, notes: ["가려진 정의가 있다"] },
+    branches: { branches: [{ kind: "subproject", name: "web", text: "web", open: 2, pinned: 1, coordinator: 0 }, { kind: "member", name: "m1", text: "m1", open: 1, coordinator: 1 }],
+      coordinators: [{ rule: "coordinators_sub", degraded: false, accounts: [{ account_id: "u1", account: { id: "u1", login: "al", name: "앨리스" }, rung: 3, name: "", sessions: [] }] },
+        { rule: "coordinators", degraded: false, accounts: [{ account_id: "u1", account: { id: "u1", login: "al", name: "앨리스" }, rung: 3, name: "", sessions: [] }] }],
+      project_share_open: 4, project_coordinator: 1, notes: ["가려진 정의가 있다"] },
     health: { line: "서브 프로젝트 낡음 1건", warn: 1, unknown: 0,
       items: [{ kind: "stale", subproject: "web", level: "warn" }, { kind: "loose", level: "info" }], texts: ["web 범위가 낡았다", "이름 없는 낡음"] },
     history: [{ rev: 3, op: "ack", name: "", at: AGO10, reason: "기준 확인", via: "web", author_login: "al" },
@@ -845,7 +847,8 @@ test("서브 프로젝트 판: 수 · 더하기 · 확인(ack, 줄이 있을 때
   assert.equal(one(row, ".who").textContent, "web");
   assert.deepEqual(texts(kids(row, ".line")[0], ".chip"), ["열린 2", "고정 1"]);
   assert.equal(one(row, ".scope").textContent, "범위: web/");
-  assert.equal(one(kids(row, ".prow")[0], ".who").textContent, "서브 프로젝트 web 조정 세션 없음 → 프로젝트 조정 세션으로 올림");
+  assert.deepEqual(texts(kids(row, ".prow")[0], ".who"), ["받는 계정: 24시간 안에 이 서브 프로젝트에서 조정 세션을 띄운 계정",
+    "계정 앨리스: 서브 프로젝트 web 조정 세션 없음 → 프로젝트 조정 세션으로 올림"], "받는 계정을 고른 줄과 계정마다 첫 칸");
   const drift = all(row, ".line").filter((l) => l.querySelector(".lvl-warn"))[0];
   assert.deepEqual([one(drift, ".chip").textContent, one(drift, ".lvl-warn").textContent], ["낡음", "web 범위가 낡았다"]);
   assert.deepEqual(texts(kids(row, ".wbar")[0], "button"), ["범위 고치기", "지우기"]);
@@ -878,7 +881,7 @@ test("멤버 · 프로젝트 몫 판: 멤버 수 · 줄(경로 · 열린 · 명�
   assert.equal(one(m, ".scope").textContent, "libs/m1");
   assert.deepEqual(texts(kids(m, ".line")[0], ".chip"), ["열린 1"]);
   assert.equal(one(m, ".note").textContent, "명부 파일에서만 고친다");
-  assert.equal(one(kids(m, ".prow")[0], ".who").textContent, "프로젝트 조정 세션");
+  assert.deepEqual(texts(kids(m, ".prow")[0], ".who"), ["받는 계정: 24시간 안에 이 프로젝트에서 조정 세션을 띄운 계정", "계정 앨리스: 프로젝트 조정 세션"]);
   const share = kids(p, ".prow")[1];
   assert.equal(one(share, ".who").textContent, "프로젝트 몫");
   assert.deepEqual(texts(share, ".chip"), ["열린 4"]);

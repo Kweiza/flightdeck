@@ -166,7 +166,7 @@ func plannerRung(t *testing.T, s *Service, names map[string]string, project, ite
 	var out string
 	err := s.st.ReadTx(ctx(), func(r store.Reader) error {
 		var in judge.PlanInput
-		if _, err := s.deviceLadder(ctx(), r, project, item, account, s.now(), &in); err != nil {
+		if _, err := s.deviceLadder(ctx(), r, project, item, account, s.now(), nil, &in); err != nil {
 			return err
 		}
 		top := judge.Rung{}

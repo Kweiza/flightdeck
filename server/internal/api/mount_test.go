@@ -117,6 +117,7 @@ func TestJudgeMountRedirect(t *testing.T) {
 		{"GET", "/", true, cookie, true},
 		{"HEAD", "/", true, cookie, true},
 		{"GET", screen.DashboardPath, true, cookie, true},
+		{"GET", screen.BoardBookmarkPath, true, cookie, true}, // 걷은 로컬 보드의 책갈피(알림 글 · 옛 링크)
 		{"GET", DeviceVerifyPath, true, cookie, true},
 		{"GET", AdminPath, true, cookie, true},
 		{"GET", "/projects/a%2Fb/subprojects", true, cookie, true},
@@ -150,6 +151,7 @@ func TestJudgeLandingTarget(t *testing.T) {
 	}{
 		{"GET", "/", "/", false, true},
 		{"GET", DeviceVerifyPath, DeviceVerifyPath, false, true},
+		{"GET", screen.BoardBookmarkPath, screen.BoardBookmarkPath, false, true},
 		{"HEAD", AdminPath, AdminPath, false, true},
 		{"GET", att, att, false, true},
 		{"POST", "/login", "/", false, true},
@@ -263,6 +265,7 @@ func TestAuthenticatedUnmountedPagesRedirectIntoTheMount(t *testing.T) {
 		{"GET", AdminPath, testMount + AdminPath},
 		{"GET", DeviceVerifyPath + "?code=ABCD-EFGH", testMount + DeviceVerifyPath + "?code=ABCD-EFGH"},
 		{"GET", screen.DashboardPath, testMount + screen.DashboardPath},
+		{"GET", screen.BoardBookmarkPath + "?project=p&item=c", testMount + screen.BoardBookmarkPath + "?project=p&item=c"},
 		{"GET", "/projects/a%2Fb/subprojects", testMount + "/projects/a%2Fb/subprojects"},
 		{"GET", att, testMount + att},
 		{"GET", testMount, testMount + "/"},

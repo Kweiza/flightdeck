@@ -31,8 +31,8 @@ func codesOf(ps []Problem) []string {
 	return out
 }
 
-// composeTableCases 는 cards.json 의 decision 표에 실은 정본 사례의 입력이다(이름이 표의 name 과 같다). 표의 body 가 Compose 의 바이트와 같고,
-// 같은 표를 Python 판(board/test_card_table.py)이 board.py 로 읽어 같은 결정 묶음을 낸다 - 서버가 지은 본문을 두 파서가 같게 읽는다.
+// composeTableCases 는 cards.json 의 decision 표에 실은 정본 사례의 입력이다(이름이 표의 name 과 같다). 표의 body 가 Compose 의 바이트와
+// 같고, 같은 표를 보드의 결정 판정이 읽는다(TestHandDecisionFollowsBoardTable) - 서버가 지은 본문을 보드가 같게 읽는다.
 var composeTableCases = map[string]func() (string, CardFields){
 	"정본 Compose: 판정자 있음": func() (string, CardFields) {
 		d := sampleDecision()
@@ -104,7 +104,7 @@ func TestComposeRoundTrip(t *testing.T) {
 		{"보기 9 · 판정자 하나 · 자유 본문", "## 맥락\n\n여러 줄\n그림: /tmp/a.png", CardFields{Decision: &nine}},
 		{"판정자 없음 · lines", "", CardFields{Decision: &noJudge, Lines: &LinesInput{Human: strs("본다"), Link: &[]LinkInput{{Name: "a | b", URL: "https://x.example/y"}}}}},
 		{"글 칸에 코드 덩이", "", CardFields{Decision: &fenced}},
-		{"lines 만", "본문", CardFields{Lines: &LinesInput{Preview: strs("?tab=1"), Commit: strs("abc1234", "def5678")}}},
+		{"lines 만", "본문", CardFields{Lines: &LinesInput{Preview: strs("https://a.example/?tab=1"), Commit: strs("abc1234", "def5678")}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -280,7 +280,7 @@ func TestCheckDecisionTable(t *testing.T) {
 }
 
 func TestCheckLines(t *testing.T) {
-	ok := LinesInput{Preview: strs("https://a.example/x", "?q=1", "/p", "#h"), Link: &[]LinkInput{{Name: "a|b", URL: "https://a.example"}},
+	ok := LinesInput{Preview: strs("https://a.example/x", "http://b.example/p?q=1#h"), Link: &[]LinkInput{{Name: "a|b", URL: "https://a.example"}},
 		Commit: strs("abc1234"), Human: strs("본다")}
 	if ps := CheckLines(ok); len(ps) > 0 {
 		t.Fatalf("받을 값: %v", codesOf(ps))
@@ -295,6 +295,9 @@ func TestCheckLines(t *testing.T) {
 		code string
 	}{
 		{"미리보기 상대 꼴 아님", LinesInput{Preview: strs("example.com")}, CodeLinePreview},
+		{"미리보기 주소 뒤만(?)", LinesInput{Preview: strs("?q=1")}, CodeLinePreview},
+		{"미리보기 주소 뒤만(/)", LinesInput{Preview: strs("/p")}, CodeLinePreview},
+		{"미리보기 주소 뒤만(#)", LinesInput{Preview: strs("#h")}, CodeLinePreview},
 		{"미리보기 공백", LinesInput{Preview: strs("https://a.example/x y")}, CodeLinePreview},
 		{"링크 url |", LinesInput{Link: &[]LinkInput{{Name: "a", URL: "https://a.example/|b"}}}, CodeLineLink},
 		{"링크 http 아님", LinesInput{Link: &[]LinkInput{{Name: "a", URL: "ftp://a.example"}}}, CodeLineLink},
@@ -319,7 +322,7 @@ func TestCheckBodyTable(t *testing.T) {
 		name, body, code string // code 가 빈 글이면 문제 없음
 	}{
 		{"미리보기 받음", "미리보기: https://a.example/x", ""},
-		{"미리보기 상대 받음", "미리보기: ?tab=2", ""},
+		{"미리보기 주소 뒤만 거절", "미리보기: ?tab=2", CodeLinePreview},
 		{"미리보기 거절", "미리보기: 나중에", CodeLinePreview},
 		{"그림 경로 받음", "그림: /x/a.png", ""},
 		{"그림 참조 받음", "그림: att:sha256:" + strings.Repeat("a", 64) + " a.png", ""},
@@ -558,8 +561,8 @@ func TestCardAudit(t *testing.T) {
 	}
 }
 
-// TestHandDecisionFollowsBoardTable 는 「손 꼴 결정인가」가 보드의 결정 판정과 같은지 공유 표(cards.json 의 decision - Python 판도 같은 표를
-// board.py 로 읽는다)로 잰다: 표의 기대가 결정이면(want 가 null 아님) 손 본문 판정에 decision_handwritten 이 있고, 아니면 없다.
+// TestHandDecisionFollowsBoardTable 는 「손 꼴 결정인가」가 보드의 결정 판정과 같은지 공유 표(cards.json 의 decision)로 잰다:
+// 표의 기대가 결정이면(want 가 null 아님) 손 본문 판정에 decision_handwritten 이 있고, 아니면 없다.
 func TestHandDecisionFollowsBoardTable(t *testing.T) {
 	tb := loadTable(t)
 	nulls := 0
