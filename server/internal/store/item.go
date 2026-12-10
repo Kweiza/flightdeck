@@ -927,8 +927,10 @@ func (t *Tx) CloseItem(ref model.ItemRef, state model.ItemState, closeReason str
 			clip(project, 64), clip(itemID, 64), err)
 	}
 	// 닫기는 처리 흔적이다 - 묶인 세션의 계정 몫은 확인, 나머지는 처리됨(묶인 계정이 없으면 열린 대상 전부). 닫힌 카드의 몫을 먼저 치고
-	// 부모의 닫을 차례 알림(closeTurn)을 그 뒤에 쓴다.
-	if err := t.NotifyTrace(TraceBy{Principal: by.Actor, At: closedAt}, project, itemID, by.SessionID, AckClose, HandledClose); err != nil {
+	// 부모의 닫을 차례 알림(closeTurn)을 그 뒤에 쓴다. by.HeldTurn(finish 의 관문 판정)이 있으면 그 차례의 답은 처리됨으로만 친다 - 이
+	// UPDATE 뒤라 카드가 닫혀 지금 차례를 다시 읽을 수 없어 관문이 잰 값을 받는다.
+	if err := t.NotifyTrace(TraceBy{Principal: by.Actor, At: closedAt, HeldTurn: by.HeldTurn}, project, itemID, by.SessionID, AckClose,
+		HandledClose); err != nil {
 		return nil, err
 	}
 	return t.closeTurn(ref, by)

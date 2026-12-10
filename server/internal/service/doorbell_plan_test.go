@@ -455,7 +455,7 @@ func TestPlannerRestart(t *testing.T) {
 	if len(f.attempts(t, nOpen)) != 1 || len(f.attempts(t, nClosed)) != 2 {
 		t.Fatalf("재기동 전 시도 %v · %v", f.attempts(t, nOpen), f.attempts(t, nClosed))
 	}
-	if _, err := f.s.AckNotification(bobDevice(), nClosed); err != nil {
+	if _, err := f.s.AckNotification(bobDevice(), NotifyAckInput{ID: nClosed}); err != nil {
 		t.Fatal(err)
 	}
 	f.clk.add(91 * time.Second)

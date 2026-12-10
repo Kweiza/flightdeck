@@ -164,8 +164,8 @@ func TestMigrate036And037StayInTheLedgerSchema(t *testing.T) {
 	}
 }
 
-// 전역 쓰기 잠금 안에서 대화(기계, cc)로 세션을 찾는 질의는 색인 session_by_conversation 을 탄다 - 한 기계에 세션 9천 행(운영 원장의 한
-// 기계 규모)을 심고 일반 계획(매개변수 값을 모르는 계획 - Tx 안 질의가 받는 계획)을 잰다. 3중키 UNIQUE(machine_id, worktree,
+// 전역 쓰기 잠금 안에서 대화(기계, cc)로 세션을 찾는 질의는 색인 session_by_conversation 을 탄다 - 한 기계에 세션 수천 행(오래 쓴 기계에
+// 쌓이는 규모)을 심고 일반 계획(매개변수 값을 모르는 계획 - Tx 안 질의가 받는 계획)을 잰다. 3중키 UNIQUE(machine_id, worktree,
 // cc_session_id)는 worktree 를 건너뛰지 못해(PG 17 에 skip scan 이 없다) 기계의 행을 다 훑는다.
 func TestConversationQueriesUseTheConversationIndex(t *testing.T) {
 	ctx := context.Background()

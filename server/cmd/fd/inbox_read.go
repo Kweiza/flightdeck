@@ -84,7 +84,17 @@ func (a *App) runInboxAck(ctx context.Context, args []string, out io.Writer) int
 		fmt.Fprintln(out, "알림 번호는 fd inbox 가 낸 #n 의 n 이다")
 		return 2
 	}
-	res, err := a.cli.Write(ctx, CmdInbox, fmt.Sprintf("/api/v1/notifications/%d/ack", id), struct{}{})
+	// ★ 세션 단서가 있으면 그 세션의 확인으로 싣는다(물은 차례의 답은 물은 대화의 확인이다 - 서버 관문이 잰다). 탐지 실패는 보내지 않는다
+	//   (writeSession) - 빈 세션으로 보내면 그 대화의 확인이 사람의 세션 없는 확인으로 남는다. 단서가 없으면 세션 없는 손 확인이다.
+	sess, err := a.writeSession(ctx, "", "fd inbox ack", true, nil)
+	if err != nil {
+		fmt.Fprintf(out, "알림을 확인으로 치지 않았다(쓰기 0): %v\n", err)
+		return 1
+	}
+	if sess != "" {
+		a.cli.Session = sess
+	}
+	res, err := a.cli.Write(ctx, CmdInbox, fmt.Sprintf("/api/v1/notifications/%d/ack", id), inboxAckReq{SessionID: sess})
 	if err != nil {
 		return inboxFailure(out, "알림을 확인으로 못 쳤다", err)
 	}
@@ -95,6 +105,11 @@ func (a *App) runInboxAck(ctx context.Context, args []string, out io.Writer) int
 	}
 	fmt.Fprintln(out, AckLine(got, a.now()))
 	return 0
+}
+
+// inboxAckReq 는 손 확인의 본문이다. 세션이 없으면 빈 객체다(옛 서버는 본문을 안 읽는다 - 세션 없는 손 확인 그대로).
+type inboxAckReq struct {
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // inboxFailure 는 수신함 요청 실패의 줄과 종료 값이다. 라우트가 없는 404 · 405 는 옛 서버(종료 2), 알림 표면 403(notification_forbidden)은
@@ -233,7 +248,7 @@ func RenderInbox(in service.InboxNotifications, now time.Time) string {
 	if in.Notifications.Unacked == 0 {
 		b.WriteString("미확인 알림 없음\n")
 	} else {
-		fmt.Fprintf(&b, "미확인 알림 %d건 - 처리 흔적(note · pick · amend · finish)을 남기면 저절로 확인된다, 손 확인은 fd inbox ack <id>\n",
+		fmt.Fprintf(&b, "미확인 알림 %d건 - 처리 흔적(note · pick · amend · finish)을 남기면 저절로 확인된다(열린 물은 차례의 답은 pick · finish 만), 손 확인은 fd inbox ack <id>\n",
 			in.Notifications.Unacked)
 		for _, n := range in.Notifications.Items {
 			fmt.Fprintf(&b, "  #%d %s · %s 「%s」 · %s 전\n", n.ID, kindName(n.Kind), card(n.Project, n.Item), safeLine(n.Title, 80),

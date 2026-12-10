@@ -612,6 +612,17 @@ func (a *App) runFinish(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintln(out, "항목은 닫지 않았다 — 고쳐서 다시 불러라.")
 		return 2
 	}
+	// ★ 차례 조건은 그것을 아는 서버(관문 표지)에만 싣는다 - 옛 서버는 모르는 칸을 버리고 조건 없이 닫는다. 세션 열기(쓰기)보다 먼저 잰다.
+	switch {
+	case *expectTurn < 0:
+		fmt.Fprintln(out, "--expect-turn 은 물은 차례의 처음 진입 id(양수)다")
+		return 2
+	case *expectTurn > 0:
+		if err := a.requireAskerGate(ctx); err != nil {
+			fmt.Fprintf(out, "마무리하지 않았다(쓰기 0): %v\n", err)
+			return 1
+		}
+	}
 	sess, err := a.sessionID(ctx, *session)
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("마무리하지 못했다", err, nil))
@@ -1610,7 +1621,7 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 	}
 	// 작업자 닫기 훅이 거절된 finish 의 원보고를 남긴 벌 수다(30일 뒤 걷힌다) - 남은 것은 아직 안 옮긴 작업자 보고일 수 있다.
 	if n := workerRecoveryCount(a.env); n > 0 {
-		fmt.Fprintf(out, "  작업자 닫기 복구 파일 %d벌 (%s · 30일 지나면 걷는다, 다시 보내기: fd hook worker-replay <…replay.json>)\n",
+		fmt.Fprintf(out, "  작업자 닫기 복구 파일 %d벌 (%s · 30일 지나면 걷는다, 다시 보내기 · 인계 글: fd hook worker-replay <…replay.json>)\n",
 			n, workerRecoveryDirPath(a.env))
 	}
 	// 격리된 판단은 **버려진 것이 아니라 옮겨진 것**이다. 안 찍으면 조용히 사라진 것과 같다.

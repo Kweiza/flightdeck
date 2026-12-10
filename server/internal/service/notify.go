@@ -231,12 +231,30 @@ type NotifyAckResult struct {
 	Unchanged    bool               `json:"unchanged"`
 }
 
+// NotifyAckInput 은 손 확인 하나다. SessionID 는 확인한 세션이다(비면 세션 없는 손 확인 - acked_session NULL, 관문을 안 잰다).
+type NotifyAckInput struct {
+	ID        int64
+	SessionID string
+}
+
 // AckNotification 은 주체 계정 몫의 알림 id 를 손으로 확인한다(어느 기기에서든 - 계정의 것이다). 상태가 단조라 같은 요청의 재시도는
 // 되돌릴 것이 없다(둘째부터 unchanged).
-func (s *Service) AckNotification(ctx context.Context, id int64) (NotifyAckResult, error) {
+//
+// 세션을 실었으면 세션 몫의 쓰기라 맨 앞에서 그 세션을 연 기기인가를 잰다(actOnSession - 없는 세션 404, 남의 기기 403). 그 뒤 한 Tx 안의
+// 순서(DESIGN 「처리 확인의 차례」): ① 지금 주체 · 세션 재인가(잠금 안의 지금 주체로 같은 판정) → ② 계정 대상 확인(남의 알림 · 없는 알림
+// 404 - 카드를 읽기 전이라 남의 알림 id 로 관문 재료를 엿보지 못한다) → ③ 관문(세션을 실었고, 그 알림이 지금 열린 물은 차례에 묶인 답이며
+// 아직 미확인일 때만 - 지금 판은 그림자라 판정 · 로그뿐이다) → ④ 확인 쓰기.
+func (s *Service) AckNotification(ctx context.Context, in NotifyAckInput) (NotifyAckResult, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "notification ack"); err != nil {
+		return NotifyAckResult{}, err
+	}
 	if _, err := notifyAccount(ctx); err != nil {
 		return NotifyAckResult{}, err
 	}
+	if s.afterGate != nil {
+		s.afterGate() // 시험의 끼움 자리 - 잠금 밖 세션 인가를 지난 뒤 · 쓰기 Tx 앞
+	}
+	id := in.ID
 	var out NotifyAckResult
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
 		now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
@@ -246,7 +264,31 @@ func (s *Service) AckNotification(ctx context.Context, id int64) (NotifyAckResul
 		if v := CanUseNotifications(now); !v.OK { // 잠금 안의 지금 주체로 다시 잰다
 			return &NotificationForbiddenError{Reason: v.Reason}
 		}
-		n, changed, err := t.AckNotification(now.AccountID, id, s.now())
+		if in.SessionID != "" {
+			sess, err := t.GetSession(in.SessionID)
+			if err != nil {
+				return err // 없음은 store 의 NotFound(404) 그대로다
+			}
+			if v := CanActOnSession(now, sess); !v.OK {
+				return &SessionForbiddenError{What: "notification ack", SessionID: in.SessionID, Reason: v.Reason}
+			}
+		}
+		ref, err := t.NotificationTargetOf(now.AccountID, id)
+		if err != nil {
+			return err
+		}
+		if in.SessionID != "" && ref.Open {
+			asked, err := t.AskedTurn(ref.Project, ref.Item)
+			if err != nil {
+				return err
+			}
+			if judge.TurnBoundAck(ref.Turn, asked) {
+				if _, _, err := s.askerGate(ctx, t, judge.GateAck, ref.Project, ref.Item, in.SessionID); err != nil {
+					return err
+				}
+			}
+		}
+		n, changed, err := t.AckNotification(now.AccountID, id, in.SessionID, s.now())
 		if err != nil {
 			return err
 		}

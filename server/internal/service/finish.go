@@ -390,10 +390,13 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 				return err
 			}
 		}
-		// ★ 물은 차례 관문 - 재인가 뒤 · 예약 이벤트 앞이다(asker_gate.go). 열린 물은 차례가 아닌 카드는 카드 한 줄 읽고 지난다.
-		if err := s.askerGate(ctx, t, judge.GateFinish, in.Project, in.ItemID, in.SessionID); err != nil {
+		// ★ 물은 차례 관문 - 재인가 뒤 · 예약 이벤트 앞이다(asker_gate.go). 열린 물은 차례가 아닌 카드는 카드 한 줄 읽고 지난다. 그
+		//   판정이 닫기 흔적이 확인하지 않을 차례(heldTurn)를 정한다 - 닫은 뒤에는 카드의 열린 차례를 다시 읽을 수 없다.
+		gateIn, gateV, err := s.askerGate(ctx, t, judge.GateFinish, in.Project, in.ItemID, in.SessionID)
+		if err != nil {
 			return err
 		}
+		heldTurn := judge.CloseHeldTurn(gateIn, gateV)
 		// ★ 시도를 **먼저** 예약한다. Tx.LogEvent 는 롤백된 뒤에도 흘러가므로
 		//   "무엇을 시도했다 실패했나"가 원장에 남는다 — 끝에 두면 성공한 것만 세게 되고,
 		//   그러면 §10 의 "세션당 쓰기 호출 수"가 실패를 못 본다.
@@ -685,7 +688,7 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		// ③ 항목 종료(선점 반납을 포함한다). 이것이 부모의 마지막 열린 자식이었으면 같은 트랜잭션에 item.children_closed 가 들어가고
 		//   (전이 판정 · 기록의 실패는 이 마무리 전체를 되감는다 - store 의 closeTurn), 꼬리 칸만 저장점에서 읽는다(parentTurnTail).
 		turn, err := t.FinishItemAs(model.ItemRef{Project: in.Project, Item: in.ItemID}, in.Outcome, in.CloseReason,
-			store.Closer{Via: store.CloseViaFinish, Actor: principalOf(ctx), SessionID: in.SessionID, At: now})
+			store.Closer{Via: store.CloseViaFinish, Actor: principalOf(ctx), SessionID: in.SessionID, At: now, HeldTurn: heldTurn})
 		if err != nil {
 			return err
 		}

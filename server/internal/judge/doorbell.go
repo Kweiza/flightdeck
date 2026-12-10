@@ -185,7 +185,7 @@ func (c LadderCandidate) conversation() CardSession { return CardSession{Machine
 func askerLadder(a CardSession, cands []LadderCandidate) []Rung {
 	same := make([]LadderCandidate, 0, 1)
 	for _, c := range cands {
-		if a.SameConversation(c.conversation()) {
+		if a.SameLedgerConversation(c.conversation()) {
 			same = append(same, c)
 		}
 	}
@@ -281,7 +281,7 @@ func cardRung(sessions []CardSession, cands []LadderCandidate) map[string]bool {
 			continue
 		}
 		for _, c := range cands {
-			if cs.SameConversation(c.conversation()) {
+			if cs.SameLedgerConversation(c.conversation()) {
 				out[c.Inbox.SessionID] = true
 			}
 		}

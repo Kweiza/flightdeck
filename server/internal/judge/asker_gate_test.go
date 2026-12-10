@@ -6,7 +6,7 @@ import (
 )
 
 // 같은 대화는 기계 · cc 가 모두 차 있고 같을 때뿐이다 - 한쪽만 같거나 빈 열쇠는 아니다.
-func TestCardSessionSameConversation(t *testing.T) {
+func TestCardSessionSameLedgerConversation(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		a, b CardSession
@@ -19,7 +19,7 @@ func TestCardSessionSameConversation(t *testing.T) {
 		{"빈 cc", CardSession{Machine: "m"}, CardSession{Machine: "m"}, false},
 		{"같은 행 id 라도 cc 가 바뀌면(rekey) 다른 대화", CardSession{ID: "s", Machine: "m", CC: "c"}, CardSession{ID: "s", Machine: "m", CC: "c2"}, false},
 	} {
-		if got := c.a.SameConversation(c.b); got != c.want {
+		if got := c.a.SameLedgerConversation(c.b); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -221,6 +221,22 @@ func TestTurnBoundAck(t *testing.T) {
 			if got := TurnBoundAck(c.notif, AskedOpen{Turn: c.open, Asked: lim.l}); got != c.want {
 				t.Errorf("%s · %s: %v, want %v", lim.name, c.name, got, c.want)
 			}
+		}
+	}
+}
+
+// 닫기가 확인으로 적지 않을 차례는 답의 수신권이 없는 갈래(선점 행의 마무리 · 세션 없는 쓰기 · 그림자의 거절)의 그 차례뿐이다. 물은
+// 대화 자신과 관문이 열린 갈래는 지금처럼 확인한다(0). 차례가 없으면(0) 늘 0 이다.
+func TestCloseHeldTurn(t *testing.T) {
+	for k, want := range map[GateKind]int64{
+		PassAsker: 0, OpenNoTurn: 0, OpenNoAsker: 0, OpenAskerGone: 0,
+		PassHolder: 7, OpenSessionless: 7, Refuse: 7,
+	} {
+		if got := CloseHeldTurn(GateInput{Op: GateFinish, Turn: 7}, GateVerdict{Kind: k}); got != want {
+			t.Errorf("%s: %d, want %d", k, got, want)
+		}
+		if got := CloseHeldTurn(GateInput{Op: GateFinish}, GateVerdict{Kind: k}); got != 0 {
+			t.Errorf("%s · 차례 없음: %d, want 0", k, got)
 		}
 	}
 }

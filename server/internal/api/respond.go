@@ -107,12 +107,24 @@ func (s *server) logInternal(r *http.Request, msg string, err error) {
 // 키의 U+0000 · 짝 없는 서로게이트 · 깨진 UTF-8 은 400 이다(ClassifyError 의 *nulesc.Refusal). 짝 없는 서로게이트 · 깨진 UTF-8
 // 은 풀기가 U+FFFD 로 바꿔 흔적을 지우므로 푼 바이트 그대로(dec.InputOffset 까지)를 잰다.
 func (s *server) decode(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return s.decodeJSON(w, r, dst, false)
+}
+
+// decodeOptional 은 본문이 선택인 요청의 decode 다 - 빈 본문(없음 · 공백뿐)은 dst 를 영값 그대로 두고 통과한다(본문 칸을 나중에 더한
+// 경로가 옛 클라이언트의 빈 요청을 계속 받는다). 그 밖은 decode 와 같다(깨진 JSON 400 · 입력 규칙).
+func (s *server) decodeOptional(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return s.decodeJSON(w, r, dst, true)
+}
+
+func (s *server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any, optional bool) bool {
 	var raw bytes.Buffer
 	dec := json.NewDecoder(io.TeeReader(http.MaxBytesReader(w, r.Body, s.opt.MaxBodyBytes), &raw))
 	err := dec.Decode(dst)
 	switch {
 	case err == nil:
 		return s.checkInput(w, r, raw.Bytes()[:dec.InputOffset()], dst)
+	case errors.Is(err, io.EOF) && optional:
+		return true
 	case errors.Is(err, io.EOF):
 		s.writeError(w, r, badRequest("empty_body", "요청 본문이 비었다", "JSON 객체 하나를 실어라."))
 		return false

@@ -218,7 +218,22 @@ func (t *Tx) askMaterial(w NotifyWrite, paths, pin string, in *judge.NotifyInput
 type TraceBy struct {
 	Principal auth.Principal
 	At        time.Time
+	// HeldTurn 은 이 흔적이 확인으로 적지 않을 열린 물은 차례(처음 진입 id)다 - 닫기(CloseItem)만 싣는다(finish 의 관문 판정이 정한
+	// judge.CloseHeldTurn). 0 이면 거르지 않는다. 일반 활동(판단 · 개정 · 자기 선점 놓기)은 이 칸 없이 지금 열린 차례를 이 Tx 에서 읽어
+	// 거른다(generalTrace).
+	HeldTurn int64
 }
+
+// generalTrace 는 흔적의 길 ackVia 가 일반 활동(판단 · 개정 · 자기 선점 놓기)인가다. 일반 활동은 지금 열린 물은 차례에 묶인 답
+// (judge.TurnBoundAck)을 확인하지 않는다 - 그 답은 물은 대화가 pick · finish · 손 확인으로 처리한다(물은 세션 유무와 무관).
+func generalTrace(ackVia string) bool {
+	return ackVia == AckJudgment || ackVia == AckRevision || ackVia == AckRelease
+}
+
+// turnBoundSQL 은 카드 (project, item_id) 의 알림 가운데 차례 묶음이 열린 차례 held 인 것의 id 다(인자: project, item_id, held). held 가
+// 양수일 때만 쓴다 - 그때 「turn = held」는 judge.TurnBoundAck(알림 turn, 지금 차례 held)의 SQL 꼴이다(NULL · 0 · 다른 차례는 안 맞는다).
+// 알림 색인(notification_by_item)으로 그 카드의 행만 짚는다.
+const turnBoundSQL = `SELECT id FROM notification WHERE project = ? AND item_id = ? AND turn = ?`
 
 // traceAccount 는 처리 흔적을 남긴 세션의 몫을 **확인**으로 칠 계정이다(빈 글이면 확인할 계정이 없다). 순수 함수다.
 //
@@ -239,6 +254,9 @@ func traceAccount(p auth.Principal, sessMachine, sessAccount string) string {
 //   - ackVia(비지 않으면): 흔적을 쓴 세션의 계정 몫을 확인으로 친다 - 그 계정은 주체로 묶인 것이어야 한다(traceAccount).
 //   - handledVia(선점 · 닫기만): 다른 계정 몫을 처리됨으로 친다. 묶인 계정이 없으면 닫기만 열린 대상 전부이고, 선점은 아무것도 안
 //     바꾼다 - 누가 맡았는지를 계정으로 못 가리는 선점(공용 토큰 · 남의 주체가 실은 세션 id)이 남의 알림을 지우지 않게.
+//   - 열린 물은 차례에 묶인 답(judge.TurnBoundAck): 일반 활동(generalTrace)은 확인하지 않는다 - 그 차례를 이 Tx 에서 다시 읽는다(열린
+//     대상이 있고 묶인 계정이 있을 때만). 닫기는 by.HeldTurn 이 양수면 그 차례의 답을 확인하지 않고 어느 계정 몫이든 처리됨으로만
+//     친다(선점 행의 마무리 · 세션 없는 닫기 - 답을 받은 것이 아니다). 그 밖의 답(turn NULL · 0 · 끝난 차례)은 지금처럼이다.
 //
 // ★ 묶인 계정이 나오면 같은 Tx 에서 그 주체의 자격을 다시 잰다(ActorNow) - 게이트가 본 토큰이 쓰기 잠금을 기다리는 사이 철회 · 교체됐으면
 // auth.ErrActorGone 으로 흔적과 확인을 함께 되감는다(사라진 자격증명이 확인 기록을 남기지 않는다).
@@ -279,11 +297,24 @@ func (t *Tx) NotifyTrace(by TraceBy, project, itemID, sessionID, ackVia, handled
 			return err
 		}
 	}
+	held := by.HeldTurn
+	if bound != "" && generalTrace(ackVia) {
+		cur, err := t.AskedTurn(project, itemID)
+		if err != nil {
+			return err
+		}
+		held = cur.Turn
+	}
 	stamp := fmtTime(atStamp(at))
 	if bound != "" && ackVia != "" {
-		if _, err := t.tx.ExecContext(t.ctx, `UPDATE notification_target SET acked_at = ?, ack_via = ?, acked_session = ?
-			WHERE project = ? AND item_id = ? AND account_id = ? AND acked_at IS NULL AND handled_at IS NULL`,
-			stamp, ackVia, sessionID, project, itemID, bound); err != nil {
+		q := `UPDATE notification_target SET acked_at = ?, ack_via = ?, acked_session = ?
+			WHERE project = ? AND item_id = ? AND account_id = ? AND acked_at IS NULL AND handled_at IS NULL`
+		args := []any{stamp, ackVia, sessionID, project, itemID, bound}
+		if held > 0 { // 열린 물은 차례의 답은 확인하지 않는다(위 「열린 물은 차례에 묶인 답」)
+			q += ` AND notification_id NOT IN (` + turnBoundSQL + `)`
+			args = append(args, project, itemID, held)
+		}
+		if _, err := t.tx.ExecContext(t.ctx, q, args...); err != nil {
 			return fmt.Errorf("알림 확인 실패(project=%q id=%q): %w", clip(project, 64), clip(itemID, 64), err)
 		}
 	}
@@ -293,7 +324,12 @@ func (t *Tx) NotifyTrace(by TraceBy, project, itemID, sessionID, ackVia, handled
 	q := `UPDATE notification_target SET handled_at = ?, handled_via = ?, handled_session = ?
 		WHERE project = ? AND item_id = ? AND acked_at IS NULL AND handled_at IS NULL`
 	args := []any{stamp, handledVia, nullStr(sessionID), project, itemID}
-	if bound != "" { // 묶인 계정이 없으면(닫기만 여기 온다) 조건을 문장에서 뺀다 - `account_id <> NULL` 은 아무 행도 안 잡는다
+	switch {
+	case bound == "": // 묶인 계정이 없으면(닫기만 여기 온다) 조건을 문장에서 뺀다 - `account_id <> NULL` 은 아무 행도 안 잡는다
+	case held > 0: // 남긴 차례의 답은 묶인 계정 몫도 처리됨이다(확인은 위에서 안 했다)
+		q += ` AND (account_id <> ? OR notification_id IN (` + turnBoundSQL + `))`
+		args = append(args, bound, project, itemID, held)
+	default:
 		q += ` AND account_id <> ?`
 		args = append(args, bound)
 	}
@@ -413,12 +449,42 @@ func NotificationIn(ctx context.Context, r Reader, account string, id int64) (mo
 	return n, nil
 }
 
-// AckNotification 은 받는 계정 account 몫의 알림 id 를 손으로 확인한다(ack_via manual, 확인 세션 없음). 이미 확인 · 처리됨이면 안 바꾸고
-// changed 가 거짓이다. 그 계정의 대상이 아니면 ErrNotFound 다(NotificationIn 과 같은 규칙).
-func (t *Tx) AckNotification(account string, id int64, at time.Time) (model.Notification, bool, error) {
-	res, err := t.tx.ExecContext(t.ctx, `UPDATE notification_target SET acked_at = ?, ack_via = ?, acked_session = NULL
+// NotifyTargetRef 는 받는 계정 하나 몫의 알림 하나의 좌표다(손 확인이 관문 재료를 읽기 전에 잰다).
+type NotifyTargetRef struct {
+	Project, Item string
+	// Turn 은 그 알림이 난 순간의 차례 묶음이다(notification.turn - nil 은 이 판 앞, 0 은 차례 밖, 양수는 처음 진입 id).
+	Turn *int64
+	// Open 은 그 계정 몫이 아직 미확인인가다(확인 · 처리됨 둘 다 빈 것).
+	Open bool
+}
+
+// NotificationTargetOf 는 받는 계정 account 몫의 알림 id 의 좌표다. 그 계정의 대상이 아니면 ErrNotFound 다(NotificationIn 과 같은 규칙 -
+// 남의 알림 · 없는 알림을 가르지 않는다). 카드를 읽지 않는다 - 남의 알림 id 로 카드 상태를 엿보지 못하게 손 확인이 관문보다 먼저 부른다.
+func (t *Tx) NotificationTargetOf(account string, id int64) (NotifyTargetRef, error) {
+	var out NotifyTargetRef
+	var turn sql.NullInt64
+	err := t.tx.QueryRowContext(t.ctx, `SELECT t.project, t.item_id, n.turn, (t.acked_at IS NULL AND t.handled_at IS NULL)
+		FROM notification_target t JOIN notification n ON n.id = t.notification_id WHERE t.account_id = ? AND t.notification_id = ?`,
+		account, id).Scan(&out.Project, &out.Item, &turn, &out.Open)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return NotifyTargetRef{}, notFound(NFNotification, "", fmt.Sprint(id))
+	case err != nil:
+		return NotifyTargetRef{}, fmt.Errorf("알림 대상 조회 실패(id=%d): %w", id, err)
+	}
+	if turn.Valid {
+		out.Turn = &turn.Int64
+	}
+	return out, nil
+}
+
+// AckNotification 은 받는 계정 account 몫의 알림 id 를 손으로 확인한다(ack_via manual). session 은 확인한 세션이다(acked_session - 비면
+// 세션 없는 손 확인이라 NULL). 세션의 인가 · 관문은 부른 쪽이 같은 Tx 에서 먼저 잰다. 이미 확인 · 처리됨이면 안 바꾸고 changed 가 거짓이다.
+// 그 계정의 대상이 아니면 ErrNotFound 다(NotificationIn 과 같은 규칙).
+func (t *Tx) AckNotification(account string, id int64, session string, at time.Time) (model.Notification, bool, error) {
+	res, err := t.tx.ExecContext(t.ctx, `UPDATE notification_target SET acked_at = ?, ack_via = ?, acked_session = ?
 		WHERE notification_id = ? AND account_id = ? AND acked_at IS NULL AND handled_at IS NULL`,
-		fmtTime(atStamp(at)), AckManual, id, account)
+		fmtTime(atStamp(at)), AckManual, nullStr(session), id, account)
 	if err != nil {
 		return model.Notification{}, false, fmt.Errorf("알림 손 확인 실패(id=%d): %w", id, err)
 	}

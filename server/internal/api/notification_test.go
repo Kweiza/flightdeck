@@ -296,3 +296,59 @@ func TestNotifySurface(t *testing.T) {
 		}
 	}
 }
+
+// 손 확인의 본문은 선택이다: {"session_id"} 를 실으면 세션 몫의 쓰기라 그 세션을 연 기기만 한다(같은 계정의 다른 기기 403, 없는 세션
+// 404) - 확인한 세션은 acked_session 에 남는다. 빈 본문 · {} 는 세션 없는 손 확인이고, 깨진 JSON 은 400 이다. 같은 키의 재생도 지금
+// 세션 인가를 다시 잰다(ReplaySessionWrite) - 세션의 기기가 바뀐 뒤의 재생은 옛 200 이 아니라 403 이다.
+func TestNotificationAckCarriesTheSession(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	admin := e.bootstrapOn("admin").AccountID
+	adm := bearer(e.device("m-a", admin))
+	other := bearer(e.device("m-o", admin))
+	sess := e.openSessionWith("cc-a", nil, adm)
+	ids := map[string]string{}
+	for _, c := range []string{"c1", "c2", "c3", "c4"} {
+		e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": c, "title": "t", "body": "b"}, adm), c)
+		ids[c] = e.rawCell("SELECT id::text FROM notification WHERE item_id = '" + c + "'")
+	}
+	path := func(c string) string { return "/api/v1/notifications/" + ids[c] + "/ack" }
+	acked := func(c string) string {
+		return e.rawCell("SELECT coalesce(ack_via, 'open') || ' ' || coalesce(acked_session, '-') FROM notification_target WHERE notification_id = " +
+			ids[c])
+	}
+	refuse := func(name string, w *httptest.ResponseRecorder, status int, code string) {
+		t.Helper()
+		if w.Code != status {
+			t.Fatalf("%s = %d %s", name, w.Code, w.Body.String())
+		}
+		if got, _ := errorOf(t, w)["code"].(string); got != code {
+			t.Fatalf("%s 코드 = %s, want %s", name, got, code)
+		}
+		if got := acked("c1"); got != "open -" {
+			t.Fatalf("%s 뒤 c1 = %s", name, got)
+		}
+	}
+	refuse("같은 계정 다른 기기의 세션", e.write(http.MethodPost, path("c1"), map[string]any{"session_id": sess}, other), http.StatusForbidden,
+		"session_not_yours")
+	refuse("없는 세션", e.write(http.MethodPost, path("c1"), map[string]any{"session_id": "no-such"}, adm), http.StatusNotFound, "not_found")
+	refuse("깨진 JSON", e.write(http.MethodPost, path("c1"), `{"session_id":`, adm), http.StatusBadRequest, "bad_json")
+
+	e.okBody(t, e.write(http.MethodPost, path("c1"), "", adm), "빈 본문")
+	e.okBody(t, e.write(http.MethodPost, path("c2"), map[string]any{}, adm), "빈 객체")
+	e.okBody(t, e.write(http.MethodPost, path("c3"), map[string]any{"session_id": sess}, adm), "세션의 확인")
+	for c, want := range map[string]string{"c1": "manual -", "c2": "manual -", "c3": "manual " + sess} {
+		if got := acked(c); got != want {
+			t.Errorf("%s = %s, want %s", c, got, want)
+		}
+	}
+
+	key := withKey("k-ack-replay")
+	if w := e.do(http.MethodPost, path("c4"), map[string]any{"session_id": sess}, adm, key); w.Code != http.StatusOK {
+		t.Fatalf("첫 확인 = %d %s", w.Code, w.Body.String())
+	}
+	e.rawExec("UPDATE session SET machine_id = 'm-o' WHERE id = " + sqlLit(sess))
+	w := e.do(http.MethodPost, path("c4"), map[string]any{"session_id": sess}, adm, key)
+	if w.Code != http.StatusForbidden || w.Header().Get("Idempotency-Replayed") != "" {
+		t.Fatalf("세션 기기가 바뀐 뒤의 재생 = %d %s (재생 %q)", w.Code, w.Body.String(), w.Header().Get("Idempotency-Replayed"))
+	}
+}

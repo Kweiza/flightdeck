@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -16,9 +17,9 @@ import (
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-// 작업자 훅이 물은 차례 관문(409 asker_only)을 받는 쪽: 카드 훅은 이번 호출이 단 running 만 되돌리고, 닫기 훅은 처음 거절된 단계 · 코드 ·
-// 차례를 묶음에 남기며, 다시 태우기는 「아직 준비 안 됨」 거절을 고치지 않아도 다시 보내되 차례 조건(expect_turn)은 관문 표지가 있는
-// 서버에만 싣는다. 이 판의 서버는 관문을 그림자로만 돌리므로(409 를 안 낸다) 거절은 다른 확정 거절로 만들고 묶음의 코드를 바꿔 잰다.
+// 작업자 훅이 물은 차례 관문(409 asker_only)을 받는 쪽: 카드 훅은 이번 호출이 단 running 만 되돌리고, 닫기 훅은 처음 거절된 단계(진단)와
+// finish 거절의 코드 · 차례를 묶음에 남기며, 다시 태우기는 「아직 준비 안 됨」 거절을 고치지 않아도 다시 보내되 차례 조건(expect_turn)은
+// 관문 표지가 있는 서버에만 싣는다. 이 판의 서버는 관문을 그림자로만 돌리므로(409 를 안 낸다) asker_only 는 replaySpy 가 경로마다 낸다.
 
 // 카드 훅: 카드 셋 가운데 셋째가 거절되면 작업자를 안 띄우고(deny, 서버 문구를 싣는다), 이번 호출이 실제로 단 running(첫째)만 뗀다 - 이미
 // running 이던 둘째(남의 띄우기)는 그대로다.
@@ -64,7 +65,8 @@ func rewriteBind(t *testing.T, replay string, edit func(*workerBind)) {
 	}
 }
 
-// 닫기 훅의 묶음은 처음 확정 거절된 단계를 싣는다: 남이 쥔 카드면 pick(그 뒤 떼기 · finish 도 이어 간다), 규약 거절이면 finish.
+// 닫기 훅의 묶음은 처음 확정 거절된 단계를 싣는다: 남이 쥔 카드면 pick(그 뒤 떼기 · finish 도 이어 간다), 규약 거절이면 finish. 코드는
+// finish 의 거절이다(남이 쥔 카드의 finish 도 claim_held).
 func TestWorkerCloseBundleRecordsTheFirstRefusedStep(t *testing.T) {
 	h := newHarness(t)
 	repo := fdRepo(t, true)
@@ -79,8 +81,8 @@ func TestWorkerCloseBundleRecordsTheFirstRefusedStep(t *testing.T) {
 		t.Fatalf("전제: %s", sm)
 	}
 	replay := replayPath(t, h)
-	if _, b := readReplay(t, replay); b.Step != workerStepPick || b.Code == "" || b.Turn != 0 || !b.Definite {
-		t.Fatalf("남이 쥔 카드의 묶음 step=%q code=%q turn=%d definite=%v(want pick · 코드 · 0 · 참)", b.Step, b.Code, b.Turn, b.Definite)
+	if _, b := readReplay(t, replay); b.Step != workerStepPick || b.Code != "claim_held" || b.Turn != 0 || !b.Definite {
+		t.Fatalf("남이 쥔 카드의 묶음 step=%q code=%q turn=%d definite=%v(want pick · claim_held · 0 · 참)", b.Step, b.Code, b.Turn, b.Definite)
 	}
 	if err := os.RemoveAll(strings.TrimSuffix(replay, ".replay.json") + ".bind.json"); err != nil {
 		t.Fatal(err)
@@ -98,47 +100,133 @@ func TestWorkerCloseBundleRecordsTheFirstRefusedStep(t *testing.T) {
 	}
 }
 
-// 사람 차례 돌림(FD_OWNER) · 막힘(FD_BLOCKED)의 꼬리표 쓰기가 거절되면 원보고와 묶음(step owner · blocked)을 남긴다. 다시 태우기는 그 묶음을
-// 자동으로 보내지 않고 인계 글만 낸다.
+// 사람 차례 돌림(FD_OWNER) · 막힘(FD_BLOCKED)의 꼬리표 쓰기가 물은 차례 관문에 거절되면(409 asker_only) 원보고와 묶음(step owner ·
+// blocked, 그 코드 · 차례)을 남긴다. 다시 태우기는 그 묶음을 자동으로 보내지 않고 인계 글만 낸다. 관문과 무관한 실패(담당자를 못 정하는
+// 409 · 없는 카드 404)는 결과 줄만 내고 묶음을 안 남긴다 - 다시 할 일이 없는 복구 파일이 셈만 늘린다.
 func TestWorkerCloseOwnerAndBlockedRefusalsLeaveAHandoff(t *testing.T) {
-	h, cnt := countingHarness(t)
+	h := newHarness(t)
+	spy := &replaySpy{}
+	h.down()
+	h.wrap = spy.wrap
+	h.up()
 	repo := fdRepo(t, true)
 	h.addItem("wg-o")
-	tu := h.launch(repo, "fd:wg-o 하라") // 계정이 없는 원장이라 사람 차례의 담당자를 못 정한다(409)
+	tu := h.launch(repo, "fd:wg-o 하라") // 계정이 없는 원장이라 사람 차례의 담당자를 못 정한다(409 - 관문과 무관)
 	_, out := h.run(closePayload(t, repo, "agent-own12345", tu, "FD_OWNER wg-o\n"), "hook", "worker-close")
 	sm := systemMessageOf(t, out)
-	mustContain(t, "결과 줄", sm, "wg-o: 사람 차례로 실패", "원보고를 남겼다", "자동으로 다시 보내지 않는다", ".report.txt")
-	replay := replayPath(t, h)
-	w, b := readReplay(t, replay)
-	if b.Step != workerStepOwner || b.Code == "" || !b.Definite || b.Item != "wg-o" || w.Outcome != "" {
-		t.Fatalf("사람 차례 돌림 묶음 %+v · 요청 %+v", b, w)
+	mustContain(t, "결과 줄", sm, "wg-o: 사람 차례로 실패")
+	h.recordCard("tu-ghost", "wg-ghost")
+	_, out = h.run(closePayload(t, repo, "agent-blk12345", "tu-ghost", "FD_BLOCKED wg-ghost 서버가 없다\n"), "hook", "worker-close")
+	if sm2 := systemMessageOf(t, out); strings.Contains(sm+sm2, "원보고를 남겼다") {
+		t.Fatalf("관문과 무관한 실패에 인계 묶음을 남겼다:\n%s\n%s", sm, sm2)
 	}
-	cnt.reset()
-	code, o := h.run("", "hook", "worker-replay", replay)
-	if code != 1 || !strings.Contains(o, "자동으로 다시 보내지 않는다") || !strings.Contains(o, strings.TrimSuffix(replay, ".replay.json")+".report.txt") ||
-		cnt.total() != 0 {
-		t.Fatalf("사람 차례 돌림 묶음의 다시 태우기 rc=%d 쓰기 POST %d:\n%s", code, cnt.total(), o)
+	if _, names := recoveryFiles(t, h); len(names) != 0 {
+		t.Fatalf("관문과 무관한 실패의 복구 파일: %v", names)
 	}
 
+	h.addItem("wg-o2")
+	tu = h.launch(repo, "fd:wg-o2 하라")
+	spy.refuseAt("wg-o2/label", 31)
+	_, out = h.run(closePayload(t, repo, "agent-own67890", tu, "FD_OWNER wg-o2\n"), "hook", "worker-close")
+	mustContain(t, "결과 줄", systemMessageOf(t, out), "wg-o2: 사람 차례로 실패", "원보고를 남겼다", "자동으로 다시 보내지 않는다", ".report.txt")
+	replay := replayPath(t, h)
+	w, b := readReplay(t, replay)
+	if b.Step != workerStepOwner || b.Code != service.CodeAskerOnly || b.Turn != 31 || !b.Definite || b.Item != "wg-o2" || w.Outcome != "" {
+		t.Fatalf("사람 차례 돌림 묶음 %+v · 요청 %+v", b, w)
+	}
+	spy.take()
+	code, o := h.run("", "hook", "worker-replay", replay)
+	if code != 1 || !strings.Contains(o, "자동으로 다시 보내지 않는다") || !strings.Contains(o, strings.TrimSuffix(replay, ".replay.json")+".report.txt") ||
+		spy.posts() != 0 {
+		t.Fatalf("사람 차례 돌림 묶음의 다시 태우기 rc=%d 쓰기 POST %d:\n%s", code, spy.posts(), o)
+	}
 	for _, f := range []string{replay, strings.TrimSuffix(replay, ".replay.json") + ".bind.json", strings.TrimSuffix(replay, ".replay.json") + ".report.txt"} {
 		if err := os.Remove(f); err != nil {
 			t.Fatal(err)
 		}
 	}
-	h.recordCard("tu-ghost", "wg-ghost")
-	_, out = h.run(closePayload(t, repo, "agent-blk12345", "tu-ghost", "FD_BLOCKED wg-ghost 서버가 없다\n"), "hook", "worker-close")
+
+	h.addItem("wg-b")
+	tu = h.launch(repo, "fd:wg-b 하라")
+	spy.refuseAt("wg-b/label", 32)
+	_, out = h.run(closePayload(t, repo, "agent-blk67890", tu, "FD_BLOCKED wg-b 물은 세션이 답할 일\n"), "hook", "worker-close")
 	mustContain(t, "결과 줄", systemMessageOf(t, out), "원보고를 남겼다")
-	if w, b := readReplay(t, replayPath(t, h)); b.Step != workerStepBlocked || w.Body != "서버가 없다" {
-		t.Fatalf("막힘 묶음 step=%q 본문=%q", b.Step, w.Body)
+	if w, b := readReplay(t, replayPath(t, h)); b.Step != workerStepBlocked || b.Code != service.CodeAskerOnly || b.Turn != 32 ||
+		w.Body != "물은 세션이 답할 일" {
+		t.Fatalf("막힘 묶음 step=%q code=%q turn=%d 본문=%q", b.Step, b.Code, b.Turn, w.Body)
+	}
+}
+
+// 다시 태우기의 판단 재료(코드 · 차례)는 finish 의 거절이다 - 처음 거절된 단계(진단)가 아니다. 남이 선점을 쥐어 pick 이 claim_held 로 먼저
+// 거절돼도 finish 가 asker_only(차례 42)면 묶음은 그 코드 · 차례이고, 다시 태우기는 고치지 않은 요청을 관문 표지가 있는 서버에 expect_turn 42
+// 로 보낸다. 거꾸로 pick 이 asker_only 이고 finish 가 규약 거절(400)이면 묶음은 card_convention 이라 고치지 않은 요청을 막는다.
+func TestWorkerCloseBundleTakesTheFinishRefusal(t *testing.T) {
+	h := newHarness(t)
+	spy := &replaySpy{}
+	h.down()
+	h.wrap = spy.wrap
+	h.up()
+	repo := fdRepo(t, true)
+	h.addItem("wg-i1")
+	tu := h.launch(repo, "fd:wg-i1 하라")
+	if code, o := h.runEnv(maps.Clone(h.env), "", "pick", "wg-i1", "--cc-session", "cc-other-claim"); code != 0 {
+		t.Fatalf("전제 pick rc=%d:\n%s", code, o)
+	}
+	spy.refuseAt("wg-i1/finish", 42)
+	h.run(closePayload(t, repo, "agent-i1i1i1i1", tu, "FD_FINISH wg-i1\n본문\nFD_END\n"), "hook", "worker-close")
+	replay := replayPath(t, h)
+	if _, b := readReplay(t, replay); b.Step != workerStepPick || b.Code != service.CodeAskerOnly || b.Turn != 42 || !b.Definite {
+		t.Fatalf("pick 거절 · finish asker_only 의 묶음 step=%q code=%q turn=%d definite=%v(want pick · asker_only · 42 · 참)", b.Step, b.Code,
+			b.Turn, b.Definite)
+	}
+	spy.take()
+	spy.marker.Store(true)
+	h.run("", "hook", "worker-replay", replay)
+	if got := spy.take(); len(got) != 1 || got[0] != 42 {
+		t.Fatalf("finish 의 차례로 다시 보내지 않았다: %v", got)
+	}
+	for _, f := range []string{replay, strings.TrimSuffix(replay, ".replay.json") + ".bind.json", strings.TrimSuffix(replay, ".replay.json") + ".report.txt"} {
+		if err := os.Remove(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	spy.refuseAt("wg-i2/claim", 7)
+	rejectOne(t, h, repo, "wg-i2", "agent-i2i2i2i2")
+	replay = replayPath(t, h)
+	if _, b := readReplay(t, replay); b.Step != workerStepPick || b.Code != "card_convention" || b.Turn != 0 {
+		t.Fatalf("pick asker_only · finish 규약 거절의 묶음 step=%q code=%q turn=%d(want pick · card_convention · 0)", b.Step, b.Code, b.Turn)
+	}
+	spy.take()
+	if code, o := h.run("", "hook", "worker-replay", replay); code != 1 || !strings.Contains(o, "고치지 않은 요청") || len(spy.take()) != 0 {
+		t.Fatalf("finish 의 확정 거절인데 고치지 않은 요청을 보냈다 rc=%d:\n%s", code, o)
 	}
 }
 
 // replaySpy 는 다시 태우기가 부르는 서버를 꾸민다: 관문 표지(/healthz 의 asker_gate)를 붙이고, finish 요청의 expect_turn 을 받아 두고,
-// 원하면 finish 에 409 turn_changed 를 낸다.
+// 원하면 finish 에 409 turn_changed 를 내고, 고른 항목 경로(「<항목>/claim · label · finish」)에 409 asker_only(current.turn)를 낸다.
 type replaySpy struct {
 	marker, turnChanged atomic.Bool
 	mu                  sync.Mutex
 	finishes            []int64 // finish 요청마다 expect_turn
+	refuse              map[string]int64
+	writes              int // 항목 경로의 POST 수(take 가 비운다)
+}
+
+// refuseAt 은 항목 경로 at(「<항목>/<동사>」)에 차례 turn 의 409 asker_only 를 낸다.
+func (s *replaySpy) refuseAt(at string, turn int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refuse == nil {
+		s.refuse = map[string]int64{}
+	}
+	s.refuse[at] = turn
+}
+
+func (s *replaySpy) posts() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writes
 }
 
 func (s *replaySpy) wrap(next http.Handler) http.Handler {
@@ -157,15 +245,27 @@ func (s *replaySpy) wrap(next http.Handler) http.Handler {
 			w.WriteHeader(rec.Code)
 			_ = json.NewEncoder(w).Encode(body)
 			return
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/finish"):
-			raw, _ := io.ReadAll(r.Body)
-			r.Body = io.NopCloser(bytes.NewReader(raw))
-			var req finishReq
-			_ = json.Unmarshal(raw, &req)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/items/"):
+			at := strings.TrimPrefix(r.URL.Path, "/api/v1/items/")
 			s.mu.Lock()
-			s.finishes = append(s.finishes, req.ExpectTurn)
+			s.writes++
+			turn, refused := s.refuse[at]
+			if strings.HasSuffix(at, "/finish") {
+				raw, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+				var req finishReq
+				_ = json.Unmarshal(raw, &req)
+				s.finishes = append(s.finishes, req.ExpectTurn)
+			}
 			s.mu.Unlock()
-			if s.turnChanged.Load() {
+			switch {
+			case refused:
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = fmt.Fprintf(w, `{"error":{"code":%q,"message":"물은 세션의 몫이다","request_id":"r","current":{"turn":%d}}}`,
+					service.CodeAskerOnly, turn)
+				return
+			case s.turnChanged.Load() && strings.HasSuffix(at, "/finish"):
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusConflict)
 				_, _ = w.Write([]byte(`{"error":{"code":"` + service.CodeTurnChanged + `","message":"차례가 바뀌었다","request_id":"r"}}`))
@@ -180,7 +280,7 @@ func (s *replaySpy) take() []int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := s.finishes
-	s.finishes = nil
+	s.finishes, s.writes = nil, 0
 	return out
 }
 
@@ -226,5 +326,31 @@ func TestWorkerReplayResendsANotReadyRefusalUnderTheTurn(t *testing.T) {
 	code, o = h.run("", "hook", "worker-replay", replay)
 	if got := spy.take(); code != 1 || len(got) != 1 || !strings.Contains(o, "차례가 바뀌었다 - 인계: 보고는 "+report) {
 		t.Fatalf("turn_changed rc=%d finish %v:\n%s", code, got, o)
+	}
+}
+
+// fd finish --expect-turn 은 그 조건을 아는 서버(관문 표지)에만 보낸다 - 표지가 없으면 옛 서버가 칸을 버리고 조건 없이 닫으므로 보내지 않고
+// rc 1(쓰기 0), 음수는 인자 거절 rc 2, 표지가 있으면 실어 보낸다.
+func TestFinishExpectTurnNeedsTheGateMarker(t *testing.T) {
+	h := newHarness(t)
+	spy := &replaySpy{}
+	h.down()
+	h.wrap = spy.wrap
+	h.up()
+	h.addItem("wg-et")
+	spy.take()
+	if code, o := h.run("", "finish", "wg-et", "--body", "끝", "--expect-turn", "-1"); code != 2 || spy.posts() != 0 {
+		t.Fatalf("음수 차례 rc=%d 쓰기 %d:\n%s", code, spy.posts(), o)
+	}
+	code, o := h.run("", "finish", "wg-et", "--body", "끝", "--expect-turn", "5")
+	if code != 1 || !strings.Contains(o, "마무리하지 않았다(쓰기 0)") || !strings.Contains(o, "관문 표지 없음") || spy.posts() != 0 {
+		t.Fatalf("관문 표지 없는 서버 rc=%d 쓰기 %d:\n%s", code, spy.posts(), o)
+	}
+	spy.marker.Store(true)
+	if code, o := h.run("", "finish", "wg-et", "--body", "끝", "--expect-turn", "5"); code != 0 {
+		t.Fatalf("관문 표지 있는 서버 rc=%d:\n%s", code, o)
+	}
+	if got := spy.take(); len(got) != 1 || got[0] != 5 {
+		t.Fatalf("관문 표지 있는 서버의 finish expect_turn %v(want [5])", got)
 	}
 }

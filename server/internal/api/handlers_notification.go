@@ -12,7 +12,9 @@ import (
 // 알림 원장의 REST 표면(service 의 notify.go). 셋 다 계정 기기 토큰만 받는다(service.CanUseNotifications - 403 notification_forbidden).
 //   - GET  /api/v1/notifications?project&state=unacked|all&limit&before: 주체 계정의 알림 한 쪽(번호 내림, before 는 배타 경계).
 //   - GET  /api/v1/notifications/{id}: 하나. 남의 알림 · 없는 알림은 둘 다 404 다.
-//   - POST /api/v1/notifications/{id}/ack: 손 확인(어느 기기든 - 계정의 것이다). 이미 확인 · 처리됨이면 unchanged.
+//   - POST /api/v1/notifications/{id}/ack: 손 확인(어느 기기든 - 계정의 것이다). 이미 확인 · 처리됨이면 unchanged. 본문은 선택이다:
+//     {"session_id": 확인한 세션} - 실으면 세션 몫의 쓰기라 그 세션을 연 기기만 한다(403 session_not_yours, 없는 세션 404).
+//     싣지 않으면(빈 본문 · {}) 세션 없는 손 확인이다.
 // ★ 인가가 멱등 · 본문 · 질의 · 경로 해석보다 먼저다(withNotifyGate - 게이트 바로 뒤의 미들웨어) - 못 쓰는 주체는 늘 403 을 받아
 // 400 · 413 · 404 로 무엇도 가늠하지 못한다. 핸들러의 requireNotifications 는 같은 판정의 둘째 방어다.
 
@@ -149,7 +151,13 @@ func (s *server) handleAckNotification(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := s.svc.AckNotification(r.Context(), id)
+	var body struct {
+		SessionID string `json:"session_id"`
+	}
+	if !s.decodeOptional(w, r, &body) {
+		return
+	}
+	out, err := s.svc.AckNotification(r.Context(), service.NotifyAckInput{ID: id, SessionID: body.SessionID})
 	if err != nil {
 		s.fail(w, r, err)
 		return

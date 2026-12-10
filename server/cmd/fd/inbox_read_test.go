@@ -190,7 +190,7 @@ func TestRenderInboxAndAckLine(t *testing.T) {
 	got := RenderInbox(in, now)
 	for _, want := range []string{
 		"수신함 · 프로젝트 p · 계정 kim\n",
-		"미확인 알림 3건 - 처리 흔적(note · pick · amend · finish)을 남기면 저절로 확인된다, 손 확인은 fd inbox ack <id>\n",
+		"미확인 알림 3건 - 처리 흔적(note · pick · amend · finish)을 남기면 저절로 확인된다(열린 물은 차례의 답은 pick · finish 만), 손 확인은 fd inbox ack <id>\n",
 		"  #41 댓글 · card-x 「제목 [31m빨강 둘째 줄」 · ",
 		"  #40 맡긴 일 · card-y 「맡김」 · ",
 		"  … 1건 더 - ",

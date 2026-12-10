@@ -79,11 +79,13 @@ func askerOnly(project, item string, in judge.GateInput, v judge.GateVerdict) *A
 // **앞**에서 부른다. 시계는 여기서(잠금 뒤) 읽는다 - 잠금을 기다리는 사이 유예가 지났으면 열린 쪽이 맞다. writerSession 은 그 쓰기의
 // 세션 id 다(원장에 없으면 세션 없는 쓰기로 잰다).
 //
-// 재료 읽기 실패는 오류다(쓰기 전체가 되감긴다 - 「없음」으로 접지 않는다). 거절 판정은 지금 판에서 로그 한 줄이고 nil 이다(그림자).
-func (s *Service) askerGate(ctx context.Context, t *store.Tx, op judge.GateOp, project, item, writerSession string) error {
+// 재료 읽기 실패는 오류다(쓰기 전체가 되감긴다 - 「없음」으로 접지 않는다). 거절 판정은 지금 판에서 로그 한 줄이고 오류가 아니다(그림자).
+// 입력과 판정을 돌려준다 - finish 는 그것으로 닫기 흔적이 남길 차례를 정한다(judge.CloseHeldTurn).
+func (s *Service) askerGate(ctx context.Context, t *store.Tx, op judge.GateOp, project, item, writerSession string) (judge.GateInput,
+	judge.GateVerdict, error) {
 	in, err := t.AskerGateInput(op, project, item, writerSession, principalOf(ctx), s.now())
 	if err != nil {
-		return err
+		return judge.GateInput{}, judge.GateVerdict{}, err
 	}
 	v := judge.AskerGate(in)
 	if s.gateSeen != nil {
@@ -95,5 +97,5 @@ func (s *Service) askerGate(ctx context.Context, t *store.Tx, op judge.GateOp, p
 			"op", string(op), "project", clip(project, 64), "item", clip(item, 64), "session", clip(writerSession, 64),
 			"turn", in.Turn, "alive_until", e.AliveUntil.UTC().Format(model.StampLayout), "message", e.Message())
 	}
-	return nil
+	return in, v, nil
 }

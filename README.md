@@ -347,7 +347,11 @@ You rarely need the manual ack: leaving a handling trace acknowledges it - the s
 (`note` · `finish`), a revision (`amend`), a claim (`pick`), a release of its own claim (`pick` leave) or a close on that card.
 When another account claims the card or anyone closes it, that is recorded separately as "handled", not acknowledged, and it leaves
 the unacknowledged count. A claim not bound to an account (a shared token, say) leaves other accounts' notifications alone - it
-cannot tell who took the card. While anything is unacknowledged, MCP and CLI reply tails carry one line, "보드 알림 미확인 n건,
+cannot tell who took the card. One exception: while the card has an open asked turn, the answers made in that turn belong to the
+asking conversation - a judgment (`note`), a revision or a release of one's own claim does not acknowledge them; `pick`, `finish` or
+the manual ack (`fd inbox ack` - typed inside a session it is sent as that session's ack) clears them. Even `finish` acknowledges them
+only when the asking conversation closes the card or that conversation has already ended; otherwise (a session holding someone
+else's claim, a close without a session, another session while the asking conversation is alive) they are "handled". While anything is unacknowledged, MCP and CLI reply tails carry one line, "보드 알림 미확인 n건,
 `fd inbox`" ("보드 알림: 못 읽었다" when the count could not be read). That line only goes to a coordinator session a person launched
 (Claude Code opened in a terminal - the launch record the SessionStart hook writes); unattended sessions such as `claude -p` or SDK
 workers never get it, and neither does a reply served from the cache while the server is unreachable.
@@ -368,8 +372,9 @@ workers never get it, and neither does a reply served from the cache while the s
   An `fd add` run inside a session that cannot open that session (`--cc-session` or a session environment is present) sends no
   card and ends with 1, so it is never announced as a person's sessionless new card.
 - REST: `GET /api/v1/notifications?project&state=unacked|all&limit&before` · `GET /api/v1/notifications/{id}` ·
-  `POST /api/v1/notifications/{id}/ack`, and the new inbox `GET /api/v1/inbox?project=P&view=notifications`. `/api/v1/inbox`
-  without the marker keeps its old reply (the board reads it).
+  `POST /api/v1/notifications/{id}/ack` (the body `{"session_id"}` is optional - when sent, only the device that opened that
+  session may use it), and the new inbox `GET /api/v1/inbox?project=P&view=notifications`. `/api/v1/inbox` without the marker
+  keeps its old reply (the board reads it).
 - Each notification in the list (and the single read) carries who rings it (`ring_by` - `ledger` is the ledger's doorbell,
   `outside` means the ledger does not ring it) and the delivery fields for your share: `delivered_at` (first delivery),
   `delivered_rung` (the rung it went to) and `delivery: {state, minutes, rounds}`. `state` is `ringing` · `delivered` · `unread`

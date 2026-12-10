@@ -44,6 +44,9 @@ type Closer struct {
 	SessionID string
 	// At 은 닫는 시각이다(서비스 시계 - closed_at 과 닫기 흔적의 시각). 영값이면 지금이다(store 를 직접 부르는 자리).
 	At time.Time
+	// HeldTurn 은 닫기 흔적이 확인으로 적지 않을 열린 물은 차례다(finish 의 관문 판정 - judge.CloseHeldTurn, TraceBy.HeldTurn 으로 간다).
+	// 0 이면 지금처럼이다(그 밖의 닫는 입구는 싣지 않는다).
+	HeldTurn int64
 }
 
 // CloseTurn 은 닫는 쓰기 하나가 연 부모의 「닫을 차례」다: Last 가 닫혀 Parent 의 자식 Total 개가 다 닫혔다.

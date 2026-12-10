@@ -620,7 +620,7 @@ func TestNotificationReadsAndManualAck(t *testing.T) {
 			var changed bool
 			err := s.Tx(ctx, func(x *Tx) error {
 				var e error
-				n, changed, e = x.AckNotification(account, id, time.Now())
+				n, changed, e = x.AckNotification(account, id, "", time.Now())
 				return e
 			})
 			return n, changed, err

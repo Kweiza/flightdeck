@@ -68,7 +68,7 @@ func TestWriteBodiesCarryNoActorOrObservationFields(t *testing.T) {
 					return true
 				}
 				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok || sel.Sel.Name != "decode" || len(call.Args) != 3 {
+				if !ok || !bodyDecoder(sel.Sel.Name) || len(call.Args) != 3 {
 					return true
 				}
 				sites++
@@ -154,6 +154,10 @@ func bodyStructs(t *testing.T, fset *token.FileSet) map[string]*ast.StructType {
 
 // resolveDecodeTarget 은 함수 안 `var <name> T` 의 구조체와 그 이름(이름 있는 타입이면 타입 이름 - model 의 것이면 「model.이름」, 이름
 // 없는 구조체면 함수 이름)이다.
+// bodyDecoder 는 요청 본문을 푸는 server 메서드 이름인가다(decode · 본문이 선택인 decodeOptional) - 본문 감사들이 이 하나로 자리를 찾는다.
+// 새 본문 디코더를 더하면 여기 싣는다(안 실으면 그 본문이 감사 밖으로 빠진다).
+func bodyDecoder(name string) bool { return name == "decode" || name == "decodeOptional" }
+
 func resolveDecodeTarget(fn *ast.FuncDecl, name string, structs map[string]*ast.StructType) (string, *ast.StructType) {
 	var owner string
 	var out *ast.StructType

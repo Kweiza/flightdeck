@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -73,8 +74,10 @@ type workerBind struct {
 	Definite   bool   `json:"definite"`
 	Result     string `json:"result,omitempty"`
 	// Step 은 처음 거절된 단계(workerStep*)다: finish 묶음이면 pick · unlabel · finish 가운데 처음 확정 거절된 것(앞 단계가 거절돼도 뒤
-	// 단계는 이어 간다), 사람 차례 돌림 · 막힘 묶음이면 owner · blocked 다. Code 는 그 거절의 코드, Turn 은 그 거절 current 의 차례(물은
-	// 차례 관문의 409 asker_only 가 싣는 처음 진입 id, 없으면 0)다. 이 칸이 없는 옛 묶음은 지금처럼 다룬다(고치지 않은 확정 거절은 막는다).
+	// 단계는 이어 간다 - 진단용이다), 사람 차례 돌림 · 막힘 묶음이면 owner · blocked 다. Code · Turn 은 다시 태우기의 판단 재료다: finish
+	// 묶음이면 **finish 의** 거절 코드와 그 current 의 차례(물은 차례 관문의 409 asker_only 가 싣는 처음 진입 id, 없으면 0)다 - Definite 가
+	// finish 의 결과이므로 같은 축에서 읽는다(앞 단계의 선점 거절 코드로 「아직 준비 안 됨」인 finish 를 막거나 차례 조건을 빠뜨리지 않게).
+	// 사람 차례 돌림 · 막힘 묶음이면 그 꼬리표 쓰기의 것이다. 이 칸이 없는 옛 묶음은 지금처럼 다룬다(고치지 않은 확정 거절은 막는다).
 	Step string `json:"step,omitempty"`
 	Code string `json:"code,omitempty"`
 	Turn int64  `json:"turn,omitempty"`
@@ -130,19 +133,19 @@ type workerFinishResult struct {
 	Restored bool
 	// LabelNote 는 꼬리표 떼기 · 되달기의 덧말이다(없으면 빈 글).
 	LabelNote string
-	// Step · Code · Turn 은 pick · unlabel · finish 가운데 처음 확정 거절된 단계와 그 코드 · current 의 차례다(workerBind 의 같은 칸).
+	// Step 은 pick · unlabel · finish 가운데 처음 확정 거절된 단계(진단용), Code · Turn 은 finish 거절의 코드 · current 의 차례다(보낸
+	// finish 가 없으면 빈 값 - workerBind 의 같은 칸).
 	Step string
 	Code string
 	Turn int64
 }
 
-// refused 는 단계 step 의 쓰기 결과 rec 가 확정 거절이고 앞서 거절된 단계가 없으면 그것을 처음 거절로 남긴다.
+// refused 는 단계 step 의 쓰기 결과 rec 가 확정 거절이고 앞서 거절된 단계가 없으면 그 단계를 처음 거절로 남긴다(진단용 - 다시 태우기의
+// 판단 재료는 finish 의 거절에서 따로 읽는다).
 func (r *workerFinishResult) refused(step string, rec *writeRecord) {
-	if r.Step != "" || !rec.definitelyRefused() {
-		return
+	if r.Step == "" && rec.definitelyRefused() {
+		r.Step = step
 	}
-	_, r.Code, _ = rec.refusalCodes()
-	r.Step, r.Turn = step, rec.refusalTurn()
 }
 
 // fdCallW 는 fdCall 에 그 호출의 마지막 쓰기 결과를 더한다(Client.lastWrite). 출력 글을 해석하지 않고 값으로 읽는다.
@@ -190,8 +193,12 @@ func (a *App) runWorkerFinish(ctx context.Context, item, project string, w worke
 		return r
 	}
 	r.refused(workerStepFinish, r.Rec)
-	// 아예 안 보냈으면(인자 거절 · 세션을 못 엶) 닫히지 않은 것이 확정이다
+	// 아예 안 보냈으면(인자 거절 · 세션을 못 엶 · 관문 표지 없음) 닫히지 않은 것이 확정이다
 	r.Definite = r.Rec == nil || r.Rec.Cmd != finishCmd || r.Rec.definitelyRefused()
+	if r.Rec != nil && r.Rec.Cmd == finishCmd { // 다시 태우기의 판단 재료는 finish 의 거절이다(workerBind.Code · Turn)
+		_, r.Code, _ = r.Rec.refusalCodes()
+		r.Turn = r.Rec.refusalTurn()
+	}
 	switch {
 	case !removed:
 	case !r.Definite:
@@ -512,13 +519,10 @@ func (a *App) runWorkerReplay(ctx context.Context, args []string, out io.Writer)
 	}
 	// ★ 물은 차례에 막혔던 묶음(Turn)은 그 차례일 때만 닫는다(expect_turn). 그 조건을 아는 서버(관문 표지)에만 보낸다 - 옛 서버는 모르는
 	//   조건을 버리고 닫아, 그 사이 새로 물은 차례를 옛 보고로 닫는다.
+	//   finish 도 같은 확인을 하지만 여기서 먼저 잰다 - pick · 꼬리표 떼기를 보내기 전에.
 	if b.Turn > 0 {
-		h, err := a.cli.Healthz(ctx)
-		switch {
-		case err != nil:
-			return refuse("서버의 물은 차례 관문 표지를 못 읽었다(%s) - 인계: 보고는 %s", runeHead(err.Error(), 120), report)
-		case !h.AskerGate:
-			return refuse("서버가 물은 차례 조건(expect_turn)을 모른다(관문 표지 없음) - 인계: 보고는 %s", report)
+		if err := a.requireAskerGate(ctx); err != nil {
+			return refuse("%v - 인계: 보고는 %s", err, report)
 		}
 	}
 	r := a.runWorkerFinish(ctx, b.Item, b.Project, w, sess, b.Turn)
@@ -583,11 +587,15 @@ func (a *App) workerFinishFailure(report string, w workerFinish, b workerBind, r
 	return head + " " + runeHead(r.Out, workerFinishFailMax) + r.LabelNote + tail, logged
 }
 
-// workerStepRecovery 는 작업자의 사람 차례 돌림(owner) · 막힘(blocked) 꼬리표 쓰기가 실패했을 때 원보고와 묶음을 남기고 결과 줄 꼬리를
-// 낸다. 이 묶음은 다시 태우기가 자동으로 보내지 않는다 - 그 답(사람에게 돌릴지 · 막혔다고 적을지)은 물은 세션이 정할 일이라 인계 글만 낸다.
-// w 는 남길 요청 칸이다(막힘이면 그 사유를 본문으로 - 사람이 옮겨 적을 재료).
+// workerStepRecovery 는 작업자의 사람 차례 돌림(owner) · 막힘(blocked) 꼬리표 쓰기가 물은 차례 관문에 거절됐을 때(확정 409 asker_only)
+// 원보고와 묶음을 남기고 결과 줄 꼬리를 낸다. 이 묶음은 다시 태우기가 자동으로 보내지 않는다 - 그 답(사람에게 돌릴지 · 막혔다고 적을지)은
+// 물은 세션이 정할 일이라 인계 글만 낸다. 그 밖의 실패(닫힌 · 없는 카드, 미도달 …)는 빈 글이다 - 관문과 무관한 실패에 인계 묶음을 남기면
+// 복구 파일 셈만 늘고 다시 할 일이 없다(결과 줄은 부른 쪽이 낸다). w 는 남길 요청 칸이다(막힘이면 그 사유를 본문으로 - 사람이 옮겨 적을 재료).
 func (a *App) workerStepRecovery(report string, w workerFinish, b workerBind, step string, rec *writeRecord) string {
-	b.Step, b.Definite = step, rec.definitelyRefused()
+	if _, code, _ := rec.refusalCodes(); !rec.definitelyRefused() || code != service.CodeAskerOnly {
+		return ""
+	}
+	b.Step, b.Definite = step, true
 	_, b.Code, _ = rec.refusalCodes()
 	b.Turn = rec.refusalTurn()
 	if rec != nil && rec.Err != nil {
@@ -599,6 +607,20 @@ func (a *App) workerStepRecovery(report string, w workerFinish, b workerBind, st
 	}
 	return " | 원보고를 남겼다(" + filepath.Base(strings.TrimSuffix(path, ".replay.json")) + ") - 자동으로 다시 보내지 않는다, 인계: " +
 		strings.TrimSuffix(path, ".replay.json") + ".report.txt"
+}
+
+// requireAskerGate 는 물은 차례 조건(expect_turn)을 실어도 되는 서버인가를 지금 잰다(/healthz 의 asker_gate 표지 - 캐시 없음). 표지가 없는
+// 서버(옛 판)는 모르는 칸을 버리고 조건 없이 닫으므로, 못 읽었거나 표지가 없으면 오류다 - 부르는 쪽은 보내지 않는다. fd finish
+// --expect-turn 과 다시 태우기가 이 하나를 지난다.
+func (a *App) requireAskerGate(ctx context.Context) error {
+	h, err := a.cli.Healthz(ctx)
+	switch {
+	case err != nil:
+		return fmt.Errorf("서버의 물은 차례 관문 표지를 못 읽었다(%s)", runeHead(err.Error(), 120))
+	case !h.AskerGate:
+		return errors.New("서버가 물은 차례 조건(expect_turn)을 모른다(관문 표지 없음)")
+	}
+	return nil
 }
 
 // followupsCarryCard 는 --followups 값에 카드 칸 있는 후속이 있나다(알림용). 못 읽으면 거짓이다.

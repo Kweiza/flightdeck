@@ -307,7 +307,10 @@ fd inbox ack 41          # 알림 #41 을 손으로 확인
 
 손으로 확인하지 않아도 처리 흔적을 남기면 저절로 확인된다: 그 카드에 판단(`note` · `finish`) · 개정(`amend`) · 선점(`pick`) · 자기
 선점 놓기(`pick` leave) · 닫기를 남긴 세션의 계정 몫이다. 다른 계정이 그 카드를 집거나 누가 닫으면 확인이 아니라 「처리됨」으로 따로
-적고 미확인에서 뺀다. 공용 토큰처럼 계정에 안 묶인 선점은 남의 알림을 건드리지 않는다(누가 맡았는지 계정으로 못 가린다). 미확인이
+적고 미확인에서 뺀다. 공용 토큰처럼 계정에 안 묶인 선점은 남의 알림을 건드리지 않는다(누가 맡았는지 계정으로 못 가린다). 단 카드에
+지금 열린 물은 차례가 있으면 그 차례에 난 답은 물은 대화의 몫이다: 판단(`note`) · 개정 · 자기 선점 놓기로는 확인되지 않고 `pick` ·
+`finish` · 손 확인(`fd inbox ack` - 세션 안에서 치면 그 세션의 확인으로 싣는다)으로 치운다. `finish` 도 물은 대화가 닫거나 물은 대화가
+이미 끝났을 때만 확인이고, 그 밖(남의 선점을 쥔 세션 · 세션 없는 닫기 · 물은 대화가 살아 있는 동안의 다른 세션)은 「처리됨」이다. 미확인이
 있으면 MCP · CLI 응답 꼬리에 「보드 알림 미확인 n건, `fd inbox`」 한 줄이 붙는다(못 셌으면 「보드 알림: 못 읽었다」). 이 줄은 사람이
 띄운 조정 세션(Claude Code 를 터미널에서 연 세션 - SessionStart 훅이 적는 띄움 기록)에만 붙는다 - `claude -p` · SDK 작업자 같은 무인
 세션의 응답에는 없다. 서버에 못 닿아 캐시를 낸 응답에도 없다.
@@ -323,8 +326,8 @@ fd inbox ack 41          # 알림 #41 을 손으로 확인
   응답을 카드 · 알림과 같은 트랜잭션에 남긴다. 세션 안에서 부른 `fd add` 가 그 세션을 못 열면(`--cc-session` · 세션 환경이 있는데)
   카드를 보내지 않고 1 로 끝난다 - 세션 없는 사람의 새 카드로 알려지지 않게.
 - REST: `GET /api/v1/notifications?project&state=unacked|all&limit&before` · `GET /api/v1/notifications/{id}` ·
-  `POST /api/v1/notifications/{id}/ack`, 그리고 새 수신함 `GET /api/v1/inbox?project=P&view=notifications`. 표지 없는 `/api/v1/inbox`
-  는 예전 응답 그대로다(보드가 읽는다).
+  `POST /api/v1/notifications/{id}/ack`(본문 `{"session_id"}` 는 선택 - 실으면 그 세션을 연 기기만 쓴다), 그리고 새 수신함
+  `GET /api/v1/inbox?project=P&view=notifications`. 표지 없는 `/api/v1/inbox` 는 예전 응답 그대로다(보드가 읽는다).
 - 알림 목록 · 하나의 항목에는 누가 울리나(`ring_by` - `ledger` 면 원장 초인종, `outside` 면 원장이 안 울린다)와 내 몫의 전달 칸이 실린다:
   `delivered_at`(처음 전달된 때) · `delivered_rung`(그때의 칸) · `delivery: {state, minutes, rounds}`. `state` 는 `ringing`(울리는 중) ·
   `delivered` · `unread`(전달됐는데 15분 넘게 확인이 없다 - 「안 읽힘 N분」, `minutes` 는 알림이 난 뒤 지난 분) · `unknown`(쓰다 끊겨

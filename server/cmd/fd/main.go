@@ -68,8 +68,9 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd label <item-id> --add/--rm <꼬리표>  이미 있는 항목의 꼬리표를 고친다(둘 다 반복 지정 가능)
   fd assign <item-id> <login>            항목의 담당자를 바꾼다(소유자 · 관리자 · 지금 담당자만)
   fd inbox [--project P] [--json]        내 계정의 미확인 보드 알림 · 돌아온 카드 · 최근 사람 노트(계정 기기 토큰만,
-                                          캐시를 안 쓴다). 처리 흔적(note · pick · amend · finish)이 알림을 저절로 확인한다
-  fd inbox ack <id>                       알림 하나를 손으로 확인한다
+                                          캐시를 안 쓴다). 처리 흔적(note · pick · amend · finish)이 알림을 저절로 확인한다 -
+                                          지금 열린 물은 차례의 답은 note · amend 로는 안 치워진다(pick · finish · 손 확인)
+  fd inbox ack <id>                       알림 하나를 손으로 확인한다(세션 안이면 그 세션의 확인으로 싣는다)
   fd agent install [--label L] [--pin] [--dev] [--print]
                                           fd agent 를 사용자 서비스(macOS launchd · Linux systemd --user)로 건다 - 로그인 ·
                                           재부팅 뒤 저절로 뜨고, 플러그인 판이 오르면 새 판을 재고 넘어간다(--pin 고정 · --dev 체크아웃)

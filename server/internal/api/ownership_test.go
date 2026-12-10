@@ -94,6 +94,8 @@ func sessionWriteCases() []sessionWriteCase {
 			}},
 		{"POST /api/v1/items/{id}/subproject", http.MethodPost, fixed(item + "/subproject"), withSess(map[string]any{"auto": true})},
 		{"POST /api/v1/items/{id}/parent", http.MethodPost, fixed(item + "/parent"), withSess(map[string]any{"parent": nil})},
+		// 손 확인은 확인한 세션을 싣는다 - 세션 재인가가 계정 대상 확인보다 먼저라 없는 알림 번호여도 남의 세션은 403 이다.
+		{"POST /api/v1/notifications/{id}/ack", http.MethodPost, fixed("/api/v1/notifications/7/ack"), withSess(nil)},
 		// 원장에 쓰는 GET 이다(추천은 pick 평가를 남긴다) - 같은 판정을 지난다.
 		{"GET /api/v1/items/next", http.MethodGet, func(s string) string { return "/api/v1/items/next?project=" + testProject + "&session_id=" + s }, nil},
 		// 갈래 관리 화면의 정의 쓰기 - 디코더가 session_id 를 받아(조용히 버리지 않는다) 공통 관문이 거절한다.
@@ -303,7 +305,7 @@ func TestSessionWriteRoutesAreAllInTheOwnershipTable(t *testing.T) {
 				return true
 			}
 			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || sel.Sel.Name != "decode" || len(call.Args) != 3 {
+			if !ok || !bodyDecoder(sel.Sel.Name) || len(call.Args) != 3 {
 				return true
 			}
 			if un, ok := call.Args[2].(*ast.UnaryExpr); ok {

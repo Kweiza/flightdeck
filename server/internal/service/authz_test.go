@@ -264,7 +264,7 @@ var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeR
 // sessionWriteRoots 는 세션을 받는 store 쓰기에 닿는 서비스 공개 메서드 전부다 - 손으로 고른 것이 아니라 소스에서 낸 목록을 잠근
 // 것이다(TestSessionWritesAuthorizeFirst). 늘거나 줄면 빨개진다: 새 메서드면 인가가 앞서는지와 api 의 ownership_test.go 표를 함께 본다.
 var sessionWriteRoots = []string{
-	"AddAsk", "AddItem", "AddWorkspace", "AmendItem", "Beat", "CutAfter", "DropInbox", "DropItem", "Finish", "HumanAct", "Land", "LandLeave",
+	"AckNotification", "AddAsk", "AddItem", "AddWorkspace", "AmendItem", "Beat", "CutAfter", "DropInbox", "DropItem", "Finish", "HumanAct", "Land", "LandLeave",
 	"LandReport", "LeaveClaim", "MoveItem", "Note", "OpenSession", "Pick", "PinSubproject", "Prescriptions", "PutInbox", "Reclaim", "ReclaimClaim",
 	"Rekey", "ReleaseLane", "ReleaseLaneRow", "ReviseSubprojects", "SetItemParent", "SetLabels", "SetState",
 }

@@ -283,7 +283,7 @@ func TestNotificationSurfaces(t *testing.T) {
 		if _, err := f.s.ListNotifications(c, NotifyListQuery{}); !errors.As(err, &forbidden) {
 			t.Fatalf("목록: %v", err)
 		}
-		if _, err := f.s.AckNotification(c, mine[0]); !errors.As(err, &forbidden) {
+		if _, err := f.s.AckNotification(c, NotifyAckInput{ID: mine[0]}); !errors.As(err, &forbidden) {
 			t.Fatalf("손 확인: %v", err)
 		}
 		if _, err := f.s.InboxNotify(c, "p"); !errors.As(err, &forbidden) {
@@ -315,13 +315,13 @@ func TestNotificationSurfaces(t *testing.T) {
 	if n, err := f.s.GetNotification(alice, mine[0]); err != nil || n.Item != "x" || n.Kind != "comment" || n.DeliveredAt != nil {
 		t.Fatalf("하나: %+v %v", n, err)
 	}
-	if r, err := f.s.AckNotification(alice, mine[0]); err != nil || r.Unchanged || r.Notification.AckVia != store.AckManual {
+	if r, err := f.s.AckNotification(alice, NotifyAckInput{ID: mine[0]}); err != nil || r.Unchanged || r.Notification.AckVia != store.AckManual {
 		t.Fatalf("손 확인: %+v %v", r, err)
 	}
-	if r, err := f.s.AckNotification(alice, mine[0]); err != nil || !r.Unchanged {
+	if r, err := f.s.AckNotification(alice, NotifyAckInput{ID: mine[0]}); err != nil || !r.Unchanged {
 		t.Fatalf("두 번째 손 확인: %+v %v", r, err)
 	}
-	if _, err := f.s.AckNotification(alice, bobs); !errors.Is(err, store.ErrNotFound) {
+	if _, err := f.s.AckNotification(alice, NotifyAckInput{ID: bobs}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("남의 알림 손 확인: %v", err)
 	}
 	if all, err := f.s.ListNotifications(alice, NotifyListQuery{State: NotifyStateAll}); err != nil || len(all.Notifications) != 3 || all.Unacked != 2 {

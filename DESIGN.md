@@ -452,6 +452,17 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   NULL 칸 셋(`item.dispatched_cc` · `notification.turn` · `notification_attempt.cc_session_id`)이고 내림은 셋을 비우고 내린다(쓸 때 정한
   힌트라 비우면 이 판 앞처럼 지금 값으로 짓는다). 이 판은 초인종만 좁힌다: 수신함(`fd inbox`)은 여전히 프로젝트 단위라 받을 세션이 없는 답도 누군가 읽어 썩지
   않는다 - 처리 자격 관문과 수신함 가르기는 2단계, 보드의 넘기기 · 대기열은 3단계다.
+  **처리 확인의 차례**(2단계): 지금 열린 물은 차례에 묶인 답(`judge.TurnBoundAck` - 알림 turn 이 양수이고 카드의 지금 처음 진입 id 와
+  같다)은 물은 대화의 몫이다. 일반 활동(판단 · 개정 · 자기 선점 놓기)의 흔적은 그 답을 확인하지 않는다 - 흔적의 Tx 가 지금 차례를 다시
+  읽어 그 차례의 알림을 빼고 확인한다(물은 세션 자신의 판단도 같다 - 판단은 답을 받았다는 표지가 아니다). 그 밖의 답(turn NULL · 0 ·
+  끝난 차례)은 지금처럼이다. 선점(`pick`)은 그대로 확인한다. 닫기는 finish 의 관문 판정이 정한다(`judge.CloseHeldTurn`): 물은 대화의
+  닫기 · 차례 없음 · 물은 세션 없음 · 물은 대화가 끝남이면 확인이고, 선점 행의 닫기 · 세션 없는 닫기 · 그림자 거절의 닫기는 그 차례의
+  답을 어느 계정 몫이든 「처리됨」으로만 적는다 - 닫은 뒤에는 카드의 열린 차례를 다시 못 읽으므로 관문이 잰 차례를 닫기 흔적에 넘긴다.
+  손 확인(`POST /api/v1/notifications/{id}/ack`)은 본문에 확인한 세션(`session_id`, 선택)을 싣는다: 세션 몫의 쓰기라 맨 앞에서 세션
+  인가(`actOnSession`)를 재고, 한 Tx 에서 ① 지금 주체 · 세션 재인가(그 세션을 연 기기만 - 남의 기기 403, 없는 세션 404) ② 계정 대상 확인(남의 알림 · 없는 알림 404 - 카드를 읽기 전이다) ③ 세션을
+  실었고 지금 차례의 미확인 답이면 관문(`ack` - 이 판은 그림자) ④ `acked_session` 을 그 세션으로 적는다. `fd inbox ack` 는 세션 단서가
+  있으면 그 세션을 찾아(못 찾으면 보내지 않는다) 싣는다. 옛 서버는 본문을 안 읽어 세션 없는 손 확인이고, 옛 CLI 의 빈 본문은 세션 없는
+  손 확인이다.
   **대화 관측 보존**(증분 036 · 037, 2단계의 재료): 물은 대화가 살아 있나는 세션 행 · `signal` · `device_session` 으로 못 잰다 - rekey 는
   행의 cc 를 바꿔 옛 대화의 신호를 새 대화에 섞고, 기기 목록에서 빠진 세션의 `device_session` 은 지워진다. 그래서 대화(기계, cc)마다 마지막
   관측 시각을 따로 둔다(`conversation_seen` - `signal_at` · `device_at`). 쓰는 자리는 둘이고 원래 쓰기와 같은 Tx 다: 신호(`Beat` 의 prompt ·
@@ -461,7 +472,8 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   그 끝 이상이면 없음이다. 관문 판정(`judge.AskerGate` - 차례 · 세션 없는 쓰기 · 물은 세션 없음 · 같은 대화(토큰의 기계) · 선점 행의
   닫기 · 살아 있음 · 거절의 일곱 층)은 pick · finish · 차례를 건드리는 꼬리표 쓰기(`judge.TouchesAskedTurn`)의 전역 쓰기 잠금 뒤에 재료와
   시계를 다시 읽어 낸다(`Tx.AskerGateInput` - 필요한 층에서만 선점 행 · 관측 행을 읽는다). 이 판은 **그림자**다: 거절 판정이어도 쓰기는
-  그대로 서고 로그 한 줄만 남긴다 - 관측을 쌓은 뒤 켠다(409 `asker_only`, 「아직 준비 안 됨」 거절이라 멱등 표에 안 남는다). 증분
+  그대로 서고 로그 한 줄만 남긴다 - 관측을 쌓은 뒤 켠다(409 `asker_only`, 「아직 준비 안 됨」 거절이라 멱등 표에 안 남는다). 그림자라도
+  재료 읽기의 실패는 그 쓰기 전체를 되감는다(닫힌 쪽 실패 - 「관측 없음」으로 접어 열지 않는다). 증분
   036 은 표(내림은 비우고 내린다 - 비면 관문이 열린 쪽이고 다음 관측이 다시 채운다), 037 은 잠금 안에서 대화로 세션 행을 찾는 색인
   `session_by_conversation(machine_id, cc_session_id)` 이다(3중키 UNIQUE 는 worktree 를 건너뛰지 못해 기계의 행을 다 훑는다). 한 증분은
   한 갈래(새 표만 · 색인만)라 둘로 나눴다.
@@ -711,7 +723,8 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     행도 안 잡는다). 거절된 닫기는 둘 다 0. 흔적은 실제 쓰기 순서대로 걸린다: finish 는 판단을 먼저 쓰고 닫으므로 닫는 카드의 자기 몫은
     `judgment` 로 확인되고 닫기는 남의 몫만 `close` 로 처리한다. 회수(사람의 강제 반납) · 세션 없는 화면 · CLI 노트 · 읽기(fd inbox ·
     GET)는 흔적이 아니다. 손 확인(`POST /notifications/{id}/ack`)은 `manual` 이고 내 계정 몫만 · 어느 기기든이며 이미 확인 · 처리됨이면
-    200 `unchanged: true` 에 지금 값이다.
+    200 `unchanged: true` 에 지금 값이다. 본문의 `session_id`(선택)를 실으면 그 세션을 연 기기만 하고 `acked_session` 에 남는다. 지금 열린
+    물은 차례에 묶인 답은 판단 · 개정 · 자기 선점 놓기가 확인하지 않고 닫기는 finish 의 관문 판정대로다(「처리 확인의 차례」).
   - **누가 울리나 - 원장 발송 표지**(2026-12-06): 한 알림의 `ring_by` 는 값 하나 = 한 사건에 울리는 주체 하나다. 쓸 때 정해 끝까지 안
     바뀌므로 판이 바뀌어도 한 알림을 두 쪽이 울리지 않는다. 서버가 아는 것은 입구와 요청이 밝힌 것뿐이라(멱등 키 접두 `fdboard:` 는 신원이
     아니다) 두 길을 명시적으로 가르고, 정하는 자리는 API 미들웨어 하나다(`withRing` - URL 관문 뒤 · 멱등 앞, 순수
@@ -2143,7 +2156,7 @@ DELETE /sessions/{id}/inbox         (보드 전용: 확정된 죽은 소켓의 �
 GET    /inbox?project&machine&legacy  (보드 전용: 그 프로젝트 · 그 기계의 받는 곳. legacy 는 옮겨 가는 동안 옛 등록 파일의 「cc:띄운 폴더」를 묻는다)
 GET    /inbox?project&item&machine&legacy  (보드 전용: 카드 하나의 받는 세션 사다리 route{project,item,attach,rungs[{rung,name,subproject?,sessions}],degraded?,delete_generation} 와 첫 칸 inbox. delete_generation 은 늘 참인 능력 표지(세대 조건 지우기를 안다), 받는 곳의 seen_at 은 저장 표기 그대로(6자리 고정). item 없으면 위 응답 바이트 그대로, 해석 못 한 쿼리 400 bad_query, item 빈 값 · 두 번은 400 bad_item, project 앞뒤 공백 · 두 번은 400 bad_project, 카드 없음 404 not_found, accounts 단계에서 소유자 기기가 아니면 카드 조회 전 403 route_forbidden, 후보 256 초과 500 too_many_candidates)
 GET    /inbox?project&view=notifications  (계정 기기 토큰만: 내 계정의 미확인 알림 · 사람 차례에서 돌아온 카드 · 최근 사람 노트 한 장 - `fd inbox`. view 는 machine · item · legacy 와 섞지 않는다(400 bad_view). 아래 「알림 원장」)
-GET    /notifications?project&state&limit&before  GET /notifications/{id}  POST /notifications/{id}/ack  (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 내 계정이 받는 알림 목록(state=unacked · all) · 하나 · 손 확인. 남의 알림은 404. 아래 「알림 원장」)
+GET    /notifications?project&state&limit&before  GET /notifications/{id}  POST /notifications/{id}/ack {session_id?}  (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 내 계정이 받는 알림 목록(state=unacked · all) · 하나 · 손 확인. 남의 알림은 404. 손 확인의 session_id 는 그 세션을 연 기기만(403 session_not_yours, 없는 세션 404). 아래 「알림 원장」)
 GET    /stream                       (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 기기 SSE - 내 계정의 새 알림 힌트. 첫 프레임 ready(v 2), Last-Event-ID 재생, 20초 ping, id 줄 없는 plan 프레임(이 기기의 시도 목록 다시 읽기), 기기 철회 · 토큰 교체 · 계정 끄기 · 역할 바꾸기의 커밋 뒤에 끊긴다. 아래 「기기 스트림」)
 PUT    /devices/self/sessions        (계정 기기 토큰만: fd agent 의 세션 목록 {agent, run, gen, prev_gen?, seq, sessions[{id, reg, obs, launch_rel?, attended?}]} → {gen, accepted, unknown, alive_s, stale, unchanged}. 남의 기기 세션 403 session_forbidden, 점유 다툼 409 agent_conflict · agent_superseded, 같은 seq 다른 본문 409 seq_conflict)
 GET    /devices/self/attempts?agent&gen&after&limit  (계정 기기 토큰만: 이 기기가 지금 울릴 원장 초인종 시도 {attempts, more}, 점유가 아니면 409 agent_superseded, 질의 꼴 400 bad_query)
@@ -4000,7 +4013,11 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   수집 카드 · 첫 결과)을 0600 한 벌로 남기고 `fd hook worker-replay` 가 묶음과 지금 환경이 같을 때만 그 요청을 같은 함수로 다시 태운다(첫 쓰기 전에
   모두 맞댄다). 성공 꼬리(띄우기 기록 빼기 · 미룬 후속 수집)는 훅과 한 함수다. 확정 거절을 고치지 않은 재호출은 보내지 않는다(같은 키가 첫 거절을
   재생할 뿐). `status:running` 은 실제로 뗐고 · 실패가 확정(4xx · 안 보냄)이고 · 이 세션이 쥔 카드이며 되달기 직전 꼬리표에 running 이 없을 때만
-  되단다. 후속 객체는 엄격히 읽는다(모르는 키 거절, 옛 `blocks` 만 받음).
+  되단다. 후속 객체는 엄격히 읽는다(모르는 키 거절, 옛 `blocks` 만 받음). 묶음의 거절 코드 · 차례는 finish 거절의 것이다(처음 거절된 단계는
+  진단용으로 따로 싣는다 - 확정 여부와 같은 축). 「아직 준비 안 됨」 코드(`asker_only`)면 고치지 않은 요청도 다시 보내되, 차례가 실린 묶음은
+  관문 표지(`/healthz` 의 `asker_gate`)가 있는 서버에만 `expect_turn` 으로 보낸다 - `fd finish --expect-turn` 도 같은 확인이고 표지가 없으면
+  쓰기 0 이다(옛 서버는 모르는 조건을 버리고 닫는다). 사람 차례 돌림 · 막힘의 꼬리표 쓰기가 물은 차례 관문에 거절되면 원보고 묶음만 남기고
+  자동으로 다시 보내지 않는다(그 답은 물은 세션의 몫이다).
 
 ### 기기 관측 - 올리기 · want · 기본 브랜치 끝 (2026-12-09)
 

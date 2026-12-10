@@ -11,7 +11,7 @@ import (
 // 순수 함수만 둔다. 재료(카드의 물은 차례 · 쓴 세션 행 · 선점 행 · 대화 관측)는 store 가 쓰기 Tx 안에서 읽고(store 의 AskerGateInput),
 // 판정은 이 파일 하나가 한다(DESIGN 「처리 자격 관문」).
 //
-// ★ 대변 인정은 「쓴 세션 행의 지금 (기계, cc) = 물은 세션의 (기계, cc)」 하나다(CardSession.SameConversation). 진입 기록의 접기(AskerOf - 무인
+// ★ 대변 인정은 「쓴 세션 행의 지금 (기계, cc) = 물은 세션의 (기계, cc)」 하나다(CardSession.SameLedgerConversation). 진입 기록의 접기(AskerOf - 무인
 // 작업자를 띄운 조정 대화로 접는다)는 「누가 물었나」를 적는 데만 쓰고 여기서 부르지 않는다: 그 접기는 카드의 띄운 대화를 돌려줄 뿐 쓴
 // 세션과 그 대화의 관계를 재지 않는다 - 무관한 무인 세션이 띄운 카드에 쓰면 띄운 대화로 접혀 지나간다.
 // ★ 살아 있음(AskerAliveUntil)은 이 관문의 입력으로만 쓴다. 세션 상태 · 선점 · 레인 · 받는 곳을 바꾸지 않고 회수 · 반납 · 닫기 · 추천
@@ -20,12 +20,12 @@ import (
 // AskerGrace 는 물은 대화의 마지막 관측 뒤 그 대화의 몫으로 두는 유예다. 명시적 끝(/clear · fd close)도 같은 유예를 받는다.
 const AskerGrace = 15 * time.Minute
 
-// SameConversation 은 두 세션 열쇠가 같은 대화인가다: 둘 다 기계 · cc 가 차 있고 같다. 순수 함수다. 물은 세션 사다리(askerLadder ·
+// SameLedgerConversation 은 두 원장 세션 열쇠가 같은 대화인가다: 둘 다 기계 · cc 가 차 있고 같다. 순수 함수다. 물은 세션 사다리(askerLadder ·
 // cardRung 의 보조 키) · 관문 · 수신함 몫이 이 하나로 잰다. 같은 cc 의 --resume(다른 원장 행)과 그 대화가 띄운 하위 작업자(부모 cc)는
 // 같은 대화이고, 같은 원장 행이라도 /clear 로 cc 가 바뀌었으면 다른 대화다. 기계 · cc 가 빈 열쇠(CLI 세션)는 어느 대화와도 같지 않다.
 // ★ 원장 열쇠를 원문 그대로 맞댄다(인가 판정이다). 훅이 배달한 cc 글끼리의 판정(패키지 함수 SameConversation - 앞뒤 공백을 걷는다)과
 // 다르다 - 이쪽은 기계까지 한 열쇠다.
-func (a CardSession) SameConversation(b CardSession) bool {
+func (a CardSession) SameLedgerConversation(b CardSession) bool {
 	return a.Machine != "" && a.CC != "" && a.Machine == b.Machine && a.CC == b.CC
 }
 
@@ -164,7 +164,7 @@ const (
 //  1. OpenNoTurn: 열린 물은 차례가 아니다(Asked.Only 거짓).
 //  2. OpenSessionless: 세션 없는 쓰기(Writer nil).
 //  3. OpenNoAsker: 물은 세션 기록이 「없음」.
-//  4. PassAsker: 같은 대화(CardSession.SameConversation)이고, 기기 토큰이면 쓴 세션이 그 토큰의 기계 세션이다.
+//  4. PassAsker: 같은 대화(CardSession.SameLedgerConversation)이고, 기기 토큰이면 쓴 세션이 그 토큰의 기계 세션이다.
 //  5. PassHolder: finish 이고 쓴 세션이 살아 있는 선점 **행** 자신이다(같은 cc 의 다른 행은 아니다 - 실제 finish 가 선점 행 id 로
 //     거절한다). 선점을 쥔 쪽까지 막으면 아무도 그 카드를 못 끝낸다.
 //  6. OpenAskerGone: 물은 대화의 관측이 없거나 Now ≥ AskerAliveUntil.
@@ -179,7 +179,7 @@ func AskerGateStep(in GateInput) (GateVerdict, GateNeed) {
 		return GateVerdict{Kind: OpenSessionless}, NeedNothing
 	case in.Asked.Asker == nil:
 		return GateVerdict{Kind: OpenNoAsker}, NeedNothing
-	case in.Writer.SameConversation(*in.Asked.Asker) && (in.AuthMachine == "" || in.Writer.Machine == in.AuthMachine):
+	case in.Writer.SameLedgerConversation(*in.Asked.Asker) && (in.AuthMachine == "" || in.Writer.Machine == in.AuthMachine):
 		return GateVerdict{Kind: PassAsker}, NeedNothing
 	}
 	if in.Op == GateFinish {
@@ -227,6 +227,24 @@ type AskedOpen struct {
 // ★ 물은 세션 유무(세션 · null · 칸 없는 옛 기록)와 무관하다 - null 차례의 「받을 세션 없음」 답도 판단 하나로 확인되지 않는다.
 func TurnBoundAck(notifTurn *int64, open AskedOpen) bool {
 	return notifTurn != nil && *notifTurn > 0 && open.Turn > 0 && *notifTurn == open.Turn
+}
+
+// CloseHeldTurn 은 finish 의 관문 입력 in · 판정 v 로 그 닫기가 「확인」으로 적지 않을 열린 물은 차례(처음 진입 id)다. 0 이면 거르지
+// 않는다(지금처럼 쓴 계정 몫은 확인 · 다른 계정 몫은 처리됨). 순수 함수다.
+//
+// 답의 수신권은 물은 대화에만 있다: 물은 대화 자신(PassAsker)과 관문이 열린 갈래(차례 밖 · 물은 세션 「없음」 · 유예 지남 - 그 답을 맡을
+// 세션이 없어 닫는 쪽이 처리자다)는 지금처럼 확인한다. 선점 행의 마무리(PassHolder) · 세션 없는 쓰기(OpenSessionless)는 닫을 권리만 있고
+// 답을 받은 것이 아니라, 그 차례에 묶인 알림(TurnBoundAck)은 어느 계정 몫이든 처리됨(close)만 적는다. 거절(Refuse)은 관문이 켜지면 닫기에
+// 닿지 않는다 - 그림자 판에서 닿으면 같은 쪽(처리됨만)이다.
+func CloseHeldTurn(in GateInput, v GateVerdict) int64 {
+	switch v.Kind {
+	case PassAsker, OpenNoTurn, OpenNoAsker, OpenAskerGone:
+		return 0
+	}
+	if in.Turn <= 0 {
+		return 0
+	}
+	return in.Turn
 }
 
 // Share 는 수신함에서 부른 대화의 몫이다(InboxShare).

@@ -535,7 +535,7 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 			}
 			// ★ 물은 차례 관문 - 열린 물은 차례 카드의 새 선점(재개 아님)만 잰다. 시도 이벤트 예약 · 선점 쓰기 앞이다(asker_gate.go).
 			if !fresh.State.Closed() && judge.AskedTurnOpen(fresh.Labels) {
-				if err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID); err != nil {
+				if _, _, err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID); err != nil {
 					return err
 				}
 			}
