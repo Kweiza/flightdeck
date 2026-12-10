@@ -118,7 +118,8 @@ func New(repoPath string, opts ...Option) *Reader {
 // RepoPath 는 이 Reader 가 읽는 저장소 경로다.
 func (r *Reader) RepoPath() string { return r.repoPath }
 
-// Execs 는 이 Reader 가 지금까지 실제로 띄운 git 프로세스 수다(정책과 무관하게 센다). 띄우지 못한 실행(인자 검사에서 막힘)은 안 센다.
+// Execs 는 이 Reader 가 지금까지 git 을 띄우려 한 수다(정책과 무관하게 센다). 인자 검사에서 막혀 띄우기까지 안 간 읽기는 안 세고,
+// 띄우기를 시도했다가 실패한 것(git 실행 파일 없음)은 센다.
 // 관측 한 번의 비용은 앞뒤 값의 차이로 잰다.
 func (r *Reader) Execs() int64 { return r.execs.Load() }
 
@@ -187,7 +188,8 @@ func (r *Reader) run(ctx context.Context, dir string, args ...string) ([]byte, e
 
 // exec 은 git 을 한 번 부르는 유일한 자리다(run · runCapped 가 같이 쓴다). lim 의 흐름별 상한을 넘으면 읽는 즉시 자르고 프로세스를
 // 죽인 뒤 그 흐름의 넘침 오류(ErrStdoutOverflow · ErrStderrOverflow)를 실은 *CommandError 를 낸다 - 그때는 stdout 을 하나도 안
-// 낸다(일부만 내지 않는다). 상한이 0 인 흐름은 다 읽는다.
+// 낸다(일부만 내지 않는다). 상한이 0 인 흐름은 다 읽는다. 정책 Reader 의 stderr 는 예외다: 상한까지만 담고 나머지는 읽어 버린다 -
+// 실패로 접지 않는다(policy.go 머리말).
 func (r *Reader) exec(ctx context.Context, dir string, lim limits, args ...string) (stdout, stderr []byte, err error) {
 	if dir == "" {
 		dir = r.repoPath
@@ -220,7 +222,7 @@ func (r *Reader) exec(ctx context.Context, dir string, lim limits, args ...strin
 	grp := ownGroup(cmd)
 	cmd.WaitDelay = waitDelay
 	out := &capWriter{limit: lim.stdout, kill: kill}
-	errw := &capWriter{limit: lim.stderr, kill: kill}
+	errw := &capWriter{limit: lim.stderr, kill: kill, drop: r.device}
 	cmd.Stdout, cmd.Stderr = out, errw
 
 	start := time.Now()
@@ -523,7 +525,13 @@ func (r *Reader) AheadBehind(ctx context.Context, ref, base string) (ahead, behi
 // worktree 가 비면 Reader 의 저장소 경로를 본다.
 // **커밋 전 의도를 나르는 유일한 축**이라 조용히 짧아지면 안 된다: 이름 변경 항목의
 // 원본 경로까지 낸다(그 자리를 놓치면 그 뒤 항목 전부가 한 칸씩 밀린다).
+//
+// 정책 Reader 는 그 워크트리에 filter 드라이버(clean · process)가 설정돼 있으면 status 를 띄우지 않고 ErrFilterDriver 다(policy.go). 미추적
+// 디렉토리는 디렉토리 하나(`새 폴더/`)가 아니라 그 안의 파일로 나온다(--untracked-files=all - 정책 Reader 만, devicePolicyArgs).
 func (r *Reader) UncommittedPaths(ctx context.Context, worktree string) ([]string, error) {
+	if err := r.refuseFilterDrivers(ctx, worktree); err != nil {
+		return nil, fmt.Errorf("미커밋 경로 관측 실패: %w", err)
+	}
 	out, err := r.run(ctx, worktree, "status", "--porcelain", "-z")
 	if err != nil {
 		r.log.ErrorContext(ctx, "미커밋 경로 관측 실패", "worktree", worktree, "error", err.Error())
@@ -554,7 +562,12 @@ func (r *Reader) UncommittedPaths(ctx context.Context, worktree string) ([]strin
 // 커밋이 하나도 없는 저장소에서는 `HEAD` 가 없어 실패한다. **특례를 안 만든다** —
 // 호출부(service.sessionCardsAndRoots)의 같은 함수 안 준비부에 있는 Ref(기본 브랜치)가
 // 같은 저장소에서 이미 같은 모양으로 실패를 낸다. 특례를 만들면 두 자리의 관용이 갈린다.
+//
+// 정책 Reader 는 filter 드라이버가 설정된 워크트리에서 diff 를 띄우지 않고 ErrFilterDriver 다(UncommittedPaths 와 같은 관문).
 func (r *Reader) UncommittedDelta(ctx context.Context, worktree string) (map[string]model.LineDelta, error) {
+	if err := r.refuseFilterDrivers(ctx, worktree); err != nil {
+		return nil, fmt.Errorf("미커밋 규모 관측 실패: %w", err)
+	}
 	out, err := r.run(ctx, worktree, "diff", "--numstat", "-z", "--no-renames", "HEAD", "--")
 	if err != nil {
 		r.log.ErrorContext(ctx, "미커밋 규모 관측 실패", "worktree", worktree, "error", err.Error())

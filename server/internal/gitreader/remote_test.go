@@ -166,7 +166,7 @@ func TestRemoteTipRefusesWhatItCannotProve(t *testing.T) {
 	})
 }
 
-func TestTrackingRef(t *testing.T) {
+func TestUpstreamConfigured(t *testing.T) {
 	rec := func(kv ...string) []byte {
 		var b strings.Builder
 		for i := 0; i < len(kv); i += 2 {
@@ -175,23 +175,19 @@ func TestTrackingRef(t *testing.T) {
 		return []byte(b.String())
 	}
 	for _, tc := range []struct {
-		name, branch     string
-		out              []byte
-		remote, ref, why string
+		name string
+		out  []byte
+		want bool
 	}{
-		{"설정 없음", "main", nil, "origin", "refs/remotes/origin/main", ""},
-		{"다른 이름", "main", rec("branch.main.remote", "up", "branch.main.merge", "refs/heads/trunk"), "up", "refs/remotes/up/trunk", ""},
-		{"원격은 마지막 · merge 는 첫 값", "main", rec("branch.main.remote", "a", "branch.main.merge", "refs/heads/x", "branch.main.merge", "refs/heads/y", "branch.main.remote", "b"),
-			"b", "refs/remotes/b/x", ""},
-		{"다른 브랜치의 열쇠는 안 본다", "main", rec("branch.main.x.remote", "evil"), "origin", "refs/remotes/origin/main", ""},
-		{"원격 .", "main", rec("branch.main.remote", "."), "", "", remoteNotTracking},
-		{"원격 URL", "main", rec("branch.main.remote", "git@host:x.git"), "", "", remoteNotTracking},
-		{"merge 가 태그", "main", rec("branch.main.merge", "refs/tags/v1"), "", "", remoteNotTracking},
-		{"merge 이름에 글롭", "main", rec("branch.main.merge", "refs/heads/a*"), "", "", remoteNotTracking},
+		{"설정 없음", nil, false},
+		{"remote", rec("branch.main.remote", "up"), true},
+		{"merge", rec("branch.main.merge", "refs/heads/trunk"), true},
+		{"대소문자", rec("branch.main.Remote", "up"), true},
+		{"값 없는 열쇠", []byte("branch.main.merge\x00"), true},
+		{"다른 브랜치의 열쇠는 안 본다", rec("branch.main.x.remote", "evil"), false},
 	} {
-		remote, ref, why := trackingRef(tc.branch, tc.out)
-		if remote != tc.remote || ref != tc.ref || why != tc.why {
-			t.Errorf("%s: (%q %q %q), 기대 (%q %q %q)", tc.name, remote, ref, why, tc.remote, tc.ref, tc.why)
+		if got := upstreamConfigured("main", tc.out); got != tc.want {
+			t.Errorf("%s: %v, 기대 %v", tc.name, got, tc.want)
 		}
 	}
 	if p := upstreamConfigPattern("a.b+c"); p != `^branch\.a\.b\+c\.(remote|merge)$` {
@@ -199,19 +195,102 @@ func TestTrackingRef(t *testing.T) {
 	}
 }
 
+func TestParseUpstream(t *testing.T) {
+	line := func(f ...string) string { return strings.Join(f, "\x00") + "\x00\n" }
+	for _, tc := range []struct {
+		name, out        string
+		remote, ref, why string
+	}{
+		{"정상", line("refs/heads/main", "refs/remotes/origin/main", "origin"), "origin", "refs/remotes/origin/main", ""},
+		{"사용자 refspec", line("refs/heads/main", "refs/remotes/mirror/trunk", "up"), "up", "refs/remotes/mirror/trunk", ""},
+		{"접두가 같은 다른 브랜치 레코드는 건너뛴다", line("refs/heads/main/x", "refs/remotes/evil/x", "evil") + line("refs/heads/main", "refs/remotes/origin/main", "origin"),
+			"origin", "refs/remotes/origin/main", ""},
+		{"레코드 없음", "", "", "", remoteNotTracking},
+		{"원격 . (로컬 브랜치)", line("refs/heads/main", "refs/heads/main", "."), "", "", remoteNotTracking},
+		{"refspec 이 refs/heads 로 받음", line("refs/heads/main", "refs/heads/upstream-main", "origin"), "", "", remoteNotTracking},
+		{"upstream 빔(URL 원격)", line("refs/heads/main", "", ""), "", "", remoteNotTracking},
+		{"원격 이름 빔", line("refs/heads/main", "refs/remotes/x/main", ""), "", "", remoteNotTracking},
+		{"이름 꼴 밖", line("refs/heads/main", "refs/remotes/a*/main", "a"), "", "", remoteNotTracking},
+		{"필드 수가 다름", "refs/heads/main\x00refs/remotes/origin/main\x00\n", "", "", remoteNotTracking},
+	} {
+		remote, ref, why := parseUpstream([]byte(tc.out), "refs/heads/main")
+		if remote != tc.remote || ref != tc.ref || why != tc.why {
+			t.Errorf("%s: (%q %q %q), 기대 (%q %q %q)", tc.name, remote, ref, why, tc.remote, tc.ref, tc.why)
+		}
+	}
+}
+
+// 원격에서 받은 갱신의 제목만 시각을 증명한다 - 아래 「받음」 쪽은 이 기기의 git 이 실제로 쓴 제목들이다.
+func TestFetchedReflogSubject(t *testing.T) {
+	for _, s := range []string{"fetch: fast-forward", "fetch -q: fast-forward", "fetch origin main: forced-update", "fetch --multiple --all: storing head",
+		"pull: fast-forward", "pull -q --rebase: fast-forward", "clone: from /x", "update by push"} {
+		if !fetchedReflogSubject(s) {
+			t.Errorf("받은 갱신 %q 를 거절했다", s)
+		}
+	}
+	for _, s := range []string{"", "update-ref", "branch: Created from HEAD", "fetcher: x", "pulled", "clone", "reset: moving to HEAD~1", "update by push x"} {
+		if fetchedReflogSubject(s) {
+			t.Errorf("받은 갱신이 아닌 %q 를 받았다", s)
+		}
+	}
+}
+
 func TestParseReflogTip(t *testing.T) {
 	sha := strings.Repeat("a", 40)
-	if s, at, found, err := parseReflogTip([]byte(sha + "\x00origin/main@{1700000000}\x00\n")); err != nil || !found || s != sha || !at.Equal(time.Unix(1_700_000_000, 0)) {
-		t.Fatalf("정상: %s %v %v %v", s, at, found, err)
+	if s, at, subj, found, err := parseReflogTip([]byte(sha + "\x00origin/main@{1700000000}\x00fetch: fast-forward\x00\n")); err != nil || !found || s != sha ||
+		!at.Equal(time.Unix(1_700_000_000, 0)) || subj != "fetch: fast-forward" {
+		t.Fatalf("정상: %s %v %q %v %v", s, at, subj, found, err)
 	}
-	if _, _, found, err := parseReflogTip(nil); found || err != nil {
+	if _, _, _, found, err := parseReflogTip(nil); found || err != nil {
 		t.Fatalf("빈 출력은 reflog 없음: %v %v", found, err)
 	}
-	for _, bad := range []string{sha + "\x00origin/main@{0}\x00", sha + "\x00origin/main\x00", "abc\x00x@{1}\x00", sha + "\x00x@{1}\x00extra\x00"} {
-		if _, _, _, err := parseReflogTip([]byte(bad)); err == nil {
+	for _, bad := range []string{sha + "\x00origin/main@{0}\x00x\x00", sha + "\x00origin/main\x00x\x00", "abc\x00x@{1}\x00x\x00",
+		sha + "\x00x@{1}\x00x\x00extra\x00", sha + "\x00x@{1}\x00"} {
+		if _, _, _, _, err := parseReflogTip([]byte(bad)); err == nil {
 			t.Errorf("꼴이 다른 출력 %q 를 받았다", bad)
 		}
 	}
+}
+
+// upstream 이 있으면 추적 ref 는 git 이 낸 upstream 이다 - 원격의 fetch refspec 이 정한 자리(refs/remotes/mirror/…)를 손으로 짓지 않는다.
+func TestRemoteTipFollowsTheUpstreamGitReports(t *testing.T) {
+	up, clone := remoteFixture(t)
+	runGit(t, clone, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/mirror/*")
+	write(t, up, "m3.txt", "m\n")
+	commit(t, up, "main 셋")
+	runGitAt(t, t0+30, clone, "fetch", "-q", "origin")
+	mirror := revParse(t, clone, "refs/remotes/mirror/main")
+	if mirror == revParse(t, clone, "refs/remotes/origin/main") {
+		t.Fatal("준비: mirror 와 origin 끝이 같으면 이 시험이 아무것도 못 가른다")
+	}
+	tip, ok := remoteTip(t, clone, "main")
+	if !ok || tip.Remote != "origin" || tip.Ref != "refs/remotes/mirror/main" || tip.SHA != mirror || !tip.FetchedAt.Equal(time.Unix(t0+30, 0)) {
+		t.Fatalf("upstream(refs/remotes/mirror/main)을 읽어야 한다: %+v %v", tip, ok)
+	}
+}
+
+// reflog 항목이 지금 끝을 가리켜도 원격에서 받은 갱신이 아니면(update-ref) 시각을 증명하지 않는다. push 가 옮긴 것은 증명한다.
+func TestRemoteTipProvesOnlyFetchedUpdates(t *testing.T) {
+	t.Run("update-ref 로 옮김", func(t *testing.T) {
+		_, clone := remoteFixture(t)
+		old := revParse(t, clone, "refs/remotes/origin/main~1")
+		runGit(t, clone, "update-ref", "-m", "손으로", "refs/remotes/origin/main", old)
+		if tip, ok := remoteTip(t, clone, "main"); ok {
+			t.Fatalf("update-ref 가 옮긴 끝을 증명했다: %+v", tip)
+		}
+	})
+	t.Run("push", func(t *testing.T) {
+		up, clone := remoteFixture(t)
+		runGit(t, up, "config", "receive.denyCurrentBranch", "ignore")
+		runGit(t, clone, "merge", "-q", "--ff-only", "origin/main")
+		write(t, clone, "p.txt", "p\n")
+		pushed := commit(t, clone, "push")
+		runGitAt(t, t0+90, clone, "push", "-q", "origin", "main")
+		tip, ok := remoteTip(t, clone, "main")
+		if !ok || tip.SHA != pushed || !tip.FetchedAt.Equal(time.Unix(t0+90, 0)) {
+			t.Fatalf("push 가 옮긴 끝: %+v %v", tip, ok)
+		}
+	})
 }
 
 func TestRootCommits(t *testing.T) {

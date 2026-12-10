@@ -49,11 +49,17 @@ func (r *Reader) runCapped(ctx context.Context, stdoutMax int64, args ...string)
 // capWriter 는 limit 바이트까지만 받는 Writer 다. 넘는 쓰기가 오면 limit 까지만 담고 over 를 세운 뒤 kill 로 프로세스를 죽이고 오류를
 // 낸다 - os/exec 의 복사 고루틴은 그 오류로 멈추고 파이프를 닫는다. limit 가 0 이면 다 받는다. 흐름 하나를 고루틴 하나가 쓰고, 읽기는
 // Wait 뒤에만 한다.
+//
+// drop 이면 넘침이 실패가 아니다: limit 까지만 담고 그 뒤는 **읽어서 버린다**(truncated 를 세운다, 프로세스를 안 죽인다). 정책 Reader 의
+// stderr 가 이것이다(policy.go) - 파일마다 경고를 내는 설정(core.autocrlf · safecrlf)의 큰 저장소에서 stderr 가 넘쳤다고 축을 영구
+// 실패로 접지 않는다. 읽기는 계속한다 - 안 읽으면 git 이 꽉 찬 파이프에 서서 시간 상한까지 간다.
 type capWriter struct {
-	limit int64
-	kill  context.CancelFunc
-	buf   bytes.Buffer
-	over  bool
+	limit     int64
+	kill      context.CancelFunc
+	drop      bool
+	buf       bytes.Buffer
+	over      bool
+	truncated bool
 }
 
 func (w *capWriter) Write(p []byte) (int, error) {
@@ -62,6 +68,10 @@ func (w *capWriter) Write(p []byte) (int, error) {
 	}
 	if w.limit > 0 && int64(w.buf.Len())+int64(len(p)) > w.limit {
 		w.buf.Write(p[:w.limit-int64(w.buf.Len())])
+		if w.drop {
+			w.truncated = true
+			return len(p), nil
+		}
 		w.over = true
 		w.kill()
 		return 0, errCapReached
