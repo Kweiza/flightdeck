@@ -47,30 +47,104 @@ func humanTurnPayload(itemID string, extra map[string]any) (string, error) {
 
 // logHumanTurnEntry 는 꼬리표가 before 에서 after 로 바뀌며 사람 차례에 들어가면(judge.EntersHumanTurn) 같은 트랜잭션에 진입 기록을
 // 넣는다. 들어가지 않으면 아무것도 안 한다. 꼬리표를 쓰는 store 의 자리(AddItem · SetLabels · WriteConvention)가 모두 부른다.
-func (t *Tx) logHumanTurnEntry(project, itemID string, before, after []string) error {
+//
+// writer 는 그 쓰기의 세션 id(세션 없는 쓰기면 빈 글), dispatched 는 쓴 뒤 카드를 띄운 세션 id 다. 진입 기록에 그 차례의 물은 세션
+// (judge.AskerOf - 무인 작업자가 물었으면 띄운 조정 세션으로 접는다)을 싣고, 이벤트 세션 칸에는 원장에 있는 쓴 세션을 적는다. 두 세션
+// 행은 이 Tx(전역 쓰기 잠금) 안에서 읽은 값이다. 원장에 없는 id 는 세션 없는 쓰기와 같다 - 클라이언트가 댄 id 로 물은 세션을 짓지 않는다.
+func (t *Tx) logHumanTurnEntry(project, itemID string, before, after []string, writer, dispatched string) error {
 	if !judge.EntersHumanTurn(before, after) {
 		return nil
 	}
-	body, err := humanTurnPayload(itemID, nil)
+	ws, err := t.turnSession(writer)
 	if err != nil {
 		return err
 	}
-	return t.insertEvent(time.Now(), project, "", EventItemHumanTurn, body)
+	ds, err := t.turnSession(dispatched)
+	if err != nil {
+		return err
+	}
+	sess := ""
+	if ws != nil {
+		sess = ws.ID
+	}
+	var asker *model.TurnAsker
+	if a := judge.AskerOf(ws, ds); a != nil {
+		asker = &model.TurnAsker{Session: a.ID, Machine: a.Machine, CC: a.CC}
+	}
+	return t.insertHumanTurnEntry(project, itemID, sess, asker)
+}
+
+// insertHumanTurnEntry 는 진입 기록 한 줄이다(sess - 이벤트 세션 칸, asker - 물은 세션, nil 이면 payload 에 asker 칸이 없다).
+func (t *Tx) insertHumanTurnEntry(project, itemID, sess string, asker *model.TurnAsker) error {
+	var extra map[string]any
+	if asker != nil {
+		extra = map[string]any{turnAskerKey: asker}
+	}
+	body, err := humanTurnPayload(itemID, extra)
+	if err != nil {
+		return err
+	}
+	return t.insertEvent(time.Now(), project, sess, EventItemHumanTurn, body)
+}
+
+// turnSession 은 세션 id 의 원장 행을 사람 차례 판정 재료로 읽는다. 빈 id · 원장에 없는 id 는 nil 이다(오류가 아니다).
+func (t *Tx) turnSession(id string) (*judge.TurnSession, error) {
+	if id == "" {
+		return nil, nil
+	}
+	s, err := t.GetSession(id)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("사람 차례 세션 조회 실패(session=%q): %w", clip(id, 64), err)
+	}
+	return &judge.TurnSession{CardSession: judge.CardSession{ID: s.ID, Machine: s.MachineID, CC: s.CCSessionID},
+		Harness: s.Harness, Attended: s.Attended}, nil
+}
+
+// askerCarry 는 이동이 이어 남기는 동작 기록의 물은 세션이다(asker 가 nil 이면 「물은 세션 없음」을 null 로 싣는다).
+type askerCarry struct{ asker *model.TurnAsker }
+
+// turnAskerKey 는 진입 기록 · 이동이 이어 남긴 동작 기록 payload 의 물은 세션 칸이다.
+const turnAskerKey = "asker"
+
+// turnAskerOf 는 payload 의 물은 세션이다. present 는 asker 칸이 있었는가다(null 포함) - 이동이 이어 남긴 동작 기록은 이 칸으로 그 앞
+// 진입(같은 id 로 살다 떠난 옛 카드의 것일 수 있다)의 물은 세션을 덮는다. 꼴이 어긋나면(못 읽음 · 빈 열쇠) 칸은 있되 물은 세션은 nil 이다 -
+// 못 읽은 것을 남의 세션으로 짓지 않고, 그 차례는 예전 사다리로 간다.
+func turnAskerOf(payload string) (asker *model.TurnAsker, present bool) {
+	raw, ok, err := payloadTopRaw(payload, turnAskerKey)
+	if err != nil {
+		return nil, true
+	}
+	if !ok {
+		return nil, false
+	}
+	var a model.TurnAsker
+	if string(raw) == "null" || json.Unmarshal(raw, &a) != nil || a.Session == "" || a.Machine == "" || a.CC == "" {
+		return nil, true
+	}
+	return &a, true
 }
 
 // RecordHumanAct 는 사람 동작(고르기 · 했어) 노트 judgmentID 가 항목에 남았다는 기록을 같은 트랜잭션에 넣는다. 어떤 노트가 사람
 // 동작인지는 부른 쪽(service 의 board.HumanNoteAct)이 가린다.
 func (t *Tx) RecordHumanAct(project, itemID, judgmentID, act string) error {
-	return t.recordHumanActAt(time.Now(), false, project, itemID, judgmentID, act)
+	return t.recordHumanActAt(time.Now(), false, project, itemID, judgmentID, act, nil)
 }
 
 // recordHumanActAt 은 RecordHumanAct 의 몸이다(기록 시각 at). 이동의 잇기(carryHumanTurn)가 옛 기록의 시각을 그대로 싣는다 - 차례의
 // 순서는 event.id 이고 시각은 「그 동작이 언제였나」(back_at)만 말한다. atUnknown 이면 at 은 옛 시각을 못 읽어 대신 넣은 하한이다 -
 // payload 의 at_unknown 이 그 사실을 행에 남긴다(「기록 없음」으로 넣은 하한과 가른다).
-func (t *Tx) recordHumanActAt(at time.Time, atUnknown bool, project, itemID, judgmentID, act string) error {
+//
+// carry 가 nil 이 아니면 이동이 이어 남기는 기록이다: 옛 차례의 물은 세션(없으면 null)을 asker 칸에 싣는다(turnAskerOf).
+func (t *Tx) recordHumanActAt(at time.Time, atUnknown bool, project, itemID, judgmentID, act string, carry *askerCarry) error {
 	fields := map[string]any{"judgment": judgmentID, "mode": act}
 	if atUnknown {
 		fields["at_unknown"] = true
+	}
+	if carry != nil {
+		fields[turnAskerKey] = carry.asker
 	}
 	body, err := humanTurnPayload(itemID, fields)
 	if err != nil {
@@ -187,8 +261,12 @@ func humanTurnRecords(ctx context.Context, q Reader, project, itemID string) (mo
 	fail := func(what string, err error) (model.HumanTurn, HumanTurnStamps, error) {
 		return model.HumanTurn{}, HumanTurnStamps{}, fmt.Errorf("사람 차례 %s 조회 실패(project=%q item=%q): %w", what, clip(project, 64), clip(itemID, 64), err)
 	}
-	if err := q.QueryRowContext(ctx, humanTurnEntrySQL, project, itemID).Scan(&out.Turn, &at.Entry); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var entry string
+	if err := q.QueryRowContext(ctx, humanTurnEntrySQL, project, itemID).Scan(&out.Turn, &at.Entry, &entry); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fail("진입 기록", err)
+	}
+	if out.Turn != 0 {
+		out.Asker, _ = turnAskerOf(entry)
 	}
 	var payload string
 	switch err := q.QueryRowContext(ctx, humanTurnActSQL, project, itemID, out.Turn).Scan(&payload, &at.Act); {
@@ -206,6 +284,9 @@ func humanTurnRecords(ctx context.Context, q Reader, project, itemID string) (mo
 		return fail("동작 기록", err)
 	}
 	at.ActAtUnknown = atUnknownMarked(payload)
+	if a, carried := turnAskerOf(payload); carried {
+		out.Asker = a // 이동이 이어 남긴 경계 - 그 앞 진입은 이 카드의 것이 아닐 수 있다
+	}
 	out.Acted = model.HumanActCarried // 동작 이름을 못 읽은 기록도 「남았다」다 - 차례를 다시 열지 않는 쪽으로 접는다
 	if mode, ok, _ := payloadTopString(payload, "mode"); ok && mode != "" {
 		out.Acted = mode
@@ -225,13 +306,13 @@ func humanTurnRecords(ctx context.Context, q Reader, project, itemID string) (mo
 	return out, at, nil
 }
 
-// humanTurnEntrySQL · humanTurnActSQL 은 그 항목의 마지막 진입 기록(id)과, 진입 id 뒤의 마지막 동작 기록(payload)이다.
+// humanTurnEntrySQL · humanTurnActSQL 은 그 항목의 마지막 진입 기록(id · payload - 물은 세션)과, 진입 id 뒤의 마지막 동작 기록(payload)이다.
 // event_human_turn_by_item 의 범위 끝 한 행을 읽는다(TestEventPlanStatementsHoldTheirPlan 이 일반 계획으로 잰다).
 //
 // ★ kind 는 글자 그대로 적는다 - 부분 인덱스(그 두 종류만)라 kind = $n 이면 일반 계획이 인덱스의 조건을 증명하지 못한다(023 의 ★).
 // 항목 식(payload::json ->> 'item')도 인덱스의 식과 글자까지 같아야 그 인덱스를 탄다.
 const (
-	humanTurnEntrySQL = `SELECT id, at FROM event
+	humanTurnEntrySQL = `SELECT id, at, payload FROM event
 		WHERE project = ? AND kind = 'item.human_turn' AND (payload::json ->> 'item') = ?
 		ORDER BY id DESC LIMIT 1`
 	humanTurnActSQL = `SELECT payload, at FROM event
@@ -265,7 +346,7 @@ func legacyChoiceNote(ctx context.Context, q Reader, project, itemID string) (*m
 // 떠난 옛 카드의 기록이 남아 있을 수 있다. 그래서 이동이 남긴 기록이 새 프로젝트에서 이 카드 세대의 경계다(id 순 - 그 앞 기록은 이
 // 카드의 것이 아니다):
 //
-//   - 사람 차례인 카드면 새 프로젝트에 진입을 새로 남긴다(세대가 바뀐다 - 옮기기 전에 본 표지는 낡는다).
+//   - 사람 차례인 카드면 새 프로젝트에 진입을 새로 남긴다(세대가 바뀐다 - 옮기기 전에 본 표지는 낡는다). 물은 세션은 옛 차례의 것이다.
 //   - 옛 차례에 이미 남은 사람 동작이 있으면 그 뒤에 이어 남긴다(옮겼다고 이 차례의 고르기가 다시 열리지 않게). 시각은 옛 동작의
 //     시각이다(돌아간 때 back_at 을 잃지 않는다).
 //   - 사람 차례가 아니고 옛 동작도 없는데 옛 프로젝트에 진입 기록이 있거나 새 프로젝트에 같은 id 의 옛 기록이 있으면, 이어 남긴
@@ -274,7 +355,8 @@ func legacyChoiceNote(ctx context.Context, q Reader, project, itemID string) (*m
 //
 // 이어 남기는 시각은 칸반 back_at 과 같은 사슬(HumanTurnStamps.BackAt - 이동 시각까지)이다. 옛 기록의 시각을 못 읽거나 범위 밖이어도
 // 이동은 선다(다음 하한으로 가고 이어 남긴 기록에 at_unknown 을 단다). 옛 동작이 이미 at_unknown 이었으면 그 표지도 잇는다 - 두 번
-// 옮겨도 「모름」이 「앎」이 되지 않는다. 경계는 이 기록의 id 이지 시각이 아니다.
+// 옮겨도 「모름」이 「앎」이 되지 않는다. 경계는 이 기록의 id 이지 시각이 아니다. 이어 남긴 동작 기록은 옛 차례의 물은 세션(없으면 null)을
+// asker 칸에 싣는다 - 새 프로젝트에 같은 id 로 살다 떠난 옛 카드의 진입이 이 카드의 물은 세션으로 읽히지 않게(humanTurnRecords).
 func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 	it, err := t.GetItem(toProject, itemID)
 	if err != nil {
@@ -290,7 +372,8 @@ func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 	}
 	human := judge.InHumanTurn(it.Labels)
 	if human {
-		if err := t.logHumanTurnEntry(toProject, itemID, nil, it.Labels); err != nil {
+		// 물은 세션은 옛 차례의 것을 그대로 잇는다(이동은 묻기가 아니다 - 옮긴 세션이 새 물은 세션이 되지 않는다).
+		if err := t.insertHumanTurnEntry(toProject, itemID, "", old.Asker); err != nil {
 			return err
 		}
 	}
@@ -305,5 +388,5 @@ func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 		note = old.Note.ID // 이긴 노트를 그대로 가리킨다 - 옮긴 뒤에도 고른 보기가 같다
 	}
 	at, unknown := oldAt.BackAt(it.CreatedAt, time.Now().UTC())
-	return t.recordHumanActAt(at, unknown, toProject, itemID, note, act)
+	return t.recordHumanActAt(at, unknown, toProject, itemID, note, act, &askerCarry{asker: old.Asker})
 }

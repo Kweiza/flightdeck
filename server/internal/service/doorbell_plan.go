@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -314,7 +315,7 @@ func (s *Service) deviceLadder(ctx context.Context, r store.Reader, project, ite
 			q.Sessions = append(q.Sessions, id)
 		}
 	}
-	for _, k := range keys {
+	for _, k := range ladderKeys(card, keys) {
 		if k.CC != "" {
 			q.Pairs = append(q.Pairs, store.MachineCC{Machine: k.Machine, CC: k.CC})
 		}
@@ -323,7 +324,8 @@ func (s *Service) deviceLadder(ctx context.Context, r store.Reader, project, ite
 	if err != nil {
 		return nil, err
 	}
-	lin := judge.LadderInput{Project: project, CardSessions: keys, Candidates: deviceLadderCandidates(cands)}
+	lin := ladderInputOf(project, card, keys)
+	lin.Candidates = deviceLadderCandidates(cands)
 	if _, err := s.doorbellBranches(ctx, r, card, &lin); err != nil {
 		return nil, err
 	}
@@ -345,6 +347,22 @@ func cardSessionsIn(ctx context.Context, r store.Reader, project, item string) (
 // cardSessionIDs 는 카드의 직접 세션 id 셋이다(빈 글 포함 - CardSessionKeysIn 이 건너뛴다).
 func cardSessionIDs(card store.DoorbellCard) []string {
 	return []string{card.Sessions.Dispatched, card.Sessions.Created, card.Sessions.Claimer}
+}
+
+// ladderKeys 는 후보를 읽을 (기계, cc) 열쇠다: 카드 세션 열쇠 keys(지금 세션 행의 값)에 물은 세션(묻는 순간의 기계 · cc)을 더한 것.
+// 물은 세션은 원장 행이 아니라 묻던 대화의 cc 로 찾는다 - 그 cc 의 --resume(다른 원장 행)이 후보가 되고, rekey 로 cc 가 바뀐 같은
+// 원장 행은 다른 대화라 판정(judge.DoorbellLadder)이 떨군다. 사다리 재료를 짓는
+// 세 자리(Doorbell · ladderRead · deviceLadder)가 이것 하나로 후보 범위를 넓힌다.
+func ladderKeys(card store.DoorbellCard, keys []judge.CardSession) []judge.CardSession {
+	if card.Asker == nil {
+		return keys
+	}
+	return append(slices.Clone(keys), *card.Asker)
+}
+
+// ladderInputOf 는 카드의 사다리 재료 머리다(프로젝트 · 카드 세션 열쇠 · 물은 세션). 후보 · 갈래 재료는 부른 쪽이 채운다.
+func ladderInputOf(project string, card store.DoorbellCard, keys []judge.CardSession) judge.LadderInput {
+	return judge.LadderInput{Project: project, CardSessions: keys, Asker: card.Asker}
 }
 
 // deviceLadderCandidates 는 기기 세션 후보를 사다리 입력으로 옮긴다(ladderCandidates 의 기기 관측 쪽 - 소켓 없이 닿는다).

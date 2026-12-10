@@ -140,7 +140,7 @@ func (s *Service) Doorbell(ctx context.Context, q DoorbellQuery) (InboxRoute, er
 			return err
 		}
 		var ccs []string // ① 의 보조 키 - 후보는 이 기계의 것뿐이라 이 기계 열쇠의 cc 만 좁힘에 쓴다
-		for _, k := range keys {
+		for _, k := range ladderKeys(card, keys) {
 			if k.Machine == machine && k.CC != "" {
 				ccs = append(ccs, k.CC)
 			}
@@ -155,7 +155,8 @@ func (s *Service) Doorbell(ctx context.Context, q DoorbellQuery) (InboxRoute, er
 			return err
 		}
 		s.doorbellStep("legacy")
-		in := judge.LadderInput{Project: q.Project, CardSessions: keys, Candidates: ladderCandidates(cands)}
+		in := ladderInputOf(q.Project, card, keys)
+		in.Candidates = ladderCandidates(cands)
 		route := DoorbellRoute{Project: q.Project, Item: q.Item, Attach: DoorbellAttachUnread, DeleteGeneration: true}
 		known, err := s.doorbellBranches(ctx, r, card, &in)
 		if err != nil {

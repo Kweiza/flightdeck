@@ -215,7 +215,7 @@ func (t *Tx) AddItem(it model.Item) error {
 		}, "항목 등록 실패(project=%q id=%q)", clip(it.Project, 64), clip(it.ID, 64))
 	}
 
-	if err := t.logHumanTurnEntry(it.Project, it.ID, nil, it.Labels); err != nil {
+	if err := t.logHumanTurnEntry(it.Project, it.ID, nil, it.Labels, it.CreatedSession, it.DispatchedBy); err != nil {
 		return err
 	}
 	for i, a := range it.After {
@@ -1012,7 +1012,7 @@ func (t *Tx) SetLabels(project, itemID, sessionID string, w LabelWrite) error {
 	if err := affectedOne(res, NFItem, project, itemID); err != nil {
 		return err
 	}
-	if err := t.logHumanTurnEntry(project, itemID, before.Labels, w.Labels); err != nil {
+	if err := t.logHumanTurnEntry(project, itemID, before.Labels, w.Labels, sessionID, dispatched); err != nil {
 		return err
 	}
 

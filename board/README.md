@@ -481,7 +481,18 @@ session ⑤ every coordinating session of the project (the old rule). The server
 hook records with the address: `CLAUDE_PROJECT_DIR` relative to its repository root (unknown for another repository or when it cannot be decided;
 an unknown session stands only on ① and ⑤). The fd server chooses (`GET /api/v1/inbox?project&item`), and which project a session belongs to is
 what the fd ledger already decided (git-common-dir); the board does not judge it again by folder (nested repositories such as `~/a` and
-`~/a/repos/b` are each their own project). It uses Claude Code's
+`~/a/repos/b` are each their own project).
+**The asking session** (2026-12-11): when the card is in an open human turn (`status:human`, or `status:human-done` after the human answered, old
+spellings too) and the write that entered that turn recorded an asking session, the ladder is not the five steps above but that one session (step ①,
+same number and name) or an empty ladder ("no session to receive"). A choice, done, or a comment in that turn goes only to the asking conversation,
+never down to the creating or dispatching session or ②-⑤. The asking session is the session of the label write (registration included) that entered
+the human turn; when that session is not a coordinating session (an unattended worker, another harness) it is the coordinating session that dispatched
+the card. A write without a session (a move on the board) records none. The same conversation is matched by (machine, cc): `--resume` with the same cc
+is the same session, `/clear` or a new window (new cc) is another one. Asking again starts a new turn with a new asking session. Moving the card to
+another project keeps the turn's asking session. A turn without the record (before this version) and actions outside the turn (a new job
+`status:human-ask`, a comment on a running card, a new card) keep the five steps. Even with an empty ladder the answer is in the ledger and still
+shows in the inbox a session reads when it wakes (see the receiving-session rules below).
+It uses Claude Code's
 [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging). Registration is the fd hook (`server/cmd/fd/inbox.go`),
 sending is `session_inbox.py`, the unread warning is `inbox_watch.py`.
 

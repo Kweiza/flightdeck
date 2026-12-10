@@ -174,6 +174,18 @@ func InHumanTurn(labels []string) bool {
 	return false
 }
 
+// AskedTurnOpen 은 열린 카드의 꼬리표가 물은 차례 안인가다: 사람이 할 차례(status:human)이거나 사람이 답해 조정자에게 돌아간
+// 것(status:human-done)이다(옛 철자도). 사람이 보드에서 맡긴 새 일(status:human-ask)과 그 밖은 차례 밖이다 - 그 카드의 알림은 물은
+// 세션이 아니라 예전 사다리로 간다. 순수 함수다. 닫힘은 부른 쪽이 본다.
+func AskedTurnOpen(labels []string) bool {
+	for _, l := range labels {
+		if c := CanonStatus(l); c == StatusHuman || c == StatusHumanDone {
+			return true
+		}
+	}
+	return false
+}
+
 // EntersHumanTurn 은 꼬리표가 before 에서 after 로 바뀌며 사람 차례에 들어가는가다(before 는 아니고 after 는 그렇다). 순수 함수다.
 // 철자만 바꾸는 쓰기(status:owner → status:human)와 이미 사람 차례인 카드의 다른 꼬리표 쓰기는 들어감이 아니다. 차례 세대(store 의
 // EventItemHumanTurn)가 이것으로 선다.

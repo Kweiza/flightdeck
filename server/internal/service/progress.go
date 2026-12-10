@@ -372,12 +372,12 @@ func (s *Service) ladderHead(ctx context.Context, r store.Reader, project string
 // cc 를 보조 키로)다. 같은 프로젝트의 빈 카드 여럿(칸반 갈래 머리)은 한 번 읽은 재료를 갈래마다 바꿔 쓴다(branchLadder).
 func (s *Service) ladderRead(ctx context.Context, r store.Reader, project string, card store.DoorbellCard,
 	keys []judge.CardSession) (judge.LadderInput, map[string]model.Session, error) {
-	in := judge.LadderInput{Project: project, CardSessions: keys}
+	in := ladderInputOf(project, card, keys)
 	if _, err := s.doorbellBranches(ctx, r, card, &in); err != nil {
 		return in, nil, err
 	}
 	var ccs []string
-	for _, k := range keys {
+	for _, k := range ladderKeys(card, keys) {
 		if k.CC != "" {
 			ccs = append(ccs, k.CC)
 		}
