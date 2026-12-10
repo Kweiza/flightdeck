@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/service"
@@ -1032,6 +1033,7 @@ var diagKnownCodes = func() map[string]bool {
 		// 부모 쓰기(fd parent)의 거절 갈래. 부모 판정 표의 코드는 표에서 뽑는다(손 목록이 아니다).
 		service.CodeParentMismatch: true, store.CodeParentForbidden: true, store.CodeSessionScope: true,
 		service.CodeIdempotencyConflict: true, "refused": true, "session_not_yours": true, "not_found": true,
+		api.CodeObsShadowForbidden: true, "invalid_query": true, "invalid_days": true, "invalid_until": true, // fd doctor --observations
 	}
 	for _, c := range judge.ParentCodes() {
 		m[c] = true

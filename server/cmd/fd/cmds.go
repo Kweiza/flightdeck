@@ -1478,7 +1478,18 @@ func rejectedKeyLabel(r RejectedEntry) string {
 // runDoctor 는 `fd doctor` 다. 서버 축과 **이 머신의 축**을 함께 낸다.
 func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 	fs := newFlagSet("doctor")
+	observations := fs.Bool("observations", false, "관측 그림자 절만 낸다(계정에 묶인 관리자 토큰)")
+	obsProject := fs.String("project", "", "--observations 의 프로젝트(기본: 이 저장소의 프로젝트)")
+	obsDays := fs.Int("days", 0, "--observations 의 창(일, 1~14, 기본 7)")
+	obsResolve := fs.Bool("resolve", false, "--observations: 최근 불일치의 지문을 이 기기 저장소에서 원문으로 맞춰 이 화면에만 찍는다")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *observations {
+		return a.runDoctorObservations(ctx, *obsProject, *obsDays, *obsResolve, out)
+	}
+	if *obsProject != "" || *obsDays != 0 || *obsResolve {
+		fmt.Fprintln(os.Stderr, "fd doctor: --project · --days · --resolve 는 --observations 와 함께 쓴다")
 		return 2
 	}
 	cwd, cwdErr := os.Getwd()

@@ -168,6 +168,7 @@ fd inbox                          # board notifications for your account (see "B
 fd agent install                  # set up fd agent, which rings board notifications to this device's sessions, as a user service (once, see "Session doorbell" below)
 fd agent status                   # whether fd agent runs · service · version · connection per server
 fd doctor                         # actually measure this machine and the server
+fd doctor --observations          # only the observation shadow totals and criteria (an admin account's device token; --days · --project · --resolve)
 fd attach ./shot.png --item <id>  # upload one file as an attachment and print its att: line ("Uploading from this device" below)
 fd observe                        # upload this repository's device observation once (--status for state, --on · --off to turn automatic observation on and off - off by default)
 fd add --id pick-x --title "choose" --decision @decision.json   # a card for a person to choose (the server builds question · options · 선택: line)
@@ -516,6 +517,17 @@ fd agent run             # run it in the foreground without a service (ends on C
   - An agent running as a service does not see the shell's `FD_OBSERVE` - its automatic observation follows the on file (`fd observe --on`
     · `--off`). `fd observe --status` · `fd doctor` report the agent's effective state carried in its heartbeat rather than the shell
     value, and add one line when the two differ.
+  - **The observation shadow** (server `FD_OBS_SHADOW=<device id>`, off by default) compares, in the background, the observations of one
+    device that also sees the repository through the mount against the git the server reads itself, and counts the result. Judgments and
+    responses do not change. Read the totals with `fd doctor --observations [--project P] [--days N]` (1-14, default 7) - per axis the
+    planned · equal · differ (moved) · failed · not run · lost counts and the match rate, and per criterion row the value · **denominator** ·
+    bound · verdict (pass · fail · undecided · n/a). A zero denominator, a count under the minimum, planned not matching the sum, more than
+    5% excluded, coverage (time the server was actually awake) under 6/7 of the window, or more than 20,000 lines is **undecided** (never
+    folded into pass). Only an admin account's device token reads it - the shared token, no auth and members get 403
+    `obs_shadow_forbidden`. The server never returns raw paths, branches or worktrees, only fingerprints (the first 12 hex of
+    `sha256(project ‖ 0 ‖ raw)`). With `--resolve` the recent disagreements' fingerprints are matched **in that device's repository**
+    (worktrees · branches · `git ls-files -co`) with the same formula and the raw text is printed on this screen only - the server still gets
+    the same single GET.
 
 ### 4 skills
 

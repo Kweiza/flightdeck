@@ -2172,6 +2172,7 @@ POST   /ui/reclaim                  POST   /ui/lane-release   POST /ui/drop  (�
 POST   /ui/parent                   (접두 밖: 카드 상세의 부모 묶기 · 떼기 - REST /items/{id}/parent 와 같은 SetItemParent. 화면 쓰기와 같은 문에 본 부모 · 본 개정 번호 대조(409) · 업무 Tx 멱등(보드 이름 공간). 아래 「서버 보드」의 「갈래 · 가족」)
 GET    /ui/subprojects.json?project POST   /ui/subprojects  (접두 밖: 갈래 관리 화면의 데이터 · 정의 쓰기 - 읽기는 GET /projects/{id}/subprojects 와 같은 한 스냅숏(Subprojects)을 칸반 머리 꼴로, 쓰기는 REST 와 같은 ReviseSubprojects(set · rm · ack · revert)에 본 개정 번호 필수(409) · 개정 행 멱등. 아래 「서버 보드」의 「갈래 관리 화면」)
 PUT    /observations                 (계정 기기 토큰만, 그 밖은 403 observation_forbidden: 기기 관측 올리기 - 처리기가 본문을 스스로 읽는 쓰기(멱등 밖, 키 없음). 꼴 400 · 없는 프로젝트 404 · 같은 seq 다른 본문 409 obs_seq_reused · 한도 · 자리 429 · 판 다름 503. → {accepted, stale_seq, unchanged, observed_at?, want, want_unknown, next_after_s}. 아래 「기기 관측」)
+GET    /observations/shadow          (계정에 묶인 관리자의 기기 토큰만(REST 는 머리 전용), 공용 토큰 · 무인증 · 회원은 403 obs_shadow_forbidden: 관측 그림자 합산 · 기준 판정. ?project(필수) · days(1~14, 기본 7) · until. 쓰지 않는다. fd doctor --observations 전용. 아래 「관측 그림자」)
 PUT    /attachments/{sha}           (계정 기기 토큰만: 첨부 바이트 올리기 - 스트리밍이라 1 MiB 본문 상한 밖이다(`JudgeOwnBodyWrite` - 관측 올리기와 둘), 경로 sha256 과 본문이 맞을 때만 저장. 201 저장 · 200 이 주체가 이미 올렸다(본문을 안 읽는다). 아래 「첨부」)
 HEAD   /attachments/{sha}           (계정 기기 토큰만: 다시 올릴 필요가 없으면 200, 아니면 404 - 없음 · 남의 것 · 바이트 없음이 한 답. 아래 「첨부」)
 GET    /attachments                 (종류 상한을 sha 없이 알린다 - 머리 `Fd-Attachment-Limits` · JSON 같은 값. 기기 쪽 첨부가 상한 초과 파일을 HEAD · PUT 없이 거른다. 아래 「첨부」)
@@ -4250,6 +4251,36 @@ seq 가 1 로 돌아가도 다른 버전이다. 지금 행이 그 버전이 아�
 `_events_total{result}` · `_batches_total{result}`, `flightdeck_obs_pick_device_total{role,scope,state,why}` · `_age_seconds` ·
 `_overlap_total{mount,obs}` · `_missed_total{class}` · `_jobs_total{result}`, `flightdeck_obs_age_at_load_by_role_seconds{role}` 를 둔다.
 라벨은 닫힌 목록이다(scope 는 ops · lab - 실험실 프로젝트 `fd-shadow-lab` 만 lab, role 은 그림자 기기 mount · 그 밖 other).
+
+**읽기.** `GET /api/v1/observations/shadow?project=P&days=N&until=T`(days 1~14, 기본 7). 인가는 순수 판정 `CanReadObsShadow` 하나 -
+처리기 첫 문장이다: 계정에 묶인 관리자(기기 토큰 · 화면 세션 주체)만 지난다. 전환 단계의 루프백 무인증 · 공용 토큰은 역할이 admin 이어도
+계정이 없어 403 `obs_shadow_forbidden` 이고, 회원도 403 이다(한 프로젝트의 줄에 여러 계정 기기 몫이 합쳐져 있어 계정마다 거를 수 없고,
+서버 줄은 서버 전체의 것이다). REST 는 머리 전용이라 화면 쿠키는 게이트에서 401 이다. 읽기는 원장을 쓰지 않는다.
+
+서버는 한 읽기 Tx 에서 그 프로젝트 줄과 서버 줄(project 없음)을 id 커서로 흘려 읽어 `judge.ShadowAgg` 로 합산한다: 같은 (boot, batch,
+scope) 는 한 번만(결과 모름 재시도), `shadow_v` 가 다른 줄은 합산 밖에 따로 센다, 덮음은 서버 줄 `alive_s` 의 합이다. 줄 상한 20,000 을
+넘으면 `truncated` 이고 모든 기준 줄이 판정 불가다. 최근 `obs.disagree` 20 개를 함께 싣는다(지문 · 개수 · 코드뿐).
+
+기준 판정은 `judge.ShadowCriteria` 한 자리다(기준 숫자 · 최솟값은 judge 상수). 줄마다 판정은 통과 · 미달 · 판정 불가 · n/a 와 까닭 코드이고,
+순서는 공통 조건(범위가 아니면 n/a → 줄 상한 넘침 → 못 읽은 줄 → 덮음이 창의 6/7 미만) → 축 조건(예정 < 결말 · 예정 0 · 제외(실패 +
+미실행 + 유실)가 예정의 5% 초과) → 분모 0 → 최솟값 미달 → 기준이다. 줄은 S1 상태 축 넷(≥ 99.5%, 비교 ≥ 1,000 · 워크트리 집합 · 기본 로컬
+끝은 ≥ 500), S2 미커밋 · 정밀 표본(≥ 99%, ≥ 1,000 · ≥ 200), S3 순수 축 fork · changed · ahead 다름 0(물은 수 합 ≥ 1,000) · 나무(줄이
+없으면 n/a) · changed_delta ≥ 99.5%, S4a wrong 0 · S4b aged ≤ 2%(분모 = 비교 가능한 마운트 양성 ≥ 20), S5 other 기기 몫 미확인 ≤ 10%
+(unseen · no_version 을 미확인으로, 분모 = 기기 몫 − ambiguous − superseded ≥ 300), S6 other active 관측 나이 p95 ≤ 30초(≥ 300), S7 역할별
+수신 나이 p95 ≤ 5초(≥ 1,000), S8 전역 잠금 대기 p95 ≤ 200 ms · 못 얻음 0 이다. S1~S4 는 운영(ops), S5 · S6 는 실험실(lab) 범위의 줄이고
+S7 · S8 은 서버 줄이라 범위와 상관없다. pick 줄(S4~S6)은 ambiguous + superseded 가 기기 몫의 1% 를 넘으면 판정 불가다. 분위수는 칸의 위
+경계(칸 밖이면 미달)다. 종합은 미달이 하나라도 있으면 미달, 아니면 판정 불가가 있으면 판정 불가, 아니면 통과다.
+
+`fd doctor --observations [--project P] [--days N] [--resolve]` 는 그 응답을 표로만 그린다(렌더는 순수 함수, 판정을 다시 하지 않는다):
+축마다 예정 · 일치 · 다름(moved) · 실패 · 미실행 · 유실 · 일치율(분모), 기준 줄마다 값 · 분모 · 기준 · 판정(까닭). 서버 오류는 상태 숫자 ·
+알려진 코드만이다. `--resolve` 는 cwd 저장소의 워크트리 경로 · 브랜치 · 워크트리마다 `git ls-files -co` 파일과 그 디렉토리(`d/`)를 같은
+식으로 지문 내어 최근 불일치를 맞추고 이 화면에만 찍는다 - 요청은 같은 GET 하나이고 원문 · 지문을 싣지 않는다.
+
+**섞은 부하.** `service/mixedload_test.go` 가 관측 PUT · 큐 쓰기 + pick · beat(측정 때는 보드 GET 4 개도)를 한 원장에 걸고 잠금 공간별
+대기 · 못 얻음 · 교착 · 풀 대기 · 지연 p95 를 그림자 끔 · 켬으로 두 번 잰다. 짧은 판(`TestMixedLoadSmoke`)은 늘 돈다(못 얻음 0 · 교착 0 ·
+전역 · 관측 잠금 표본 있음). 측정 판(`TestMixedLoad`)은 `FD_MIXED_LOAD=<기간>` 일 때만 돌고 `FD_MIXED_LOAD_OUT` 에 JSON 을 쓴다 - 단정은
+전역 p95 ≤ 200 ms · 못 얻음 0 · 켬/끔 pick p95 차 ≤ 10%. `FD_MIXED_LOAD_REPO=<경로>` 면 즉답 가짜 대신 serve 와 같은 상한의 실제 그림자
+리더를 쓴다.
 
 ### CLI `bin/fd`
 

@@ -79,6 +79,10 @@ var eventPlanStatements = []eventPlanStatement{
 	{"선점 이력(ClaimHolderAt · 타임라인)", claimHistorySQL, "'p03', '2026-01-02T00:00:00.000000Z', 250001", planClaimHistory, false},
 	{"사람 차례 진입 창(대시보드)", humanTurnWindowSQL, "'p03', " + planWindowStart + ", '2026-01-02T00:00:00.000000Z', 20001",
 		planWindowOnly, false},
+	{"관측 그림자 배치 줄(흘려 읽기)", obsShadowLinesSQL, "'obs.shadow.tally', " + planWindowStart + ", '2026-01-02T00:00:00.000000Z', 'p03', 0, 500",
+		planWindowOnly, false},
+	{"관측 그림자 최근 불일치", obsShadowRecentSQL, "'obs.disagree', " + planWindowStart + ", '2026-01-02T00:00:00.000000Z', 'p03', 20",
+		planWindowOnly, false},
 }
 
 // seedProjectKindEvents 는 프로젝트 스물에 걸친 합성 이벤트를 넣는다: 대부분 세션 박동 · 처방이고 마무리 · 추가는 드물다.

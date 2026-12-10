@@ -388,3 +388,47 @@ func renderObs(b *strings.Builder, o ObsMetrics) {
 	b.WriteString("# TYPE flightdeck_obs_age_at_load_seconds histogram\n")
 	writeHistogram(b, "flightdeck_obs_age_at_load_seconds", "", o.AgeAtLoad)
 }
+
+// handleGetObsShadow 는 관측 그림자 합산 · 판정이다(GET /api/v1/observations/shadow?project=P&days=N&until=RFC3339). 첫 문장이 인가다
+// (계정에 묶인 관리자만 - 전환 단계의 공용 토큰 · 무인증은 403). 원장을 쓰지 않는다. 응답은 지문 · 개수 · 닫힌 코드뿐이다(원문 없음).
+func (s *server) handleGetObsShadow(w http.ResponseWriter, r *http.Request) {
+	if v := service.CanReadObsShadow(principal(r)); !v.OK {
+		s.writeError(w, r, forbidden(CodeObsShadowForbidden, v.Reason, "관리자 계정의 기기 토큰으로 읽는다(fd login 뒤 fd doctor --observations)."))
+		return
+	}
+	q := r.URL.Query()
+	in := service.ObsShadowQuery{Project: q.Get("project")}
+	if d := q.Get("days"); d != "" {
+		n, err := strconv.Atoi(d)
+		if err != nil || n < 1 {
+			s.writeError(w, r, badRequest("invalid_days", "days 는 1~"+strconv.Itoa(judge.ShadowReadDaysMax)+" 의 정수다", ""))
+			return
+		}
+		in.Days = n
+	}
+	if u := q.Get("until"); u != "" {
+		t, err := time.Parse(time.RFC3339, u)
+		if err != nil {
+			s.writeError(w, r, badRequest("invalid_until", "until 은 RFC3339 시각이다", ""))
+			return
+		}
+		in.Until = t
+	}
+	if s.st == nil {
+		s.writeError(w, r, noLedger)
+		return
+	}
+	sum, err := s.svc.ObsShadowSummary(r.Context(), in)
+	if errors.Is(err, service.ErrObsShadowQuery) {
+		s.writeError(w, r, badRequest("invalid_query", clip(err.Error(), 200), "project 는 필수, days 는 1~14 다."))
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, sum)
+}
+
+// CodeObsShadowForbidden 은 관측 그림자 읽기 거절(403)의 기계 갈래다.
+const CodeObsShadowForbidden = "obs_shadow_forbidden"

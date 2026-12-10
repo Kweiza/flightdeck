@@ -134,3 +134,68 @@ func (s *Store) LogEventBatch(ctx context.Context, lines []EventLine) error {
 		return nil
 	})
 }
+
+// obsShadowLinesSQL · obsShadowRecentSQL 은 그림자 읽기의 두 문장이다. 둘 다 시각 창(at 하한 · 상한)으로 자른 (kind, at) 범위를 탄다 -
+// 그 종류의 이력 전부를 읽고 거르지 않는다(event_project_kind_plan_test.go 가 계획을 잰다).
+const (
+	obsShadowLinesSQL = `SELECT id, project, payload FROM event
+		WHERE kind = ? AND at >= ? AND at < ? AND (project = ? OR project IS NULL) AND id > ?
+		ORDER BY id LIMIT ?`
+	obsShadowRecentSQL = `SELECT at, payload FROM event WHERE kind = ? AND at >= ? AND at < ? AND project = ? ORDER BY id DESC LIMIT ?`
+)
+
+// obsShadowPage 는 배치 줄을 흘려 읽는 한 쪽의 크기다(커서 - 줄 원문을 한꺼번에 쥐지 않는다).
+const obsShadowPage = 500
+
+// ObsShadowRead 는 프로젝트 project 의 obs.shadow.tally 줄(그 프로젝트 줄 + 서버 줄 - project 가 NULL)을 [from, until) 에서 id 순으로 흘려
+// line 에 넘긴다. 줄이 max 를 넘으면 max 줄까지만 넘기고 truncated 참이다(넘는 줄 하나를 더 읽어 가른다). 같은 읽기 Tx(한 스냅숏)에서
+// 최근 obs.disagree 를 recent 개까지 함께 낸다(새것부터). 쓰지 않는다.
+func (s *Store) ObsShadowRead(ctx context.Context, project string, from, until time.Time, max, recent int,
+	line func(rowProject string, payload []byte)) (recents []ObsShadowRecent, truncated bool, err error) {
+	err = s.ReadTx(ctx, func(q Reader) error {
+		recents, truncated = nil, false
+		var last int64
+		n := 0
+		for {
+			got := 0
+			err := eachRow(ctx, q, obsShadowLinesSQL, []any{judge.EventObsShadowTally, fmtTime(from), fmtTime(until), project, last, obsShadowPage},
+				"그림자 계수 줄", func(rs *rowSet) error {
+					var p sql.NullString
+					var payload string
+					if err := rs.Scan(&last, &p, &payload); err != nil {
+						return err
+					}
+					got++
+					if n >= max {
+						truncated = true
+						return nil
+					}
+					n++
+					line(p.String, []byte(payload))
+					return nil
+				})
+			if err != nil {
+				return err
+			}
+			if truncated || got < obsShadowPage {
+				break
+			}
+		}
+		return eachRow(ctx, q, obsShadowRecentSQL,
+			[]any{judge.EventObsDisagree, fmtTime(from), fmtTime(until), project, recent}, "그림자 불일치", func(rs *rowSet) error {
+				var r ObsShadowRecent
+				if err := rs.Scan(&r.At, &r.Payload); err != nil {
+					return err
+				}
+				recents = append(recents, r)
+				return nil
+			})
+	})
+	return recents, truncated, err
+}
+
+// ObsShadowRecent 는 obs.disagree 한 줄이다(payload 는 원문이 없는 지문 · 개수 · 코드뿐 - service/shadow.go 가 그렇게 쓴다).
+type ObsShadowRecent struct {
+	At      string
+	Payload string
+}

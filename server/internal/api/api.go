@@ -518,6 +518,8 @@ func (s *server) routes() *http.ServeMux {
 	// 첨부(handlers_attachments.go). PUT 은 스트리밍이라 멱등 본문 읽기 밖이다(JudgeOwnBodyWrite). /att/ 는 화면 경로라 쿠키로도 읽는다.
 	// 기기 관측(handlers_observations.go). 처리기가 본문을 스스로 읽는다 - 멱등 밖(JudgeOwnBodyWrite), Idempotency-Key 를 안 받는다.
 	mux.HandleFunc("PUT /api/v1/observations", s.handlePutObservation)
+	// 관측 그림자 합산(handlers_observations.go) - 계정에 묶인 관리자만(service.CanReadObsShadow). 읽기만 한다.
+	mux.HandleFunc("GET /api/v1/observations/shadow", s.handleGetObsShadow)
 	mux.HandleFunc("PUT /api/v1/attachments/{sha}", s.handlePutAttachment)
 	mux.HandleFunc("HEAD /api/v1/attachments/{sha}", s.handleHeadAttachment)
 	mux.HandleFunc("POST /api/v1/attachments/refs", s.handleRefillAttachments)
