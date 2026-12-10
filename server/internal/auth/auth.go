@@ -396,6 +396,9 @@ type Request struct {
 	Authorization string // 헤더 원문
 	SessionCookie string // 화면 세션 쿠키 값
 	SharedCookie  string // 옛 토큰 쿠키(FD_TOKEN 을 담은 fd_token) 값
+	// CookieConflict 는 같은 이름의 로그인 쿠키가 값이 다르게 둘 이상 왔다는 것이다(경로 · 도메인이 다른 두 벌 - 같은 호스트의 다른 서버가
+	// 심은 쿠키가 섞였을 수 있다). 화면 경로면 순서로 하나를 고르지 않고 거절한다 - 다시 로그인하면 그 자리가 옛(Path=/) 것을 지운다.
+	CookieConflict bool
 	// ScreenPath 는 쿠키를 인정하는 경로인가다. 거짓이면 쿠키를 안 본다(REST 는 헤더 전용).
 	ScreenPath bool
 	// BootstrapPath 는 /admin/bootstrap 인가다 - accounts 단계의 FD_TOKEN 이 통하는 유일한 자리다.
@@ -475,7 +478,8 @@ const (
 //  2. **헤더 값이 FD_TOKEN 과 정확히 같으면 접두와 무관하게 FD_TOKEN 이다**(SecretOf - 로그인 폼과 같은 한 자리). 접두를 먼저
 //     보면 그 배포의 훅 · MCP 가 갱신하는 순간 전부 401 이다. 기동이 그 FD_TOKEN 을 경고한다(fd serve).
 //  3. 헤더의 세션 쿠키 · 로그인 코드는 거절이다. 코드는 로그인 폼에서 한 번 바꾸는 값이고, 헤더로 받으면 일회용이 아니게 된다.
-//  4. 쿠키는 화면 경로에서만 본다. 세션 쿠키가 옛 토큰 쿠키보다 먼저다(둘 다 있으면 로그인한 계정이 이긴다).
+//  4. 쿠키는 화면 경로에서만 본다. 세션 쿠키가 옛 토큰 쿠키보다 먼저다(둘 다 있으면 로그인한 계정이 이긴다). 같은 이름이 값이 다르게
+//     둘 이상이면(CookieConflict) 순서로 고르지 않고 거절이다.
 func pick(req Request, sharedToken string) (credential, *Decision) {
 	if h := strings.TrimSpace(req.Authorization); h != "" {
 		parts := strings.Fields(h)
@@ -502,6 +506,9 @@ func pick(req Request, sharedToken string) (credential, *Decision) {
 	session := strings.TrimSpace(req.SessionCookie)
 	shared := strings.TrimSpace(req.SharedCookie)
 	if req.ScreenPath {
+		if req.CookieConflict {
+			return credential{}, &Decision{Reason: CookieConflictReason}
+		}
 		if session != "" {
 			if k, ok := KindOf(session); !ok || k != SessionToken {
 				return credential{}, &Decision{Reason: "화면 세션 쿠키의 모양이 아니다 - 다시 로그인해라"}
@@ -517,6 +524,9 @@ func pick(req Request, sharedToken string) (credential, *Decision) {
 	}
 	return credential{kind: credNone}, nil
 }
+
+// CookieConflictReason 은 같은 이름의 로그인 쿠키가 값이 다르게 둘 이상 온 화면 요청의 거절 사유다(Request.CookieConflict).
+const CookieConflictReason = "같은 이름의 로그인 쿠키가 값이 다르게 둘 이상 왔다(같은 호스트의 다른 서버가 쿠키를 심었을 수 있다) - 어느 쪽도 고르지 않는다. 다시 로그인해라"
 
 // Authenticate 는 요청 하나를 판정한다.
 func (g *Gate) Authenticate(ctx context.Context, req Request) Decision {

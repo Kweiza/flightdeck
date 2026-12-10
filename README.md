@@ -691,24 +691,53 @@ not an isolated document: frames render without those headers, but a preview tha
 frame - open it in a new tab. An http preview inside an https board (other than loopback addresses) and a preview on the board's own origin
 get only the new-tab link. Addresses that contain a user name · password are linked neither as a preview nor as a link.
 
-**The screens live under a port-bound path `/fd-<port>/`, and the sign-in cookie is sent only there.** Cookies do not separate ports -
-neither `Domain` nor `SameSite` nor `__Host-` knows the port, and the browser splits cookies only by host and path. So that a server on
-another port of the same host (say the board on `https://box:37430` and a preview on `https://box:5173`) does not receive the board sign-in
-cookie, the server puts its screens under `https://box:37430/fd-37430/` (the root, `/admin`, `/device` and other screen addresses 303 there)
-and binds the cookie to that path (baked without `Path` by that path's sign-in form - behind a path-stripping proxy it is
-`/<prefix>/fd-<port>/`). The name carries this server's port, so it does not collide with an fd development server on another port of the
-same host. Three things remain:
-- If a preview address's path is under the board's path (`https://box:5173/fd-37430/…`), opening it sends the cookie - the screen offers
-  that preview neither in a frame nor as a new-tab link and says why (change the preview server's path).
-- A server on the same host cannot receive the cookie but can still **plant** a cookie of the same name in this browser (sign-in may drop
-  or show another account). The screen adds that note to same-host preview rows. Serve an untrusted preview server under a different host
-  name (another machine name · another tailnet name).
-- Cookies baked before this version (`Path=/`) are re-baked onto that path and the `Path=/` one deleted the first time the board is opened
-  after the update (no new sign-in). Until then, and in browsers that never open the board, the old cookie still goes to other ports.
-  Rolling back to an older version has no such path, so you sign in once more at the root.
+**The screens live under a path no one can guess per install, `/fd-<port>-<tail>/`, and the sign-in cookie is sent only there.** Cookies do
+not separate ports - neither `Domain` nor `SameSite` nor `__Host-` knows the port, and the browser splits cookies only by host and path. So
+that a server on another port of the same host (say the board on `https://box:37430` and a preview on `https://box:5173`) does not receive the
+board sign-in cookie, the server puts its screens under `https://box:37430/fd-37430-<tail>/` and binds the cookie to that path (baked without
+`Path` by that path's sign-in form - behind a path-stripping proxy it is `/<prefix>/fd-<port>-<tail>/`). The tail is 32 random hex characters
+the server stores in the ledger on first start, so restarts, restores from backup, and two servers on the same ledger all share the address.
+The port alone does not give the name, so another server's page cannot call that path on purpose (fetch · redirect · frame) to collect the
+cookie.
 
-A board tab opened before the update keeps running outside the mount with the old cookie. Submitting that tab's sign-in · invite · reset
-form uses no credential and returns you to the same screen inside the mount (the login code · link stay usable). **Do not serve other apps under the
+**The board address is told only to signed-in callers.** Opening the root, `/admin` or `/device` without a sign-in cookie shows a "board
+address" notice (401) instead of a sign-in form, and it carries no tail. Ways to get the address:
+- The 「보드」 (board) line of `fd whoami` (`fd login` points to that command when it finishes). For the first admin, `fd admin bootstrap`
+  prints the board address too, and `fd admin recover` prints the tail.
+- Opening an invite · password reset link (as shown on the admin screen) submits that screen's form into the board path, and you land on
+  the board when done.
+- Once this browser has opened the board, the board writes its address into browser storage (`localStorage` - per origin, so pages on
+  other ports cannot read it) and the notice reads it and moves to the same screen inside the board. So the device approval address
+  `fd login` shows (`<server>/device`) also just opens in a browser that has opened the board. In a fresh browser, open the board address
+  from `fd whoami` and go to 「기기 승인」 (device approval) in its header.
+- A browser already signed in (with a cookie from before the update) that opens an address outside the board gets a 303 to the same place
+  inside the board. Attachment links (`/att/<sha256>`) too - downloads with a header (`Authorization: Bearer`) are answered in place.
+
+The board document sends `Referrer-Policy: same-origin`, so the Referer of preview frames · new-tab links · images does not carry the
+board address (preview frames and links also turn Referer off themselves), and no tail goes out in access logs · error text · `/healthz` ·
+responses to callers who are not signed in. What remains:
+- **A server on the same host cannot receive the cookie but can still plant a cookie of the same name in this browser.** In a signed-in
+  browser the two cookies collide and you are told to sign in again (neither is picked; signing in again deletes the planted one - if that
+  server set it with `Domain`, it cannot be deleted and this repeats); in a browser not signed in, the board may open as the account of
+  whoever controls that server (check the account name at the top of the screen). The screen adds that note to same-host preview rows.
+  Serve an untrusted preview server under a different host name (another machine name · another tailnet name).
+- **People who know the board address** (the board's users · bookmarks · anyone who saw a screen share) can build a server on the same
+  host that calls that path on purpose and collects the cookie. Treat the board address like a password.
+- If a preview address's path is under the board's path (`https://box:5173/fd-37430-<tail>/…`), opening it sends the cookie - the screen
+  offers that preview neither in a frame nor as a new-tab link and says why (change the preview server's path).
+- Cookies baked before this version (`Path=/`) are re-baked onto the board path and the `Path=/` one deleted the first time the board is
+  opened after the update (no new sign-in - but only sessions opened before the tail existed; a `Path=/` session opened after that is
+  treated as planted and not moved). Until then, and in browsers that never open the board, the old cookie still goes to other ports.
+- **Rolling back to an older version** has no such path, so you sign in once more at the root. Upgrading again afterwards makes the old
+  version's cookie and the board-path cookie collide, so you sign in once more. Taking the ledger down to 33 and back up creates a new tail
+  and changes the board address.
+- If an https proxy does not pass `X-Forwarded-Proto` and receives on the default port, the port slot of the name becomes `80` (only the
+  address looks so; cookies do not mix). Have the proxy pass `X-Forwarded-Proto`.
+
+A board tab opened before the update keeps running outside the board with the old cookie. Submitting that tab's sign-in · invite · reset
+form uses no credential and returns you to the same screen inside the board (the login code · link stay usable). Signing out in that tab
+ends that session, deletes the old cookie, and - in a browser that remembers the board address - continues to the sign-out inside the
+board. **Do not serve other apps under the
 board's origin (scheme · host · port) by path** (one reverse proxy serving both `/fd/` and `/game/`) - such an app can send board writes as
 same-origin requests, frame or no frame.
 
@@ -806,7 +835,7 @@ remain (`--hold-outbox`).
 one; giving a server address argument as well is refused). Once fd shows the device code bound to that invite, open the same link in
 a browser, sign up, and under 「함께 승인할 기기」 (devices to approve with it) on the sign-up page pick the device with the code shown in
 the terminal - only that one is approved, and the rest is the same as `fd login`. If you signed up from another device or address, enter the code at
-`<server>/device`. The invite link is itself a secret until it is used, so do not pass it as a command-line argument - it would stay in
+the board's 「기기 승인」 (device approval, `<board address>device`). The invite link is itself a secret until it is used, so do not pass it as a command-line argument - it would stay in
 the shell history and in the process arguments other users on the machine can read (`--invite <link>` is accepted but not
 recommended). A terminal on standard input is refused before reading, since the typed link would be echoed (the same check as
 `fd setup --token -`). fd never prints the link or the token again on screen, in errors or in logs, and does not follow a redirect to
@@ -979,8 +1008,8 @@ docker exec flightdeck fd admin recover owner
 ```
 
 On a fresh empty ledger, `fd admin bootstrap --login <name>` on the server host creates the first admin and issues the code (it uses
-this machine's shared token and works only while there are no admins). Either way, enter that code (once, one hour) at
-`<server address>/login` in a browser, then on `/admin` issue a password reset link for your own account, open it and set a password.
+this machine's shared token and works only while there are no admins). Either way, enter that code (once, one hour) on the sign-in screen of
+the board address printed with it (`<server address>/fd-<port>-<tail>/` - with the port the browser opens), then on the board's `admin` issue a password reset link for your own account, open it and set a password.
 
 **After step 2 - turning `proxy` on (when step 1 chose the proxy deployment).** The trusted address (`FD_TRUSTED_PROXY`) is **the
 one address you measured**, not a range (`/32` for IPv4, `/128` for IPv6). Measure it two ways and compare. Measure both **before**
@@ -1303,8 +1332,8 @@ router's port forwards and the firewall.
   to another network (a cafe or hotel Wi-Fi, say) where that name resolves to a public IP, and the browser sends the sign-in cookie to that
   public address first - whether the server there answers 403 or is not this server at all, the cookie has already crossed. Devices that
   leave the network connect by a private IP literal or a tailnet address.
-- **Cookies do not separate ports - not even over `https`.** The sign-in cookie `fd_session` is bound to the screen path `/fd-<port>/`
-  and is not sent to a web app on another port of the same host (a NAS admin screen, say - see the preview notes above), but that app can
+- **Cookies do not separate ports - not even over `https`.** The sign-in cookie `fd_session` is bound to the screen path
+  `/fd-<port>-<tail>/` and is not sent to a web app on another port of the same host (a NAS admin screen, say - see the preview notes above), but that app can
   plant a cookie of the same name in this browser. Keep untrusted web apps on another host (put this server on another device or IP) -
   moving to `https` does not lift this.
 - On a plaintext origin the browser ignores cross-origin isolation (the COOP and COEP headers). A browser that used `https` under the same
@@ -1316,7 +1345,7 @@ router's port forwards and the firewall.
 uses the container's shared token against the container's own loopback, so the token never crosses the network:
 `docker exec flightdeck fd admin bootstrap --login <name>`. For `fd serve --addr :7420` outside a container, on the server host it is
 `FD_URL=http://127.0.0.1:7420 FD_TOKEN="$(cat ~/.flightdeck/token)" fd admin bootstrap --login <name>`. Put the login code it prints
-(once, 1 hour) into the browser at `http://192.168.0.10:7420/login`, then on `/admin` issue a password reset link for your own account
+(once, 1 hour) into the sign-in screen of the board address printed with it (`http://192.168.0.10:7420/fd-7420-<tail>/`), then on the board's `admin` issue a password reset link for your own account
 and open it to set the password (the same as step 2 of "Moving to the accounts stage").
 
 **4. Sign in on each device.**
@@ -1416,7 +1445,7 @@ on the board" below) and fixing pre-migration bodies ("Fixing old bodies" below)
   are stopped this request is 503. A refill does not lift `denied_name` - fix the name on that line and write the body again
   (the `fd` tail and the board show that reason separately).
 - **Who sees them.** Only active accounts (web sign-in, device token). The shared token and no authentication can neither upload
-  nor view. The download address is `<server>/att/<sha256>`, and it opens only while you can see a card or judgment that
+  nor view. The download address is `<server>/att/<sha256>` (with a device token header; browsers use `<board address>att/<sha256>` inside the board - links outside it move there), and it opens only while you can see a card or judgment that
   references those bytes (even the uploader gets 404 when nothing references them).
 - **Place.** compose uses `~/.flightdeck/attachments` (container `/data/attachments`) - no new volume. The `LEDGER` file at the top
   of the place identifies the ledger that uses it (the same value as the ledger identity in the pre-upgrade dump name).

@@ -155,6 +155,10 @@ type WhoAmI struct {
 	Role        string `json:"role,omitempty"`
 	MachineID   string `json:"machine_id,omitempty"`
 	MachineName string `json:"machine_name,omitempty"`
+	// Board 는 이 요청의 Host 로 지은 화면 탑재 이름(`fd-<포트>-<꼬리>`)이다 - 보드 주소는 <서버 주소>/<Board>/ 다. 탑재 이름은 자격증명 없는
+	// 요청자에게 알리지 않으므로(mount.go) 사람은 이 인증된 길(`fd whoami`)로 보드 주소를 얻는다. Host 가 브라우저와 다른 길(프록시 안쪽
+	// 주소)이면 포트 자리가 다를 수 있다 - 그때는 브라우저 쪽 주소의 포트로 바꿔 읽는다(꼬리는 같다).
+	Board string `json:"board,omitempty"`
 }
 
 // handleWhoAmI 는 이 요청의 주체가 누구인가다(GET /api/v1/whoami).
@@ -174,6 +178,7 @@ func (s *server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		out = WhoAmI{Kind: string(p.Kind), AccountID: id.AccountID, Login: id.Login, DisplayName: id.DisplayName, Role: id.Role,
 			MachineID: id.MachineID, MachineName: id.MachineName}
 	}
+	out.Board = s.mountFor(r)
 	s.writeJSON(w, r, http.StatusOK, out)
 }
 

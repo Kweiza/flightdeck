@@ -72,7 +72,7 @@ func TestHealthzResponseReadsAuthModeAndTLS(t *testing.T) {
 // 인증 설정이 **api 표면까지 실제로 가는가.** 조립이 serve 본문 안에만 있으면 축 하나가 빠져도 아무 시험이 안 잡는다.
 func TestServeAPIOptionsCarriesAuthConfig(t *testing.T) {
 	tp := auth.TLSPolicy{Mode: auth.TLSProxy}
-	opt := serveAPIOptions("tok", 60, quietLogger(), authConfig{Mode: auth.ModeAccounts, TLS: tp}, nil, nil, nil)
+	opt := serveAPIOptions("tok", 60, quietLogger(), authConfig{Mode: auth.ModeAccounts, TLS: tp}, nil, nil, nil, testBoardMount)
 	if opt.AuthMode != auth.ModeAccounts || opt.TLS.Mode != auth.TLSProxy {
 		t.Fatalf("인증 단계 · 전송 정책이 api 옵션까지 안 간다: mode=%q tls=%q", opt.AuthMode, opt.TLS.Mode)
 	}

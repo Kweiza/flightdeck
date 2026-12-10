@@ -29,6 +29,8 @@ func TestMain(m *testing.M) {
 	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	os.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	// 원장 꼬리를 안 받은 시험 서버(Options.Mount 빈 값)는 이 고정 꼬리로 선다 - 시험이 탑재 경로(testMount)를 미리 안다.
+	ephemeralMountKey = func() string { return testMountKey }
 	os.Exit(m.Run())
 }
 

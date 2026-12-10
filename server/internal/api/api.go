@@ -110,6 +110,11 @@ type Options struct {
 	// 배선이 빠져도 링크가 어디로도 새지 않는 쪽이 기본값이다.
 	Mailer mail.Mailer
 
+	// Mount 는 화면 탑재 이름(`fd-<포트>-<Key>`)의 짐작할 수 없는 꼬리와 그 값이 선 시각이다(store.BoardMount - 원장에 하나). 비면
+	// 프로세스마다 새 무작위 꼬리다(withDefaults) - 다시 뜨면 보드 주소가 바뀌고 옛 세션 쿠키를 옮겨 굽지 않는다(Since 영값). 운영 배선
+	// (fd serve 의 serveAPIOptions)은 원장의 값을 반드시 넘긴다.
+	Mount store.BoardMountKey
+
 	// Attachments 는 첨부 저장 · 열람의 서비스다(service.OpenAttachments - fd serve 가 볼륨을 열어 넘긴다). nil 이면 첨부 자리가 없는
 	// 서버다(바이트 길은 503 attachments_off).
 	Attachments *service.Attachments
@@ -161,6 +166,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.TLS.Mode == "" {
 		o.TLS.Mode = auth.TLSOff
+	}
+	if o.Mount.Key == "" {
+		o.Mount = store.BoardMountKey{Key: ephemeralMountKey()}
 	}
 	return o
 }
@@ -595,7 +603,7 @@ func (s *server) routes() *http.ServeMux {
 
 // chain 은 게이트를 순서대로 감싼다. **순서가 계약이다.**
 //
-//	mount — 화면 탑재(/fd-<포트>/ - mount.go)를 벗기고 문맥에 적는다. 응답은 안 낸다. 그 아래 모든 층은 탑재 없는 경로를 본다
+//	mount — 화면 탑재(/fd-<포트>-<꼬리>/ - mount.go)를 벗기고 문맥에 적고 Referrer-Policy 를 단다. 그 아래 모든 층은 탑재 없는 경로를 본다
 //	secretPaths — 토큰을 싣는 경로(/invite/<토큰> · /reset/<토큰>)면 어느 층의 응답이든 no-store · strict-origin 을 단다.
 //	              그래서 맨 바깥이다(꼴 판정은 아래 secretShape)
 //	screenHeaders — 서버 보드(/ui/* · 보드 페이지 "/")면 어느 층의 응답이든 no-store · nosniff(보드 페이지는 COOP · COEP 도)를
@@ -608,10 +616,12 @@ func (s *server) routes() *http.ServeMux {
 //	             OPTIONS * 는 plaintext-private 에서 처리기로 보낸다(Serve 의 DisableGeneralOptionsHandler)
 //	  secretShape - 토큰을 싣는 경로의 정규화 안 된 꼴 · 토큰 한 마디가 아닌 깊이는 404 다(mux 의 정규화 리다이렉트 · 401 폼의
 //	              next 가 토큰을 되싣는다). 전송 관문 안이라 범위 밖 요청은 404 가 아니라 403 이다
-//	  mountRedirect - 탑재 밖의 화면 페이지 GET · HEAD 를 303 상대 주소로 탑재 안으로(JudgeMountRedirect). 로그인 전이라도 보낸다
+//	  mountSlash - 끝 / 없는 탑재 이름을 탑재 뿌리로 303(JudgeMountSlash). 이름을 이미 아는 요청자라 인증 앞이다
 //	  rateLimit — 429. 로그 줄 없음(초과 트래픽이 그대로 로그 증폭이 된다)
 //	    auth    — 401(원장 장애는 503). 로그 줄 없음. 통과한 주체를 ctx 에 싣는다
-//	     cookieRescope - 탑재 보드 뿌리 GET 이 쿠키로 인증되면 그 쿠키를 탑재 범위로 다시 굽고 Path=/ 것을 지운다(JudgeCookieRescope)
+//	     mountRedirect - 통과한 요청자의 탑재 밖 화면 페이지 · 머리 없는 첨부 GET · HEAD 를 303 으로 탑재 안으로(JudgeMountRedirect).
+//	                     자격증명 없는 요청자는 auth 의 401 자리에서 이름 없는 안내(landing)를 받는다 - 탑재 이름을 알리지 않는다
+//	     cookieRescope - 탑재 보드 뿌리 GET 이 쿠키로 인증되면 그 쿠키를 탑재 범위로 다시 굽고 Path=/ 것을 지운다(JudgeCookieRescope - 세션은 꼬리가 서기 전에 구운 것만)
 //	      accessLog — 여기서부터 "게이트를 통과한 요청"이다. 1건당 1줄
 //	       notifyGate — 403. 알림 원장의 새 표면(NotifySurface)은 계정 기기 토큰만 - 멱등 키 · 본문 · URL · 질의 검사보다 먼저다
 //	        screenWrite — 403. 화면 폼의 출처와 주체(브라우저 주체만 - auth.JudgeScreenWriter)를 대조하고 쿼리 키를 헤더로 올린다
@@ -625,7 +635,7 @@ func (s *server) routes() *http.ServeMux {
 // screenWrite 가 idempotency **바깥**인 이유: 안쪽에 두면 키가 헤더로 올라가기 전에
 // 이미 400 이 나간 뒤다. accessLog 안쪽인 이유: 여기서 내는 403 도 로그에 남아야 한다.
 func (s *server) chain(h http.Handler) http.Handler {
-	return s.withMount(s.withSecretPaths(s.withScreenHeaders(s.withCapabilityMarks(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withMountRedirect(s.withRateLimit(s.withAuth(s.withCookieRescope(s.withAccessLog(s.withScreenPathShape(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withRing(s.withIdempotency(s.withAttachmentRefs(s.withRecover(s.withRelativeLocation(h)))))))))))))))))))))
+	return s.withMount(s.withSecretPaths(s.withScreenHeaders(s.withCapabilityMarks(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withMountSlash(s.withRateLimit(s.withAuth(s.withMountRedirect(s.withCookieRescope(s.withAccessLog(s.withScreenPathShape(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withRing(s.withIdempotency(s.withAttachmentRefs(s.withRecover(s.withRelativeLocation(h))))))))))))))))))))))
 }
 
 // ShutdownGrace 는 드레인이 인플라이트에 주는 시간이다.

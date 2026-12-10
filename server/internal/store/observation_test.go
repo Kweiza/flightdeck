@@ -438,7 +438,8 @@ func TestObsAnswersOnlyForLiveIssuedWants(t *testing.T) {
 	}
 }
 
-// 33→32→33: 행이 있어도 네 표를 비우고 내리고(생존 표), 다시 올리면 빈 표다. 내린 판 · 다시 올린 판은 갓 깐 판과 같다.
+// 33→32→33: 행이 있어도 네 표를 비우고 내리고(생존 표), 다시 올리면 빈 표다. 내린 판 · 다시 올린 판은 갓 깐 판과 같다. 관측 적재는 지금
+// 판(SchemaVersion)에서만 받으므로 33 을 잰 뒤 지금 판까지 올려 행을 심고, 내림은 그 판에서 32 로 내려간다(33 을 지난다).
 func TestMigrate033WithData(t *testing.T) {
 	ctx := context.Background()
 	_, fresh32 := ledgerAtVersion(t, 32)
@@ -452,6 +453,9 @@ func TestMigrate033WithData(t *testing.T) {
 	if !slices.Equal(catalogSnapshot(t, s), want33) {
 		t.Fatal("올린 판 33 이 갓 깐 판 33 과 다르다")
 	}
+	if err := raiseLedger(t, path, SchemaVersion, nil); err != nil {
+		t.Fatalf("33→%d: %v", SchemaVersion, err)
+	}
 	addProjectRow(t, s, "p")
 	addAccount(t, s, "a", auth.RoleMember)
 	pa := obsPrincipal(addDevice(t, s, "m-a", "a", true), "m-a")
@@ -464,12 +468,12 @@ func TestMigrate033WithData(t *testing.T) {
 		t.Fatalf("전제: 행 %v", got)
 	}
 	if err := MigrateTo(ctx, path, 32, quietLog()); err != nil {
-		t.Fatalf("행이 있는 33→32: %v", err)
+		t.Fatalf("행이 있는 %d→32: %v", SchemaVersion, err)
 	}
 	if !slices.Equal(catalogSnapshot(t, s), want32) {
 		t.Fatal("내린 판 32 가 갓 깐 판 32 와 다르다")
 	}
-	if err := raiseLedger(t, path, 33, nil); err != nil {
+	if err := raiseLedger(t, path, SchemaVersion, nil); err != nil {
 		t.Fatalf("다시 올리기: %v", err)
 	}
 	if got := obsRows(t, s); !slices.Equal(got, []int64{0, 0, 0, 0}) {

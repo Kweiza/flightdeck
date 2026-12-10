@@ -151,9 +151,9 @@ func TestBoardRecoverWritesGoThroughTheAssembledServer(t *testing.T) {
 	// 옛 주소: /dashboard 는 진행 화면으로 넘기고, 지운 폼 경로는 없다(게이트를 지난 뒤의 404 - 쓰기 0).
 	cli := h.srv.Client()
 	cli.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	// 화면은 탑재(/fd-<포트>/) 아래다 - 탑재 밖의 옛 주소는 먼저 탑재 안으로 303 이다(api 의 mount.go).
+	// 화면은 탑재(/fd-<포트>-<꼬리>/) 아래다 - 탑재 밖의 옛 주소는 먼저 탑재 안으로 303 이다(api 의 mount.go).
 	su, _ := url.Parse(h.srv.URL)
-	res, err := cli.Get(h.srv.URL + "/" + api.MountName(su.Host, "http") + screen.DashboardPath + q)
+	res, err := cli.Get(h.srv.URL + "/" + api.MountName(su.Host, "http", testBoardMount.Key) + screen.DashboardPath + q)
 	if err != nil {
 		t.Fatal(err)
 	}

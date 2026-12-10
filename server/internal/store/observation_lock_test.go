@@ -322,11 +322,11 @@ func TestObsLoadFirstThenCredentialChange(t *testing.T) {
 	}
 }
 
-// want 읽기는 발급과 같은 ObsTx 안이다 - 첫 문장이 스키마 키(공유)라, 그것이 열린 동안 실제 33→32 내림은 관측 표 잠금이 아니라 스키마
+// want 읽기는 발급과 같은 ObsTx 안이다 - 첫 문장이 스키마 키(공유)라, 그것이 열린 동안 실제 한 판 내림(지금 판 → 그 아래)은 관측 표 잠금이 아니라 스키마
 // 키에서 기다리고, 놓으면 둘 다 교착 없이 끝난다. 내림 뒤의 want 는 판 확인에서 닫힌다(ObsSchemaError - 쓰기 0).
 func TestObsWantAndARealDowngradeBothFinish(t *testing.T) {
 	ctx := context.Background()
-	path, s := ledgerAtVersion(t, 33)
+	path, s := ledgerAtVersion(t, SchemaVersion)
 	addProjectRow(t, s, "p")
 	addAccount(t, s, "a", auth.RoleMember)
 	pa := obsPrincipal(addDevice(t, s, "m-a", "a", true), "m-a")
@@ -354,7 +354,7 @@ func TestObsWantAndARealDowngradeBothFinish(t *testing.T) {
 		t.Fatal("전제: 끝 후보 둘이 갈려 물음이 있어야 한다")
 	}
 	down := make(chan error, 1)
-	go func() { down <- MigrateTo(ctx, path, 32, quietLog()) }()
+	go func() { down <- MigrateTo(ctx, path, SchemaVersion-1, quietLog()) }()
 	waitUntil(t, "내림이 스키마 키에서 기다린다", func() bool {
 		for _, l := range advisoryLocks(t, s, false) {
 			if l.sub == 1 && l.key == schemaLockKey && l.mode == "ExclusiveLock" {
@@ -382,8 +382,8 @@ func TestObsWantAndARealDowngradeBothFinish(t *testing.T) {
 	}
 	err := s.ObsTx(ctx, "m-a", "p", func(o *ObsTx) error { _, err := want(o); return err })
 	var se *ObsSchemaError
-	if !errors.As(err, &se) || se.Ledger != 32 {
-		t.Fatalf("내림 뒤 want = %v(want ObsSchemaError 32)", err)
+	if !errors.As(err, &se) || se.Ledger != SchemaVersion-1 {
+		t.Fatalf("내림 뒤 want = %v(want ObsSchemaError %d)", err, SchemaVersion-1)
 	}
 }
 

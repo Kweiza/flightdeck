@@ -236,6 +236,22 @@ type RemoveProject struct {
 	Back    string
 }
 
+// Landing 은 화면 탑재 밖에서 자격증명 없이 온 화면 요청에 내는 한 장이다 - 로그인 폼 대신이다.
+//
+// ★ 탑재 이름(보드 주소의 짐작할 수 없는 마디)을 싣지 않는다. 같은 호스트의 다른 서버도 이 응답을 받을 수 있다 - 이름을 알려 주면 그
+// 서버가 브라우저를 그 경로로 불러 로그인 쿠키를 받는다. 이 브라우저가 앞서 보드를 열었으면 보드가 이 출처의 localStorage 에 적어 둔
+// 이름으로 화면의 스크립트가 탑재 안의 같은 자리로 넘어간다(다른 포트의 페이지는 이 출처의 localStorage 를 못 읽는다).
+type Landing struct {
+	// Target 은 탑재 안의 같은 자리를 가리키는 상대 주소이고 탑재 이름 자리에 LandingSlot 이 있다. 비면 스크립트가 넘어가지 않는다.
+	Target string
+	// Post 면 Target 으로 빈 폼을 POST 한다(옛 탭의 로그아웃을 탑재 안의 로그아웃으로 잇는다). 아니면 Target 으로 옮긴다.
+	Post bool
+}
+
+// LandingSlot 은 Landing.Target 에서 탑재 이름이 들어갈 자리다. 탑재 이름의 꼴(`fd-<포트>-<꼬리>`)이 아니라 엉뚱한 이름으로 새지 않는다.
+const LandingSlot = "__fd_mount__"
+
+func (Landing) screenView()       {}
 func (Login) screenView()         {}
 func (Signup) screenView()        {}
 func (Reset) screenView()         {}

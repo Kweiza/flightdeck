@@ -121,14 +121,18 @@ func portOf(addr string) string {
 // 않는다(runServe 자신은 시험이 없다 — FD_TOKEN 도 같은 처지다). 여기서 멈추는 근거는
 // **실패 모양**이다: 토큰이 끊기면 인증이 통째로 열려 시끄럽게 드러나고, self_update 가
 // 끊기면 화면이 아무 말도 안 하는 **침묵**이라 이 축만 한 칸 더 뺐다.
+//
+// ★ mount 는 원장의 화면 탑재 꼬리(store.BoardMount)다. 인자로 받는다 - 빠뜨리면 api 가 프로세스마다 새 꼬리를 세워(withDefaults) 다시 뜰 때마다
+// 보드 주소가 바뀌고 옛 쿠키를 못 옮기는데, 그 실패는 운영에서만 보인다(위 ★ 와 같은 꼴).
 func serveAPIOptions(token string, ratePerMinute int, log *slog.Logger, ac authConfig,
-	watcher *selfWatcher, ledgerJob *ledgerBackupJob, screenOpts []web.Option) api.Options {
+	watcher *selfWatcher, ledgerJob *ledgerBackupJob, screenOpts []web.Option, mount store.BoardMountKey) api.Options {
 	opt := api.Options{
 		Token:         token,
 		RatePerMinute: ratePerMinute,
 		Log:           log,
 		AuthMode:      ac.Mode,
 		TLS:           ac.TLS,
+		Mount:         mount,
 	}
 	// ★ nil 감시기면 콜백을 안 단다. api 쪽은 SelfUpdate 가 nil 이면 그 절을 통째로
 	// 빼므로(handlers_meta.go), "감시기가 없다"와 "감시기가 빈 값을 답한다"가 안 섞인다.
@@ -593,7 +597,13 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	//   attachments.code). 볼륨 잠금은 쓸기가 선 뒤에 푼다(아래 defer 는 lock.Release 보다 먼저 돈다).
 	att := svc.OpenAttachments(ctx, attachDir(env), ac.Attach)
 	defer att.Close()
-	apiOpt := serveAPIOptions(token, opts.rate, log, ac, watcher, ledgerJob, screenOpts)
+	// ★ 화면 탑재 꼬리는 원장에 하나다(없으면 지금 세운다) - 못 읽으면 기동하지 않는다. 다른 꼬리로 뜨면 보드 주소 · 쿠키가 말없이 갈린다.
+	mount, err := st.BoardMount(ctx, time.Now)
+	if err != nil {
+		log.Error("화면 탑재 꼬리를 원장에서 못 읽어 기동을 중단한다", "error", err.Error())
+		return 1
+	}
+	apiOpt := serveAPIOptions(token, opts.rate, log, ac, watcher, ledgerJob, screenOpts, mount)
 	apiOpt.Attachments = att
 	handler := buildHandler(svc, webH, apiOpt)
 

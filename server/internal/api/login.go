@@ -89,10 +89,11 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if s.refusedCrossSite(w, r, "로그인", "로그인 화면의 폼에서 제출해라.") {
 		return
 	}
-	// ★ 탑재 밖에서 온 제출(갱신 전에 연 탭의 폼)은 자격증명을 보기 전에 탑재 안의 보드로 되돌린다 - 거기서 다시 로그인하면 쿠키가 탑재
-	//   경로로 묶인다. 여기서 로그인 코드를 바꾸면 그 한 번짜리 코드가 쿠키 없이 사라진다(grantLoginCookie).
+	// ★ 탑재 밖에서 온 제출(갱신 전에 연 탭의 폼)은 자격증명을 보기 전에 거절한다 - 여기서 로그인 코드를 바꾸면 그 한 번짜리 코드가 쿠키
+	//   없이 사라진다(grantLoginCookie). 탑재 안으로 303 하지 않는다: 이 요청자는 아직 자격증명이 없어 탑재 이름을 알려 줄 수 없다 - 탑재
+	//   밖의 거절 화면은 이름 없는 안내다(loginForm → landing, 그 스크립트가 이 브라우저가 아는 이름으로 탑재 보드에 넘어간다).
 	if !cookieScopedRequest(r) {
-		s.toMount(w, r, "/")
+		s.loginRefused(w, r, "이 주소에서는 로그인하지 않는다 - 보드 주소에서 다시 로그인해라", "/")
 		return
 	}
 	// ★ 시도 한도의 요청자 겹이 본문 읽기 앞이다 - 잘못된 본문(파싱 실패 · 상한 초과)을 쏟는 쪽도 한도에 걸린다. 대상(로그인 이름)은
@@ -287,22 +288,31 @@ func (s *server) writeCookie(w http.ResponseWriter, r *http.Request, name, value
 //
 // ★ 세션 쿠키면 원장의 행을 지우고(다음 요청부터 401), 커밋 뒤 신호가 그 세션의 열린 스트림(/events)을 끊는다. 옛 쿠키(FD_TOKEN)는
 // 이 브라우저의 쿠키만 지운다 - FD_TOKEN 자체는 유효한 채로 남는다(바꾸는 길은 FD_TOKEN 을 바꾸고 서버를 다시 띄우는 것).
+// ★ 같은 이름의 세션 쿠키가 값이 다르게 여럿 오면(탑재 것과 옛 Path=/ 것) **모두** 끝낸다 - 하나만 끝내면 남은 것으로 같은 계정이 돌아온다.
+// ★ 탑재 밖에서 온 로그아웃(갱신 전에 연 탭)은 그 요청에 실린 옛 쿠키의 세션을 끝내고 옛 쿠키를 지운 뒤, 탑재 안의 로그아웃으로 잇는
+// 안내 화면을 낸다(landing - 스크립트가 탑재 안으로 POST 한다). 탑재 쿠키는 이 요청에 안 실리고 여기서 지울 수도 없다 - 탑재 이름을 이
+// 요청자에게 알려 주지 않으므로 303 으로 잇지 않는다.
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if s.refusedCrossSite(w, r, "로그아웃", "서버 보드 머리의 로그아웃 단추를 눌러라.") {
 		return
 	}
-	if v := cookieValue(r, SessionCookieName); v != "" && s.st != nil {
-		if k, ok := auth.KindOf(v); ok && k == auth.SessionToken {
-			h := auth.Hash(v)
-			if _, _, err := s.st.EndWebSession(r.Context(), h); err != nil {
-				// 원장이 세션을 못 지웠는데 쿠키만 지우면 「로그아웃했다」고 믿게 된다 - 그 세션 값은 아직 통한다.
-				s.fail(w, r, err)
-				return
+	if sessions, _ := cookieValues(r, SessionCookieName); s.st != nil {
+		for _, v := range sessions {
+			if k, ok := auth.KindOf(v); ok && k == auth.SessionToken {
+				if _, _, err := s.st.EndWebSession(r.Context(), auth.Hash(v)); err != nil {
+					// 원장이 세션을 못 지웠는데 쿠키만 지우면 「로그아웃했다」고 믿게 된다 - 그 세션 값은 아직 통한다.
+					s.fail(w, r, err)
+					return
+				}
 			}
 		}
 	}
 	s.dropCookie(w, r, SessionCookieName)
 	s.dropCookie(w, r, LoginCookieName)
+	if mountOf(r) == "" && s.opt.Screens != nil && JudgeLoginScreen(r.Header.Get("Accept")) {
+		s.landing(w, r, http.StatusOK)
+		return
+	}
 	s.seeOther(w, r, "/")
 }
 
@@ -357,6 +367,12 @@ func (s *server) loginRefusedStatus(w http.ResponseWriter, r *http.Request, stat
 func (s *server) loginForm(w http.ResponseWriter, r *http.Request, status int, why, next string) bool {
 	if s.opt.Screens == nil || !JudgeLoginScreen(r.Header.Get("Accept")) {
 		return false
+	}
+	// ★ 로그인 폼은 탑재 안에서만 선다 - 탑재 밖에서 구운 쿠키는 탑재 범위에 앉지 못하고, 폼을 탑재 안으로 제출하게 하면 그 action 이 자격증명
+	//   없는 요청자에게 탑재 이름을 알린다. 탑재 밖은 이름 없는 안내다(landing). 상태 코드는 그대로다(401 이 지표에 남는다).
+	if mountOf(r) == "" {
+		s.landing(w, r, status)
+		return true
 	}
 	s.render(w, r, status, LoginView{Error: why, Next: next, Action: JudgeLoginAction(r.URL.EscapedPath()), Password: s.st != nil})
 	return true

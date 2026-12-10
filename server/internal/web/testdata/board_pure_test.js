@@ -957,7 +957,7 @@ test("화면 이름은 아는 이름(표 · 타임라인 · 대시보드 · 진�
 
 // ---- 카드 상세의 미리보기 · 바로 가기 ----
 test("previewPlan: 스킴 · 빈 값 · 상대 경로 · userinfo 는 열지 않고, 혼합 콘텐츠 · 같은 출처는 링크만, 그 밖은 틀(누르면)과 링크다", () => {
-  // 보드 문서는 서버의 화면 탑재 경로(/fd-<포트>/) 아래에 뜬다 - 로그인 쿠키의 범위가 그 경로다.
+  // 보드 문서는 서버의 화면 탑재 경로(/fd-<포트>-<설치 꼬리>/) 아래에 뜬다(여기 픽스처는 꼬리를 줄였다 - cookieScopeOf 는 문서 경로의 default-path 를 그대로 쿠키 범위로 본다) - 로그인 쿠키의 범위가 그 경로다.
   const https = "https://board.example/fd-443/?page=kanban", http = "http://10.0.0.5:37430/fd-37430/";
   const plan = (raw, page) => J(P.previewPlan(raw, page));
   const none = (why) => ({ url: "", host: "", frame: false, link: false, sameHost: false, why });
@@ -1010,6 +1010,17 @@ test("previewPlan: 스킴 · 빈 값 · 상대 경로 · userinfo 는 열지 않
   for (const why of ["bad", "userinfo", "mixed", "same-origin", "cookie-path"]) assert.ok(P.PREVIEW_WHY[why], why);
 });
 
+test("mountOfPath: 보드 문서 경로에서 탑재 이름(fd-<포트>-<32자 16진>)만 고른다", () => {
+  const k = "0123456789abcdef0123456789abcdef";
+  assert.equal(P.mountOfPath("/fd-37430-" + k + "/"), "fd-37430-" + k);
+  assert.equal(P.mountOfPath("/pre/fd-443-" + k + "/admin"), "fd-443-" + k); // 경로 접두 프록시 뒤
+  assert.equal(P.mountOfPath("/fd-37430/"), "");                           // 꼬리 없는 이름은 아니다
+  assert.equal(P.mountOfPath("/fd-37430-" + k.toUpperCase() + "/"), "");
+  assert.equal(P.mountOfPath("/fd-37430-" + k + "0/"), "");
+  assert.equal(P.mountOfPath("/"), "");
+  assert.equal(P.mountOfPath(undefined), "");
+});
+
 test("cookieScopeOf · cookiePathMatch: 브라우저의 default-path · path-match 그대로다", () => {
   assert.equal(P.cookieScopeOf("https://h:37430/fd-37430/"), "/fd-37430");
   assert.equal(P.cookieScopeOf("https://h:37430/fd-37430/?card=1#x"), "/fd-37430");
@@ -1033,7 +1044,9 @@ test("previewNotes · previewHint · previewMissingText: 바깥 내용 표지 ·
   assert.match(far.banner, /^바깥 내용 · game\.example:8443 - 보드 화면이 아니다\. 여기에 보드 암호를 넣지 마라\.$/);
   assert.equal(far.sameHost, "");
   const near = P.previewNotes(P.previewPlan("https://board.example:8443/", https));
-  assert.match(near.sameHost, /^보드와 같은 호스트다 - 보드 로그인 쿠키는 보드 경로에 묶여 그 서버로 가지 않지만, 그 서버는 이 브라우저에 쿠키를 심어/);
+  assert.match(near.sameHost, /^보드와 같은 호스트다 - 보드 로그인 쿠키는 이 설치만의 보드 경로에 묶여 지나가며 그 서버로 실리지 않지만, 그 서버는 이 브라우저에 쿠키를 심어/);
+  // 남는 노출을 감추지 않는다: 보드 주소를 아는 사람이 만든 서버는 일부러 그 경로를 불러 쿠키를 받는다.
+  assert.match(near.sameHost, /보드 주소를 아는 사람이 만든 서버면 일부러 그 경로를 불러 쿠키를 받는다/);
   // 실패 안내: 새 탭이 기본, 원인은 「가능한 원인」. COEP · CORP 누락은 격리 문서일 때만 원인이다.
   const iso = P.previewHint(true), plain = P.previewHint(false);
   for (const h of [iso, plain]) {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -62,7 +63,21 @@ type whoAmIReply struct {
 	Role        string `json:"role"`
 	MachineID   string `json:"machine_id"`
 	MachineName string `json:"machine_name"`
+	// Board 는 서버 보드의 탑재 이름(`fd-<포트>-<꼬리>`)이다 - 옛 서버는 안 준다(빈 글).
+	Board string `json:"board"`
 }
+
+// BoardURL 은 서버 주소 base 와 whoami 의 탑재 이름으로 지은 보드 주소다. 순수 함수다. 이름이 탑재 이름의 꼴이 아니면(옛 서버 · 이상한
+// 응답) 빈 글이다 - 서버가 준 글을 주소로 이어 붙이지 않는다.
+func BoardURL(base, board string) string {
+	if !boardMountShape.MatchString(board) {
+		return ""
+	}
+	return strings.TrimRight(base, "/") + "/" + board + "/"
+}
+
+// boardMountShape 는 탑재 이름의 꼴이다(api.MountName - 포트와 32자 16진 꼬리).
+var boardMountShape = regexp.MustCompile(`^fd-[0-9]{1,5}-[0-9a-f]{32}$`)
 
 // loginSleep 은 폴링 사이의 기다림이다. 시험이 바꾼다.
 var loginSleep = func(ctx context.Context, d time.Duration) error {
@@ -385,6 +400,7 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 			"로그인 전에 연 세션은 이 토큰으로 이어지지 않는다(새 세션부터 쓴다).\n", got.MachineID, claim.Hint, orDash(got.HintReason))
 	}
 	fmt.Fprintln(out, "★ 지금 도는 세션에는 안 붙는다 — Claude Code 를 다시 시작해야 훅·MCP 가 이 토큰을 본다.")
+	fmt.Fprintln(out, "보드 주소는 fd whoami 가 보인다(「보드」 줄).")
 	return 0
 }
 
@@ -445,7 +461,9 @@ func (a *App) requestDeviceCode(ctx context.Context, out io.Writer, bare *Client
 		fmt.Fprintf(out, "방금 넣은 초대 링크를 브라우저로 열어 가입하고, 가입 화면 「함께 승인할 기기」에서 이 코드를 골라라:\n\n    %s\n\n"+
 			"다른 기기 · 주소에서 가입했으면 %s 에서 이 코드를 쳐라. %s 까지 기다린다(Ctrl-C 로 그만둔다).\n", code.UserCode, verify, until)
 	default:
-		fmt.Fprintf(out, "브라우저에서 %s 를 열고 이 코드를 넣어라:\n\n    %s\n\n%s 까지 기다린다(Ctrl-C 로 그만둔다).\n",
+		fmt.Fprintf(out, "브라우저에서 %s 를 열고 이 코드를 넣어라:\n\n    %s\n\n"+
+			"(이 브라우저가 보드를 연 적이 없어 그 주소가 안내만 보이면 로그인한 기기의 fd whoami 가 보이는 보드 주소에서 「기기 승인」을 연다)\n"+
+			"%s 까지 기다린다(Ctrl-C 로 그만둔다).\n",
 			verify, code.UserCode, until)
 	}
 	return code, true
@@ -661,6 +679,11 @@ func (a *App) runWhoAmI(ctx context.Context, args []string, out io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(out, "서버가 답하지 않았다: %v\n", err)
 		return 1
+	}
+	// ★ 보드 주소는 이 인증된 길로 얻는다 - 서버는 탑재 이름을 자격증명 없는 요청자에게 알리지 않는다. 브라우저가 이 주소와 다른 주소(바깥
+	//   프록시)로 서버를 열면 포트 자리만 그 주소의 것으로 바꿔 읽는다.
+	if u := BoardURL(a.cli.URL, me.Board); u != "" {
+		fmt.Fprintf(out, "보드 %s\n", u)
 	}
 	if me.AccountID == "" {
 		fmt.Fprintf(out, "주체 %s · 계정 없음 - fd login 으로 기기 토큰을 받는다\n", orDash(me.Kind))

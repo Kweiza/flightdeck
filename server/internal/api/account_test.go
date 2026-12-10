@@ -80,6 +80,12 @@ func (e *env) device(machineID, accountID string) string {
 // 행을 직접 단다). 화면 쓰기(/actions/*)는 브라우저 주체만 받으므로(auth.JudgeScreenWriter) 그 시험이 기기 토큰 대신 이것을 쓴다.
 func (e *env) webSession(accountID string) reqOpt {
 	e.t.Helper()
+	return withCookie(SessionCookieName, e.rawSession(accountID))
+}
+
+// rawSession 은 webSession 의 행을 넣고 그 쿠키 값을 낸다.
+func (e *env) rawSession(accountID string) string {
+	e.t.Helper()
 	tok, err := auth.NewToken(auth.SessionToken)
 	if err != nil {
 		e.t.Fatal(err)
@@ -88,7 +94,7 @@ func (e *env) webSession(accountID string) reqOpt {
 	at, exp := now.Format("2006-01-02T15:04:05.000000Z"), now.Add(auth.SessionTTL).Format("2006-01-02T15:04:05.000000Z")
 	e.rawExec("INSERT INTO web_session(id_hash, account_id, created_at, expires_at, last_seen_at) VALUES (" +
 		sqlLit(auth.Hash(tok), accountID, at, exp, at) + ")")
-	return withCookie(SessionCookieName, tok)
+	return tok
 }
 
 func (e *env) member(id string) {
@@ -430,7 +436,7 @@ func TestProxyTransportRefusesDirectConnections(t *testing.T) {
 	// proxy 뒤의 세션 쿠키는 언제나 Secure 다.
 	g := e.bootstrapOn("admin", withRemote("10.9.8.7:1"), https)
 	rec := httptest.NewRecorder()
-	req := loginPost(t, "/"+MountName("example.com", "https")+"/login", url.Values{"token": {g.LoginCode}}) // https 바깥이라 탑재는 fd-443
+	req := loginPost(t, "/"+MountName("example.com", "https", testMountKey)+"/login", url.Values{"token": {g.LoginCode}}) // https 바깥이라 탑재는 fd-443
 	req.RemoteAddr = "10.9.8.7:1"
 	req.Header.Set("X-Forwarded-Proto", "https")
 	e.h.ServeHTTP(rec, req)

@@ -54,6 +54,7 @@ var placeViews = []struct {
 	{"결과(한 번 보이는 링크)", screen.Result{Title: "초대를 만들었다", Link: "../invite/tok-1", Back: "../admin"}, []string{plainLink}},
 	{"관리", adminFixture(), []string{plainLink}},
 	{"프로젝트 지우기 확인", screen.RemoveProject{Project: "p", Action: "project-remove", Key: "k"}, nil},
+	{"보드 주소 안내", screen.Landing{Target: "./" + screen.LandingSlot + "/"}, nil},
 }
 
 // TestPlaintextBandOnEveryScreen 은 평문 사설망 서버면 계정 화면 꼴 전부(allViews)에 「평문 전송 중」 띠가 <main> 안 첫머리에 한 번 있고,

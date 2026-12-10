@@ -43,11 +43,11 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 		"session.launched_at", "session.launched_rel", "session.launched_attended"}
 	wantTables := []string{"project_subproject", "project_subproject_revision", "board_view", "board_view_pref", "notification", "notification_target",
 		"device_report", "device_session", "notification_attempt", "attachment", "attachment_ref",
-		"observation_repo", "observation_worktree", "observation_want", "observation_answer"}
-	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33}) || !slices.Equal(index, wantIdx) ||
+		"observation_repo", "observation_worktree", "observation_want", "observation_answer", "server_secret"}
+	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34}) || !slices.Equal(index, wantIdx) ||
 		!slices.Equal(tables, wantTables) || !slices.Equal(cols, wantCols) ||
-		SchemaVersion != 33 {
-		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33] · %v · %v) - 내림 · 이관 판 범위가 바뀐다",
+		SchemaVersion != 34 {
+		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34] · %v · %v) - 내림 · 이관 판 범위가 바뀐다",
 			downable, index, tables, cols, SchemaVersion, wantIdx, wantCols)
 	}
 

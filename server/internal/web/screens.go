@@ -44,9 +44,9 @@ func (h *handler) renderScreen(w http.ResponseWriter, r *http.Request, status in
 		http.Error(w, "이 화면을 그리지 못했다. 서버 로그의 원인 전문을 보라.", http.StatusInternalServerError)
 		return
 	}
-	// ★ 계정 화면의 스크립트는 결과 화면의 인라인 한 줄뿐이다 - 그 해시만 허용해 주입된 스크립트가 돌지 못하게 한다. api 가 단
+	// ★ 계정 화면의 스크립트는 결과 화면과 탑재 밖 안내 화면의 인라인 한 줄씩뿐이다 - 그 해시만 허용해 주입된 스크립트가 돌지 못하게 한다. api 가 단
 	//   정책(frame-ancestors)에 덧붙인다. 해시는 이 패키지의 템플릿이 정하므로 여기서 싣는다(api 가 템플릿을 모른다).
-	csp := "script-src " + resultScriptCSP + "; object-src 'none'; base-uri 'none'; form-action 'self'"
+	csp := "script-src " + resultScriptCSP + " " + landingScriptCSP + "; object-src 'none'; base-uri 'none'; form-action 'self'"
 	if prev := w.Header().Get("Content-Security-Policy"); prev != "" {
 		csp = prev + "; " + csp
 	}
@@ -88,6 +88,8 @@ func (s *screenPageSet) of(v screen.View) (screenPage, bool) {
 		return s.admin, true
 	case screen.RemoveProject:
 		return s.removeProject, true
+	case screen.Landing:
+		return s.landing, true
 	}
 	return screenPage{}, false
 }
@@ -117,7 +119,7 @@ func FormatAt(t time.Time) string {
 
 // screenPageSet 은 계정 화면 꼴마다의 템플릿 한 벌이다(전송 정책 함수 값 하나에 묶인 것).
 type screenPageSet struct {
-	login, signup, reset, device, result, admin, removeProject screenPage
+	login, signup, reset, device, result, admin, removeProject, landing screenPage
 }
 
 // newScreenPageSet 은 계정 화면의 틀(screen_base.gohtml - 머리 · 스타일 · 공통 조각, 색 토큰, 평문 알림 조각)을 짓고 화면마다 그것을
@@ -139,6 +141,7 @@ func newScreenPageSet(plaintext bool) *screenPageSet {
 		result:        page("result.gohtml", "결과 화면", "결과 화면을"),
 		admin:         page("admin.gohtml", "관리 화면", "관리 화면을"),
 		removeProject: page("remove_project.gohtml", "프로젝트 지우기 확인 화면", "프로젝트 지우기 확인 화면을"),
+		landing:       page("landing.gohtml", "보드 주소 안내 화면", "보드 주소 안내 화면을"),
 	}
 }
 
@@ -154,6 +157,11 @@ var screenPages = map[bool]*screenPageSet{false: newScreenPageSet(false), true: 
 func ResultScriptCSP() string { return resultScriptCSP }
 
 var resultScriptCSP = inlineScriptCSP("result.gohtml")
+
+// LandingScriptCSP 는 탑재 밖 안내 화면(landing.gohtml)의 인라인 스크립트의 CSP 원천값이다(ResultScriptCSP 와 같은 규칙).
+func LandingScriptCSP() string { return landingScriptCSP }
+
+var landingScriptCSP = inlineScriptCSP("landing.gohtml")
 
 func inlineScriptCSP(file string) string {
 	src, err := files.ReadFile(file)

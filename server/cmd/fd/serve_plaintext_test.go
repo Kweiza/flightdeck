@@ -162,7 +162,7 @@ func TestServeScreenOptionsCarryTransport(t *testing.T) {
 		board := httptest.NewRecorder()
 		web.New(nil, opts...).ServeHTTP(board, httptest.NewRequest(http.MethodGet, "/", nil))
 		login := httptest.NewRecorder()
-		serveAPIOptions("", 0, slog.Default(), ac, nil, nil, opts).Screens.Render(login, httptest.NewRequest(http.MethodGet, "/", nil),
+		serveAPIOptions("", 0, slog.Default(), ac, nil, nil, opts, testBoardMount).Screens.Render(login, httptest.NewRequest(http.MethodGet, "/", nil),
 			http.StatusUnauthorized, web.LoginView{Next: "/", Action: "./login", Password: true})
 		for what, doc := range map[string]string{"보드": board.Body.String(), "로그인 화면": login.Body.String()} {
 			if got := strings.Contains(doc, c.label); got != c.plain {

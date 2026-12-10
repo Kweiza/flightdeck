@@ -100,6 +100,7 @@ var allViews = []screen.View{
 	screen.Result{Title: "끝", Message: "됐다"},
 	screen.Admin{Base: "./", Key: "k"},
 	screen.RemoveProject{Project: "p", Action: "project-remove", Key: "k"},
+	screen.Landing{Target: "./" + screen.LandingSlot + "/device"},
 }
 
 // TestScreensKeepGivenStatus 는 상태 코드가 받은 값 그대로인지 본다 - 화면 꼴이 상태를 고르지 않는다.
@@ -392,6 +393,42 @@ func TestResultShowsLinkOnceWithoutHref(t *testing.T) {
 	}
 	if strings.Contains(scripts[0][1], "tok-123") {
 		t.Error("스크립트 안에 링크 값이 있다")
+	}
+}
+
+// TestLandingScript 는 탑재 밖 안내 화면이다: 탑재 이름을 품지 않고(넘어갈 자리는 이름 자리 screen.LandingSlot), 스크립트는 값을 품지 않아
+// CSP 해시(LandingScriptCSP)가 렌더 결과와 같으며, localStorage 의 fd.mount 를 탑재 이름의 꼴로 잰 뒤에만 넘어간다. 값은 escaping 된다.
+func TestLandingScript(t *testing.T) {
+	for _, v := range []screen.Landing{{Target: "../" + screen.LandingSlot + "/device?code=A"}, {Target: "./" + screen.LandingSlot + "/logout", Post: true}, {}} {
+		doc := body(t, v)
+		scripts := regexp.MustCompile(`(?s)<script>(.*?)</script>`).FindAllStringSubmatch(doc, -1)
+		if len(scripts) != 1 {
+			t.Fatalf("스크립트가 %d개다", len(scripts))
+		}
+		sum := sha256.Sum256([]byte(scripts[0][1]))
+		if got := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"; got != LandingScriptCSP() {
+			t.Errorf("렌더된 스크립트의 해시 %s 가 LandingScriptCSP %s 와 다르다", got, LandingScriptCSP())
+		}
+		for _, want := range []string{`localStorage.getItem("fd.mount")`, `/^fd-[0-9]{1,5}-[0-9a-f]{32}$/.test(m)`, `split("` + screen.LandingSlot + `")`} {
+			if !strings.Contains(scripts[0][1], want) {
+				t.Errorf("안내 스크립트에 %q 가 없다", want)
+			}
+		}
+		post := `data-post=""`
+		if v.Post {
+			post = `data-post="1"`
+		}
+		if !strings.Contains(doc, `data-target="`+strings.ReplaceAll(v.Target, "&", "&amp;")+`"`) && v.Target != "" || !strings.Contains(doc, post) {
+			t.Errorf("안내의 data- 속성이 %+v 와 다르다", v)
+		}
+		if !strings.Contains(doc, "fd whoami") {
+			t.Error("안내에 보드 주소를 얻는 길(fd whoami)이 없다")
+		}
+	}
+	mustNotLeak(t, body(t, screen.Landing{Target: evil}))
+	rec := render(t, screen.Landing{}, http.StatusUnauthorized)
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, LandingScriptCSP()) || !strings.Contains(csp, ResultScriptCSP()) {
+		t.Errorf("계정 화면 CSP %q 에 두 스크립트 해시가 다 있어야 한다", csp)
 	}
 }
 

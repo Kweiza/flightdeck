@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -21,22 +22,38 @@ import (
 
 // authRequest 는 요청에서 판정에 필요한 사실을 뽑는다. 쿠키는 값만 읽는다 - 인정할지는 auth 가 경로 판정(ScreenPath)으로 정한다.
 func authRequest(r *http.Request) auth.Request {
+	session, c1 := cookieValues(r, SessionCookieName)
+	shared, c2 := cookieValues(r, LoginCookieName)
 	return auth.Request{
-		Authorization: r.Header.Get("Authorization"),
-		SessionCookie: cookieValue(r, SessionCookieName),
-		SharedCookie:  cookieValue(r, LoginCookieName),
-		ScreenPath:    JudgeScreenPath(r.URL.EscapedPath()),
-		BootstrapPath: r.URL.Path == BootstrapPath,
-		RemoteAddr:    r.RemoteAddr,
-		Header:        r.Header,
+		Authorization:  r.Header.Get("Authorization"),
+		SessionCookie:  firstOf(session),
+		SharedCookie:   firstOf(shared),
+		CookieConflict: c1 || c2,
+		ScreenPath:     JudgeScreenPath(r.URL.EscapedPath()),
+		BootstrapPath:  r.URL.Path == BootstrapPath,
+		RemoteAddr:     r.RemoteAddr,
+		Header:         r.Header,
 	}
 }
 
-func cookieValue(r *http.Request, name string) string {
-	if c, err := r.Cookie(name); err == nil {
-		return c.Value
+// cookieValues 는 이 이름의 쿠키 값들(빈 값을 뺀, 겹치지 않는 것, 온 순서)과, 값이 다르게 둘 이상인가다. 브라우저는 경로가 긴 쿠키를 먼저
+// 보내지만 그 순서로 하나를 고르면 같은 호스트의 다른 서버가 Path=/ 로 심은 같은 이름 쿠키와 섞일 때 어느 계정인지가 순서에 달린다 - 그래서
+// 둘 이상이면 인증은 거절하고(auth.Request.CookieConflict) 로그아웃은 전부 끝낸다.
+func cookieValues(r *http.Request, name string) (values []string, conflict bool) {
+	for _, c := range r.CookiesNamed(name) {
+		if c.Value != "" && !slices.Contains(values, c.Value) {
+			values = append(values, c.Value)
+		}
 	}
-	return ""
+	return values, len(values) > 1
+}
+
+// firstOf 는 값들의 첫째다(없으면 빈 글).
+func firstOf(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
 }
 
 // BootstrapPath 는 첫 관리자를 만드는 경로다 - 계정 단계에서 FD_TOKEN 이 통하는 유일한 자리다(auth.Request.BootstrapPath).

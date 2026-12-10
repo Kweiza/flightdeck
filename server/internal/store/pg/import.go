@@ -438,7 +438,7 @@ func PGOnlyAt(v int) []Table {
 }
 
 // pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql · 028_board_view.sql · 029_notification.sql ·
-// 031_doorbell_attempt.sql · 032_attachment.sql · 033_observation.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
+// 031_doorbell_attempt.sql · 032_attachment.sql · 033_observation.sql · 034_server_secret.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
 // 거절한다), 시도의 session_id · machine_id 는 FK 없는 기록 칸이지만 세션 · 기기를 이름으로 가리킨다.
 var pgOnly = []Table{
 	{Name: "project_subproject", Since: 24, Cols: []Column{key(txt("project")), key(txt("name")), doc(nn(txt("paths"))),
@@ -482,6 +482,8 @@ var pgOnly = []Table{
 		key(txt("b")), ref(nn(secret(txt("cred")))), nn(txt("issued_at")), nn(txt("expires_at"))}},
 	{Name: "observation_answer", Since: 33, Cols: []Column{key(txt("machine_id")), key(txt("project")), key(txt("kind")), key(txt("a")),
 		key(txt("b")), txt("result"), txt("content_b64"), txt("error"), ref(nn(secret(txt("cred")))), nn(txt("at"))}},
+	// 034 의 value 는 화면 탑재 이름의 짐작할 수 없는 꼬리라 비밀 칸이다 - 행 좌표에 원값을 안 싣는다.
+	{Name: "server_secret", Since: 34, Cols: []Column{key(txt("name")), nn(secret(txt("value"))), nn(txt("created_at"))}},
 }
 
 // Tables 는 옮기는 표 전부다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고, 증분 020 · 021 의 계정 표는

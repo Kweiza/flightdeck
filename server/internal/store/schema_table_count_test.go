@@ -97,6 +97,7 @@ var wantTables = []string{
 	"ref_state",
 	"resource_hold",
 	"schema_version", // SQLite 에서는 CREATE TABLE IF NOT EXISTS — 순진한 패턴이 놓치는 그 한 줄
+	"server_secret",  // 증분 034 - 서버 비밀(화면 탑재 이름의 꼬리)
 	"session",
 	"session_inbox", // SQLite 증분 018, 세션이 받는 곳(board/README 「세션에 알림」)
 	"session_workspace",
@@ -114,7 +115,7 @@ var wantTables = []string{
 // 이름 목록을 통째로 못박는다(수만 세지 않는다). 표 하나를 지우고 하나를 더하면
 // 수는 그대로인데 데이터 모델은 달라지고, 그 변경이 리뷰에서 안 보이면 안 된다.
 //
-// PG 사다리의 선언 = wantTables(46). DESIGN 「데이터 모델」 절의 「테이블 N개」가 이 수다.
+// PG 사다리의 선언 = wantTables(47). DESIGN 「데이터 모델」 절의 「테이블 N개」가 이 수다.
 func TestDeclaredTablesMatchDesign(t *testing.T) {
 	if got := pgDeclaredTables(t); !slices.Equal(got, wantTables) {
 		t.Errorf("선언한 표가 %d개다 — 이 시험은 %d개를 안다.\n"+

@@ -356,13 +356,24 @@ func TestSelfUpdateStatusOfLosesNoFieldAcrossTheLine(t *testing.T) {
 	}
 }
 
+// testBoardMount 는 이 패키지 시험이 serveAPIOptions 에 넘기는 원장 탑재 꼬리다(운영은 store.BoardMount).
+var testBoardMount = store.BoardMountKey{Key: "fedcba9876543210fedcba9876543210", Since: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+
+// TestServeAPIOptionsCarriesMount 는 원장의 탑재 꼬리가 api 옵션에 그대로 실리는가다 - 빠지면 api 가 프로세스마다 새 꼬리를 세워 다시 뜰
+// 때마다 보드 주소가 바뀐다(조용한 실패).
+func TestServeAPIOptionsCarriesMount(t *testing.T) {
+	if got := serveAPIOptions("tok", 60, slog.Default(), authConfig{}, nil, nil, nil, testBoardMount).Mount; got != testBoardMount {
+		t.Fatalf("api 옵션의 탑재 꼬리가 %+v 다 - 원장 값 %+v 여야 한다", got, testBoardMount)
+	}
+}
+
 // TestServeAPIOptionsWiresScreens 는 배선 누락을 잡는다.
 //
 // ★ 이 시험이 없으면 배선 빠짐이 **조용하다.** Screens 가 nil 이면 api 는 JSON 401 로
 // 접히므로 서버는 멀쩡히 뜨고 REST 도 다 돌고, 오직 브라우저에서만 폼 대신 JSON 이 뜬다.
 // serve.go 가 조립을 순수 함수로 뽑아둔 근거가 정확히 이것이다.
 func TestServeAPIOptionsWiresScreens(t *testing.T) {
-	opt := serveAPIOptions("tok", 60, slog.Default(), authConfig{}, nil, nil, nil)
+	opt := serveAPIOptions("tok", 60, slog.Default(), authConfig{}, nil, nil, nil, testBoardMount)
 	if opt.Screens == nil {
 		t.Fatal("Screens 가 nil 이다 — 브라우저가 폼 대신 JSON 401 을 본다")
 	}
@@ -413,7 +424,7 @@ func TestServeAPIOptionsLoginScreenFollowsLang(t *testing.T) {
 		{[]web.Option{web.WithLang(lang.English)}, `<html lang="en">`},
 		{nil, `<html lang="ko">`},
 	} {
-		opt := serveAPIOptions("tok", 60, slog.Default(), authConfig{}, nil, nil, tc.opts)
+		opt := serveAPIOptions("tok", 60, slog.Default(), authConfig{}, nil, nil, tc.opts, testBoardMount)
 		rec := httptest.NewRecorder()
 		opt.Screens.Render(rec, httptest.NewRequest("GET", "/", nil), http.StatusUnauthorized, api.LoginView{Next: "/", Action: "./login"})
 		if body := rec.Body.String(); !strings.Contains(body, tc.want) {

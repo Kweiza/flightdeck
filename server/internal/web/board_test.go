@@ -166,6 +166,14 @@ func TestBoardScriptBuildsNoMarkupFromStrings(t *testing.T) {
 			t.Errorf("frameEl 에 %s 가 없다", want)
 		}
 	}
+	// 보드는 열릴 때 탑재 이름을 이 출처의 localStorage 에 적는다 - 탑재 밖 안내 화면(landing.gohtml)이 그 값으로 넘어간다. 이름은 문서 경로에서
+	// 꼴로 고른 것(mountOfPath)뿐이고, 적는 자리는 init 하나다.
+	_, boot, _ := strings.Cut(script, "function init() {")
+	boot, _, _ = strings.Cut(boot, "\n  }\n")
+	if !strings.Contains(boot, `var mount = P.mountOfPath(location.pathname); if (mount) localStorage.setItem("fd.mount", mount);`) ||
+		strings.Count(script, `localStorage.setItem("fd.mount"`) != 1 {
+		t.Error("보드 init 이 탑재 이름을 localStorage(fd.mount)에 한 자리에서 적지 않는다")
+	}
 	// allow-popups 는 부분 문자열로 allow-popups-to-escape-sandbox 도 덮는다 - 틀 안 화면이 새 창(보드처럼 보이는 로그인 창)을 띄우지 못한다.
 	for _, bad := range []string{"allow-top-navigation", "allow-popups", "allow-modals"} {
 		mustNotContain(t, script, bad, "미리보기 틀이 보드를 밀어내거나 sandbox 를 벗거나 새 창을 띄우는 길이다")

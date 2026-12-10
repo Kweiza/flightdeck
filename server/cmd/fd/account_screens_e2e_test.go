@@ -228,7 +228,7 @@ func newE2ERig(t *testing.T, env map[string]string) (*e2eRig, *httptest.Server) 
 	st := freshstore.Open(t)
 	svc := service.New(st, log)
 	screenOpts := serveScreenOptions(log, envMap(env), ac)
-	upstream := httptest.NewServer(buildHandler(svc, web.New(svc, screenOpts...), serveAPIOptions(env["FD_TOKEN"], 0, log, ac, nil, nil, screenOpts)))
+	upstream := httptest.NewServer(buildHandler(svc, web.New(svc, screenOpts...), serveAPIOptions(env["FD_TOKEN"], 0, log, ac, nil, nil, screenOpts, testBoardMount)))
 	t.Cleanup(upstream.Close)
 	return rig, upstream
 }
@@ -385,16 +385,26 @@ func runAccountScreensE2E(t *testing.T, rig *e2eRig) {
 	bresp := postJSON("admin/bootstrap", `{"login":"admin"}`, map[string]string{"Authorization": "Bearer " + e2eToken})
 	var grant struct {
 		LoginCode string `json:"login_code"`
+		Board     string `json:"board"`
 	}
 	if err := json.NewDecoder(bresp.Body).Decode(&grant); err != nil || grant.LoginCode == "" {
 		t.Fatalf("부트스트랩 %d, %v", bresp.StatusCode, err)
 	}
 	bresp.Body.Close()
+	// 보드 주소(탑재 이름)는 FD_TOKEN 으로 부른 부트스트랩 응답이 준다 - 자격증명 없는 브라우저는 탑재 밖에서 이름 없는 안내만 받는다.
+	board := BoardURL(strings.TrimSuffix(root, "/"), grant.Board)
+	if board == "" || !strings.HasSuffix(grant.Board, "-"+testBoardMount.Key) {
+		t.Fatalf("부트스트랩의 board %q 가 원장 꼬리로 지은 탑재 이름이 아니다", grant.Board)
+	}
+	if resp, page := newBrowserTab(t, rig).open(root + "admin"); resp.StatusCode != http.StatusUnauthorized ||
+		strings.Contains(page, testBoardMount.Key) || strings.Contains(page, `name="password"`) || !strings.Contains(page, "fd whoami") {
+		t.Fatalf("자격증명 없는 탑재 밖 관리 화면 %d - 이름 없는 안내(401)여야 한다:\n%s", resp.StatusCode, clipForTest(page))
+	}
 
 	// 관리 화면을 열면 401 로그인 폼이다 - 비밀 화면의 머리(Referrer-Policy)를 단 문서다. 그 폼으로 로그인 코드를 낸다. 정책의 값은
 	// 여기서 안 맞댄다(secretHeaders 가 잰다) - 이 폼 제출이 그 정책 아래에서 같은 출처 대조를 지나는지가 이 자리의 단정이다.
 	admin := newBrowserTab(t, rig)
-	resp, page := admin.open(root + "admin")
+	resp, page := admin.open(board + "admin")
 	if resp.StatusCode != http.StatusUnauthorized || admin.policy == "" {
 		t.Fatalf("로그인 전 관리 화면 %d Referrer-Policy=%q", resp.StatusCode, admin.policy)
 	}
@@ -414,7 +424,7 @@ func runAccountScreensE2E(t *testing.T, rig *e2eRig) {
 	}
 
 	// 관리 화면 - 초대 폼의 action 은 접두 안이고 폼마다 멱등 키가 있다. 설정 표가 전송 모드와 이유별 거절 수를 싣는다.
-	resp, page = admin.open(root + "admin")
+	resp, page = admin.open(board + "admin")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("관리 화면 %d %s", resp.StatusCode, page)
 	}
@@ -452,8 +462,8 @@ func runAccountScreensE2E(t *testing.T, rig *e2eRig) {
 	// 가입 폼은 화면 탑재 안의 한 마디 경로(POST <탑재>/invite)로 제출되고 토큰은 숨은 칸 하나에만 실린다 - 그 자리에서 구운 로그인
 	// 쿠키만 탑재 경로에 앉는다(api 의 mount.go).
 	signupAt := formTo(park, signup, `[^"]*invite`)
-	if u, _ := url.Parse(signupAt); !regexp.MustCompile(`^` + regexp.QuoteMeta(rig.prefix) + `/fd-\d+/invite$`).MatchString(u.Path) {
-		t.Fatalf("가입 폼이 %s 로 제출된다 - %s/fd-<포트>/invite 여야 한다", u.Path, rig.prefix)
+	if u, _ := url.Parse(signupAt); u.Path != rig.prefix+"/"+grant.Board+"/invite" {
+		t.Fatalf("가입 폼이 %s 로 제출된다 - %s/%s/invite 여야 한다", u.Path, rig.prefix, grant.Board)
 	}
 	if hidden(signup, "token") != inviteToken || strings.Count(signup, inviteToken[4:]) != 1 {
 		t.Error("가입 화면 본문의 초대 토큰이 숨은 칸 하나가 아니다")
@@ -473,7 +483,7 @@ func runAccountScreensE2E(t *testing.T, rig *e2eRig) {
 		t.Fatalf("기기 코드 %d, %v", cresp.StatusCode, err)
 	}
 	cresp.Body.Close()
-	resp, page = park.open(root + "device")
+	resp, page = park.open(board + "device")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("가입한 계정의 기기 승인 화면 %d", resp.StatusCode)
 	}
@@ -488,7 +498,7 @@ func runAccountScreensE2E(t *testing.T, rig *e2eRig) {
 	}
 
 	// 재설정 링크(관리 화면의 폼) → 암호 정하기(새 브라우저) → 그 암호로 로그인(또 새 브라우저, 기기 승인 화면의 401 폼).
-	resp, page = admin.open(root + "admin")
+	resp, page = admin.open(board + "admin")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("관리 화면 %d %s", resp.StatusCode, page)
 	}
@@ -515,7 +525,7 @@ func runAccountScreensE2E(t *testing.T, rig *e2eRig) {
 		t.Fatalf("암호 정하기 %d %s", resp.StatusCode, page)
 	}
 	third := newBrowserTab(t, rig)
-	resp, page = third.open(root + "device")
+	resp, page = third.open(board + "device")
 	if resp.StatusCode != http.StatusUnauthorized || third.policy == "" {
 		t.Fatalf("로그인 전 기기 승인 화면 %d Referrer-Policy=%q", resp.StatusCode, third.policy)
 	}
@@ -525,9 +535,12 @@ func runAccountScreensE2E(t *testing.T, rig *e2eRig) {
 		t.Fatalf("재설정한 암호로 로그인 %d %s", resp.StatusCode, clipForTest(page))
 	}
 
-	// 보드(머리 표지) → 보드 머리의 로그아웃 폼. 보드 문서는 Referrer-Policy 를 안 단다(브라우저 기본값) - 평문이면 그 폼도 Origin 한 줄로
-	// 출처 대조를 지난다. 로그아웃 뒤의 보드는 다시 401 로그인 폼이다.
-	resp, page = third.open(root)
+	// 보드(머리 표지) → 보드 머리의 로그아웃 폼. 보드 문서는 Referrer-Policy: same-origin(탑재 응답)이다 - 같은 출처라 평문이면 그 폼도
+	// Origin 한 줄로 출처 대조를 지난다. 로그아웃 뒤의 보드는 다시 401 로그인 폼이다.
+	resp, page = third.open(board)
+	if rp := resp.Header.Get("Referrer-Policy"); rp != "same-origin" {
+		t.Errorf("보드 문서의 Referrer-Policy 가 %q 다 - same-origin 이어야 한다(미리보기 서버로 탑재 이름이 실린 Referer 가 안 가게)", rp)
+	}
 	if resp.StatusCode != http.StatusOK || strings.Contains(page, plainMark) != rig.plaintext {
 		t.Fatalf("보드 %d · 평문 표지 %v(평문 서버=%v)", resp.StatusCode, strings.Contains(page, plainMark), rig.plaintext)
 	}
@@ -539,6 +552,9 @@ func runAccountScreensE2E(t *testing.T, rig *e2eRig) {
 		t.Fatalf("브라우저가 받은 HTML 문서가 %d 장이다 - 화면마다의 단정(sawPage)이 덜 돌았다", rig.pages)
 	}
 
+	if strings.Contains(logs.String(), testBoardMount.Key) {
+		t.Fatal("로그에 화면 탑재 꼬리가 남았다")
+	}
 	if strings.Contains(logs.String(), inviteToken[4:]) || strings.Contains(logs.String(), reset[strings.LastIndex(reset, "/")+5:]) {
 		t.Fatal("로그에 초대 · 재설정 토큰이 남았다(경로를 원문으로 실었다)")
 	}

@@ -83,7 +83,7 @@ func newHarnessAt(t *testing.T, token, db string, opts ...service.Option) *harne
 	t.Cleanup(hs.closeStore) // srv.Close 보다 **먼저** 등록한다 — 정리는 LIFO 라 나중에 돈다
 
 	quiet := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
-	h := buildHandler(hs.svc, web.New(hs.svc, web.WithLogger(quiet)), api.Options{Log: quiet, Token: token, AuthMode: hs.mode})
+	h := buildHandler(hs.svc, web.New(hs.svc, web.WithLogger(quiet)), api.Options{Log: quiet, Token: token, AuthMode: hs.mode, Mount: testBoardMount})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	hs.srv = srv

@@ -47,7 +47,7 @@ func secretPageHeaders(h http.Header) {
 	h.Set("Content-Security-Policy", "frame-ancestors 'none'")
 }
 
-// ★ 탑재 이름 마디(`/fd-<포트>/…`)를 앞에 둔 꼴도 비밀이다(dropMountSegment): 정규화하면 탑재 아래 비밀 경로가 되는 꼴(`/x/../fd-80/invite/…`)은
+// ★ 탑재 이름 마디(`/fd-<포트>-<꼬리>/…`, 겹쳐 여럿이어도)를 앞에 둔 꼴도 비밀이다(dropMountSegment): 정규화하면 탑재 아래 비밀 경로가 되는 꼴(`/x/../fd-80/invite/…`)은
 // 탑재 층(withMount)이 정규 꼴만 벗기므로 여기 탑재 이름을 단 채로 오고, 그대로 두면 mux 의 301 이 Location 에 토큰을 다시 싣는다.
 //
 // JudgeSecretPath 는 이 경로가 토큰을 싣는 계정 화면 경로인가(secret)와, 그렇다면 정규화된 꼴인가(canonical)다. 순수 함수다.

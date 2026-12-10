@@ -82,6 +82,9 @@ func (a *App) runAdminBootstrap(ctx context.Context, args []string, out io.Write
 		return 1
 	}
 	printLoginCode(out, "첫 관리자를 만들었다", g.Login, g.AccountID, g.LoginCode, g.ExpiresAt)
+	if u := BoardURL(a.cli.URL, g.Board); u != "" {
+		fmt.Fprintf(out, "보드 %s - 이 주소의 로그인 화면에 코드를 붙여 넣는다(브라우저가 다른 주소 · 포트로 서버를 열면 포트 자리만 그 포트로 바꾼다).\n", u)
+	}
 	return 0
 }
 
@@ -115,6 +118,12 @@ func (a *App) runAdminRecover(ctx context.Context, args []string, out io.Writer)
 		what = "꺼져 있던 관리자를 다시 켜고 새 로그인 코드를 냈다"
 	}
 	printLoginCode(out, what, g.Login, g.AccountID, g.Code, g.ExpiresAt)
+	// 원장을 직접 연 자리라 Host 를 모른다 - 탑재 꼬리만 보이고 포트 자리는 사람이 채운다(브라우저가 서버를 여는 포트).
+	if m, err := st.BoardMount(ctx, time.Now); err == nil {
+		fmt.Fprintf(out, "보드 <서버 주소>/fd-<브라우저가 여는 포트>-%s/ - 이 주소의 로그인 화면에 코드를 붙여 넣는다.\n", m.Key)
+	} else {
+		fmt.Fprintf(out, "보드 주소의 꼬리를 원장에서 못 읽었다: %s - 로그인한 기기의 fd whoami 가 보드 주소를 보인다.\n", err)
+	}
 	return 0
 }
 
@@ -195,6 +204,6 @@ func splitLeadingArg(args []string) (string, []string) {
 // printLoginCode 는 로그인 코드를 한 번 보인다. 코드 줄은 따로 둔다 - 복사하기 쉽게.
 func printLoginCode(out io.Writer, what, login, accountID, code string, expires time.Time) {
 	fmt.Fprintf(out, "%s · %s (%s)\n\n  %s\n\n", what, login, accountID, code)
-	fmt.Fprintf(out, "이 코드를 화면 /login 에 붙여 넣어라 - 한 번만 쓰고 %s 에 만료되며, 다시 보이지 않는다.\n",
+	fmt.Fprintf(out, "이 코드를 보드 로그인 화면에 붙여 넣어라 - 한 번만 쓰고 %s 에 만료되며, 다시 보이지 않는다.\n",
 		expires.UTC().Format(time.RFC3339))
 }

@@ -36,7 +36,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 33
+const SchemaVersion = 34
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -1431,6 +1431,9 @@ var downVolatileTables = map[string]string{
 	"observation_worktree": observationVolatile,
 	"observation_want":     observationVolatile,
 	"observation_answer":   observationVolatile,
+	// 서버 비밀(증분 034)은 서버가 뜰 때 없으면 새로 세운다(BoardMount). 잃는 것은 지금 보드 주소(탑재 이름)뿐이다 - 다시 올리면 새 이름이
+	// 서고 사람은 그 주소로 다시 로그인한다.
+	"server_secret": "화면 탑재 이름 - 서버가 다시 뜨면 새 값이 서고 사람은 새 보드 주소로 다시 로그인한다",
 }
 
 const observationVolatile = "기기마다의 관측 그림자 - 수집기의 다음 관측이 다시 채운다"

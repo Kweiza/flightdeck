@@ -35,6 +35,9 @@ type BootstrapGrant struct {
 	LoginCode string    `json:"login_code"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Guidance  string    `json:"guidance"`
+	// Board 는 이 요청의 Host 로 지은 화면 탑재 이름이다(whoami 의 board 와 같다) - 로그인 코드를 붙여 넣을 로그인 화면은 <서버 주소>/<Board>/
+	// 다. 탑재 이름은 자격증명 없는 요청자에게 알리지 않으므로 FD_TOKEN 으로 부른 이 응답이 첫 관리자가 보드 주소를 얻는 자리다.
+	Board string `json:"board"`
 }
 
 // JudgeBootstrapCaller 는 이 주체가 부트스트랩을 불러도 되는가다. 순수 함수다. FD_TOKEN 만 된다 - 계정 단계는 게이트가 관리자
@@ -73,9 +76,9 @@ func (s *server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	s.writeJSON(w, r, http.StatusCreated, BootstrapGrant{
-		AccountID: g.AccountID, Login: g.Login, LoginCode: g.Code, ExpiresAt: g.ExpiresAt,
-		Guidance: "이 코드를 화면 /login 에 붙여 넣어라 - 한 번만 쓰고, 다시 보이지 않는다. " +
-			"그 뒤 각 기기는 fd login 으로 기기 토큰을 받는다.",
+		AccountID: g.AccountID, Login: g.Login, LoginCode: g.Code, ExpiresAt: g.ExpiresAt, Board: s.mountFor(r),
+		Guidance: "이 코드를 보드 주소(<서버 주소>/<board>/)의 로그인 화면에 붙여 넣어라 - 한 번만 쓰고, 다시 보이지 않는다. " +
+			"그 뒤 각 기기는 fd login 으로 기기 토큰을 받고, 보드 주소는 fd whoami 가 보인다.",
 	})
 }
 

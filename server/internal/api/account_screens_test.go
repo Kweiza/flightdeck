@@ -1104,8 +1104,13 @@ func TestSubprojectsLinkLandsOnBoardThroughTheGate(t *testing.T) {
 				t.Errorf("%s[%s] 보드 %s = %d %s - 보드 문서가 와야 한다", id, prefix, target, w.Code, w.Header().Get("Content-Type"))
 			}
 		}
-		// 탑재 밖의 그 주소는 로그인 전에도 탑재 안으로 보낸다(JudgeMountRedirect) - 탑재 안에서 쿠키 없이는 401 이다.
-		if w := e.do(http.MethodGet, screen.SubprojectsPath(id), nil); w.Code != http.StatusSeeOther {
+		// 탑재 밖의 그 주소는 인증된 요청(옛 Path=/ 쿠키)이면 탑재 안으로 보낸다(JudgeMountRedirect) - 쿠키 없이는 이름 없는 안내(401)이고,
+		// 탑재 안에서 쿠키 없이도 401 이다.
+		if w := e.do(http.MethodGet, screen.SubprojectsPath(id), nil, withHeader("Accept", "text/html")); w.Code != http.StatusUnauthorized ||
+			w.Header().Get("Location") != "" {
+			t.Errorf("%s 탑재 밖 쿠키 없이 = %d %q - 이름 없는 안내(401)여야 한다", id, w.Code, w.Header().Get("Location"))
+		}
+		if w := e.do(http.MethodGet, screen.SubprojectsPath(id), nil, withCookie(SessionCookieName, e.adminCookie)); w.Code != http.StatusSeeOther {
 			t.Errorf("%s 탑재 밖 = %d - 탑재 안으로 303 이어야 한다", id, w.Code)
 		} else if out, _ := url.Parse("http://example.com" + screen.SubprojectsPath(id)); true {
 			if at, _ := follow("", out, w.Header().Get("Location")); at.EscapedPath() != testMount+screen.SubprojectsPath(id) {

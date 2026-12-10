@@ -1,0 +1,17 @@
+{{/* 화면 탑재 밖의 안내(screen.Landing). 틀은 screen_base.gohtml 이다.
+
+     ★ 탑재 이름을 싣지 않는다 - 이 응답은 자격증명 없는 누구에게나 간다. 스크립트는 이 브라우저의 localStorage(이 출처에만 보인다)에서
+       보드가 적어 둔 이름(fd.mount)을 읽어 Target 의 자리(screen.LandingSlot)에 넣고 넘어간다. 이름의 꼴이 아니면 아무것도 안 한다.
+     ★ 스크립트 안에는 템플릿 동작을 두지 않는다(CSP 해시가 렌더 결과와 같아야 한다 - LandingScriptCSP). 값은 data- 속성에서 읽는다. */}}
+{{define "title"}}flightdeck - 보드 주소{{end}}
+
+{{define "body"}}
+<main>
+  <h1>보드 주소가 바뀌었다</h1>
+  {{template "plaintextBand"}}
+  <p>서버 보드는 이 서버의 설치마다 다른 주소(<span class="mono">/fd-&lt;포트&gt;-&lt;꼬리&gt;/</span>) 아래에서 열리고, 로그인도 그 주소에서 한다. 이 주소에서는 로그인하지 않는다.</p>
+  <p>이 브라우저가 앞서 보드를 열었으면 곧 그 주소로 넘어간다. 넘어가지 않으면 로그인한 기기에서 <span class="mono">fd whoami</span> 가 보이는 「보드」 주소, 북마크, 또는 관리자에게 받은 주소로 연다.</p>
+  <p id="landing" class="hint" data-target="{{.Target}}" data-post="{{if .Post}}1{{end}}" hidden></p>
+  <script>(function () { var e = document.getElementById("landing"), t = e.getAttribute("data-target"), m = null; try { m = localStorage.getItem("fd.mount"); } catch (x) {} if (!t || !m || !/^fd-[0-9]{1,5}-[0-9a-f]{32}$/.test(m)) { return; } t = t.split("__fd_mount__").join(m); if (e.getAttribute("data-post") === "1") { var f = document.createElement("form"); f.method = "post"; f.action = t; document.body.appendChild(f); f.submit(); } else { location.replace(t); } })();</script>
+</main>
+{{end}}

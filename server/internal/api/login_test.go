@@ -33,9 +33,12 @@ func TestLoginCookieAttributes(t *testing.T) {
 	}
 }
 
+// testMountKey 는 이 패키지 시험 서버의 탑재 꼬리다(TestMain 이 ephemeralMountKey 를 이것으로 바꾼다).
+const testMountKey = "0123456789abcdef0123456789abcdef"
+
 // testMount 는 httptest 요청(Host example.com, 평문)의 화면 탑재 경로다(MountName). 화면 시험은 이 아래로 부른다 - 탑재 밖의 페이지는
-// 303 으로 이리 보내지고, 로그인 쿠키는 탑재의 한 마디 경로에서만 굽는다.
-const testMount = "/fd-80"
+// 인증된 요청이면 303 으로 이리 보내지고, 로그인 쿠키는 탑재의 한 마디 경로에서만 굽는다.
+const testMount = "/fd-80-" + testMountKey
 
 // loginPost 는 폼 POST 하나를 만든다. 출처 헤더를 채워 JudgeScreenOrigin 을 통과시킨다.
 func loginPost(t *testing.T, path string, form url.Values) *http.Request {
@@ -416,7 +419,7 @@ func TestLoginNextFoldsNonGET(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 		}),
 	})
-	req := httptest.NewRequest("POST", "/actions/reclaim?key=abc", nil)
+	req := httptest.NewRequest("POST", testMount+"/actions/reclaim?key=abc", nil) // 로그인 폼은 탑재 안에서만 선다
 	req.RemoteAddr = "203.0.113.9:1"
 	req.Header.Set("Accept", "text/html")
 	h.ServeHTTP(httptest.NewRecorder(), req)
