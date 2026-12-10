@@ -171,7 +171,7 @@ fd doctor                         # actually measure this machine and the server
 fd doctor --observations          # only the observation shadow totals and criteria (an admin account's device token; --days · --project · --resolve)
 fd attach ./shot.png --item <id>  # upload one file as an attachment and print its att: line ("Uploading from this device" below)
 fd observe                        # upload this repository's device observation once (--status for state, --on · --off to turn automatic observation on and off - off by default)
-fd observe --tally                # this device's observation ledger summary and the D1-D5 verdicts (--days 1-10 · --json, read only)
+fd observe --tally                # this device's observation ledger summary and the D1-D5 verdicts (--days 1-14 · --json, read only, exit 3 when undecided)
 fd add --id pick-x --title "choose" --decision @decision.json   # a card for a person to choose (the server builds question · options · 선택: line)
 fd amend pick-x --lines '{"human":["choose on the board"]}' --reason "person line"   # replace only the convention lines ([] removes)
 fd hook worker-replay <…/fd-worker-close.rejected/<name>.replay.json>   # resend a failed worker finish (fix it first if refused) - same server · project · session only
@@ -523,25 +523,31 @@ fd agent run             # run it in the foreground without a service (ends on C
     responses do not change. Read the totals with `fd doctor --observations [--project P] [--days N]` (1-14, default 7) - per axis the
     planned · equal · differ (moved) · failed · not run · lost counts and the match rate, and per criterion row the value · **denominator** ·
     bound · verdict (pass · fail · undecided · n/a). A zero denominator, a count under the minimum, planned not matching the sum, more than
-    5% excluded, coverage (time the server was actually awake) under 6/7 of the window, or more than 20,000 lines is **undecided** (never
-    folded into pass). Only an admin account's device token reads it - the shared token, no auth and members get 403
+    5% excluded, coverage (time the server was actually awake) under 6 days, or more than 20,000 lines is **undecided** (never folded into
+    pass). The coverage bound is 6 days whatever the window, so if the server's machine slept a lot, widen `--days` (up to 14) until it covers
+    6 days. The missed-overlap criterion (S4) counts only pairs that overlap because of the git share; pairs that overlap on footprints alone
+    are shown separately (outside the denominator). Only an admin account's device token reads it - the shared token, no auth and members get 403
     `obs_shadow_forbidden`. The server never returns raw paths, branches or worktrees, only fingerprints (the first 12 hex of
     `sha256(project ‖ 0 ‖ raw)`). With `--resolve` the recent disagreements' fingerprints are matched **in that device's repository**
     (worktrees · branches · `git ls-files -co`) with the same formula and the raw text is printed on this screen only - the server still gets
     the same single GET.
   - **Device observation ledger**: while automatic observation is on (and for a person's `fd observe`) every attempt · skip (lock busy ·
-    budget · git budget · fresh · backoff · hook reservation · agent target re-check included) · agent upload (whether the target was active
-    and the wait from becoming eligible to the upload) · agent CPU (getrusage delta every 5 minutes) · agent start is appended as one line to
-    `${FD_STATE_DIR:-~/.flightdeck}/obs/<destination>/ledger/YYYYMMDD.jsonl` (one file per UTC day). A line stays under 512 bytes and carries
-    only reason codes, counts and a repository key hash - no paths or raw text. Past 8 MiB in a day one cap line is written and that day stops
-    (it shows as a gap), and files older than 10 days are removed. Nothing is written while it is off.
-  - `fd observe --tally [--days N] [--json]` (1-10, default 7) reads that ledger per server entry (creating no file or folder) and reports
+    budget · git budget · fresh · backoff · hook reservation · agent target re-check · a pre-request observation dropped for lack of time
+    included) · agent upload (whether the target was active and the wait from becoming eligible to the upload) · agent CPU (getrusage delta
+    every 5 minutes) · agent start is appended as one line to `${FD_STATE_DIR:-~/.flightdeck}/obs/<destination>/ledger/YYYYMMDD.jsonl` (one
+    file per UTC day). A line stays under 512 bytes and carries only reason codes, counts, a repository key hash and the scope (ops · lab) - no
+    paths or raw text. Writing never blocks a hook's return, the agent's start or its heartbeat - a line that overflows or fails is carried as
+    a lost count on the next line. When a day reaches 8 MiB one cap line is written and that day stops (it shows as a gap), and 15 files (a
+    full 14-day window) are kept. Nothing is written while it is off.
+  - `fd observe --tally [--days N] [--json]` (1-14, default 7) reads that ledger per server entry (creating no file or folder) and reports
     the p95 of observation git per minute (minutes with git only) and the share of minutes over 20, the active-target wait p95, pre-request
-    observation results and the share lost to budget · lock · busy, the `stale_seq` · `obs_seq_reused` counts, agent mean CPU and coverage
-    (time actually covered by agent cpu samples), then judges D1-D5: D1 git per minute p95 ≤ 60, D2 active-target wait p95 ≤ 60 s (500+
-    uploads), D3 pre-request observation lost ≤ 5% (100+), D4 `stale_seq` · `obs_seq_reused` 0, D5 agent CPU < 1%. Coverage under 95% of the
-    window (D1 · D4 · D5), hitting the daily cap, state records without a ledger line (an older fd that does not know the ledger observed), lines
-    of an unknown version, unreadable lines, a zero denominator or a count under the minimum are **undecided** (never folded into zero).
+    observation results and the share lost to budget · lock · busy · deadline (also without fresh skips), the `stale_seq` · `obs_seq_reused`
+    counts, agent mean CPU and coverage, then judges D1-D5: D1 git per minute p95 ≤ 60, D2 active-target wait p95 ≤ 60 s (500+ uploads), D3
+    pre-request observation lost ≤ 5% (100+), D4 `stale_seq` · `obs_seq_reused` 0 (the denominator is the answers where the server checked
+    the sequence - 200 load results and 409 `obs_seq_reused` only), D5 agent CPU < 1%. D2-D4 are shown separately for ops and lab, and only the
+    device and ops rows decide the default. Coverage under 6 days (the same absolute bar as the server shadow), an unreadable ledger or state
+    file, a capped day, lost lines, observations by an older fd that does not know the ledger, unreadable lines, a zero denominator or a count
+    under the minimum are **undecided** (never folded into zero). Exit codes: 0 pass, 1 fail, 2 usage, 3 undecided, 4 unreadable config.
 
 ### 4 skills
 

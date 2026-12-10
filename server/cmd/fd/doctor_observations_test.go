@@ -33,10 +33,11 @@ func shadowDoctorSummary(project string, recent []judge.ShadowRecent) judge.Shad
 	set(judge.AxisUncommitted, 1100, 1000, 0, 0)
 	t.Axis(judge.AxisUncommitted).Skip(judge.NotRunLate, 60)
 	t.MountPositiveComparable = 7
+	t.FootprintPositive = 3
 	p := t.PickOf("mount", "active")
 	p.Devices, p.Fresh = 12, 12
 	p.Age.Observe(3)
-	line, _ := json.Marshal(judge.ShadowTallyLine{V: 2, ShadowV: judge.ShadowVersion, Boot: "b", Batch: 1, AliveS: 86400, Server: "0.100.0",
+	line, _ := json.Marshal(judge.ShadowTallyLine{V: 2, ShadowV: judge.ShadowVersion, Boot: "b", Batch: 1, AliveS: 7 * 86400, Server: "0.100.0",
 		Scope: judge.ShadowScope(project), MountFP: "aaaaaaaaaaaa", ShadowTally: t})
 	lock := judge.ShadowWait{Buckets: make([]uint64, 11), Count: 40}
 	lock.Buckets[2] = 40
@@ -44,17 +45,17 @@ func shadowDoctorSummary(project string, recent []judge.ShadowRecent) judge.Shad
 	for i := 0; i < 1000; i++ {
 		h.Observe(0.5)
 	}
-	srv, _ := json.Marshal(judge.ShadowServerLine{V: 2, ShadowV: judge.ShadowVersion, Boot: "b", Batch: 1, AliveS: 86400, Server: "0.100.0",
+	srv, _ := json.Marshal(judge.ShadowServerLine{V: 2, ShadowV: judge.ShadowVersion, Boot: "b", Batch: 1, AliveS: 7 * 86400, Server: "0.100.0",
 		Locks: map[string]judge.ShadowWait{"global": lock}, AgeAtLoad: map[string]judge.ShadowHist{"mount": h}, PoolWaits: 4, PoolWaitS: 0.008})
 	a := judge.NewShadowAgg(project)
 	a.Add(project, line)
 	a.Add("", srv)
 	until := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
-	from, to, _ := judge.ShadowReadWindow(1, until, until)
-	return a.Finish(from, to, 1, true, false, []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.2, 0.5, 1, 2.5, 5}, recent)
+	from, to, _ := judge.ShadowReadWindow(7, until, until)
+	return a.Finish(from, to, 7, true, false, []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.2, 0.5, 1, 2.5, 5}, recent)
 }
 
-const shadowDoctorGolden = `  flightdeck(ops) · 12-19 00:00 ~ 12-20 00:00 UTC · 덮음 1일 0시간 / 1일 0시간 · 판 0.100.0
+const shadowDoctorGolden = `  flightdeck(ops) · 12-13 00:00 ~ 12-20 00:00 UTC · 덮음 7일 0시간 / 필요 6일 0시간(창 7일 0시간) · 판 0.100.0
   배치 1 · 읽은 줄 2 · 다시 쓰인 줄 0(한 번만 셈)
   축                        예정       일치    다름(moved)     실패     미실행    유실  일치율(분모)
   worktrees               600      600         0(0)      0       0     0  100.00% (600)
@@ -68,8 +69,8 @@ const shadowDoctorGolden = `  flightdeck(ops) · 12-19 00:00 ~ 12-20 00:00 UTC �
   ahead                     0        0         0(0)      0       0     0  -
   tree                      0        0         0(0)      0       0     0  -
   precise                   0        0         0(0)      0       0     0  -
-  pick 기기 몫 mount/active: 12 · 신선 12 · 조용함 0 · 미확인 0(unseen 0) · 버전 못 고름 0 · 나이 p95 ≤ 5초 (분모 1)
-  pick 마운트 양성 비교 가능 7 · 놓침 wrong 0 · aged 0 · 해상도 0
+  pick 기기 몫 mount/active: 12 · 신선 12 · 조용함 0 · 미확인 0(unseen 0) · 덮인 버전 0 · 나이 p95 ≤ 5초 (분모 1)
+  pick 마운트 양성 비교 가능(git 몫) 7 · 발자국만 3(분모 밖) · 놓침 wrong 0 · aged 0 · 해상도 0
   풀 대기 4번 · 평균 2ms(보고 전용)
   기준
 `

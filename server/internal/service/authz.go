@@ -494,7 +494,7 @@ func (s *Service) AuthorizeHumanAct(ctx context.Context, in HumanActInput) error
 // 수신 나이)은 서버 전체의 것이라 관리자의 것이다. 전환 단계의 공용 토큰 · 루프백 무인증은 역할이 admin 이어도 계정이 없어 거절한다
 // (JudgeDeviceListScope 처럼 Admin() 만 보면 무계정 전권 주체가 지난다).
 func CanReadObsShadow(p auth.Principal) SessionAuthz {
-	if p.Admin() && p.AccountID != "" && (p.Kind == auth.KindDevice || p.Kind == auth.KindWeb) {
+	if p.Admin() && auth.AccountPrincipal(p) {
 		return SessionAuthz{OK: true, Reason: "계정에 묶인 관리자다"}
 	}
 	return SessionAuthz{Reason: fmt.Sprintf("관측 그림자는 계정에 묶인 관리자만 읽는다 - %s 주체(관리자 계정의 기기 토큰으로: fd login)",

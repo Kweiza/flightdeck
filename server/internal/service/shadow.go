@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -28,7 +29,7 @@ import (
 //	    마운트 리더로 읽어 축마다 견준다(상태 축 · 순수 축 · 미커밋 두 층).
 //	(나) pick 쌍: pick 이 실제로 부른 겹침 판정의 인자와 결과를 붙잡아(자리 1 - 못 잡으면 busy 만 센다) 응답 뒤 관측으로 같은 판정을 다시 부른다.
 //
-// 자원 격리(그림자 설계 I1): 일꾼 하나, 읽기는 store.ObsShadowView(필요한 칸 · 대상 기기만)로 짧은 ReadTx 하나 - 그 연결을 놓은 **뒤에** git ·
+// 자원 격리(그림자 설계 I1): 관측 쌍 일꾼 하나 · pick 일꾼 하나(pick 의 배경 읽기가 긴 관측 쌍 작업 뒤에 줄 서지 않게), 읽기는 store.ObsShadowView(필요한 칸 · 대상 기기만)로 짧은 ReadTx 하나 - 그 연결을 놓은 **뒤에** git ·
 // 이벤트 쓰기. git 은 readShadow 자리(판정 · 화면 · 세션과 따로)에서 호출당 5초 · stdout 16 MiB. 공유 상태는 뮤텍스 하나 · 짧게(그 안에서
 // I/O 없음). 원문(경로 · 브랜치 · 워크트리 · 오류 문구)은 이벤트 · 로그에 안 나간다 - 개수 · 사유 코드 · 지문뿐이다.
 
@@ -131,17 +132,26 @@ type obsShadow struct {
 	every      time.Duration // 추출 칸
 	deadline   time.Duration // 작업 하나의 기한(기본 judge.ShadowJobDeadline - 시험만 줄인다)
 	beatEvery  time.Duration // 맥박 간격(기본 judge.ShadowBeatEvery - 시험은 늘려 손으로 친다)
+	batchEvery time.Duration // 배치 창(기본 judge.ShadowBatchEvery - 섞은 부하 시험은 줄여 부하 중에 배치 쓰기를 싣는다)
 
 	obsQ    chan shadowObsJob
 	pickQ   chan *pickCapture
 	pickSem chan struct{}
 	stop    chan struct{}
-	done    chan struct{}
+	done    chan struct{}  // 두 일꾼이 다 끝나면 닫힌다
+	workers sync.WaitGroup // 관측 쌍 일꾼 · pick 일꾼
 	idle    sync.WaitGroup // 넣은 작업이 끝나면 준다(시험이 기다린다)
 	closing sync.Once
+	ctx     context.Context    // 작업 · 이벤트 쓰기의 바탕 - close 가 끊는다(종료가 작업 기한을 기다리지 않게)
+	cancel  context.CancelFunc //
+
+	// commits 는 커밋 순번이다: noteCommit 이 커밋 확인 뒤 하나씩 올리고, pick 은 T_cap 에 읽는다(ShadowPickSeen - 시계가 아니라 순서).
+	commits atomic.Int64
 
 	// writeBatch 는 배치 쓰기다(시험이 실패를 끼운다).
 	writeBatch func(ctx context.Context, lines []store.EventLine) error
+	// cutHook 은 배치 직렬화(뮤텍스 밖) 앞에 부르는 시험 끼움이다 - 직렬화가 멈춰도 운영 PUT 이 안 막힘을 잰다.
+	cutHook func()
 
 	mu        sync.Mutex
 	rings     map[shadowKey]*shadowRing
@@ -151,6 +161,9 @@ type obsShadow struct {
 	cum       map[string]*judge.ShadowTally // 범위 → 기동 뒤 누계(/metrics)
 	budget    *judge.ShadowEventBudget
 	preciseRR int
+	// treeAsk 는 프로젝트마다 마지막으로 읽은 「나무를 묻는가」(발급 tree_paths 가 있나)다 - 배경 읽기 없이 통째로 빠지는 관측(대기열 넘침
+	// 등)의 나무 예정을 세는 데 쓴다. 배경 읽기가 있으면 그 읽기의 값이 이긴다.
+	treeAsk map[string]bool
 	// 배치
 	boot               string
 	batch              int64
@@ -164,6 +177,7 @@ type obsShadow struct {
 	put, putCum        map[string]int64
 	events, batches    map[string]int64
 	eventsCur          map[string]int64
+	batchesCur         map[string]int64 // 이번 배치 구간의 배치 쓰기 결과(서버 줄은 차분을 싣는다 - 누계를 실으면 읽는 쪽 합이 겹쳐 센다)
 }
 
 type shadowBatch struct {
@@ -184,6 +198,9 @@ func (sh *obsShadow) start(s *Service) {
 	if sh.beatEvery <= 0 {
 		sh.beatEvery = judge.ShadowBeatEvery
 	}
+	if sh.batchEvery <= 0 {
+		sh.batchEvery = judge.ShadowBatchEvery
+	}
 	if sh.every <= 0 {
 		sh.every = judge.ShadowSlot
 	}
@@ -194,8 +211,10 @@ func (sh *obsShadow) start(s *Service) {
 	sh.rings, sh.memo = map[shadowKey]*shadowRing{}, map[string]judge.ShadowFact{}
 	sh.cur, sh.cum = map[string]*judge.ShadowTally{}, map[string]*judge.ShadowTally{}
 	sh.ageRole, sh.ageRoleCm = map[string]*judge.ShadowHist{}, map[string]*judge.ShadowHist{}
-	sh.put, sh.putCum, sh.events, sh.batches, sh.eventsCur = map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]int64{},
-		map[string]int64{}
+	sh.put, sh.putCum, sh.events, sh.batches, sh.eventsCur, sh.batchesCur = map[string]int64{}, map[string]int64{}, map[string]int64{},
+		map[string]int64{}, map[string]int64{}, map[string]int64{}
+	sh.treeAsk = map[string]bool{}
+	sh.ctx, sh.cancel = context.WithCancel(context.Background())
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	sh.boot = hex.EncodeToString(b[:])
@@ -203,8 +222,10 @@ func (sh *obsShadow) start(s *Service) {
 		sh.writeBatch = s.st.LogEventBatch
 	}
 	now := s.now()
-	// 예산은 원장의 지난 1시간 수로 시작한다 - 재기동해도 다시 차지 않는다.
-	n, err := s.st.CountEvents(context.Background(), judge.EventObsDisagree, now.Add(-time.Hour))
+	// 예산은 원장의 지난 1시간 수로 시작한다 - 재기동해도 다시 차지 않는다. 기동을 붙들지 않게 기한을 둔다(못 세면 꽉 찬 것으로).
+	cctx, ccancel := context.WithTimeout(sh.ctx, shadowWriteTimeout)
+	n, err := s.st.CountEvents(cctx, judge.EventObsDisagree, now.Add(-time.Hour))
+	ccancel()
 	if err != nil {
 		n = judge.ShadowEventHourMax // 못 셌으면 이번 시간은 꽉 찬 것으로 친다(넘치는 쪽보다 빠지는 쪽)
 		s.log.Warn("그림자: 지난 1시간 불일치 이벤트 수를 못 셌다 - 이번 시간 예산을 다 쓴 것으로 시작한다", "reason", "count_failed")
@@ -212,11 +233,21 @@ func (sh *obsShadow) start(s *Service) {
 	sh.budget = judge.NewShadowEventBudget(now, n)
 	sh.dbPrev = s.st.DBStats()
 	sh.from, sh.lastWall, sh.lastMono = now, now, sh.mono()
-	go sh.loop()
+	sh.workers.Add(2)
+	go sh.pairLoop()
+	go sh.pickLoop()
+	go func() {
+		sh.workers.Wait()
+		close(sh.done)
+	}()
 }
 
-func (sh *obsShadow) loop() {
-	defer close(sh.done)
+// shadowWriteTimeout 은 그림자의 원장 쓰기 · 세기 하나의 상한이다(이벤트 · 배치 · 기동 때 예산 세기 - 느린 DB 가 그림자를 붙들지 않게).
+const shadowWriteTimeout = 10 * time.Second
+
+// pairLoop 는 관측 쌍 작업과 맥박을 돈다.
+func (sh *obsShadow) pairLoop() {
+	defer sh.workers.Done()
 	beat := time.NewTicker(sh.beatEvery)
 	defer beat.Stop()
 	for {
@@ -226,12 +257,24 @@ func (sh *obsShadow) loop() {
 		case j := <-sh.obsQ:
 			sh.guard(func() { sh.runPair(j) })
 			sh.idle.Done()
+		case <-beat.C:
+			sh.guard(sh.beat)
+		}
+	}
+}
+
+// pickLoop 는 pick 작업만 돈다 - pick 의 배경 읽기(버전 대조)가 앞에서 도는 관측 쌍 작업(최대 작업 기한)을 기다리면 그 사이 들어온 관측이
+// superseded 로 빠진다. 자리가 하나라 pick 작업도 한 번에 하나다.
+func (sh *obsShadow) pickLoop() {
+	defer sh.workers.Done()
+	for {
+		select {
+		case <-sh.stop:
+			return
 		case c := <-sh.pickQ:
 			sh.guard(func() { sh.runPick(c) })
 			<-sh.pickSem
 			sh.idle.Done()
-		case <-beat.C:
-			sh.beat()
 		}
 	}
 }
@@ -246,15 +289,30 @@ func (sh *obsShadow) guard(fn func()) {
 	fn()
 }
 
-// close 는 일꾼을 세우고 남은 배치를 쓴다(Service.Close).
-func (sh *obsShadow) close() {
+// close 는 일꾼을 세우고 남은 배치를 쓴다(Service.Close). budget 안에 끝난다: 작업 · 이벤트 쓰기의 바탕 ctx 를 먼저 끊어 도는 작업이 기한
+// (20초)을 기다리지 않게 하고, 일꾼이 budget 안에 안 서면 기다리지 않고 지금까지의 배치만 남은 몫으로 쓴다. 못 쓴 배치는 dropped 로 세고
+// 경고한다 - 그림자는 측정 장치라 기존 뒤 읽기(변경집합 · ref 관측)의 종료를 밀어내지 않는다. 0 이하 budget 은 기다리지 않는다.
+func (sh *obsShadow) close(budget time.Duration) {
 	sh.closing.Do(func() {
+		end := time.Now().Add(budget)
+		sh.cancel()
 		close(sh.stop)
-		<-sh.done
-		sh.mu.Lock()
-		sh.cutBatchLocked(sh.s.now())
-		sh.mu.Unlock()
-		sh.flushPending()
+		wait := time.NewTimer(max(budget, 0))
+		defer wait.Stop()
+		select {
+		case <-sh.done:
+		case <-wait.C:
+			sh.s.log.Warn("그림자: 종료 예산 안에 일꾼이 안 섰다 - 기다리지 않고 남은 배치만 쓴다", "reason", "close_budget", "budget", budget.String())
+		}
+		sh.cutBatch(sh.s.now())
+		ctx, cancel := context.WithDeadline(context.Background(), end)
+		defer cancel()
+		if left := sh.flushPendingCtx(ctx); left > 0 {
+			sh.mu.Lock()
+			sh.batches["dropped"] += int64(left)
+			sh.mu.Unlock()
+			sh.s.log.Warn("그림자: 종료 예산 안에 못 쓴 계수 배치를 버린다", "reason", "close_budget", "count", left)
+		}
 	})
 }
 
@@ -286,12 +344,14 @@ func (sh *obsShadow) tallyLocked(project string, fn func(t *judge.ShadowTally)) 
 // (가) 관측 쌍 - 커밋 뒤 추출
 // ─────────────────────────────────────────────────────────────────────────────
 
-// noteCommit 은 관측 적재 커밋 하나를 적는다(PutObservation 이 accepted 를 커밋으로 확인한 뒤). 모든 기기가 고리에 들고(pick 의 버전
-// 고르기), 그림자 기기면 추출 규칙(열쇠마다 120초 칸의 첫 커밋)으로 예정을 뽑아 대기열에 넣는다 - 못 넣으면 그 자리에서 queue_full.
+// noteCommit 은 관측 적재 커밋 하나를 적는다(PutObservation 이 accepted 를 커밋으로 확인한 뒤). 커밋 순번을 매겨 모든 기기가 고리에 들고
+// (pick 의 버전 고르기), 그림자 기기면 추출 규칙(열쇠마다 120초 칸의 첫 커밋)으로 예정을 뽑아 대기열에 넣는다 - 못 넣으면 그 자리에서
+// queue_full. 예정은 이 자리에서 관측 단위 축 · 워크트리 축(상태 · 순수) 전부를 세운다 - 그 뒤 어디서 빠져도 분모에 남는다.
 func (sh *obsShadow) noteCommit(machine, project string, c judge.ShadowCommit) {
 	k := shadowKey{machine, project}
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
+	c.Num = sh.commits.Add(1)
 	r := sh.ringLocked(k, c.At)
 	r.commits = append(r.commits, c)
 	if len(r.commits) > judge.ShadowRingMax {
@@ -306,7 +366,7 @@ func (sh *obsShadow) noteCommit(machine, project string, c judge.ShadowCommit) {
 	}
 	r.slot, r.hasSlot = slot, true
 	n := int64(c.Worktrees)
-	sh.planJobLocked(project, n)
+	sh.tallyLocked(project, func(t *judge.ShadowTally) { shadowPlanObs(t, n) })
 	if !r.queued {
 		select {
 		case sh.obsQ <- shadowObsJob{key: k, c: c}:
@@ -316,34 +376,49 @@ func (sh *obsShadow) noteCommit(machine, project string, c judge.ShadowCommit) {
 		default:
 		}
 	}
-	sh.skipJobLocked(project, judge.NotRunQueueFull, n)
+	tree := sh.treeAsk[project]
+	sh.tallyLocked(project, func(t *judge.ShadowTally) { shadowSkipObs(t, judge.NotRunQueueFull, n, tree) })
 }
 
-// planJobLocked 는 관측 하나를 예정으로 센다: 관측 단위 축 하나씩 · 워크트리 축은 관측 워크트리 수만큼.
-func (sh *obsShadow) planJobLocked(project string, n int64) {
-	sh.tallyLocked(project, func(t *judge.ShadowTally) {
-		for _, a := range []string{judge.AxisWorktrees, judge.AxisDefaultTip} {
-			t.Axis(a).Planned++
-		}
-		for _, a := range shadowWorktreeAxes {
-			t.Axis(a).Planned += n
-		}
-	})
+// shadowObsAxes 는 관측 하나에 한 번씩 예정인 축이다.
+var shadowObsAxes = []string{judge.AxisWorktrees, judge.AxisDefaultTip}
+
+// shadowWorktreeAxes 는 워크트리마다 늘 예정인 축이다: 상태 축(head · 브랜치 · 미커밋)과 순수 축(fork · changed · changed_delta · ahead).
+// 짝 없는 · 미실행 워크트리도 이 축들로 센다. 나무는 발급한 tree_paths 가 있을 때만 워크트리마다 예정이다(shadowTreeAxis).
+var shadowWorktreeAxes = []string{judge.AxisHead, judge.AxisBranch, judge.AxisUncommitted, judge.AxisFork, judge.AxisChanged,
+	judge.AxisChangedDelta, judge.AxisAhead}
+
+// shadowPlanObs 는 관측 하나를 예정으로 센다(추출 자리): 관측 단위 축 하나씩 · 워크트리 축은 관측 워크트리 수만큼. 나무는 여기서 안 센다 -
+// 물을지는 배경 읽기의 발급 tree_paths 가 정한다(shadowTreeAxis).
+func shadowPlanObs(t *judge.ShadowTally, n int64) {
+	for _, a := range shadowObsAxes {
+		t.Axis(a).Planned++
+	}
+	for _, a := range shadowWorktreeAxes {
+		t.Axis(a).Planned += n
+	}
 }
 
-// shadowWorktreeAxes 는 워크트리마다 늘 예정인 상태 축이다(짝 없는 · 미실행 워크트리가 이 축들로 센다).
-var shadowWorktreeAxes = []string{judge.AxisHead, judge.AxisBranch, judge.AxisUncommitted}
+// shadowSkipObs 는 예정을 세운 관측 하나를 통째로 못 돌린 것을 센다: 관측 단위 축 하나씩 · 워크트리 축은 워크트리 수만큼. tree 면 나무도
+// 워크트리 수만큼 예정과 미실행을 함께 더한다(나무 예정은 추출 때 안 섰다).
+func shadowSkipObs(t *judge.ShadowTally, why string, n int64, tree bool) {
+	for _, a := range shadowObsAxes {
+		t.Axis(a).Skip(why, 1)
+	}
+	for _, a := range shadowWorktreeAxes {
+		t.Axis(a).Skip(why, n)
+	}
+	if tree {
+		shadowTreeAxis(t, n).Skip(why, n)
+	}
+}
 
-// skipJobLocked 는 관측 하나를 통째로 못 돌린 것을 센다: 관측 단위 축 하나씩 · 워크트리 축은 예정 워크트리 수만큼.
-func (sh *obsShadow) skipJobLocked(project, why string, n int64) {
-	sh.tallyLocked(project, func(t *judge.ShadowTally) {
-		for _, a := range []string{judge.AxisWorktrees, judge.AxisDefaultTip} {
-			t.Axis(a).Skip(why, 1)
-		}
-		for _, a := range shadowWorktreeAxes {
-			t.Axis(a).Skip(why, n)
-		}
-	})
+// shadowTreeAxis 는 나무 축 예정을 n 더하고 그 계수를 낸다 - 발급한 tree_paths 가 있으면 관측 답에 나무가 있든 없든 워크트리마다 예정이다
+// (답이 나무를 빠뜨리면 fail_obs 로 남는다 - 「측정 안 한 성공」을 막는다).
+func shadowTreeAxis(t *judge.ShadowTally, n int64) *judge.ShadowAxisCount {
+	c := t.Axis(judge.AxisTree)
+	c.Planned += n
+	return c
 }
 
 // ringLocked 는 열쇠의 고리다(없으면 만든다). 15분 넘게 안 쓴 열쇠는 버리고, 열쇠가 상한이면 가장 오래 안 쓴 것을 버린다.
@@ -385,6 +460,8 @@ type pairRun struct {
 	repo    string
 	// mountUnc 는 이번 작업이 마운트에서 읽은 미커밋 경로(워크트리마다)다 - 정밀 표본 후보가 여기서 나온다(다시 안 읽는다).
 	mountUnc map[string][]string
+	// tree 는 이 관측에 나무를 묻는가(발급 tree_paths 가 있나)다 - 워크트리마다 나무 예정을 세운다.
+	tree bool
 }
 
 // ask 는 마운트 질문 하나를 그림자 자리에서 부르고 그림자 git 수를 센다. 기한이 지났으면 부르지 않고 거짓이다(deadline).
@@ -430,7 +507,7 @@ func (p *pairRun) record(axis string, res string, d judge.ShadowDisagree, wait *
 // runPair 는 관측 쌍 작업 하나다(3.3).
 func (sh *obsShadow) runPair(j shadowObsJob) {
 	s := sh.s
-	ctx, cancel := context.WithTimeout(context.Background(), sh.deadline)
+	ctx, cancel := context.WithTimeout(sh.ctx, sh.deadline)
 	defer cancel()
 	p := &pairRun{sh: sh, ctx: ctx, project: j.key.project, t: judge.NewShadowTally(), mountUnc: map[string][]string{}}
 	defer sh.finishPair(j, p)
@@ -443,11 +520,17 @@ func (sh *obsShadow) runPair(j shadowObsJob) {
 		data, err = store.ObsShadowView(ctx, q, j.key.project, []string{j.key.machine})
 		return err
 	})
-	row, ok := data.Repos[j.key.machine]
-	switch {
-	case err != nil:
+	if err != nil {
+		p.tree = sh.treeAskOf(j.key.project)
 		p.skipAll(judge.NotRunDeadline, n)
 		return
+	}
+	p.tree = len(data.TreePaths) > 0
+	sh.mu.Lock()
+	sh.treeAsk[j.key.project] = p.tree
+	sh.mu.Unlock()
+	row, ok := data.Repos[j.key.machine]
+	switch {
 	case !ok:
 		p.skipAll(judge.NotRunNoRow, n)
 		return
@@ -461,13 +544,14 @@ func (sh *obsShadow) runPair(j shadowObsJob) {
 	sh.comparePair(p, row, data)
 }
 
-func (p *pairRun) skipAll(why string, n int64) {
-	for _, a := range []string{judge.AxisWorktrees, judge.AxisDefaultTip} {
-		p.t.Axis(a).Skip(why, 1)
-	}
-	for _, a := range shadowWorktreeAxes {
-		p.t.Axis(a).Skip(why, n)
-	}
+// skipAll 은 예정을 세운 이 관측을 통째로 못 돌린 것이다(n = 관측 워크트리 수).
+func (p *pairRun) skipAll(why string, n int64) { shadowSkipObs(p.t, why, n, p.tree) }
+
+// treeAskOf 는 프로젝트의 마지막 「나무를 묻는가」다.
+func (sh *obsShadow) treeAskOf(project string) bool {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	return sh.treeAsk[project]
 }
 
 // obsAxisVals 는 관측 워크트리의 상태 축 값이다(moved 판정과 비교가 같은 함수를 쓴다).
@@ -527,6 +611,9 @@ func (sh *obsShadow) comparePair(p *pairRun, row store.ObsShadowRepo, data store
 		for _, a := range shadowWorktreeAxes {
 			p.t.Axis(a).FailMount += n
 		}
+		if p.tree {
+			shadowTreeAxis(p.t, n).FailMount += n
+		}
 		sh.compareTip(p, row, base)
 		return
 	}
@@ -546,7 +633,8 @@ func (sh *obsShadow) comparePair(p *pairRun, row store.ObsShadowRepo, data store
 		&shadowWait{axis: judge.AxisWorktrees, gen: row.Gen, tm: tm, vals: mountPaths})
 	sh.compareTip(p, row, base)
 
-	// 예정 워크트리 = 관측 ∪ 마운트. 한쪽에만 있으면 그 경로의 상태 축은 unpaired. 마운트에만 있는 것은 예정을 더한다(관측 수로 먼저 셌다).
+	// 예정 워크트리 = 관측 ∪ 마운트. 한쪽에만 있으면 그 경로의 워크트리 축(상태 · 순수 · 나무)은 unpaired. 마운트에만 있는 것은 예정을
+	// 더한다(관측 수로 먼저 셌다).
 	union := slices.Clone(obsPaths)
 	for _, mp := range mountPaths {
 		if _, ok := obsWT[mp]; !ok {
@@ -569,15 +657,21 @@ func (sh *obsShadow) comparePair(p *pairRun, row store.ObsShadowRepo, data store
 	for _, wt := range union {
 		ow, inObs := obsWT[wt]
 		mw, inMount := mountWT[wt]
+		if p.tree {
+			shadowTreeAxis(p.t, 1)
+		}
 		if !inObs || !inMount {
 			for _, a := range shadowWorktreeAxes {
 				p.t.Axis(a).Skip(judge.NotRunUnpaired, 1)
+			}
+			if p.tree {
+				p.t.Axis(judge.AxisTree).Skip(judge.NotRunUnpaired, 1)
 			}
 			continue
 		}
 		sh.compareWorktree(p, row, data, ow, mw, base, trees)
 	}
-	sh.precise(p, obsWT, base)
+	sh.precise(p, row, obsWT, base)
 }
 
 // compareTip 은 기본 로컬 끝(관측 하나 단위 상태 축)이다.
@@ -675,12 +769,10 @@ func uncObsFact(ow judge.ObsWorktree, errs map[string]string) judge.ShadowFact {
 func (sh *obsShadow) comparePure(p *pairRun, row store.ObsShadowRepo, data store.ObsShadowData, ow judge.ObsWorktree, errs map[string]string,
 	base judge.ShadowDisagree, trees []judge.ObsTreeRead) {
 
+	// 예정은 이미 섰다(순수 축 넷은 추출 때, 나무는 발급 tree_paths 가 있으면 comparePair 가 워크트리마다).
 	axes := []string{judge.AxisFork, judge.AxisChanged, judge.AxisChangedDelta, judge.AxisAhead}
-	if ow.Tree != nil || errs["tree"] != "" {
+	if p.tree {
 		axes = append(axes, judge.AxisTree)
-	}
-	for _, a := range axes {
-		p.t.Axis(a).Planned++
 	}
 	head, local, fork := deref(ow.HeadSHA), deref(row.DefaultLocalSHA), deref(ow.ForkSHA)
 	inputsMissing := func(shas ...string) bool {
@@ -751,8 +843,13 @@ func (sh *obsShadow) comparePure(p *pairRun, row store.ObsShadowRepo, data store
 			})
 		case judge.AxisTree:
 			t, has := judge.DecodeObsTree(ow.Tree)
-			if errs["tree"] != "" || !has {
+			switch {
+			case errs["tree"] != "":
 				of.Fail = "axis_error"
+			case !has:
+				of.Fail = "missing" // 발급했는데 답에 나무가 없다 - 실패로 남긴다(예정에서 빠지지 않는다)
+			}
+			if of.Fail != "" {
 				break
 			}
 			var tf model.TreeFacts
@@ -841,7 +938,8 @@ func (sh *obsShadow) memoPut(p *pairRun, axis string, shas, asked []string, f ju
 
 // precise 는 미커밋 정밀 표본(S2b)이다: 작업당 하나, 마운트 미커밋에 `d/` 가 있는 짝지은 워크트리를 돌림으로 골라 그 디렉토리의 미추적 파일
 // 전부(UntrackedUnder)를 관측의 그 아래 경로와 견준다 - 마운트 해상도 층이 못 보는 형제 파일 누락을 잡는다.
-func (sh *obsShadow) precise(p *pairRun, obsWT map[string]judge.ObsWorktree, base judge.ShadowDisagree) {
+// 미커밋 축과 같은 성질이라 마운트 읽기 시각 − 관측 시각이 30초 넘으면 late 미실행이다(늦게 읽고 「다름」을 내지 않는다).
+func (sh *obsShadow) precise(p *pairRun, row store.ObsShadowRepo, obsWT map[string]judge.ObsWorktree, base judge.ShadowDisagree) {
 	type cand struct{ wt, dir string }
 	var cands []cand
 	wts := make([]string, 0, len(p.mountUnc))
@@ -865,13 +963,18 @@ func (sh *obsShadow) precise(p *pairRun, obsWT map[string]judge.ObsWorktree, bas
 	sh.mu.Unlock()
 	p.t.Precise.Planned++
 	var files []string
+	tm := sh.s.now()
 	err, ran := p.ask(func(ctx context.Context) error {
 		var err error
 		files, err = p.g.UntrackedUnder(ctx, c.wt, c.dir, judge.ShadowUntrackedMax)
 		return err
 	})
-	if !ran {
+	switch {
+	case !ran:
 		p.t.Precise.Skip(judge.NotRunDeadline, 1)
+		return
+	case tm.Sub(row.ObservedAt) > judge.ShadowLateAfter:
+		p.t.Precise.Skip(judge.NotRunLate, 1)
 		return
 	}
 	of := uncObsFact(obsWT[c.wt], judge.DecodeObsErrors(obsWT[c.wt].Errors))
@@ -896,19 +999,7 @@ func (sh *obsShadow) precise(p *pairRun, obsWT map[string]judge.ObsWorktree, bas
 // resolveWaits 는 이 열쇠의 moved 대기를 지금 행으로 푼다: (같은 세대, observed_at > T_m)이고 그 값 == 그때 마운트 값이면 moved, 아니면
 // unresolved. 행이 아직 T_m 앞이면 기다린다(11분 넘으면 unresolved - beat 가 거둔다).
 func (p *pairRun) resolveWaits(k shadowKey, row store.ObsShadowRepo) {
-	sh := p.sh
-	sh.mu.Lock()
-	var mine []shadowWait
-	keep := sh.waits[:0]
-	for _, w := range sh.waits {
-		if w.key == k && row.ObservedAt.After(w.tm) {
-			mine = append(mine, w)
-		} else {
-			keep = append(keep, w)
-		}
-	}
-	sh.waits = keep
-	sh.mu.Unlock()
+	mine := p.sh.takeWaits(func(w shadowWait) bool { return w.key == k && row.ObservedAt.After(w.tm) })
 	wts := map[string]judge.ObsWorktree{}
 	var paths []string
 	for _, w := range row.Worktrees {
@@ -944,6 +1035,23 @@ func (p *pairRun) resolveWaits(k shadowKey, row store.ObsShadowRepo) {
 	}
 }
 
+// takeWaits 는 대기에서 take 가 참인 것을 꺼낸다(뮤텍스 아래, defer 로 놓는다).
+func (sh *obsShadow) takeWaits(take func(shadowWait) bool) []shadowWait {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	var out []shadowWait
+	keep := sh.waits[:0]
+	for _, w := range sh.waits {
+		if take(w) {
+			out = append(out, w)
+		} else {
+			keep = append(keep, w)
+		}
+	}
+	sh.waits = keep
+	return out
+}
+
 func (p *pairRun) unresolved(w shadowWait) {
 	p.t.Axis(w.axis).Unresolved++
 	d := judge.ShadowDisagree{V: 2, ShadowV: judge.ShadowVersion, Boot: p.sh.boot, MachineFP: judge.ShadowFP(w.key.project, w.key.machine),
@@ -956,7 +1064,14 @@ func (p *pairRun) unresolved(w shadowWait) {
 
 // finishPair 는 작업 하나의 지역 계수를 합치고(뮤텍스 아래 짧게) 이벤트를 쓴다(뮤텍스 밖).
 func (sh *obsShadow) finishPair(j shadowObsJob, p *pairRun) {
+	sh.mergePair(j, p)
+	sh.emit(j.key.project, p.events)
+}
+
+// mergePair 는 finishPair 의 뮤텍스 구간이다(defer 로 놓는다 - 패닉을 guard 가 거둬도 잠금이 쥔 채 남지 않는다).
+func (sh *obsShadow) mergePair(j shadowObsJob, p *pairRun) {
 	sh.mu.Lock()
+	defer sh.mu.Unlock()
 	if r, ok := sh.rings[j.key]; ok {
 		r.queued = false
 	}
@@ -971,33 +1086,51 @@ func (sh *obsShadow) finishPair(j shadowObsJob, p *pairRun) {
 		sh.waits = append(sh.waits, p.waits[i])
 	}
 	sh.tallyLocked(j.key.project, func(t *judge.ShadowTally) { t.Merge(p.t) })
-	sh.mu.Unlock()
-	sh.emit(j.key.project, p.events)
 }
 
-// emit 은 불일치 이벤트들을 예산 안에서 쓴다(뮤텍스 · 다른 연결 없이 TryLogEvent). 실패는 사유 코드 경고와 계수.
+// merge 는 작업 하나의 지역 계수를 프로젝트 계수에 더한다(뮤텍스 아래 짧게).
+func (sh *obsShadow) merge(project string, t *judge.ShadowTally) {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	sh.tallyLocked(project, func(x *judge.ShadowTally) { x.Merge(t) })
+}
+
+// emit 은 불일치 이벤트들을 예산 안에서 쓴다(뮤텍스 · 다른 연결 없이 TryLogEvent, 쓰기마다 기한 - close 가 끊으면 바로 끝난다). 실패는
+// 사유 코드 경고와 계수.
 func (sh *obsShadow) emit(project string, evs []judge.ShadowDisagree) {
 	for _, d := range evs {
-		sh.mu.Lock()
-		ok := sh.budget.Allow(project+"\x00"+d.Axis, sh.s.now())
-		if !ok {
-			sh.tallyLocked(project, func(t *judge.ShadowTally) { t.Suppressed++ })
-			sh.events["suppressed"]++
-		}
-		sh.mu.Unlock()
-		if !ok {
+		if !sh.allowEvent(project, d.Axis) {
 			continue
 		}
 		res := "sent"
-		if err := sh.s.st.TryLogEvent(context.Background(), judge.EventObsDisagree, project, "", json.RawMessage(judge.ShadowDisagreeBody(d))); err != nil {
+		ctx, cancel := context.WithTimeout(sh.ctx, shadowWriteTimeout)
+		err := sh.s.st.TryLogEvent(ctx, judge.EventObsDisagree, project, "", json.RawMessage(judge.ShadowDisagreeBody(d)))
+		cancel()
+		if err != nil {
 			res = "failed"
 			sh.s.log.Warn("그림자: 불일치 이벤트를 못 썼다", "reason", "event_write_failed")
 		}
-		sh.mu.Lock()
-		sh.events[res]++
-		sh.eventsCur[res]++
-		sh.mu.Unlock()
+		sh.countEvent(res)
 	}
+}
+
+// allowEvent 는 이벤트 예산 하나를 쓴다(넘치면 suppressed 를 센다).
+func (sh *obsShadow) allowEvent(project, axis string) bool {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.budget.Allow(project+"\x00"+axis, sh.s.now()) {
+		return true
+	}
+	sh.tallyLocked(project, func(t *judge.ShadowTally) { t.Suppressed++ })
+	sh.events["suppressed"]++
+	return false
+}
+
+func (sh *obsShadow) countEvent(res string) {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	sh.events[res]++
+	sh.eventsCur[res]++
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1017,7 +1150,8 @@ type pickCard struct {
 // pickCapture 는 pick 하나에서 붙잡은 판정 재료다. sessionCardsAndRoots(readNow)가 카드 몫을, pick 의 겹침 자리가 호출 인자 · 결과를 채운다.
 type pickCapture struct {
 	project      string
-	tcap         time.Time
+	tcap         time.Time // 카드를 붙잡은 서비스 시각(관측 나이 · 시간대 · 해상도 증거 시차의 기준)
+	capNum       int64     // 그 순간의 커밋 순번(ShadowPickSeen - 본 관측을 가르는 기준)
 	cards        map[string]*pickCard
 	live         []judge.LiveSession
 	self, selfCC string
@@ -1080,21 +1214,17 @@ func (sh *obsShadow) endPick(c *pickCapture, ok bool) {
 	sh.pickQ <- c // 자리 1 · 채널 1 - 막히지 않는다
 }
 
-// runPick 은 pick 하나의 배경 계산이다(4.2).
+// runPick 은 pick 하나의 배경 계산이다(4.2). pick 일꾼이 pick 직후 돌린다(관측 쌍 작업 뒤에 줄 서지 않는다).
 func (sh *obsShadow) runPick(c *pickCapture) {
 	s := sh.s
-	ctx, cancel := context.WithTimeout(context.Background(), sh.deadline)
+	ctx, cancel := context.WithTimeout(sh.ctx, sh.deadline)
 	defer cancel()
 	t := judge.NewShadowTally()
 	var events []judge.ShadowDisagree
 	defer func() {
-		sh.mu.Lock()
-		sh.tallyLocked(c.project, func(x *judge.ShadowTally) { x.Merge(t) })
-		sh.mu.Unlock()
+		sh.merge(c.project, t)
 		sh.emit(c.project, events)
 	}()
-	t.PickJobs["done"]++
-
 	// 판정 대상 카드만 센다 - 요청 세션 자신 · 같은 대화의 카드는 겹침 판정이 안 보므로 기기 몫 상태에도 안 든다.
 	cards := map[string]*pickCard{}
 	for id, card := range c.cards {
@@ -1111,19 +1241,7 @@ func (sh *obsShadow) runPick(c *pickCapture) {
 		ms = append(ms, m)
 	}
 	slices.Sort(ms)
-	// 1. 버전 고르기(뮤텍스 아래 - 고리만).
-	seen := map[string]judge.ShadowCommit{}
-	status := map[string]string{}
-	sh.mu.Lock()
-	for _, m := range ms {
-		var ring []judge.ShadowCommit
-		if r, ok := sh.rings[shadowKey{m, c.project}]; ok {
-			ring = slices.Clone(r.commits)
-		}
-		seen[m], status[m] = judge.ShadowSeenVersion(ring, c.tcap)
-	}
-	sh.mu.Unlock()
-	// 2. 좁은 읽기 하나 - 연결을 놓는다.
+	// 1. 좁은 읽기 하나 - 연결을 놓는다.
 	var data store.ObsShadowData
 	if err := s.st.ReadTx(ctx, func(q store.Reader) error {
 		var err error
@@ -1133,6 +1251,9 @@ func (sh *obsShadow) runPick(c *pickCapture) {
 		t.PickJobs["read_failed"]++
 		return
 	}
+	t.PickJobs["done"]++
+	// 2. 본 버전 가르기(커밋 번호): 고리는 읽기 **뒤에** 찍는다 - 읽기가 본 커밋은 거의 늘 고리에 닿아 있다(ShadowPickSeen 의 남는 틈).
+	rings := sh.ringsOf(c.project, ms)
 	// 3. 기기 몫 상태 · 카드 관측.
 	type devState struct {
 		state, why  string
@@ -1147,13 +1268,10 @@ func (sh *obsShadow) runPick(c *pickCapture) {
 		dev[m] = ds
 		row, has := data.Repos[m]
 		switch {
-		case status[m] != judge.SeenOK:
-			ds.state, ds.why = status[m], ""
-			continue
 		case !has:
 			ds.state, ds.why = judge.ObsDeviceState(judge.ShadowDeviceIn{})
 			continue
-		case (judge.ShadowVer{Gen: row.Gen, Seq: row.Seq}) != seen[m].Ver:
+		case !judge.ShadowPickSeen(rings[m].commits, rings[m].has, c.capNum, judge.ShadowVer{Gen: row.Gen, Seq: row.Seq}):
 			ds.state = judge.NotRunSuperseded
 			continue
 		}
@@ -1161,9 +1279,10 @@ func (sh *obsShadow) runPick(c *pickCapture) {
 		ds.age = c.tcap.Sub(row.ObservedAt)
 		ds.state = judge.DevFresh
 	}
+	seenFn := sh.streamSeenFn()
 	for id, card := range cards {
 		ds := dev[card.machine]
-		if ph := judge.ShadowPhase(card.lastSignal, c.tcap); ph == "active" {
+		if judge.ShadowPhase(card.lastSignal, c.tcap) == "active" {
 			ds.phase = "active"
 		}
 		if !ds.usable {
@@ -1173,9 +1292,6 @@ func (sh *obsShadow) runPick(c *pickCapture) {
 		ow, found := obsWorktreeFor(row.Worktrees, card.worktree)
 		in := judge.ShadowDeviceIn{HasRow: true, Age: ds.age, LastSeen: row.LastSeen, ReceivedAt: row.ReceivedAt,
 			Active: judge.ShadowPhase(card.lastSignal, c.tcap) == "active"}
-		sh.mu.Lock()
-		seenFn := sh.streamSeen
-		sh.mu.Unlock()
 		if seenFn != nil {
 			in.HubSeen, in.HubKnown = seenFn(card.machine, row.ReceivedAt)
 		}
@@ -1213,10 +1329,6 @@ func (sh *obsShadow) runPick(c *pickCapture) {
 		pc := t.PickOf(ds.role, ds.phase)
 		pc.Devices++
 		switch ds.state {
-		case judge.SeenAmbiguous:
-			pc.Ambiguous++
-		case judge.SeenNone:
-			pc.NoVersion++
 		case judge.NotRunSuperseded:
 			pc.Superseded++
 		case judge.DevFresh:
@@ -1233,14 +1345,17 @@ func (sh *obsShadow) runPick(c *pickCapture) {
 			pc.Age.Observe(ds.age.Seconds())
 		}
 	}
-	// 4. 관측 판정 - 붙잡은 인자 그대로, git 몫만 관측으로.
-	mounts := map[string]judge.ShadowCardMount{}
+	// 4. 관측 판정 - 붙잡은 인자 그대로, git 몫만 관측으로. 발자국만으로 다시 부른 판정은 S4 분모에서 뺄 쌍을 가린다.
+	mounts, footprints := map[string]judge.ShadowCardMount{}, map[string]judge.ShadowCardMount{}
 	for id, card := range cards {
+		m := judge.ShadowCardMount{Footprint: card.footprint, BranchAdded: card.branchAdded}
+		footprints[id] = m
 		if dev[card.machine].usable {
-			mounts[id] = judge.ShadowCardMount{Footprint: card.footprint, BranchAdded: card.branchAdded}
+			mounts[id] = m
 		}
 	}
 	obsClass := judge.ShadowPickRejudge(c.paths, c.live, c.self, c.selfCC, c.inCall, mounts, obs)
+	fpHit := judge.ShadowFootprintHits(c.paths, c.live, c.self, c.selfCC, c.inCall, footprints)
 	// 5. 마운트 판정 = 붙잡은 결과 그대로.
 	mountHit := map[string]judge.Overlap{}
 	for _, o := range c.result {
@@ -1273,32 +1388,18 @@ func (sh *obsShadow) runPick(c *pickCapture) {
 		if !hit || oc == judge.ObsUnknown {
 			continue
 		}
+		if fpHit[id] {
+			// 발자국만으로 이미 겹친다 - 관측 판정도 늘 겹침이라 견줄 것이 없다(분모를 묽히지 않게 따로 센다).
+			t.FootprintPositive++
+			continue
+		}
 		t.MountPositiveComparable++
 		if oc == judge.ObsOverlap {
 			continue
 		}
-		// 6. 놓침 - 해상도 산물인가(그림자 자리 안에서 미추적 파일 하나씩), 아니면 관측 나이로.
-		untracked := map[string][]string{}
-		for _, pr := range ov.Pairs {
-			if !strings.HasSuffix(pr[1], "/") {
-				continue
-			}
-			if _, done := untracked[pr[1]]; done || ctx.Err() != nil {
-				continue
-			}
-			g := sh.git(data.ProjectPath)
-			t.ShadowGit++
-			var files []string
-			err := withSlot(s.dc, ctx, readShadow, func(err error) error { return err }, func() error {
-				var err error
-				files, err = g.UntrackedUnder(ctx, card.worktree, pr[1], judge.ShadowUntrackedMax)
-				return err
-			})
-			if err == nil {
-				untracked[pr[1]] = files
-			}
-		}
-		class := judge.ShadowMissClass(judge.ShadowResolutionArtifact(ov.Pairs, untracked), ds.age)
+		// 6. 놓침 - 해상도 산물인가(그림자 자리 안에서 미추적 파일 하나씩 - 그 목록을 읽은 시각이 증거 시차다), 아니면 관측 나이로.
+		untracked, lag := sh.untrackedFor(ctx, t, data.ProjectPath, card.worktree, ov.Pairs, c.tcap)
+		class := judge.ShadowMissClass(judge.ShadowResolutionArtifact(ov.Pairs, untracked), lag, ds.age)
 		t.Missed[class]++
 		if class != judge.MissResolution {
 			events = append(events, judge.ShadowDisagree{V: 2, ShadowV: judge.ShadowVersion, Boot: sh.boot,
@@ -1306,6 +1407,61 @@ func (sh *obsShadow) runPick(c *pickCapture) {
 				Class: class, WorktreeFP: judge.ShadowFP(c.project, card.worktree), NOnlyMount: len(ov.Pairs), ObsAgeMS: ds.age.Milliseconds()})
 		}
 	}
+}
+
+// shadowRingView 는 pick 이 본 버전을 가르는 데 쓰는 열쇠 하나의 고리 사본이다.
+type shadowRingView struct {
+	commits []judge.ShadowCommit
+	has     bool
+}
+
+// ringsOf 는 기기들의 고리 사본이다(뮤텍스 아래 복사만).
+func (sh *obsShadow) ringsOf(project string, ms []string) map[string]shadowRingView {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	out := map[string]shadowRingView{}
+	for _, m := range ms {
+		if r, ok := sh.rings[shadowKey{m, project}]; ok {
+			out[m] = shadowRingView{commits: slices.Clone(r.commits), has: true}
+		}
+	}
+	return out
+}
+
+func (sh *obsShadow) streamSeenFn() ShadowStreamSeen {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	return sh.streamSeen
+}
+
+// untrackedFor 는 놓친 겹침 쌍 가운데 `d/` 요약 상대 경로마다 마운트 미추적 파일 목록을 그림자 자리에서 읽는다. lag 은 마지막 목록을
+// 다 읽은 시각 − T_cap 이다(해상도 산물 면제의 증거 시차 - judge.ShadowMissClass). 읽은 목록이 없으면 lag 은 0 이다(면제가 안 난다).
+func (sh *obsShadow) untrackedFor(ctx context.Context, t *judge.ShadowTally, repo, worktree string, pairs [][2]string,
+	tcap time.Time) (map[string][]string, time.Duration) {
+
+	untracked := map[string][]string{}
+	var lag time.Duration
+	for _, pr := range pairs {
+		if !strings.HasSuffix(pr[1], "/") {
+			continue
+		}
+		if _, done := untracked[pr[1]]; done || ctx.Err() != nil {
+			continue
+		}
+		g := sh.git(repo)
+		t.ShadowGit++
+		var files []string
+		err := withSlot(sh.s.dc, ctx, readShadow, func(err error) error { return err }, func() error {
+			var err error
+			files, err = g.UntrackedUnder(ctx, worktree, pr[1], judge.ShadowUntrackedMax)
+			return err
+		})
+		if err == nil {
+			untracked[pr[1]] = files
+			lag = max(lag, sh.s.now().Sub(tcap))
+		}
+	}
+	return untracked, lag
 }
 
 func liveCC(live []judge.LiveSession, id string) string {
@@ -1337,11 +1493,25 @@ func obsWorktreeFor(ws []judge.ObsWorktree, wt string) (judge.ObsWorktree, bool)
 // 배치 (5.2)
 // ─────────────────────────────────────────────────────────────────────────────
 
-// beat 는 30초 맥박이다: 덮음을 더하거나(ShadowBeat) 배치를 끊고, 10분이 차면 배치를 낸다. 지난 moved 대기를 거둔다. 쓰기는 뮤텍스 밖이다.
+// beat 는 30초 맥박이다: 덮음을 더하거나(ShadowBeat) 배치를 끊고, 10분이 차면 배치를 낸다. 지난 moved 대기를 거둔다. 쓰기 · 직렬화는
+// 뮤텍스 밖이다(guard 안에서 돈다).
 func (sh *obsShadow) beat() {
 	wall, mono := sh.s.now(), sh.mono()
+	evs, cut := sh.beatLocked(wall, mono)
+	for project, e := range evs {
+		sh.emit(project, e)
+	}
+	if cut {
+		sh.cutBatch(wall)
+	}
+	sh.flushPending()
+}
+
+// beatLocked 는 맥박의 뮤텍스 구간이다: 덮음 · 지난 대기. 배치를 끊어야 하면 cut 참(끊기는 cutBatch 가 뮤텍스 밖에서).
+func (sh *obsShadow) beatLocked(wall time.Time, mono time.Duration) (map[string][]judge.ShadowDisagree, bool) {
 	sh.mu.Lock()
-	alive, cut := judge.ShadowBeat(wall.Sub(sh.lastWall), mono-sh.lastMono)
+	defer sh.mu.Unlock()
+	alive, gap := judge.ShadowBeat(wall.Sub(sh.lastWall), mono-sh.lastMono)
 	sh.lastWall, sh.lastMono = wall, mono
 	var evs map[string][]judge.ShadowDisagree
 	keep := sh.waits[:0]
@@ -1359,59 +1529,54 @@ func (sh *obsShadow) beat() {
 		keep = append(keep, w)
 	}
 	sh.waits = keep
-	switch {
-	case cut:
+	if gap {
 		// 맥박 사이가 길었거나 벽시계가 뒤로 갔다 - 그 사이는 덮음에 안 든다. 지금까지를 내고 새 배치를 지금부터 연다.
-		sh.cutBatchLocked(wall)
-		sh.from = wall
-	default:
-		sh.alive += alive
-		if wall.Sub(sh.from) >= judge.ShadowBatchEvery {
-			sh.cutBatchLocked(wall)
-			sh.from = wall
-		}
+		return evs, true
 	}
-	sh.mu.Unlock()
-	for project, e := range evs {
-		sh.emit(project, e)
-	}
-	sh.flushPending()
+	sh.alive += alive
+	return evs, wall.Sub(sh.from) >= sh.batchEvery
 }
 
-// cutBatchLocked 는 이번 배치를 닫아 쓰기 대기에 넣는다(계수는 대기에 옮겨 둔다 - 성공 확인 뒤에야 버린다). 빈 배치(덮음 0 · 계수 0)는 안 낸다.
-func (sh *obsShadow) cutBatchLocked(to time.Time) {
-	empty := sh.alive == 0
-	for _, t := range sh.cur {
-		if !t.Empty() {
-			empty = false
-		}
-	}
-	if empty && len(sh.put) == 0 && len(sh.eventsCur) == 0 {
-		sh.from = to
+// shadowCut 은 뮤텍스 아래에서 떼어 낸 한 배치의 재료다(직렬화 · DB 통계는 뮤텍스 밖에서).
+type shadowCut struct {
+	batch                int64
+	from, to             time.Time
+	alive                time.Duration
+	cur                  map[string]*judge.ShadowTally
+	put, events, batches map[string]int64
+	ageRole              map[string]*judge.ShadowHist
+}
+
+// cutBatch 는 이번 배치를 닫아 쓰기 대기에 넣는다. 뮤텍스 아래에서는 계수 맵을 새 것과 바꿔 떼어 내기만 하고, 정렬 · JSON · DB 통계는
+// 밖에서 한다 - 운영 PUT 의 noteCommit 이 같은 뮤텍스를 기다리므로(그림자 설계 I1). 빈 배치(덮음 0 · 계수 0)는 안 낸다. 부르는 쪽은
+// pairLoop(맥박)와 일꾼이 선 뒤의 close 뿐이라 둘이 겹치지 않는다(dbPrev 는 이 둘만 만진다).
+func (sh *obsShadow) cutBatch(to time.Time) {
+	c, ok := sh.takeCut(to)
+	if !ok {
 		return
 	}
-	sh.batch++
-	hdr := func() (string, string, int64) {
-		return sh.from.UTC().Format(time.RFC3339Nano), to.UTC().Format(time.RFC3339Nano), int64(sh.alive / time.Second)
+	if sh.cutHook != nil {
+		sh.cutHook()
 	}
-	from, toS, alive := hdr()
+	from, toS, alive := c.from.UTC().Format(time.RFC3339Nano), c.to.UTC().Format(time.RFC3339Nano), int64(c.alive/time.Second)
+	server := buildinfo.Short(buildinfo.Self())
 	var lines []store.EventLine
-	projects := make([]string, 0, len(sh.cur))
-	for p := range sh.cur {
+	projects := make([]string, 0, len(c.cur))
+	for p := range c.cur {
 		projects = append(projects, p)
 	}
 	slices.Sort(projects)
 	for _, p := range projects {
-		line := judge.ShadowTallyLine{V: 2, ShadowV: judge.ShadowVersion, Boot: sh.boot, Batch: sh.batch, From: from, To: toS, AliveS: alive,
-			Server: buildinfo.Short(buildinfo.Self()), Scope: judge.ShadowScope(p), MountFP: judge.ShadowFP(p, sh.machine), ShadowTally: sh.cur[p]}
+		line := judge.ShadowTallyLine{V: 2, ShadowV: judge.ShadowVersion, Boot: sh.boot, Batch: c.batch, From: from, To: toS, AliveS: alive,
+			Server: server, Scope: judge.ShadowScope(p), MountFP: judge.ShadowFP(p, sh.machine), ShadowTally: c.cur[p]}
 		raw, _ := json.Marshal(line)
 		lines = append(lines, store.EventLine{Kind: judge.EventObsShadowTally, Project: p, Payload: raw})
 	}
 	db := sh.s.st.DBStats()
-	srv := judge.ShadowServerLine{V: 2, ShadowV: judge.ShadowVersion, Boot: sh.boot, Batch: sh.batch, From: from, To: toS, AliveS: alive,
-		Server: buildinfo.Short(buildinfo.Self()), Locks: map[string]judge.ShadowWait{}, PoolWaits: db.PoolWaits - sh.dbPrev.PoolWaits,
-		PoolWaitS: db.PoolWaitSeconds - sh.dbPrev.PoolWaitSeconds, ObsPut: sh.put, AgeAtLoad: map[string]judge.ShadowHist{},
-		Batches: maps2(sh.batches), EventsSent: sh.eventsCur}
+	srv := judge.ShadowServerLine{V: 2, ShadowV: judge.ShadowVersion, Boot: sh.boot, Batch: c.batch, From: from, To: toS, AliveS: alive,
+		Server: server, Locks: map[string]judge.ShadowWait{}, PoolWaits: db.PoolWaits - sh.dbPrev.PoolWaits,
+		PoolWaitS: db.PoolWaitSeconds - sh.dbPrev.PoolWaitSeconds, ObsPut: c.put, AgeAtLoad: map[string]judge.ShadowHist{},
+		Batches: c.batches, EventsSent: c.events}
 	for sp, w := range db.Locks {
 		prev := sh.dbPrev.Locks[sp]
 		d := judge.ShadowWait{Count: w.Count - prev.Count, Sum: w.Sum - prev.Sum, NotAcquired: w.NotAcquired - prev.NotAcquired}
@@ -1424,15 +1589,38 @@ func (sh *obsShadow) cutBatchLocked(to time.Time) {
 		}
 		srv.Locks[string(sp)] = d
 	}
-	for r, h := range sh.ageRole {
+	for r, h := range c.ageRole {
 		srv.AgeAtLoad[r] = *h
 	}
 	raw, _ := json.Marshal(srv)
 	lines = append(lines, store.EventLine{Kind: judge.EventObsShadowTally, Payload: raw})
-	sh.pending = append(sh.pending, shadowBatch{batch: sh.batch, lines: lines})
-	sh.cur, sh.put, sh.eventsCur, sh.ageRole = map[string]*judge.ShadowTally{}, map[string]int64{}, map[string]int64{},
-		map[string]*judge.ShadowHist{}
-	sh.dbPrev, sh.alive, sh.from = db, 0, to
+	sh.dbPrev = db
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	sh.pending = append(sh.pending, shadowBatch{batch: c.batch, lines: lines})
+}
+
+// takeCut 은 cutBatch 의 뮤텍스 구간이다: 배치 번호를 올리고 이번 계수 맵들을 새 것과 바꿔 떼어 낸다. 빈 배치면 거짓(창만 옮긴다).
+func (sh *obsShadow) takeCut(to time.Time) (shadowCut, bool) {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	empty := sh.alive == 0 && len(sh.put) == 0 && len(sh.eventsCur) == 0 && len(sh.batchesCur) == 0
+	for _, t := range sh.cur {
+		if !t.Empty() {
+			empty = false
+		}
+	}
+	if empty {
+		sh.from = to
+		return shadowCut{}, false
+	}
+	sh.batch++
+	c := shadowCut{batch: sh.batch, from: sh.from, to: to, alive: sh.alive, cur: sh.cur, put: sh.put, events: sh.eventsCur,
+		batches: sh.batchesCur, ageRole: sh.ageRole}
+	sh.cur, sh.put, sh.eventsCur, sh.batchesCur, sh.ageRole = map[string]*judge.ShadowTally{}, map[string]int64{}, map[string]int64{},
+		map[string]int64{}, map[string]*judge.ShadowHist{}
+	sh.alive, sh.from = 0, to
+	return c, true
 }
 
 func maps2(m map[string]int64) map[string]int64 {
@@ -1446,34 +1634,60 @@ func maps2(m map[string]int64) map[string]int64 {
 // shadowPendingMax 는 못 쓴 배치를 쥐는 상한이다(넘으면 가장 오래된 것을 버리고 센다 - 그 구간은 덮음 · 계수 둘 다 없다).
 const shadowPendingMax = 12
 
-// flushPending 은 쓰기 대기 배치를 오래된 것부터 쓴다. 실패 · 결과 모름은 같은 (boot, batch) 로 다음 맥박에 다시 쓴다(읽는 쪽이 중복을 지운다).
+// flushPending 은 쓰기 대기 배치를 오래된 것부터 쓴다(배치마다 기한). 실패 · 결과 모름은 같은 (boot, batch) 로 다음 맥박에 다시 쓴다(읽는
+// 쪽이 중복을 지운다).
 func (sh *obsShadow) flushPending() {
+	sh.flushPendingCtx(context.Background())
+}
+
+// flushPendingCtx 는 ctx 안에서 대기 배치를 쓰고 못 쓴 배치 수를 낸다(close 가 종료 예산을 건다).
+func (sh *obsShadow) flushPendingCtx(base context.Context) int {
 	for {
-		sh.mu.Lock()
-		if len(sh.pending) > shadowPendingMax {
-			sh.batches["dropped"] += int64(len(sh.pending) - shadowPendingMax)
-			sh.pending = sh.pending[len(sh.pending)-shadowPendingMax:]
+		b, left := sh.nextPending()
+		if left == 0 {
+			return 0
 		}
-		if len(sh.pending) == 0 {
-			sh.mu.Unlock()
-			return
-		}
-		b := sh.pending[0]
-		sh.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(base, shadowWriteTimeout)
 		err := sh.writeBatch(ctx, b.lines)
 		cancel()
-		sh.mu.Lock()
 		if err != nil {
-			sh.batches["failed"]++
-			sh.mu.Unlock()
+			sh.countBatch("failed")
 			sh.s.log.Warn("그림자: 계수 배치를 못 썼다 - 다음 맥박에 같은 배치로 다시 쓴다", "reason", "batch_write_failed", "count", b.batch)
-			return
+			return left
 		}
-		sh.batches["written"]++
-		sh.pending = sh.pending[1:]
-		sh.mu.Unlock()
+		sh.doneBatch()
 	}
+}
+
+// nextPending 은 가장 오래된 대기 배치와 대기 수다(상한을 넘은 것은 버리고 dropped 로 센다).
+func (sh *obsShadow) nextPending() (shadowBatch, int) {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if len(sh.pending) > shadowPendingMax {
+		n := int64(len(sh.pending) - shadowPendingMax)
+		sh.batches["dropped"] += n
+		sh.batchesCur["dropped"] += n
+		sh.pending = sh.pending[len(sh.pending)-shadowPendingMax:]
+	}
+	if len(sh.pending) == 0 {
+		return shadowBatch{}, 0
+	}
+	return sh.pending[0], len(sh.pending)
+}
+
+func (sh *obsShadow) countBatch(res string) {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	sh.batches[res]++
+	sh.batchesCur[res]++
+}
+
+func (sh *obsShadow) doneBatch() {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	sh.batches["written"]++
+	sh.batchesCur["written"]++
+	sh.pending = sh.pending[1:]
 }
 
 // noteLoad 는 관측 적재 한 건의 결과 · 역할별 수신 나이를 센다(PutObservation).

@@ -317,7 +317,7 @@ func TestNoOutboxNoResend(t *testing.T) {
 		})
 		for _, n := range names {
 			if n != sendLockName && n != serverName && n != gitLockName && n != gitLedgerName && !strings.HasSuffix(n, seqSuffix) &&
-				!strings.HasSuffix(n, stateSuffix) && !isLedgerFile(n) {
+				!strings.HasSuffix(n, stateSuffix) && !strings.HasSuffix(n, ledgeredSuffix) && !isLedgerFile(n) {
 				t.Fatalf("모르는 파일 %s", n)
 			}
 		}

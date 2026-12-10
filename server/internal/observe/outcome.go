@@ -30,6 +30,10 @@ const (
 	OutResultLost    = "result_unknown"
 )
 
+// CodeSeqReused 는 서버가 순번을 재어 같은 세대 · 같은 seq 에 다른 본문이 이미 있다고 답한 409 의 코드다(관측 장부 D4 는 이 코드만
+// 충돌로 센다 - 코드 없는 409 는 순번 판정이 아니다).
+const CodeSeqReused = "obs_seq_reused"
+
 // 적재 결과.
 const (
 	LoadAccepted  = "accepted"
@@ -80,7 +84,7 @@ var allowedCodes = map[int][]string{
 	404: {"not_found", "project_not_found"},
 	405: {"method_not_allowed"},
 	408: {"body_timeout"},
-	409: {"obs_seq_reused", "obs_path_collision"},
+	409: {CodeSeqReused, "obs_path_collision"},
 	413: {"body_too_large"},
 	429: {"obs_rate_limited", "obs_busy", "rate_limited"},
 	500: {"obs_deadlock", "internal"},

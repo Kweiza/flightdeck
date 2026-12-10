@@ -488,7 +488,7 @@ func renderObsShadow(b *strings.Builder, m service.ObsShadowMetrics) {
 		fmt.Fprintf(b, "flightdeck_obs_shadow_not_run_total{why=%q} %d\n", why, n+all.Precise.NotRun[why])
 	}
 	b.WriteString("# HELP flightdeck_obs_pick_device_total pick 쌍 기기 몫 수(역할 · 범위 · 상태 · 사유별)\n# TYPE flightdeck_obs_pick_device_total counter\n")
-	states := []struct{ state, why string }{{"fresh", ""}, {"quiet", ""}, {"ambiguous", ""}, {"superseded", ""}, {"no_version", ""}}
+	states := []struct{ state, why string }{{"fresh", ""}, {"quiet", ""}, {"superseded", ""}}
 	for _, w := range judge.ShadowUnknownWhys {
 		states = append(states, struct{ state, why string }{"unknown", w})
 	}
@@ -502,12 +502,8 @@ func renderObsShadow(b *strings.Builder, m service.ObsShadowMetrics) {
 					v = pc.Fresh
 				case "quiet":
 					v = pc.Quiet
-				case "ambiguous":
-					v = pc.Ambiguous
 				case "superseded":
 					v = pc.Superseded
-				case "no_version":
-					v = pc.NoVersion
 				default:
 					v = pc.Unknown[st.why]
 				}
@@ -540,16 +536,20 @@ func renderObsShadow(b *strings.Builder, m service.ObsShadowMetrics) {
 		fmt.Fprintf(b, "flightdeck_obs_pick_missed_total{class=%q} %d\n", c, all.Missed[c])
 	}
 	b.WriteString("# HELP flightdeck_obs_pick_jobs_total pick 그림자 작업 수(결과별)\n# TYPE flightdeck_obs_pick_jobs_total counter\n")
-	var amb, sup, nov int64
+	var sup int64
 	for _, pc := range all.Pick {
-		amb, sup, nov = amb+pc.Ambiguous, sup+pc.Superseded, nov+pc.NoVersion
+		sup += pc.Superseded
 	}
 	for _, r := range []struct {
 		name string
 		v    int64
-	}{{"done", all.PickJobs["done"]}, {"busy", all.PickJobs["busy"]}, {"read_failed", all.PickJobs["read_failed"]}, {"ambiguous", amb}, {"superseded", sup}, {"no_version", nov}} {
+	}{{"done", all.PickJobs["done"]}, {"busy", all.PickJobs["busy"]}, {"read_failed", all.PickJobs["read_failed"]}, {"superseded", sup}} {
 		fmt.Fprintf(b, "flightdeck_obs_pick_jobs_total{result=%q} %d\n", r.name, r.v)
 	}
+	b.WriteString("# HELP flightdeck_obs_pick_positive_total 관측이 알았던 마운트 양성 수(git 몫이 있어야 양성 = S4 분모 · 발자국만으로 양성)\n" +
+		"# TYPE flightdeck_obs_pick_positive_total counter\n")
+	fmt.Fprintf(b, "flightdeck_obs_pick_positive_total{kind=%q} %d\n", "git", all.MountPositiveComparable)
+	fmt.Fprintf(b, "flightdeck_obs_pick_positive_total{kind=%q} %d\n", "footprint", all.FootprintPositive)
 	b.WriteString("# HELP flightdeck_obs_age_at_load_by_role_seconds 적재를 시작할 때의 관측 나이(그림자 기기 mount · 그 밖 other)\n" +
 		"# TYPE flightdeck_obs_age_at_load_by_role_seconds histogram\n")
 	for _, role := range shadowRoles {

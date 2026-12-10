@@ -605,10 +605,12 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 		s.deriveMicros.Add(uint64(time.Since(start).Microseconds()))
 	}()
 
-	// 관측 그림자(shadow.go): 자리를 잡은 pick 의 판정 자리만 카드 git 몫의 참조를 남긴다. T_cap 은 카드를 붙잡는 이 순간이다.
+	// 관측 그림자(shadow.go): 자리를 잡은 pick 의 판정 자리만 카드 git 몫의 참조를 남긴다. T_cap 은 카드를 붙잡는 이 순간이고, 그때의
+	// 커밋 순번이 pick 이 본 관측을 가른다(이 번호 이하에 커밋이 확인된 관측만 본 것이다 - judge.ShadowPickSeen).
 	var sc *pickCapture
 	if d.shadow != nil && mode == readNow && d.shadow.project == proj.ID {
 		sc = d.shadow
+		sc.capNum = s.shadow.commits.Load()
 		sc.tcap = s.now()
 	}
 	live, err := s.st.ListLive(ctx, proj.ID, cut)

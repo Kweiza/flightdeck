@@ -68,7 +68,7 @@ func TestObsShadowSummaryTruncatesPastTheLineCap(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Hour).Format("2006-01-02T15:04:05.000000Z")
 	insert := func(from, to int) {
 		rawExec(t, st, `INSERT INTO event(at, project, kind, payload)
-			SELECT '`+at+`', NULL, '`+judge.EventObsShadowTally+`', '{"v":2,"shadow_v":2,"boot":"b","batch":' || i || ',"alive_s":30}'
+			SELECT '`+at+`', NULL, '`+judge.EventObsShadowTally+`', '{"v":2,"shadow_v":`+strconv.Itoa(judge.ShadowVersion)+`,"boot":"b","batch":' || i || ',"alive_s":30}'
 			FROM generate_series(`+strconv.Itoa(from)+`, `+strconv.Itoa(to)+`) AS i`)
 	}
 	insert(1, judge.ShadowReadLinesMax)

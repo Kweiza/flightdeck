@@ -2,6 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/printer"
+	"go/token"
 	"net/http"
 	"strings"
 	"testing"
@@ -104,6 +108,7 @@ func TestCanReadObsShadowTable(t *testing.T) {
 		{auth.Principal{Kind: auth.KindDevice, AccountID: "a", Role: auth.RoleMember, MachineID: "m"}, false},
 		{auth.Principal{Kind: auth.KindWeb, AccountID: "a", Role: auth.RoleMember}, false},
 		{auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, false},
+		{auth.Principal{Kind: auth.KindShared, AccountID: "a", Role: auth.RoleAdmin}, false}, // 계정이 붙어도 기기 · 화면 주체가 아니면 아니다
 		{auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin}, false},
 		{auth.Principal{Kind: auth.KindBootstrap}, false},
 		{auth.Principal{Kind: auth.KindDevice, Role: auth.RoleAdmin, MachineID: "m"}, false}, // 계정 없는 관리자 역할
@@ -128,3 +133,81 @@ func TestObsShadowReadRefusesBadQueries(t *testing.T) {
 }
 
 func canReadObsShadow(p auth.Principal) bool { return service.CanReadObsShadow(p).OK }
+
+// TestObsShadowReadGuardIsTheFirstStatement 는 GET 처리기의 **첫 문장**이 인가임을 소스로 잰다(설계 7.1 「처리기 첫 줄」): 질의 해석 ·
+// 원장 확인보다 앞이어야 거절 전에 400 문구 · 상태가 새지 않는다. 꼴: `if v := service.CanReadObsShadow(principal(r)); !v.OK { …; return }`.
+func TestObsShadowReadGuardIsTheFirstStatement(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "handlers_observations.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fn *ast.FuncDecl
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "handleGetObsShadow" {
+			fn = fd
+		}
+	}
+	if fn == nil || fn.Body == nil || len(fn.Body.List) == 0 {
+		t.Fatal("handleGetObsShadow 를 못 찾았다 - 훑기가 무너졌다")
+	}
+	src := func(n ast.Node) string {
+		var b strings.Builder
+		if err := printer.Fprint(&b, fset, n); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	first, ok := fn.Body.List[0].(*ast.IfStmt)
+	if !ok || first.Init == nil {
+		t.Fatalf("첫 문장이 인가 if 가 아니다: %s", src(fn.Body.List[0]))
+	}
+	init, cond := src(first.Init), src(first.Cond)
+	last := first.Body.List[len(first.Body.List)-1]
+	if init != "v := service.CanReadObsShadow(principal(r))" || cond != "!v.OK" {
+		t.Fatalf("첫 문장이 인가가 아니다: if %s; %s", init, cond)
+	}
+	if _, ret := last.(*ast.ReturnStmt); !ret {
+		t.Fatalf("인가 거절 갈래가 돌아가지 않는다: %s", src(last))
+	}
+}
+
+// TestHubStreamSeen 은 관측 그림자의 「조용함」 확인 재료(Hub.StreamSeen)를 잰다: 허브가 since 뒤에 섰으면 모름(known 거짓), 기기 스트림이
+// since 뒤에 붙었거나 · 떨어졌거나 · 지금 붙어 있으면 seen, 화면 구독 · 승격 전 후보는 기기 스트림이 아니다.
+func TestHubStreamSeen(t *testing.T) {
+	tick := func() time.Time { time.Sleep(2 * time.Millisecond); return time.Now() }
+	beforeHub := tick()
+	h := NewHub(4)
+	h.lim = hubLimits{devices: 3, candidates: 2, perDevice: 2}
+	kim := StreamOwner{Account: "kim", Machine: "m-kim"}
+	if seen, known := h.StreamSeen("m-kim", beforeHub); seen || known {
+		t.Fatalf("허브 앞 시각: seen %v known %v - 모름이어야 한다", seen, known)
+	}
+	t0 := tick()
+	h.Subscribe("", kim)
+	cand, err := h.Candidate(kim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen, known := h.StreamSeen("m-kim", t0); seen || !known {
+		t.Fatalf("화면 구독 · 후보만: seen %v known %v - 기기 스트림이 아니다", seen, known)
+	}
+	if _, err := h.Promote(cand); err != nil {
+		t.Fatal(err)
+	}
+	t1 := tick()
+	if seen, _ := h.StreamSeen("m-kim", t1); !seen {
+		t.Fatal("지금 붙어 있는 기기 스트림이 seen 이 아니다")
+	}
+	if seen, _ := h.StreamSeen("m-other", t0); seen {
+		t.Fatal("다른 기기가 seen 이다")
+	}
+	h.Unsubscribe(cand)
+	t2 := tick()
+	if seen, _ := h.StreamSeen("m-kim", t1); !seen {
+		t.Fatal("since 뒤에 떨어진 스트림이 seen 이 아니다")
+	}
+	if seen, known := h.StreamSeen("m-kim", t2); seen || !known {
+		t.Fatalf("떨어진 뒤 since: seen %v known %v - 조용함이어야 한다", seen, known)
+	}
+}

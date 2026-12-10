@@ -84,8 +84,9 @@ var (
 	obsWhyWords = map[string]string{
 		judge.CritScope: "범위 밖", judge.CritNoTree: "서브 프로젝트 정의 0", judge.CritTruncated: "줄 상한 넘침",
 		judge.CritBadLine: "못 읽은 줄", judge.CritCoverage: "덮음 모자람", judge.CritZero: "분모 0", judge.CritMin: "최솟값 미달",
-		judge.CritBalance: "예정 ≠ 합", judge.CritExcluded: "제외 > 5%", judge.CritPickExcluded: "ambiguous+superseded > 1%",
+		judge.CritBalance: "예정 ≠ 합", judge.CritExcluded: "제외 > 5%", judge.CritPickExcluded: "superseded > 1%",
 		judge.CritOverBuckets: "마지막 칸 밖", judge.CritMixed: "옛 판 섞임", judge.CritLedgerCap: "장부 하루 상한",
+		judge.CritLedgerRead: "장부 못 읽음", judge.CritLedgerLost: "장부 쓰기가 잃은 줄",
 	}
 )
 
@@ -171,7 +172,8 @@ func obsRowValue(r judge.ShadowRow) (val, bound string) {
 // obsShadowLines 는 관측 그림자 절의 줄들이다. 순수 함수다(골든 시험).
 func obsShadowLines(s judge.ShadowSummary) []string {
 	var out []string
-	head := fmt.Sprintf("  %s(%s) · %s ~ %s UTC · 덮음 %s / %s", s.Project, s.Scope, utcStamp(s.From), utcStamp(s.Until), span(s.CoverageS), span(s.WindowS))
+	head := fmt.Sprintf("  %s(%s) · %s ~ %s UTC · 덮음 %s / 필요 %s(창 %s)", s.Project, s.Scope, utcStamp(s.From), utcStamp(s.Until),
+		span(s.CoverageS), span(judge.CoverageMinS), span(s.WindowS))
 	if len(s.Servers) > 0 {
 		head += " · 판 " + strings.Join(s.Servers, ", ")
 	}
@@ -238,8 +240,8 @@ func obsShadowLines(s judge.ShadowSummary) []string {
 		for _, v := range c.Unknown {
 			unk += v
 		}
-		line := fmt.Sprintf("  pick 기기 몫 %s: %s · 신선 %s · 조용함 %s · 미확인 %s(unseen %s) · 버전 못 고름 %s", k, num(c.Devices), num(c.Fresh),
-			num(c.Quiet), num(unk+c.NoVersion), num(c.Unknown[judge.WhyUnseen]), num(c.Ambiguous+c.Superseded))
+		line := fmt.Sprintf("  pick 기기 몫 %s: %s · 신선 %s · 조용함 %s · 미확인 %s(unseen %s) · 덮인 버전 %s", k, num(c.Devices), num(c.Fresh),
+			num(c.Quiet), num(unk), num(c.Unknown[judge.WhyUnseen]), num(c.Superseded))
 		if up, over, ok := judge.ShadowHistUpper(judge.ShadowAgeBuckets, c.Age.Buckets, c.Age.Count, judge.ShadowQuantile); ok {
 			if over {
 				line += " · 나이 p95 마지막 칸 밖"
@@ -250,8 +252,9 @@ func obsShadowLines(s judge.ShadowSummary) []string {
 		}
 		out = append(out, line)
 	}
-	out = append(out, fmt.Sprintf("  pick 마운트 양성 비교 가능 %s · 놓침 wrong %s · aged %s · 해상도 %s", num(t.MountPositiveComparable),
-		num(t.Missed[judge.MissWrong]), num(t.Missed[judge.MissAged]), num(t.Missed[judge.MissResolution])))
+	out = append(out, fmt.Sprintf("  pick 마운트 양성 비교 가능(git 몫) %s · 발자국만 %s(분모 밖) · 놓침 wrong %s · aged %s · 해상도 %s",
+		num(t.MountPositiveComparable), num(t.FootprintPositive), num(t.Missed[judge.MissWrong]), num(t.Missed[judge.MissAged]),
+		num(t.Missed[judge.MissResolution])))
 	if s.Server.PoolWaits > 0 {
 		out = append(out, fmt.Sprintf("  풀 대기 %s번 · 평균 %s(보고 전용)", num(s.Server.PoolWaits), secs(s.Server.PoolWaitS/float64(s.Server.PoolWaits))))
 	} else {

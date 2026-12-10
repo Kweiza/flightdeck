@@ -386,13 +386,21 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Service {
 // Close 는 서비스가 띄운 뒤 읽기(화면 파생 · 보관본 새로 읽기 · 낡음 꼬리)를 거둔다: 새 뒤 읽기를 받지 않고, 도는 것의 문맥을
 // 끊은 뒤 끝나기를 기다린다. 뒤 읽기는 변경집합 · ref 관측을 원장에 쓴다 - 원장을 닫거나 서버 잠금을 놓기 **전에** 부른다.
 // budget 을 넘기면 아직 도는 읽기의 이름을 한 번 경고하고 계속 기다린다. Close 뒤의 요청은 뒤 읽기 없이 곧바로 실패한 관측을 낸다.
+//
+// 관측 그림자(켰을 때)는 뒤 읽기와 **나란히** 닫는다: 그림자는 측정 장치라 기존 뒤 읽기(변경집합 · ref 관측)의 마무리를 앞에서 밀지 않고,
+// 자기 몫은 budget 안에서 끝낸다(남은 계수 배치를 원장에 쓴다 - 못 쓰면 버리고 센다). 둘 다 원장을 닫기 전에 끝난다.
 func (s *Service) Close(budget time.Duration) {
-	if s.shadow != nil {
-		s.shadow.close() // 남은 계수 배치를 원장에 쓴다 - 원장을 닫기 전이다
-	}
+	shadowDone := make(chan struct{})
+	go func() {
+		defer close(shadowDone)
+		if s.shadow != nil {
+			s.shadow.close(budget)
+		}
+	}()
 	s.dc.bg.Close(budget, func(running []string) {
 		s.log.Warn("종료 예산을 넘겼다 - 남은 뒤 읽기가 끝나기를 기다린다", "budget", budget.String(), "running", running)
 	})
+	<-shadowDone
 }
 
 // Store 는 저장 계층 핸들이다. 표면(REST·MCP)이 이 계층을 거치지 않고 쓰라는 뜻이 아니라,

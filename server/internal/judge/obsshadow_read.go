@@ -44,12 +44,17 @@ const (
 	ShadowLoadMinN        = 1000  // S7 표본 최솟값(역할마다)
 	ShadowLockP95Max      = 0.2   // S8 전역 잠금 대기 p95 상한(초 - BEGIN 왕복이 섞인 위 경계)
 	ShadowExcludedMax     = 0.05  // C: 축마다 (실패 + 미실행 + 유실) / 예정 상한
-	ShadowPickExcludedMax = 0.01  // C: (ambiguous + superseded) / 기기 몫 상한
+	ShadowPickExcludedMax = 0.01  // C: superseded / 그 줄이 쓰는 기기 몫 상한
 	ShadowQuantile        = 0.95
 )
 
-// ShadowCoverageFrac 은 덮음 하한의 창 비율이다: 7일 창에 덮음 6일(12.1 C). 창이 짧으면 같은 비율로 준다.
-const ShadowCoverageFrac = 6.0 / 7.0
+// CoverageMinS 는 덮음 하한이다(12.1 C · D1 · D4 · D5): 서버 그림자 배치와 기기 장부가 같은 규칙 하나를 쓴다 - 창 길이와 무관한 절대 6일.
+// 창 비율로 두면 맥이 자는 운영(하루 16시간 덮음)에서 어느 창 길이로도 판정이 안 난다. 7일 창이 모자라면 창을 넓혀(최대 14일) 6일을
+// 채운다. 첫 시간 확인(--days 1)은 덮음 미달로 판정 불가다 - 그 확인은 판정 줄이 아니라 줄이 쌓이고 빈틈 · 섞임이 없는지를 본다.
+const CoverageMinS int64 = 6 * 24 * 3600
+
+// Covered 는 덮음이 하한을 채웠는가다.
+func Covered(coverageS int64) bool { return coverageS >= CoverageMinS }
 
 // 판정 값.
 const (
@@ -70,7 +75,7 @@ const (
 	CritMin          = "min"           // 최솟값 미달
 	CritBalance      = "balance"       // 예정 = 결말 + 유실이 안 맞는다(결말이 예정보다 많다)
 	CritExcluded     = "excluded"      // 제외(실패 + 미실행 + 유실) 비율이 상한을 넘었다
-	CritPickExcluded = "pick_excluded" // ambiguous + superseded 비율이 상한을 넘었다
+	CritPickExcluded = "pick_excluded" // 그 줄이 쓰는 기기 몫의 superseded 비율이 상한을 넘었다
 	CritOverBuckets  = "over_buckets"  // 분위수가 히스토그램 마지막 칸 밖이다
 	CritBelow        = "below"         // 기준 미달(fail)
 )
@@ -332,7 +337,7 @@ func rowGate(s *ShadowSummary, scope string) (string, string, bool) {
 		return VerdictUndecided, CritTruncated, true
 	case s.BadLines > 0:
 		return VerdictUndecided, CritBadLine, true
-	case float64(s.CoverageS) < ShadowCoverageFrac*float64(s.WindowS):
+	case !Covered(s.CoverageS):
 		return VerdictUndecided, CritCoverage, true
 	}
 	return "", "", false
@@ -400,7 +405,7 @@ func decide(s *ShadowSummary, r ShadowRow, axisWhy string, pass func() bool) Sha
 	return r
 }
 
-// pickCounts 는 역할 role 의 기기 몫을 시간대 전부 더한 것이다(phase 가 비지 않으면 그 시간대만).
+// pickCounts 는 역할 role 의 기기 몫을 시간대 전부 더한 것이다(role 이 비면 역할 전부, phase 가 비지 않으면 그 시간대만).
 func pickCounts(t *ShadowTally, role, phase string) ShadowPickCount {
 	var out ShadowPickCount
 	if t == nil {
@@ -408,24 +413,18 @@ func pickCounts(t *ShadowTally, role, phase string) ShadowPickCount {
 	}
 	for k, c := range t.Pick {
 		r, p, _ := strings.Cut(k, "/")
-		if r == role && (phase == "" || p == phase) && c != nil {
+		if (role == "" || r == role) && (phase == "" || p == phase) && c != nil {
 			out.Merge(*c)
 		}
 	}
 	return out
 }
 
-// pickGate 는 pick 줄의 공통 조건(C: ambiguous + superseded ≤ 1%)이다.
-func pickGate(t *ShadowTally) string {
-	var all ShadowPickCount
-	if t != nil {
-		for _, c := range t.Pick {
-			if c != nil {
-				all.Merge(*c)
-			}
-		}
-	}
-	if all.Devices > 0 && float64(all.Ambiguous+all.Superseded) > ShadowPickExcludedMax*float64(all.Devices) {
+// pickGate 는 pick 줄 하나의 공통 조건(C: superseded / 기기 몫 ≤ 1%)이다. 줄마다 **그 줄이 쓰는 기기 몫**으로 잰다 - S4 는 그 범위의
+// 몫 전부, S5 는 other 역할, S6 는 other 의 active 만. 역할을 합치면 마운트 쪽 superseded 가 실험실의 other 줄을, 그 반대가 운영 줄을
+// 막는다.
+func pickGate(c ShadowPickCount) string {
+	if c.Devices > 0 && float64(c.Superseded) > ShadowPickExcludedMax*float64(c.Devices) {
 		return CritPickExcluded
 	}
 	return ""
@@ -491,8 +490,8 @@ func ShadowCriteria(s *ShadowSummary, lockBounds []float64) []ShadowRow {
 		rows = append(rows, decide(s, tr, why, func() bool { return tr.Num == 0 }))
 	}
 	rows = append(rows, rateRow(s, "S3/"+AxisChangedDelta, "ops", s.axis(AxisChangedDelta), ShadowDeltaRateMin, ShadowDeltaMinN))
-	// S4 pick 놓침(분모 = 비교 가능한 마운트 양성).
-	pw := pickGate(t)
+	// S4 pick 놓침(분모 = 비교 가능하고 git 몫이 있어야 양성인 마운트 양성 - 발자국만 양성은 footprint_positive 로 따로).
+	pw := pickGate(pickCounts(t, "", ""))
 	wrong := ShadowRow{ID: "S4a/wrong", Scope: "ops", Kind: "zero", Num: t.Missed[MissWrong], Den: t.MountPositiveComparable, MinN: ShadowPickMinN}
 	rows = append(rows, decide(s, wrong, pw, func() bool { return wrong.Num == 0 }))
 	aged := ShadowRow{ID: "S4b/aged", Scope: "ops", Kind: "rate_max", Num: t.Missed[MissAged], Den: t.MountPositiveComparable, Bound: ShadowAgedRateMax,
@@ -501,22 +500,21 @@ func ShadowCriteria(s *ShadowSummary, lockBounds []float64) []ShadowRow {
 		aged.Value = float64(aged.Num) / float64(aged.Den)
 	}
 	rows = append(rows, decide(s, aged, pw, func() bool { return aged.Value <= ShadowAgedRateMax }))
-	// S5 other 기기 몫 미확인(lab). 분모 = 버전을 고른 몫(ambiguous · superseded 는 C 에서 따로), 분자 = unknown 전부(unseen 포함) + no_version.
+	// S5 other 기기 몫 미확인(lab). 분모 = 버전이 맞은 몫(superseded 는 C 에서 따로), 분자 = unknown 전부(unseen 포함).
 	other := pickCounts(t, "other", "")
-	unk := ShadowRow{ID: "S5/other_unknown", Scope: "lab", Kind: "rate_max", Den: other.Devices - other.Ambiguous - other.Superseded,
+	unk := ShadowRow{ID: "S5/other_unknown", Scope: "lab", Kind: "rate_max", Den: other.Devices - other.Superseded,
 		Bound: ShadowOtherUnknownMax, MinN: ShadowOtherMinN}
-	unk.Num = other.NoVersion
 	for _, v := range other.Unknown {
 		unk.Num += v
 	}
 	if unk.Den > 0 {
 		unk.Value = float64(unk.Num) / float64(unk.Den)
 	}
-	rows = append(rows, decide(s, unk, pw, func() bool { return unk.Value <= ShadowOtherUnknownMax }))
+	rows = append(rows, decide(s, unk, pickGate(other), func() bool { return unk.Value <= ShadowOtherUnknownMax }))
 	// S6 other active 관측 나이 p95(lab).
 	act := pickCounts(t, "other", "active")
 	rows = append(rows, p95Row(s, "S6/other_active_age", "lab", ShadowAgeBuckets, act.Age.Buckets, act.Age.Count, ShadowOtherAgeP95Max,
-		ShadowOtherMinN, pw))
+		ShadowOtherMinN, pickGate(act)))
 	// S7 수신 나이 p95 역할별(서버 줄 - 범위 무관).
 	for _, role := range []string{"mount", "other"} {
 		h := s.Server.AgeAtLoad[role]

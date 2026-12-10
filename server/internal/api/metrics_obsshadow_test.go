@@ -33,14 +33,15 @@ func TestRenderObsShadowMetricsIsClosed(t *testing.T) {
 	names := []string{"flightdeck_obs_shadow_enabled", "flightdeck_obs_shadow_pairs_total", "flightdeck_obs_shadow_not_run_total",
 		"flightdeck_obs_pick_device_total", "flightdeck_obs_pick_age_seconds_bucket", "flightdeck_obs_pick_overlap_total",
 		"flightdeck_obs_pick_missed_total", "flightdeck_obs_pick_jobs_total", "flightdeck_obs_age_at_load_by_role_seconds_bucket",
-		"flightdeck_obs_shadow_git_total", "flightdeck_obs_shadow_events_total", "flightdeck_obs_shadow_batches_total"}
+		"flightdeck_obs_shadow_git_total", "flightdeck_obs_shadow_events_total", "flightdeck_obs_shadow_batches_total",
+		"flightdeck_obs_pick_positive_total"}
 	label := regexp.MustCompile(`(\w+)="([^"]*)"`)
 	closed := map[string]bool{}
 	for _, v := range append(append(append(append(append([]string{}, judge.ShadowAxes...), judge.ShadowNotRunReasons...),
 		judge.ShadowUnknownWhys...), judge.ShadowMissClasses...), "precise", "planned", "equal", "differ", "moved", "unresolved", "fail_obs",
-		"fail_mount", "not_run", "ops", "lab", "mount", "other", "fresh", "quiet", "ambiguous", "superseded", "no_version", "unknown", "",
+		"fail_mount", "not_run", "ops", "lab", "mount", "other", "fresh", "quiet", "superseded", "unknown", "",
 		"active", "idle", "overlap", "none", "none_quiet", "mount_partial", "obs_only", "done", "busy", "read_failed", "sent", "suppressed",
-		"failed", "written", "dropped", "+Inf") {
+		"failed", "written", "dropped", "git", "footprint", "+Inf") {
 		closed[v] = true
 	}
 	for _, le := range judge.ShadowAgeBuckets {

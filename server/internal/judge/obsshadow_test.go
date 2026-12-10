@@ -3,6 +3,7 @@ package judge
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +151,15 @@ func TestShadowPickRejudge(t *testing.T) {
 	if got["foot"] != ObsUnknown || got["brn"] != ObsNone {
 		t.Errorf("모르는 축: foot=%s brn=%s", got["foot"], got["brn"])
 	}
+	// 발자국만으로 다시 부르면 발자국으로 겹친 세션만 남는다(S4 분모에서 뺄 쌍 - I4). 같은 대화 · 요청 세션은 빠지고, 카드가 아닌 형제
+	// 프로젝트 세션은 원래 경로 그대로다. 붙잡은 live 는 안 바뀐다.
+	fp := ShadowFootprintHits([]string{"a.go"}, live, "me", "cc-me", nil, cards)
+	if !fp["foot"] || !fp["sib"] || fp["mnt"] || fp["brn"] || fp["twin"] || fp["me"] || len(fp) != 2 {
+		t.Errorf("발자국만 겹침: %v - foot · sib 만이어야 한다", fp)
+	}
+	if !slices.Equal(live[7].Paths, []string{"b.go", "a.go"}) {
+		t.Errorf("붙잡은 live 를 바꿨다: %v", live[7].Paths)
+	}
 }
 
 // T-A11 (마) · (바): 놓침 분류와 해상도 산물.
@@ -158,12 +168,24 @@ func TestShadowMissClassAndArtifact(t *testing.T) {
 		age  time.Duration
 		want string
 	}{{3 * time.Second, MissWrong}, {ShadowWrongAge, MissWrong}, {40 * time.Second, MissAged}} {
-		if got := ShadowMissClass(false, c.age); got != c.want {
+		if got := ShadowMissClass(false, 0, c.age); got != c.want {
 			t.Errorf("나이 %s: %s, 기대 %s", c.age, got, c.want)
 		}
 	}
-	if got := ShadowMissClass(true, time.Second); got != MissResolution {
-		t.Errorf("해상도 산물: %s", got)
+	// 해상도 산물 면제는 증거(미추적 목록)를 T_cap 뒤 ShadowArtifactLagMax 안에 읽었을 때만이다 - 늦게 읽은 목록은 그 사이 지워진 대상
+	// 파일을 못 본다(진짜 놓침이 산물로 숨지 않게).
+	for _, c := range []struct {
+		lag, age time.Duration
+		want     string
+	}{
+		{time.Second, time.Second, MissResolution},
+		{ShadowArtifactLagMax, 40 * time.Second, MissResolution},
+		{ShadowArtifactLagMax + time.Millisecond, time.Second, MissWrong},
+		{time.Minute, 40 * time.Second, MissAged},
+	} {
+		if got := ShadowMissClass(true, c.lag, c.age); got != c.want {
+			t.Errorf("해상도 산물 · 증거 시차 %s · 나이 %s: %s, 기대 %s", c.lag, c.age, got, c.want)
+		}
 	}
 	pairs := [][2]string{{"d/b", "d/"}}
 	for _, c := range []struct {
@@ -184,26 +206,29 @@ func TestShadowMissClassAndArtifact(t *testing.T) {
 	}
 }
 
-// T-A12(순수 몫): 버전 고르기 - 커밋 확인 시각 기준, 1초 안은 ambiguous, 세대는 같음만 본다.
-func TestShadowSeenVersion(t *testing.T) {
-	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-	a := ShadowCommit{Ver: ShadowVer{"ga", 100}, At: t0}
-	b := ShadowCommit{Ver: ShadowVer{"gb", 1}, At: t0.Add(10 * time.Second)} // 재발급 뒤 seq 1
+// T-A12(순수 몫): pick 이 본 버전은 커밋 번호로 가른다(시계 창 없음) - T_cap 의 번호 이하에 확인된 커밋은 본 것, 넘으면 superseded,
+// 고리가 있는데 행 버전이 없으면(기록이 아직 안 닿은 새 커밋) superseded, 고리가 없으면(만료 · 재기동) 행은 T_cap 앞이라 본 것.
+func TestShadowPickSeen(t *testing.T) {
+	a := ShadowCommit{Ver: ShadowVer{"ga", 100}, Num: 7}
+	b := ShadowCommit{Ver: ShadowVer{"gb", 1}, Num: 9} // 재발급 뒤 seq 1
+	ring := []ShadowCommit{a, b}
 	for _, c := range []struct {
-		name   string
-		tcap   time.Time
-		ver    ShadowVer
-		status string
+		name    string
+		ring    []ShadowCommit
+		hasRing bool
+		capNum  int64
+		row     ShadowVer
+		want    bool
 	}{
-		{"앞 것", t0.Add(5 * time.Second), a.Ver, SeenOK},
-		{"새 세대 seq 1 이 옛 seq 100 뒤를 잇는다", t0.Add(20 * time.Second), b.Ver, SeenOK},
-		{"커밋이 T_cap 1초 안", t0.Add(10*time.Second + 500*time.Millisecond), ShadowVer{}, SeenAmbiguous},
-		{"커밋이 정확히 T_cap", t0.Add(10 * time.Second), ShadowVer{}, SeenAmbiguous},
-		{"고리 앞", t0.Add(-time.Minute), ShadowVer{}, SeenNone},
+		{"T_cap 바로 앞 커밋(번호 = cap) - 본 것", ring, true, 9, b.Ver, true},
+		{"새 세대 seq 1 이 옛 seq 100 뒤를 잇는다", ring, true, 12, b.Ver, true},
+		{"pick 뒤 커밋(번호 > cap) - superseded", ring, true, 8, b.Ver, false},
+		{"앞 것을 본 pick 의 행이 그대로", ring, true, 8, a.Ver, true},
+		{"고리에 안 닿은 새 커밋 - superseded", ring, true, 12, ShadowVer{"gb", 2}, false},
+		{"고리 만료 · 재기동 - 행은 T_cap 앞", nil, false, 3, ShadowVer{"gb", 5}, true},
 	} {
-		got, st := ShadowSeenVersion([]ShadowCommit{a, b}, c.tcap)
-		if st != c.status || got.Ver != c.ver {
-			t.Errorf("%s: %v/%q, 기대 %v/%q", c.name, got.Ver, st, c.ver, c.status)
+		if got := ShadowPickSeen(c.ring, c.hasRing, c.capNum, c.row); got != c.want {
+			t.Errorf("%s: %v, 기대 %v", c.name, got, c.want)
 		}
 	}
 	// 세대가 다르면 seq 가 같아도 다른 버전이다.

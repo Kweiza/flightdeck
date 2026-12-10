@@ -223,7 +223,7 @@ func newShadowFix(t *testing.T, machine string, repo string, factory ShadowReade
 	s := New(st, log, all...)
 	t.Cleanup(func() {
 		if s.shadow != nil {
-			s.shadow.close()
+			s.shadow.close(time.Minute)
 		}
 	})
 	openSession(t, s, "p", repo, repo, "cc-0", "기준")
@@ -489,6 +489,10 @@ func TestShadowNotRunReasons(t *testing.T) {
 	tl := f.metrics(t)
 	checkAxis(t, tl, judge.AxisHead, axisWant{planned: 3, equal: 1, notRun: map[string]int64{judge.NotRunUnpaired: 2}})
 	checkAxis(t, tl, judge.AxisWorktrees, axisWant{planned: 1, differ: 1})
+	// 순수 축도 추출 때 예정이 서서 짝 없는 워크트리가 분모에 남는다(돈 것만 세면 제외율 0% 로 통과한다).
+	for _, a := range []string{judge.AxisFork, judge.AxisChanged, judge.AxisChangedDelta, judge.AxisAhead} {
+		checkAxis(t, tl, a, axisWant{planned: 3, equal: 1, notRun: map[string]int64{judge.NotRunUnpaired: 2}})
+	}
 
 	// late: 마운트가 관측보다 40초 뒤에 읽었다(일꾼이 늦게 돌았다) - 미커밋은 late(분모에 남는다), head 는 견준다.
 	g.set(func(g *fakeShadowGit) {
@@ -537,13 +541,21 @@ func TestShadowNotRunReasons(t *testing.T) {
 		t.Fatalf("queue_full %d(기대 2) · no_row %d(기대 %d)", wt.NotRun[judge.NotRunQueueFull], wt.NotRun[judge.NotRunNoRow],
 			judge.ShadowQueueMax)
 	}
+	// 통째로 빠진 관측(queue_full · no_row)도 순수 축의 분모에 그 워크트리 수(여기서는 1)만큼 남는다.
+	for _, a := range []string{judge.AxisFork, judge.AxisChanged, judge.AxisChangedDelta, judge.AxisAhead} {
+		c := tl.Pairs[a]
+		if c.NotRun[judge.NotRunQueueFull] != 2 || c.NotRun[judge.NotRunNoRow] != judge.ShadowQueueMax {
+			t.Fatalf("순수 축 %s: queue_full %d · no_row %d - 상태 축과 같은 2 · %d 여야 한다", a, c.NotRun[judge.NotRunQueueFull],
+				c.NotRun[judge.NotRunNoRow], judge.ShadowQueueMax)
+		}
+	}
 
 	// superseded: 대기열에 있던 작업의 관측이 그 사이 덮였다(작업을 직접 돌린다 - 대기열 순서는 위에서 쟀다). 직접 돌리는 작업도
 	// 추출이 하듯 예정부터 센다.
 	gen := judge.ShadowGen(principalOf(f.dev).DeviceToken)
 	direct := func(seq int64) {
 		f.sh.mu.Lock()
-		f.sh.planJobLocked("p", 1)
+		f.sh.tallyLocked("p", func(t *judge.ShadowTally) { shadowPlanObs(t, 1) })
 		f.sh.mu.Unlock()
 		f.sh.runPair(shadowObsJob{key: shadowKey{"m1", "p"}, c: judge.ShadowCommit{Ver: judge.ShadowVer{Gen: gen, Seq: seq}, Worktrees: 1}})
 	}
@@ -644,7 +656,7 @@ func TestShadowPanickingReader(t *testing.T) {
 	if !strings.Contains(f.logText(), `"reason":"panic"`) {
 		t.Fatalf("패닉을 거둔 기록이 없다")
 	}
-	f.clk.step(2 * time.Second) // pick 이 그 관측을 확정으로 본다(커밋이 T_cap - 1초 앞)
+	f.clk.step(2 * time.Second) // 관측 나이 2초 - 신선 · wrong 구간
 	other := openSession(t, f.s, "p", repo, repo, "cc-2", "남")
 	if err := f.s.Beat(ctx(), other.Session.ID, model.SignalTool, []string{filepath.Join(repo, "pipeline", "run.py")}); err != nil {
 		t.Fatal(err)
@@ -771,7 +783,7 @@ func TestShadowEventBudgetStartsFromTheLedger(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 	s2 := New(f.st, log, WithClock(f.clk.now), WithObsShadow("m1", func(string) ShadowReader { return g }, nil),
 		withShadowTune(func(sh *obsShadow) { sh.beatEvery = time.Hour }))
-	t.Cleanup(s2.shadow.close)
+	t.Cleanup(func() { s2.shadow.close(time.Minute) })
 	f2 := &shadowFix{s: s2, st: f.st, sh: s2.shadow, clk: f.clk, repo: f.repo, dev: f.dev, logs: f.logs, logM: f.logM}
 	g.changed = []string{"x.go"} // 순수 축 differ - 이벤트감
 	f2.put(t, f.dev, 1, 0, shSHA(1), shWT(f.repo, shSHA(2), "main", "a.go"))
@@ -847,6 +859,30 @@ func TestShadowTallyBatches(t *testing.T) {
 		t.Fatalf("끊긴 구간(벽시계 도약)을 덮음에 넣었다: %d 초", line.AliveS)
 	}
 	noRaw(t, "배치", rows, f.repo, `"p"`, "a.go")
+
+	// 서버 줄의 batches 는 그 배치 구간의 차분이다(누계를 실으면 읽는 쪽 합이 겹쳐 센다): 배치 2 는 배치 1 의 실패 1 · 쓰기 1 을, 배치 3 은
+	// 배치 2 의 쓰기 1 만 싣는다.
+	for range 2 {
+		f.clk.step(11 * time.Minute)
+		f.sh.beat()
+	}
+	srv := map[int64]map[string]int64{}
+	for _, r := range eventPayloads(t, f.st, judge.EventObsShadowTally) {
+		var l struct {
+			Batch   int64            `json:"batch"`
+			Scope   *string          `json:"scope"`
+			Batches map[string]int64 `json:"batches"`
+		}
+		if err := json.Unmarshal([]byte(r), &l); err != nil {
+			t.Fatal(err)
+		}
+		if l.Scope == nil {
+			srv[l.Batch] = l.Batches
+		}
+	}
+	if fmt.Sprint(srv[2]) != "map[failed:1 written:1]" || fmt.Sprint(srv[3]) != "map[written:1]" {
+		t.Fatalf("서버 줄 batches 차분: 배치 2 %v · 배치 3 %v - map[failed:1 written:1] · map[written:1] 이어야 한다", srv[2], srv[3])
+	}
 }
 
 // T-A19: 열쇠는 256 개까지 - 넘치면 가장 오래 안 쓴 것을 버리고, 15분 안 쓴 열쇠도 버린다.

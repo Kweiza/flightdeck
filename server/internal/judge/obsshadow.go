@@ -20,7 +20,10 @@ import (
 
 // 그림자의 판 · 간격 · 상한. 기준 숫자는 이 한 자리다.
 const (
-	ShadowVersion = 2 // obs.shadow.tally · obs.disagree 의 shadow_v
+	// ShadowVersion 은 obs.shadow.tally · obs.disagree 의 shadow_v 다. 3: pick 버전 고르기가 시계 창이 아니라 커밋 번호다(ambiguous ·
+	// no_version 칸이 없다), 순수 축 예정이 추출 때 선다, S4 분모가 git 몫이 있어야 양성인 쌍이다(발자국만 양성은 footprint_positive),
+	// 서버 줄 batches 가 차분이다. 판이 다른 줄은 합산 · 덮음에서 빠진다.
+	ShadowVersion = 3
 
 	ShadowSlot          = 120 * time.Second // 추출 칸: 열쇠마다 이 칸의 첫 커밋 관측이 예정이다
 	ShadowJobDeadline   = 20 * time.Second  // 관측 쌍 · pick 작업 하나의 기한
@@ -33,7 +36,6 @@ const (
 	ShadowKeyIdle       = 15 * time.Minute  // 커밋 고리 열쇠 만료
 	ShadowMemoMax       = 512               // 순수 축 기억 상한
 	ShadowLateAfter     = 30 * time.Second  // 미커밋: 마운트 읽기 시각 − 관측 시각이 이보다 크면 late(미실행)
-	ShadowAmbiguousSpan = time.Second       // pick: (T_cap − 이것, T_cap] 에 커밋이 있으면 ambiguous
 	ShadowFreshAge      = 120 * time.Second // 기기 몫 fresh 의 나이 상한
 	ShadowWrongAge      = 5 * time.Second   // 놓침: 관측 나이가 이 이하면 wrong, 넘으면 aged
 	ShadowMovedWait     = 11 * time.Minute  // moved 대기 상한(넘으면 unresolved)
@@ -357,39 +359,34 @@ type ShadowVer struct {
 	Seq int64
 }
 
-// ShadowCommit 은 적재 커밋 하나의 기록이다(커밋 확인 시각 At, 서버 기준 채집 시각, 워크트리 수).
+// ShadowCommit 은 적재 커밋 하나의 기록이다(커밋 순번 Num, 커밋 확인 시각 At, 서버 기준 채집 시각, 워크트리 수). Num 은 커밋을 확인한 뒤
+// 매기는 서버 안 원자 증가 번호다 - pick 이 본 관측을 시계가 아니라 이 번호로 가른다(ShadowPickSeen).
 type ShadowCommit struct {
 	Ver        ShadowVer
+	Num        int64
 	At         time.Time
 	ObservedAt time.Time
 	Worktrees  int
 }
 
-// 버전 고르기 결과.
-const (
-	SeenOK        = ""
-	SeenAmbiguous = "ambiguous"
-	SeenNone      = "no_version"
-)
-
-// ShadowSeenVersion 은 시각 tcap 에 카드를 붙잡은 pick 이 본 관측이다: 커밋 확인이 tcap − 1초 이하인 마지막 것. (tcap − 1초, tcap] 에 커밋이
-// 있으면 그 pick 이 그것을 봤는지 모른다 - ambiguous(제외). 고리에 해당이 없으면 no_version.
-func ShadowSeenVersion(ring []ShadowCommit, tcap time.Time) (ShadowCommit, string) {
-	edge := tcap.Add(-ShadowAmbiguousSpan)
-	var best ShadowCommit
-	found := false
+// ShadowPickSeen 은 pick 이 본 관측이 배경 읽기의 행(row)인가다(B3, 커밋 번호). capNum 은 pick 이 카드를 붙잡는 순간(T_cap) 읽은 커밋
+// 번호이고, ring 은 배경 읽기 **뒤에** 찍은 그 열쇠의 커밋 고리(hasRing 은 고리가 있었나)다.
+//
+//   - 행 버전이 고리에 있고 번호 ≤ capNum: 그 커밋은 T_cap 앞에 확인됐다 - 본 것이다.
+//   - 행 버전이 고리에 있고 번호 > capNum: pick 뒤에 들어온 관측이다 - superseded(pick 이 본 앞 버전은 이제 없다).
+//   - 고리가 있는데 행 버전이 없다: 커밋됐지만 아직 고리에 안 닿은 새 관측이다(커밋 → 기록 사이) - superseded.
+//   - 고리가 없다(15분 무활동 만료 · 재기동 · 열쇠 상한): 그 열쇠에 고리를 만들 커밋이 그 뒤로 없었다는 뜻이라 행은 고리보다 앞, 곧
+//     T_cap 앞에 커밋됐다 - 본 것이다. 고리가 지워졌다고 유효한 행을 「버전 없음」으로 버리지 않는다(정상 정지가 S5 결함으로 세지 않게).
+//
+// 시각 창을 쓰지 않으므로 요청 전 관측이 pick 바로 앞에 커밋돼도 빠지지 않는다. 남는 틈: 고리가 없는 열쇠의 첫 커밋이 T_cap 과 배경 읽기
+// 사이에 커밋되고 그 기록이 배경 읽기 뒤 고리 찍기보다도 늦으면 본 것으로 센다(커밋 확인과 기록 사이 마이크로초 - 계통 치우침이 아니다).
+func ShadowPickSeen(ring []ShadowCommit, hasRing bool, capNum int64, row ShadowVer) bool {
 	for _, c := range ring {
-		if c.At.After(edge) && !c.At.After(tcap) {
-			return ShadowCommit{}, SeenAmbiguous
-		}
-		if !c.At.After(edge) && (!found || c.At.After(best.At)) {
-			best, found = c, true
+		if c.Ver == row {
+			return c.Num <= capNum
 		}
 	}
-	if !found {
-		return ShadowCommit{}, SeenNone
-	}
-	return best, SeenOK
+	return !hasRing
 }
 
 // ShadowSlotOf 는 커밋 시각의 추출 칸 번호다.
@@ -512,14 +509,12 @@ const (
 func ShadowPickRejudge(paths []string, live []LiveSession, self, selfCC string, inCall []model.Item,
 	cards map[string]ShadowCardMount, obs map[string]ShadowCardObs) map[string]string {
 
-	live2 := make([]LiveSession, len(live))
-	for i, s := range live {
-		live2[i] = s
-		c, ok := cards[s.ID]
+	hit := overlapsWith(paths, live, self, selfCC, inCall, func(id string) ([]string, bool) {
+		c, ok := cards[id]
 		if !ok {
-			continue
+			return nil, false
 		}
-		o := obs[s.ID]
+		o := obs[id]
 		p := slices.Clone(c.Footprint)
 		if c.BranchAdded && o.ChangedKnown {
 			p = append(p, o.Changed...)
@@ -527,12 +522,8 @@ func ShadowPickRejudge(paths []string, live []LiveSession, self, selfCC string, 
 		if o.UncKnown {
 			p = append(p, o.Unc...)
 		}
-		live2[i].Paths = p
-	}
-	hit := map[string]bool{}
-	for _, ov := range OverlapsWithLive(paths, live2, self, selfCC, inCall) {
-		hit[ov.SessionID] = true
-	}
+		return p, true
+	})
 	out := map[string]string{}
 	for _, s := range live {
 		c, ok := cards[s.ID]
@@ -550,6 +541,36 @@ func ShadowPickRejudge(paths []string, live []LiveSession, self, selfCC string, 
 		}
 	}
 	return out
+}
+
+// ShadowFootprintHits 는 붙잡은 live 의 카드 세션 Paths 를 **발자국만으로** 갈아 같은 판정을 다시 부른 겹침 세션들이다(I4). 여기서 이미
+// 겹치는 세션은 git 몫 없이도 양성이라 관측 판정도 늘 겹침이다 - S4 분모(git 몫이 있어야 양성인 쌍)에서 뺀다. git 을 부르지 않는다.
+func ShadowFootprintHits(paths []string, live []LiveSession, self, selfCC string, inCall []model.Item,
+	cards map[string]ShadowCardMount) map[string]bool {
+
+	return overlapsWith(paths, live, self, selfCC, inCall, func(id string) ([]string, bool) {
+		c, ok := cards[id]
+		return slices.Clone(c.Footprint), ok
+	})
+}
+
+// overlapsWith 는 live 에서 paths 가 참을 낸 세션의 Paths 만 갈아 OverlapsWithLive 를 부르고 겹친 세션 id 집합을 낸다(나머지 인자 그대로 -
+// 같은 질문). live 자체는 안 바꾼다(붙잡은 참조는 불변이다).
+func overlapsWith(paths []string, live []LiveSession, self, selfCC string, inCall []model.Item,
+	swap func(id string) ([]string, bool)) map[string]bool {
+
+	live2 := make([]LiveSession, len(live))
+	for i, s := range live {
+		live2[i] = s
+		if p, ok := swap(s.ID); ok {
+			live2[i].Paths = p
+		}
+	}
+	hit := map[string]bool{}
+	for _, ov := range OverlapsWithLive(paths, live2, self, selfCC, inCall) {
+		hit[ov.SessionID] = true
+	}
+	return hit
 }
 
 // 놓침 분류.
@@ -581,11 +602,16 @@ func ShadowResolutionArtifact(pairs [][2]string, untracked map[string][]string) 
 	return true
 }
 
-// ShadowMissClass 는 놓침(마운트 overlap · 관측 none) 하나의 분류다: 해상도 산물이면 resolution_artifact, 아니면 그 기기 관측 나이로
-// ≤ 5초 wrong, 넘으면 aged.
-func ShadowMissClass(artifact bool, age time.Duration) string {
+// ShadowArtifactLagMax 는 해상도 산물 면제에 쓰는 증거(마운트 미추적 파일 목록)를 T_cap 뒤 이 안에 읽었어야 한다는 상한이다. 목록은
+// pick 뒤에 읽으므로 그 사이 대상 파일이 지워지면 진짜 놓침도 산물로 보인다 - 같은 시점이라 부를 수 있는 폭(관측 나이의 wrong 문턱과
+// 같다) 밖에서 읽은 목록으로는 면제하지 않는다.
+const ShadowArtifactLagMax = ShadowWrongAge
+
+// ShadowMissClass 는 놓침(마운트 overlap · 관측 none) 하나의 분류다: 해상도 산물이고 그 증거를 T_cap 뒤 ShadowArtifactLagMax 안에 읽었으면
+// resolution_artifact, 아니면 그 기기 관측 나이로 ≤ 5초 wrong, 넘으면 aged.
+func ShadowMissClass(artifact bool, evidenceLag, age time.Duration) string {
 	switch {
-	case artifact:
+	case artifact && evidenceLag <= ShadowArtifactLagMax:
 		return MissResolution
 	case age <= ShadowWrongAge:
 		return MissWrong
@@ -713,9 +739,7 @@ func (c *ShadowAxisCount) merge(o ShadowAxisCount) {
 // ShadowPickCount 는 기기 몫 계수다(역할/시간대마다).
 type ShadowPickCount struct {
 	Devices    int64            `json:"devices"`
-	Ambiguous  int64            `json:"ambiguous"`
 	Superseded int64            `json:"superseded"`
-	NoVersion  int64            `json:"no_version"`
 	Fresh      int64            `json:"fresh"`
 	Quiet      int64            `json:"quiet"`
 	Unknown    map[string]int64 `json:"unknown"`
@@ -725,9 +749,7 @@ type ShadowPickCount struct {
 // Merge 는 o 를 더한다.
 func (c *ShadowPickCount) Merge(o ShadowPickCount) {
 	c.Devices += o.Devices
-	c.Ambiguous += o.Ambiguous
 	c.Superseded += o.Superseded
-	c.NoVersion += o.NoVersion
 	c.Fresh += o.Fresh
 	c.Quiet += o.Quiet
 	for k, v := range o.Unknown {
@@ -748,8 +770,11 @@ type ShadowTally struct {
 	Pick     map[string]*ShadowPickCount `json:"pick"` // "<역할>/<시간대>"
 	Overlap  map[string]int64            `json:"overlap"`
 	Missed   map[string]int64            `json:"missed"`
-	// MountPositiveComparable 는 관측이 알았던(none · none_quiet · overlap) 마운트 양성 수다 - S4 의 분모.
+	// MountPositiveComparable 는 S4 의 분모다: 관측이 알았던(none · none_quiet · overlap) 마운트 양성 가운데 **git 몫이 있어야 양성인** 쌍
+	// (발자국만으로 다시 판정하면 안 겹치는 것). 발자국만으로 이미 겹치는 쌍은 관측 판정도 늘 겹침이라 두 판정이 어긋날 수 없다 -
+	// 그 수는 FootprintPositive 로 따로 보인다(분모를 묽히지 않는다).
 	MountPositiveComparable int64            `json:"mount_positive_comparable"`
+	FootprintPositive       int64            `json:"footprint_positive"`
 	ForkTree                map[string]int64 `json:"fork_tree"`
 	TreeMissing             int64            `json:"tree_missing"`
 	Suppressed              int64            `json:"suppressed"`
@@ -818,6 +843,7 @@ func (t *ShadowTally) Merge(o *ShadowTally) {
 		t.Missed[k] += v
 	}
 	t.MountPositiveComparable += o.MountPositiveComparable
+	t.FootprintPositive += o.FootprintPositive
 	for k, v := range o.ForkTree {
 		t.ForkTree[k] += v
 	}

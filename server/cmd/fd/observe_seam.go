@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/observe"
@@ -102,53 +103,62 @@ type obsSaid struct {
 // **부모 기한**(입구 시각 하나로 재고 절대 종료 시각을 정한다) → 그 기한 안의 고루틴에서 재료 읽기 · 대상 판정 · 미리 보기(Peek) · Once →
 // 끝나거나 종료 시각(+ 짧은 유예)이 지나면 원래 요청으로. 종료 시각이 지나 버려 둔 관측은 기한이 끝난 ctx 라 git · HTTP · 상태 쓰기를 더
 // 하지 않고(Once 가 잠금 앞에서 기한을 본다), 출력도 내지 않는다.
+//
+// 기한 때문에 못 한 관측도 장부에는 빠짐 한 줄로 남는다(D3 의 분모 · 분자 - 예산이 가장 모자란 요청이 둘 다에서 사라지지 않게). 부모 기한이
+// 모자라면 끝난 기한으로 같은 몸통(syncObserve)을 돌려 대상 판정 · 미리 보기만 하고(대상이면 Once 가 기한 끝 한 줄), 유예만큼만 기다린다.
+// 유예가 지나도록 대상을 못 정했으면(재료 읽기가 멎었다) 여기서 대상 미확인 한 줄을 적는다. 한 요청의 줄은 하나다 - 대상을 정한 몸통과 기다림을
+// 접은 여기가 claim 하나를 다퉈 이긴 쪽만 적는다(늦게 풀린 몸통은 아무것도 쓰지 않고 끝난다).
 func (a *App) observeBefore(ctx context.Context, c *Client, cmd, path string, body any) {
 	trigger := writeObserveTrigger[cmd]
 	if trigger == "" || !obsAutoPlatform || ctx.Value(noSyncObserveKey{}) != nil {
-		return
-	}
-	start := time.Now()
-	budget, ok := syncObsBudget(ctx, start)
-	if !ok {
 		return
 	}
 	want := observeTargetProject(cmd, path, body)
 	if want == "" {
 		return
 	}
+	start := time.Now()
+	cliDest, _ := AttachDest(c.URL)
+	budget, ok := syncObsBudget(ctx, start)
+	if !ok {
+		budget = 0 // 관측할 몫이 없다 - 끝난 기한으로 대상 판정만 하고 기한 빠짐을 남긴다
+	}
 	octx, cancel := context.WithDeadline(ctx, start.Add(budget))
 	defer cancel()
-	cliDest, _ := AttachDest(c.URL)
+	var claim atomic.Bool
 	out := make(chan obsSaid, 1)
-	go func() { out <- a.syncObserve(octx, start, trigger, want, cliDest) }()
+	go func() { out <- a.syncObserve(octx, start, trigger, want, cliDest, &claim) }()
 	select {
 	case s := <-out:
 		if s.say {
 			a.obsSay(s.r, s.t)
 		}
+		return
 	case <-octx.Done():
-		select {
-		case <-out:
-		case <-time.After(syncObsGrace):
+	}
+	select {
+	case <-out:
+	case <-time.After(syncObsGrace):
+		if claim.CompareAndSwap(false, true) {
+			a.obsLedgerUnconfirmed(start, trigger, want, cliDest)
 		}
 	}
 }
 
-// syncObserve 는 요청 전 관측의 몸통이다(observeBefore 의 기한 안 고루틴).
-func (a *App) syncObserve(ctx context.Context, now time.Time, trigger, want, cliDest string) obsSaid {
+// syncObserve 는 요청 전 관측의 몸통이다(observeBefore 의 기한 안 고루틴 - 기한이 이미 끝났어도 대상 판정 · 미리 보기는 끝까지 해 기한
+// 빠짐을 Once 가 장부에 적게 한다). 대상을 정한 뒤 claim 을 잡는다 - 부르는 쪽이 먼저 잡았으면(기다림을 접고 미확인 한 줄을 적었다) 아무것도
+// 쓰지 않고 끝난다.
+func (a *App) syncObserve(ctx context.Context, now time.Time, trigger, want, cliDest string, claim *atomic.Bool) obsSaid {
 	load := a.obsLoadPlan
 	if load == nil {
 		load = loadObsPlan
 	}
 	p := load(a.env, homeDir(a.env), a.cliRepo, now, observe.KindSync)
-	if ctx.Err() != nil {
-		return obsSaid{}
-	}
 	t, skip, claimed := observe.JudgeTarget(p.In)
 	if skip != "" {
 		return obsSaid{observe.Result{Outcome: observe.ResSkipped, Skip: skip, Claimed: claimed}, t, true}
 	}
-	if t.Project != want || t.Dest != cliDest {
+	if t.Project != want || t.Dest != cliDest || !claim.CompareAndSwap(false, true) {
 		return obsSaid{}
 	}
 	if s := gateObs(p.Root, t, observe.KindSync, false, trigger, now, a.log); s != "" {
@@ -156,6 +166,24 @@ func (a *App) syncObserve(ctx context.Context, now time.Time, trigger, want, cli
 	}
 	r := onceObs(ctx, p, t, a.env, trigger, observe.Options{Kind: observe.KindSync, LockWait: syncObsLockWait}, a.log, obsHow{})
 	return obsSaid{r, t, !r.Sent()}
+}
+
+// obsLedgerUnconfirmed 는 대상을 정하기 전에 기다림을 접은 요청 전 관측의 장부 한 줄이다(observe.SkipUnconfirmed - 이 저장소 · 요청의
+// 프로젝트 · 목적지 좌표로). 대상 판정을 못 했으니 켜기 스위치는 떼어 낸 쓰기 안에서 본다 - 꺼졌으면 적지 않고(꺼짐 뒤 obs/ 쓰기 0), 멎은
+// 파일 체계가 원래 요청을 obsLedgerWait 넘게 붙들지 않는다. 환경 덮어쓰기면 적지 않는다.
+func (a *App) obsLedgerUnconfirmed(now time.Time, trigger, want, cliDest string) {
+	if cliDest == "" || obsEnvOverride(a.env) {
+		return
+	}
+	get := envGetter(a.env)
+	write := func(root, destKey string, l observe.LedgerLine) error {
+		if on, _ := observe.AutoSource(root, get); !on {
+			return nil
+		}
+		return obsLedgerAppend(root, destKey, l)
+	}
+	obsLedgerPut(obsRoot(a.env, homeDir(a.env)), observe.DestKey(cliDest), write,
+		observe.SkipLine(observe.KindSync, trigger, observe.LedgerRepoKey(a.cliRepo), want, observe.SkipUnconfirmed, now), a.log)
 }
 
 // obsSay 는 사람 CLI 에만 stderr 한 줄을 낸다(MCP · 훅은 침묵 - 로그는 Once 가 남긴다).
@@ -175,16 +203,35 @@ var peekObs = observe.LoadGate
 func gateObs(root string, t observe.Target, k observe.Kind, recheck bool, trigger string, now time.Time, log *slog.Logger) observe.Skip {
 	s := observe.Gate(peekObs(root, t, k, recheck, now))
 	if s != "" {
-		obsLedgerSkip(root, t.DestKey, observe.LedgerRepoKey(t.CommonDir), k, trigger, s, now, log)
+		obsLedgerSkip(root, t.DestKey, observe.LedgerRepoKey(t.CommonDir), t.Project, k, trigger, s, now, log)
 	}
 	return s
 }
 
+// obsLedgerAppend 는 cmd/fd 가 Once 밖에서 장부 줄을 쓰는 한 자리다(막지 않는 쓰기 observe.LedgerWriter 의 몸통 · agent send 줄 - 시험이
+// 멎는 writer 를 넣는다, 운영은 observe.AppendLedger).
+var obsLedgerAppend = observe.AppendLedger
+
+// obsLedgerWait 는 Once 밖 갈래의 장부 한 줄을 기다리는 상한이다 - 장부 파일 체계가 멎어도 훅 반환 · 요청 전 관측 · agent 시도가 이보다
+// 오래 서지 않는다(그 줄은 떼어 낸 쓰기가 풀리면 마저 쓴다).
+const obsLedgerWait = 250 * time.Millisecond
+
 // obsLedgerSkip 은 Once 밖에서 끝난 관측 갈래(미리 보기 · 훅 예약 · agent 대상 재판정)의 장부 한 줄이다 - Once 안의 반환은 Once 가
-// 적는다. 쓰기 실패는 사유 코드 로그뿐이다(관측 · 원래 요청에 영향 없음).
-func obsLedgerSkip(root, destKey, rk string, k observe.Kind, trigger string, skip observe.Skip, now time.Time, log *slog.Logger) {
-	if err := observe.AppendLedger(root, destKey, observe.SkipLine(k, trigger, rk, skip, now)); err != nil {
-		log.Debug("관측 장부를 못 썼다", "reason", "ledger_write_failed")
+// 적는다. 꺼짐 · 환경 덮어쓰기는 적지 않는다(observe.LedgeredSkip - Once 와 같은 술어). 쓰기는 떼어 내 obsLedgerWait 까지만 기다리고,
+// 실패는 사유 코드 로그뿐이다(관측 · 원래 요청에 영향 없음 - 잃은 줄은 그 목적지의 다음 줄 lost 칸으로 간다).
+func obsLedgerSkip(root, destKey, rk, project string, k observe.Kind, trigger string, skip observe.Skip, now time.Time, log *slog.Logger) {
+	if !observe.LedgeredSkip(skip) {
+		return
+	}
+	obsLedgerPut(root, destKey, obsLedgerAppend, observe.SkipLine(k, trigger, rk, project, skip, now), log)
+}
+
+// obsLedgerPut 은 Once 밖 장부 한 줄의 기한 있는 비차단 쓰기다: 떼어 낸 쓰기(observe.LedgerWriter)에 맡기고 obsLedgerWait 까지만 기다린다.
+func obsLedgerPut(root, destKey string, write func(root, destKey string, l observe.LedgerLine) error, l observe.LedgerLine, log *slog.Logger) {
+	w := observe.NewLedgerWriter(root, destKey, write)
+	w.Put(l)
+	if !w.Close(obsLedgerWait) {
+		log.Debug("관측 장부 쓰기를 두고 간다", "reason", "ledger_write_slow")
 	}
 }
 
@@ -230,7 +277,7 @@ func (a *App) pokeObserve(trigger string) {
 			a.log.Debug("관측 찌르기 예약 실패", "reason", "poke_write_failed")
 			s = skipPokeFailed
 		}
-		obsLedgerSkip(p.Root, t.DestKey, rk, observe.KindHook, trigger, s, now, a.log)
+		obsLedgerSkip(p.Root, t.DestKey, rk, t.Project, observe.KindHook, trigger, s, now, a.log)
 		return
 	}
 	spawn := a.obsSpawn
@@ -239,7 +286,7 @@ func (a *App) pokeObserve(trigger string) {
 	}
 	if err := spawn([]string{"observe", "--background", "--trigger", trigger, "--common-dir", t.CommonDir}); err != nil {
 		a.log.Warn("관측 자식을 못 띄웠다", "reason", "spawn_failed")
-		obsLedgerSkip(p.Root, t.DestKey, rk, observe.KindHook, trigger, skipSpawnFailed, now, a.log)
+		obsLedgerSkip(p.Root, t.DestKey, rk, t.Project, observe.KindHook, trigger, skipSpawnFailed, now, a.log)
 	}
 }
 

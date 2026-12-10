@@ -75,7 +75,8 @@ type Result struct {
 	// 빠진 시도는 소비하지 않는다).
 	Healthz bool
 
-	tried bool // git · 네트워크를 썼다(시도 기록 · 최근 시도 문턱 · 다시 시도 물러섬의 대상)
+	tried bool      // git · 네트워크를 썼다(시도 기록 · 최근 시도 문턱 · 다시 시도 물러섬의 대상)
+	mix   ledgerMix // 잠금 안에서 찾은, 장부를 모르는 판이 남긴 상태 기록(장부 줄의 mix)
 }
 
 // Sent 는 적재가 됐는가(accepted · unchanged)다.
@@ -124,19 +125,20 @@ func recheck(opt Options) Skip {
 //	나이 판정(버리면 한 번만 다시 채집) → 숫자 박기] → 분류 · 반영 → 결과 기록(모든 갈래) → 잠금 놓기 → 장부 한 줄
 //
 // 순번 · 상태 · 예산은 잠금 안에서 읽은 값으로만 쓴다. 잠금 안의 모든 반환이 한 자리(noteResult)에서 상태에 남고, once 의 모든 반환(잠금
-// 앞의 busy · 목적지 다름 포함)이 이 함수의 한 자리에서 장부에 한 줄 남는다 - 이 함수의 반환은 하나다(감사 시험).
+// 앞의 busy · 목적지 다름 · 기한 끝 포함)이 이 함수의 한 자리에서 장부에 한 줄 남는다 - 이 함수의 반환은 하나다(감사 시험). 기한 끝은
+// 상태에 안 남지만(버려 둔 요청 전 관측이 상태를 고치지 않게) 장부에는 빠짐으로 남는다(D3 의 분모 · 분자 - 설계 「관측 그림자」 12.1).
 func (o *Observer) Once(ctx context.Context, t Target, trigger string, opt Options) Result {
 	res, at := o.once(ctx, t, trigger, opt)
-	if ledgered(res, opt) {
-		if err := AppendLedger(o.Root, t.DestKey, ResultLine(opt.Kind, trigger, LedgerRepoKey(t.CommonDir), res, at)); err != nil {
+	if !opt.DryRun && LedgeredSkip(res.Skip) {
+		if err := AppendLedger(o.Root, t.DestKey, ResultLine(opt.Kind, trigger, LedgerRepoKey(t.CommonDir), t.Project, res, at)); err != nil {
 			o.log().Warn("관측 장부를 못 썼다", "reason", "ledger_write_failed")
 		}
 	}
 	return res
 }
 
-// ledgered 는 결과가 상태 · 장부에 남는가다. 순수 함수다. 꺼짐 · 기한 끝 · 마른 실행은 아무 파일도 쓰지 않는다(꺼짐 뒤 obs/ 쓰기 0).
-func ledgered(res Result, opt Options) bool {
+// recorded 는 결과가 상태에 남는가다. 순수 함수다. 꺼짐 · 기한 끝 · 마른 실행은 상태를 안 쓴다(꺼짐 뒤 obs/ 쓰기 0 - 장부도 안 쓴다).
+func recorded(res Result, opt Options) bool {
 	return !opt.DryRun && res.Skip != SkipOff && res.Skip != SkipDeadline
 }
 
@@ -146,7 +148,7 @@ func (o *Observer) once(ctx context.Context, t Target, trigger string, opt Optio
 	if o.off(opt.Kind) {
 		return skipped(SkipOff), clk.Now().Wall
 	}
-	if ctx.Err() != nil { // 부르는 쪽 기한이 이미 끝났다 - 파일 하나 만들지 않는다(버려 둔 요청 전 관측)
+	if ctx.Err() != nil { // 부르는 쪽 기한이 이미 끝났다 - 상태 · git · 네트워크 0(버려 둔 요청 전 관측 - 장부 한 줄만)
 		return skipped(SkipDeadline), clk.Now().Wall
 	}
 	if dest, cred := o.Sender.Bound(); dest != t.Dest || cred != t.CredFP {
@@ -177,10 +179,14 @@ func (o *Observer) once(ctx context.Context, t Target, trigger string, opt Optio
 	}
 	now := clk.Now().Wall
 	sv, rs := loadServer(o.Root, t), LoadRepoState(o.Root, t)
+	// 옛 판 섞임의 증거: 이 판이 장부에 남긴 마지막 기록(옆 파일) 뒤에 상태에 남은 기록은 장부를 모르는 판이 남긴 것이다 - 지금(잠금 안,
+	// 이 관측이 덮어쓰기 전) 세어 이 관측의 장부 줄에 싣는다. 상태 대조(ReadLedger 의 Expect)는 둘째 그물이다 - 최근 10건이 밀리면 못 본다.
+	mix := unledgeredSince(rs, readLedgered(o.Root, t))
 	res := o.attempt(ctx, clk, t, trigger, opt, &sv, &rs, now)
 	at := clk.Now().Wall
-	if ledgered(res, opt) {
+	if recorded(res, opt) {
 		o.record(t, sv, rs, res, trigger, at)
+		res.mix = mix
 	}
 	o.log().Info("관측", "outcome", res.Outcome, "skip", string(res.Skip), "load", res.Load, "status", res.Status, "code", res.Code,
 		"reason", res.Reason, "seq", res.Seq, "age_ms", res.AgeMS, "worktrees", res.Worktrees, "git_execs", res.GitExecs, "bytes", res.Bytes)
@@ -365,13 +371,18 @@ func noteResult(sv ServerState, rs RepoState, res Result, trigger string, now ti
 	return sv, rs
 }
 
-// record 는 결과를 상태에 남기고(noteResult) 기기 git 장부에 이번 git 실행 수를 더한다 - PUT 없이 끝난 채집 · 버림도 센다.
+// record 는 결과를 상태에 남기고(noteResult) 기기 git 장부에 이번 git 실행 수를 더한다 - PUT 없이 끝난 채집 · 버림도 센다. 상태보다
+// 먼저 옆 파일(이 판이 장부에 남길 마지막 기록 시각)을 쓴다 - 상태만 쓰이고 옆 파일을 잃으면 다음 관측이 제 기록을 섞임으로 센다(통과가
+// 아니라 판정 불가 쪽으로 틀린다).
 func (o *Observer) record(t Target, sv ServerState, rs RepoState, res Result, trigger string, now time.Time) {
 	sv, rs = noteResult(sv, rs, res, trigger, now)
 	if err := addGitExecs(o.Root, now, res.GitExecs); err != nil {
 		o.log().Warn("관측 git 장부를 못 썼다", "reason", "git_ledger_write_failed")
 	}
 	o.saveServer(t, sv)
+	if err := o.write(ledgeredPath(o.Root, t), []byte(strconv.FormatInt(now.UnixMilli(), 10)+"\n")); err != nil {
+		o.log().Warn("관측 장부 옆 파일을 못 썼다", "reason", "ledgered_write_failed")
+	}
 	if err := o.write(statePath(o.Root, t), marshal(rs)); err != nil {
 		o.log().Warn("관측 상태를 못 썼다", "reason", "state_write_failed")
 	}

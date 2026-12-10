@@ -360,16 +360,20 @@ func (s *serverAgent) startObs(ctx context.Context, wg *sync.WaitGroup) *agentRe
 	s.obsOn, s.obsOnBy = on, by
 	s.obsLive = agentObsLive{State: st}
 	s.mu.Unlock()
-	dest, _ := s.obsDest()
-	s.cpuBase()
-	if s.obsLedgerOn() {
-		s.obsLedger(dest, observe.BootLine(os.Getpid(), agentBuild(), s.cpu.wall))
+	dest, ok := s.obsDest()
+	var lw *observe.LedgerWriter // boot · cpu 줄의 막지 않는 쓰기 - 기동 · 맥박이 장부 파일 체계를 기다리지 않는다(맥박 writer 가 끝에 닫는다)
+	if ok {
+		lw = observe.NewLedgerWriter(obsRoot(s.r.get, s.r.home), observe.DestKey(dest), obsLedgerAppend)
 	}
+	s.cpuBase()
 	s.writeBeat(relay, dest)
+	if s.obsLedgerOn() { // 첫 맥박 뒤 - 맥박이 「agent 없음」 틈을 막는 것이 먼저다
+		lw.Put(observe.BootLine(os.Getpid(), agentBuild(), s.cpu.wall))
+	}
 	done := make(chan struct{})
 	wg.Add(2)
 	go func() { defer wg.Done(); s.obsLoop(ctx, relay, done) }()
-	go func() { defer wg.Done(); s.obsBeatLoop(ctx, relay, done) }()
+	go func() { defer wg.Done(); s.obsBeatLoop(ctx, relay, done, lw) }()
 	return relay
 }
 
@@ -703,6 +707,9 @@ func (s *serverAgent) obsTry(ctx, octx context.Context, ls *obsLoopState, rk str
 	} else {
 		nx := obsNext(r, out.after, out.hasAfter, m2, s.k.ObsRetry)
 		sl.retryFloor, sl.floorLift, sl.waitOff = nx.floor, nx.lift, nx.off
+		if nx.off { // 이 agent 가 풀 수 없는 기다림(서버 물러섬 · 미도달 · 다른 서버 항목) - 그 동안은 대기를 쌓지 않는다(D2 · 상태 줄)
+			sl.waitSince, sl.waitWall = time.Time{}, time.Time{}
+		}
 		if nx.due {
 			sl.dueBase = m2
 		}
@@ -726,7 +733,7 @@ func (s *serverAgent) obsTryIO(octx context.Context, rk string, kind observe.Kin
 	p, t, skip := s.obsTargetNow(rk, w)
 	if skip != "" {
 		if dest, ok := s.obsDest(); ok {
-			obsLedgerSkip(obsRoot(s.r.get, s.r.home), observe.DestKey(dest), observe.LedgerRK(rk), kind, trig, skip, w, s.log)
+			obsLedgerSkip(obsRoot(s.r.get, s.r.home), observe.DestKey(dest), observe.LedgerRK(rk), t.Project, kind, trig, skip, w, s.log)
 		}
 		return obsTryOut{t: t, skip: skip, r: observe.Result{Outcome: observe.ResSkipped, Skip: skip}}
 	}
@@ -742,8 +749,8 @@ func (s *serverAgent) obsTryIO(octx context.Context, rk string, kind observe.Kin
 		out.r = onceObs(cctx, p, t, s.r.get, trig, observe.Options{Kind: kind, RecheckCap: recheck}, s.log, how)
 		cancel()
 		if out.r.Sent() {
-			ln := observe.SendLine(trig, observe.LedgerRepoKey(t.CommonDir), wait.active, s.k.Mono().Sub(wait.since), s.k.Wall())
-			if err := observe.AppendLedger(p.Root, t.DestKey, ln); err != nil {
+			ln := observe.SendLine(trig, observe.LedgerRepoKey(t.CommonDir), t.Project, wait.active, s.k.Mono().Sub(wait.since), s.k.Wall())
+			if err := obsLedgerAppend(p.Root, t.DestKey, ln); err != nil { // boundedIO 안 - 멎어도 시도가 ObsOnce + ObsIOWait 에 끊긴다
 				s.log.Debug("관측 장부를 못 썼다", "reason", "ledger_write_failed")
 			}
 		}
@@ -850,8 +857,9 @@ func (s *serverAgent) publishObs(ls *obsLoopState, state string, m time.Time) {
 // ── 맥박 ──
 
 // obsBeatLoop 는 맥박의 유일한 writer 다. BeatEvery 마다 지금 모습을 쓰고, ctx 가 끝나면 obsLoop 가 끝나기(obsDone)를 기다린 **뒤** 맥박을
-// 지운다 - 늦은 쓰기가 삭제 뒤에 남는 순서가 없다. obsLoop 는 느린 파일 작업을 기다리지 않고 끝난다(boundedIO).
-func (s *serverAgent) obsBeatLoop(ctx context.Context, relay *agentRelay, obsDone chan struct{}) {
+// 지운다 - 늦은 쓰기가 삭제 뒤에 남는 순서가 없다. obsLoop 는 느린 파일 작업을 기다리지 않고 끝난다(boundedIO). 장부 cpu 줄은 맡기기만
+// 하고(lw - 막지 않는 쓰기), 끝에 남은 줄을 ObsIOWait 까지만 기다린다.
+func (s *serverAgent) obsBeatLoop(ctx context.Context, relay *agentRelay, obsDone chan struct{}, lw *observe.LedgerWriter) {
 	dest, _ := s.obsDest()
 	t := time.NewTicker(s.k.ObsBeat)
 	defer t.Stop()
@@ -863,11 +871,14 @@ func (s *serverAgent) obsBeatLoop(ctx context.Context, relay *agentRelay, obsDon
 				s.log.Warn("fd agent: 관측 맥박을 못 지웠다", "error", err.Error())
 			}
 			s.obsTrace("beat_remove")
+			if !lw.Close(s.k.ObsIOWait) {
+				s.obsTrace("ledger_abandoned")
+			}
 			return
 		case <-t.C:
 		}
 		s.writeBeat(relay, dest)
-		s.sampleCPU(dest)
+		s.sampleCPU(lw)
 	}
 }
 
@@ -880,6 +891,9 @@ type agentCPU struct {
 	ok         bool
 }
 
+// agentProcessCPU 는 이 프로세스의 누적 CPU 다(시험이 정한 값을 넣는다 - 운영은 observe.ProcessCPU).
+var agentProcessCPU = observe.ProcessCPU
+
 // agentBuild 는 장부 boot · cpu 줄의 판 좌표다(리비전 앞 7자, 모르면 unknown).
 func agentBuild() string {
 	if c := buildinfo.Self(); c.Known && c.Revision != "" {
@@ -890,7 +904,7 @@ func agentBuild() string {
 
 // cpuBase 는 지금을 다음 cpu 표본의 기준으로 둔다.
 func (s *serverAgent) cpuBase() {
-	u, sy, ok := observe.ProcessCPU()
+	u, sy, ok := agentProcessCPU()
 	s.cpu = agentCPU{mono: s.k.Mono(), wall: s.k.Wall(), user: u, sys: sy, ok: ok}
 }
 
@@ -902,15 +916,10 @@ func (s *serverAgent) obsLedgerOn() bool {
 	return on && !obsEnvOverride(s.r.get)
 }
 
-func (s *serverAgent) obsLedger(dest string, l observe.LedgerLine) {
-	if err := observe.AppendLedger(obsRoot(s.r.get, s.r.home), observe.DestKey(dest), l); err != nil {
-		s.log.Debug("관측 장부를 못 썼다", "reason", "ledger_write_failed")
-	}
-}
-
-// sampleCPU 는 기준 뒤 ObsCPUEvery(단조)가 지났으면 이 프로세스의 CPU 차분을 장부 cpu 줄로 적고 기준을 옮긴다(맥박 writer 만 부른다).
-// 꺼진 동안도 기준은 옮긴다 - 켠 뒤 첫 줄의 경과는 기준부터라 덮음 상한(judge.DeviceCPUGapMax)을 넘으면 그 사이는 덮지 않는다.
-func (s *serverAgent) sampleCPU(dest string) {
+// sampleCPU 는 기준 뒤 ObsCPUEvery(단조)가 지났으면 이 프로세스의 CPU 차분을 장부 cpu 줄로 맡기고 기준을 옮긴다(맥박 writer 만 부른다 -
+// getrusage 한 번과 맡기기뿐이라 맥박을 늦추지 않는다). 꺼진 동안도 기준은 옮긴다 - 켠 뒤 첫 줄의 경과는 기준부터라 덮음 상한
+// (judge.DeviceCPUGapMax)을 넘으면 그 표본은 덮음에도 CPU 평균에도 안 든다.
+func (s *serverAgent) sampleCPU(lw *observe.LedgerWriter) {
 	if s.k.Mono().Sub(s.cpu.mono) < s.k.ObsCPUEvery {
 		return
 	}
@@ -919,7 +928,7 @@ func (s *serverAgent) sampleCPU(dest string) {
 	if !prev.ok || !s.cpu.ok || !s.obsLedgerOn() {
 		return
 	}
-	s.obsLedger(dest, observe.CPULine(s.cpu.user-prev.user, s.cpu.sys-prev.sys, s.cpu.mono.Sub(prev.mono), s.cpu.wall.Sub(prev.wall),
+	lw.Put(observe.CPULine(s.cpu.user-prev.user, s.cpu.sys-prev.sys, s.cpu.mono.Sub(prev.mono), s.cpu.wall.Sub(prev.wall),
 		os.Getpid(), agentBuild(), s.cpu.wall))
 	s.obsTrace("cpu")
 }

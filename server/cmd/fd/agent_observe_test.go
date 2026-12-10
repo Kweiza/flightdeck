@@ -800,7 +800,7 @@ func TestAgentObserveGitAdmission(t *testing.T) {
 	ledger(45)
 	app := hookApp(t, o.env, repo, new(int32), &sync.Mutex{})
 	app.cliRepo = cd
-	said := app.syncObserve(t.Context(), time.Now(), "cmd:pick", "p", o.dest())
+	said := app.syncObserve(t.Context(), time.Now(), "cmd:pick", "p", o.dest(), new(atomic.Bool))
 	if said.r.Skip == observe.SkipGitBudget || !said.r.Sent() {
 		t.Fatalf("장부 45 에서 요청 전 관측 %+v", said.r)
 	}
