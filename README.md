@@ -171,6 +171,7 @@ fd doctor                         # actually measure this machine and the server
 fd doctor --observations          # only the observation shadow totals and criteria (an admin account's device token; --days · --project · --resolve)
 fd attach ./shot.png --item <id>  # upload one file as an attachment and print its att: line ("Uploading from this device" below)
 fd observe                        # upload this repository's device observation once (--status for state, --on · --off to turn automatic observation on and off - off by default)
+fd observe --tally                # this device's observation ledger summary and the D1-D5 verdicts (--days 1-10 · --json, read only)
 fd add --id pick-x --title "choose" --decision @decision.json   # a card for a person to choose (the server builds question · options · 선택: line)
 fd amend pick-x --lines '{"human":["choose on the board"]}' --reason "person line"   # replace only the convention lines ([] removes)
 fd hook worker-replay <…/fd-worker-close.rejected/<name>.replay.json>   # resend a failed worker finish (fix it first if refused) - same server · project · session only
@@ -528,6 +529,19 @@ fd agent run             # run it in the foreground without a service (ends on C
     `sha256(project ‖ 0 ‖ raw)`). With `--resolve` the recent disagreements' fingerprints are matched **in that device's repository**
     (worktrees · branches · `git ls-files -co`) with the same formula and the raw text is printed on this screen only - the server still gets
     the same single GET.
+  - **Device observation ledger**: while automatic observation is on (and for a person's `fd observe`) every attempt · skip (lock busy ·
+    budget · git budget · fresh · backoff · hook reservation · agent target re-check included) · agent upload (whether the target was active
+    and the wait from becoming eligible to the upload) · agent CPU (getrusage delta every 5 minutes) · agent start is appended as one line to
+    `${FD_STATE_DIR:-~/.flightdeck}/obs/<destination>/ledger/YYYYMMDD.jsonl` (one file per UTC day). A line stays under 512 bytes and carries
+    only reason codes, counts and a repository key hash - no paths or raw text. Past 8 MiB in a day one cap line is written and that day stops
+    (it shows as a gap), and files older than 10 days are removed. Nothing is written while it is off.
+  - `fd observe --tally [--days N] [--json]` (1-10, default 7) reads that ledger per server entry (creating no file or folder) and reports
+    the p95 of observation git per minute (minutes with git only) and the share of minutes over 20, the active-target wait p95, pre-request
+    observation results and the share lost to budget · lock · busy, the `stale_seq` · `obs_seq_reused` counts, agent mean CPU and coverage
+    (time actually covered by agent cpu samples), then judges D1-D5: D1 git per minute p95 ≤ 60, D2 active-target wait p95 ≤ 60 s (500+
+    uploads), D3 pre-request observation lost ≤ 5% (100+), D4 `stale_seq` · `obs_seq_reused` 0, D5 agent CPU < 1%. Coverage under 95% of the
+    window (D1 · D4 · D5), hitting the daily cap, state records without a ledger line (an older fd that does not know the ledger observed), lines
+    of an unknown version, unreadable lines, a zero denominator or a count under the minimum are **undecided** (never folded into zero).
 
 ### 4 skills
 

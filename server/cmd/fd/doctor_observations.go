@@ -85,7 +85,7 @@ var (
 		judge.CritScope: "범위 밖", judge.CritNoTree: "서브 프로젝트 정의 0", judge.CritTruncated: "줄 상한 넘침",
 		judge.CritBadLine: "못 읽은 줄", judge.CritCoverage: "덮음 모자람", judge.CritZero: "분모 0", judge.CritMin: "최솟값 미달",
 		judge.CritBalance: "예정 ≠ 합", judge.CritExcluded: "제외 > 5%", judge.CritPickExcluded: "ambiguous+superseded > 1%",
-		judge.CritOverBuckets: "마지막 칸 밖",
+		judge.CritOverBuckets: "마지막 칸 밖", judge.CritMixed: "옛 판 섞임", judge.CritLedgerCap: "장부 하루 상한",
 	}
 )
 
@@ -136,6 +136,14 @@ func span(s int64) string {
 	return fmt.Sprintf("%d분", s/60)
 }
 
+// utcStamp 는 RFC3339 시각을 「월-일 시:분」(UTC)으로 줄인다(못 읽으면 그대로).
+func utcStamp(v string) string {
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t.UTC().Format("01-02 15:04")
+	}
+	return v
+}
+
 // obsRowValue 는 줄 하나의 값 · 기준 글이다(분모를 늘 함께).
 func obsRowValue(r judge.ShadowRow) (val, bound string) {
 	den := " (분모 " + num(r.Den) + ")"
@@ -163,13 +171,7 @@ func obsRowValue(r judge.ShadowRow) (val, bound string) {
 // obsShadowLines 는 관측 그림자 절의 줄들이다. 순수 함수다(골든 시험).
 func obsShadowLines(s judge.ShadowSummary) []string {
 	var out []string
-	day := func(v string) string {
-		if t, err := time.Parse(time.RFC3339, v); err == nil {
-			return t.UTC().Format("01-02 15:04")
-		}
-		return v
-	}
-	head := fmt.Sprintf("  %s(%s) · %s ~ %s UTC · 덮음 %s / %s", s.Project, s.Scope, day(s.From), day(s.Until), span(s.CoverageS), span(s.WindowS))
+	head := fmt.Sprintf("  %s(%s) · %s ~ %s UTC · 덮음 %s / %s", s.Project, s.Scope, utcStamp(s.From), utcStamp(s.Until), span(s.CoverageS), span(s.WindowS))
 	if len(s.Servers) > 0 {
 		head += " · 판 " + strings.Join(s.Servers, ", ")
 	}

@@ -295,6 +295,9 @@ func TestCapabilityAcrossUpgradeAndDowngrade(t *testing.T) {
 	}
 }
 
+// isLedgerFile 은 장부 파일 이름인가다(장부는 결과 줄만 - 본문 · 쌓아 둔 송신이 아니다).
+func isLedgerFile(n string) bool { _, ok := ledgerFileDay(n); return ok }
+
 // 재전송 없음: 실패마다 Once 하나의 PUT 은 많아야 1 이고, 아웃박스 같은 쌓아 둔 파일이 없다.
 func TestNoOutboxNoResend(t *testing.T) {
 	for _, rep := range []Reply{{Err: errors.New("x")}, {Err: errors.New("x"), Unreached: true}, errReply(500, "internal", true),
@@ -314,7 +317,7 @@ func TestNoOutboxNoResend(t *testing.T) {
 		})
 		for _, n := range names {
 			if n != sendLockName && n != serverName && n != gitLockName && n != gitLedgerName && !strings.HasSuffix(n, seqSuffix) &&
-				!strings.HasSuffix(n, stateSuffix) {
+				!strings.HasSuffix(n, stateSuffix) && !isLedgerFile(n) {
 				t.Fatalf("모르는 파일 %s", n)
 			}
 		}

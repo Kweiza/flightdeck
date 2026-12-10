@@ -88,6 +88,7 @@ type agentKnobs struct {
 	ObsHeldFor  time.Duration // 점유 확인(유효한 세션 목록 PUT)이 이만큼 넘게 없으면 미확인으로 내린다(90초 - 서버의 인계 창 120초보다 짧게)
 	ObsPending  time.Duration // 미확인이 이만큼 넘으면 맥박이 stuck - 훅이 자식으로 돌아간다(60초)
 	ObsIOWait   time.Duration // 떼어 낸 느린 파일 작업(단서 훑기 · 대상 재판정)을 기다리는 상한(5초 - Once 는 ObsOnce 에 더한다)
+	ObsCPUEvery time.Duration // 관측 장부에 agent CPU 표본을 적는 주기(judge.DeviceCPUEvery - 5분, 단조)
 	// 시험의 끼움 자리(운영은 nil): 대상을 고른 뒤 다시 짓기 앞, 시도 하나가 끝난 뒤, 대상 다시 짓기 · 맥박 · 관측 루프 끝의 차례 기록,
 	// 떼어 낸 파일 작업의 시작, Once 의 채집이 git 을 짓는 순간.
 	ObsBeforeTry func(server, repoKey string)
@@ -112,7 +113,7 @@ func defaultAgentKnobs() agentKnobs {
 
 		ObsPlatform: obsAutoPlatform, ObsTick: time.Second, ObsRetarget: 30 * time.Second, ObsLive: time.Duration(model.ObsNextActiveS) * time.Second,
 		ObsIdle: time.Duration(model.ObsNextIdleS) * time.Second, ObsRetry: 5 * time.Second, ObsOnce: obsChildDeadline, ObsBeat: observe.BeatEvery,
-		ObsHeldFor: 90 * time.Second, ObsPending: 60 * time.Second, ObsIOWait: 5 * time.Second,
+		ObsHeldFor: 90 * time.Second, ObsPending: 60 * time.Second, ObsIOWait: 5 * time.Second, ObsCPUEvery: judge.DeviceCPUEvery,
 	}
 }
 
@@ -581,6 +582,7 @@ type serverAgent struct {
 	beatMu       sync.Mutex         // 맥박 쓰기와 관측 루프 끝(beatEnded)의 순서
 	beatEnded    bool               // 관측 루프가 끝났다 - 맥박을 더 쓰지 않는다(writer 가 지운다)
 	obsProgress  atomic.Int64       // 관측 루프의 마지막 진척(obsBase 뒤 경과, 나노초 - 프로세스 단조)
+	cpu          agentCPU           // 장부 cpu 표본의 기준(맥박 writer 하나만 쓴다 - startObs 가 고루틴 전에 처음 값을 둔다)
 }
 
 func newServerAgent(r *agentRunner, sp serverSpec, stopSelf context.CancelFunc) *serverAgent {

@@ -121,19 +121,37 @@ func recheck(opt Options) Skip {
 //
 //	켜기(자동) → 목적지 대조 → send.lock → 켜기 다시(자동) → 같은 좌표 주장 → Gate(물러섬 · 최근 시도 · 신선함 · 예산 · git 예산) →
 //	능력(healthz) → 채집(at = 시작 · 워크트리 수 · 지문 대조) → 인코딩 · 최종 꼴 검사 → seq 쓰기 → PUT[마지막 로컬 I/O → 켜기 다시(자동) →
-//	나이 판정(버리면 한 번만 다시 채집) → 숫자 박기] → 분류 · 반영 → 결과 기록(모든 갈래) → 잠금 놓기
+//	나이 판정(버리면 한 번만 다시 채집) → 숫자 박기] → 분류 · 반영 → 결과 기록(모든 갈래) → 잠금 놓기 → 장부 한 줄
 //
-// 순번 · 상태 · 예산은 잠금 안에서 읽은 값으로만 쓴다. 잠금 안의 모든 반환이 한 자리(noteResult)에서 상태에 남는다.
+// 순번 · 상태 · 예산은 잠금 안에서 읽은 값으로만 쓴다. 잠금 안의 모든 반환이 한 자리(noteResult)에서 상태에 남고, once 의 모든 반환(잠금
+// 앞의 busy · 목적지 다름 포함)이 이 함수의 한 자리에서 장부에 한 줄 남는다 - 이 함수의 반환은 하나다(감사 시험).
 func (o *Observer) Once(ctx context.Context, t Target, trigger string, opt Options) Result {
+	res, at := o.once(ctx, t, trigger, opt)
+	if ledgered(res, opt) {
+		if err := AppendLedger(o.Root, t.DestKey, ResultLine(opt.Kind, trigger, LedgerRepoKey(t.CommonDir), res, at)); err != nil {
+			o.log().Warn("관측 장부를 못 썼다", "reason", "ledger_write_failed")
+		}
+	}
+	return res
+}
+
+// ledgered 는 결과가 상태 · 장부에 남는가다. 순수 함수다. 꺼짐 · 기한 끝 · 마른 실행은 아무 파일도 쓰지 않는다(꺼짐 뒤 obs/ 쓰기 0).
+func ledgered(res Result, opt Options) bool {
+	return !opt.DryRun && res.Skip != SkipOff && res.Skip != SkipDeadline
+}
+
+// once 는 Once 의 몸통이다. at 은 결과를 상태에 남긴 시각(장부 줄도 같은 시각 - 상태 기록과 장부 줄을 맞댄다)이다.
+func (o *Observer) once(ctx context.Context, t Target, trigger string, opt Options) (Result, time.Time) {
+	clk := o.clock()
 	if o.off(opt.Kind) {
-		return skipped(SkipOff)
+		return skipped(SkipOff), clk.Now().Wall
 	}
 	if ctx.Err() != nil { // 부르는 쪽 기한이 이미 끝났다 - 파일 하나 만들지 않는다(버려 둔 요청 전 관측)
-		return skipped(SkipDeadline)
+		return skipped(SkipDeadline), clk.Now().Wall
 	}
 	if dest, cred := o.Sender.Bound(); dest != t.Dest || cred != t.CredFP {
 		o.log().Error("관측 송신의 목적지 · 자격이 대상과 다르다 - 보내지 않는다", "skip", string(SkipSenderMismatch))
-		return skipped(SkipSenderMismatch)
+		return skipped(SkipSenderMismatch), clk.Now().Wall
 	}
 	wait := opt.LockWait
 	if opt.Kind == KindHook {
@@ -141,10 +159,10 @@ func (o *Observer) Once(ctx context.Context, t Target, trigger string, opt Optio
 	}
 	release, skip, err := lockFile(o.Root, t.DestKey, wait)
 	if err != nil {
-		return Result{Outcome: ResLocal, Reason: "lock_failed"}
+		return Result{Outcome: ResLocal, Reason: "lock_failed"}, clk.Now().Wall
 	}
 	if skip != "" {
-		return skipped(skip)
+		return skipped(skip), clk.Now().Wall
 	}
 	defer release()
 	if o.afterLock != nil {
@@ -152,21 +170,21 @@ func (o *Observer) Once(ctx context.Context, t Target, trigger string, opt Optio
 	}
 	// 잠금을 기다리는 사이 꺼졌거나 기한이 끝났으면 상태도 안 쓴다(꺼짐 뒤 obs/ 쓰기 0).
 	if o.off(opt.Kind) {
-		return skipped(SkipOff)
+		return skipped(SkipOff), clk.Now().Wall
 	}
 	if ctx.Err() != nil {
-		return skipped(SkipDeadline)
+		return skipped(SkipDeadline), clk.Now().Wall
 	}
-	clk := o.clock()
 	now := clk.Now().Wall
 	sv, rs := loadServer(o.Root, t), LoadRepoState(o.Root, t)
 	res := o.attempt(ctx, clk, t, trigger, opt, &sv, &rs, now)
-	if !opt.DryRun && res.Skip != SkipOff && res.Skip != SkipDeadline {
-		o.record(t, sv, rs, res, trigger, clk.Now().Wall)
+	at := clk.Now().Wall
+	if ledgered(res, opt) {
+		o.record(t, sv, rs, res, trigger, at)
 	}
 	o.log().Info("관측", "outcome", res.Outcome, "skip", string(res.Skip), "load", res.Load, "status", res.Status, "code", res.Code,
 		"reason", res.Reason, "seq", res.Seq, "age_ms", res.AgeMS, "worktrees", res.Worktrees, "git_execs", res.GitExecs, "bytes", res.Bytes)
-	return res
+	return res, at
 }
 
 // attempt 는 잠금 안의 관측 한 번이다. 상태(sv · rs)는 잠금 안에서 읽은 값을 고쳐 가며, 기록 · 쓰기는 부르는 쪽(record)이 한다.

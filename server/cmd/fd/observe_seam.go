@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -150,7 +151,7 @@ func (a *App) syncObserve(ctx context.Context, now time.Time, trigger, want, cli
 	if t.Project != want || t.Dest != cliDest {
 		return obsSaid{}
 	}
-	if s := observe.Gate(peekObs(p.Root, t, observe.KindSync, false, now)); s != "" {
+	if s := gateObs(p.Root, t, observe.KindSync, false, trigger, now, a.log); s != "" {
 		return obsSaid{observe.Result{Outcome: observe.ResSkipped, Skip: s}, t, true}
 	}
 	r := onceObs(ctx, p, t, a.env, trigger, observe.Options{Kind: observe.KindSync, LockWait: syncObsLockWait}, a.log, obsHow{})
@@ -169,8 +170,32 @@ func (a *App) obsSay(r observe.Result, t observe.Target) {
 // 이것도 훅 예약도 부르지 않는다).
 var peekObs = observe.LoadGate
 
+// gateObs 는 Once 앞의 잠금 없는 Gate 미리 보기다(요청 전 관측 · fd agent). 건너뛰면 장부에 한 줄 남긴다 - cmd/fd 에서 observe.Gate 를
+// 부르는 자리는 이것 하나다(감사 시험).
+func gateObs(root string, t observe.Target, k observe.Kind, recheck bool, trigger string, now time.Time, log *slog.Logger) observe.Skip {
+	s := observe.Gate(peekObs(root, t, k, recheck, now))
+	if s != "" {
+		obsLedgerSkip(root, t.DestKey, observe.LedgerRepoKey(t.CommonDir), k, trigger, s, now, log)
+	}
+	return s
+}
+
+// obsLedgerSkip 은 Once 밖에서 끝난 관측 갈래(미리 보기 · 훅 예약 · agent 대상 재판정)의 장부 한 줄이다 - Once 안의 반환은 Once 가
+// 적는다. 쓰기 실패는 사유 코드 로그뿐이다(관측 · 원래 요청에 영향 없음).
+func obsLedgerSkip(root, destKey, rk string, k observe.Kind, trigger string, skip observe.Skip, now time.Time, log *slog.Logger) {
+	if err := observe.AppendLedger(root, destKey, observe.SkipLine(k, trigger, rk, skip, now)); err != nil {
+		log.Debug("관측 장부를 못 썼다", "reason", "ledger_write_failed")
+	}
+}
+
 // pokeObs 는 훅 예약(observe.Poke - 안에서 상태를 읽어 Gate 를 잰다)이다. 시험이 부름 수를 센다.
 var pokeObs = observe.Poke
+
+// 훅 예약 갈래의 장부 전용 사유(Once 의 사유가 아니다).
+const (
+	skipPokeFailed  observe.Skip = "poke_failed"  // 예약 파일을 못 썼다
+	skipSpawnFailed observe.Skip = "spawn_failed" // 관측 자식을 못 띄웠다
+)
 
 // pokeObserve 는 훅 찌르기다: 플랫폼 → 켜기 스위치 · 대상 판정(파일만) → fd agent 넘기기(맥박) → 예약(poke.lock 비대기 · 60초 간격 · Gate -
 // 프로젝트 없음 · 물러섬 · 음성 능력 · git 예산을 자식 전에) → 분리 자식. 훅은 자식을 기다리지 않는다.
@@ -199,10 +224,13 @@ func (a *App) pokeObserve(trigger string) {
 		}
 		a.log.Debug("관측 깨움을 못 적었다 - 자식으로 간다", "reason", "wake_write_failed")
 	}
+	rk := observe.LedgerRepoKey(t.CommonDir)
 	if s, err := pokeObs(p.Root, t, now); err != nil || s != "" {
 		if err != nil {
 			a.log.Debug("관측 찌르기 예약 실패", "reason", "poke_write_failed")
+			s = skipPokeFailed
 		}
+		obsLedgerSkip(p.Root, t.DestKey, rk, observe.KindHook, trigger, s, now, a.log)
 		return
 	}
 	spawn := a.obsSpawn
@@ -211,6 +239,7 @@ func (a *App) pokeObserve(trigger string) {
 	}
 	if err := spawn([]string{"observe", "--background", "--trigger", trigger, "--common-dir", t.CommonDir}); err != nil {
 		a.log.Warn("관측 자식을 못 띄웠다", "reason", "spawn_failed")
+		obsLedgerSkip(p.Root, t.DestKey, rk, observe.KindHook, trigger, skipSpawnFailed, now, a.log)
 	}
 }
 

@@ -27,6 +27,7 @@ import (
 //	fd observe --dry-run       채집 · 검사까지(순번 · 상태 · 송신 없음)
 //	fd observe --json          결과를 JSON 한 줄로
 //	fd observe --status        로컬 파일만 읽는다(git · 네트워크 0)                       ┐
+//	fd observe --tally [--days N] [--json]   기기 관측 장부 요약 · D1~D5 판정(읽기만)    │
 //	fd observe --on | --off    자동 관측 켜기 · 끄기(켜기 파일 - 기본 꺼짐)                ├ 일반 초기화(newApp) 전에 분기한다
 //	fd observe --background --trigger hook:<x> --common-dir <p>   훅 자식(숨김)            ┘
 //
@@ -445,14 +446,14 @@ func observeRepos(ctx context.Context, plans []obsPlan, one func(context.Context
 }
 
 // runObserveEarly 는 일반 초기화(newApp - 저장소 좌표를 기한 없는 git 으로 푼다) **전에** 처리하는 갈래다: --background(훅 자식) ·
-// --status(로컬 파일만) · --off/--on(파일). 해당하지 않으면 handled 가 거짓이다.
+// --status(로컬 파일만) · --tally(장부 요약 - 읽기만) · --off/--on(파일). 해당하지 않으면 handled 가 거짓이다.
 func runObserveEarly(args []string, env func(string) (string, bool), out io.Writer, log *slog.Logger) (code int, handled bool) {
 	early := ""
 	for _, a := range args {
 		switch a {
-		case "--background", "-background", "--status", "-status", "--off", "-off", "--on", "-on":
+		case "--background", "-background", "--status", "-status", "--off", "-off", "--on", "-on", "--tally", "-tally":
 			if early != "" {
-				fmt.Fprintln(out, "fd observe: --background · --status · --off · --on 은 하나만 준다")
+				fmt.Fprintln(out, "fd observe: --background · --status · --tally · --off · --on 은 하나만 준다")
 				return 2, true
 			}
 			early = strings.TrimLeft(a, "-")
@@ -469,6 +470,8 @@ func runObserveEarly(args []string, env func(string) (string, bool), out io.Writ
 			return 2, true
 		}
 		return runObserveStatus(env, home, out), true
+	case "tally":
+		return runObserveTally(args, env, home, time.Now(), out), true
 	}
 	if len(args) != 1 {
 		return 2, true

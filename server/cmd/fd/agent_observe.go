@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/buildinfo"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/observe"
@@ -360,6 +361,10 @@ func (s *serverAgent) startObs(ctx context.Context, wg *sync.WaitGroup) *agentRe
 	s.obsLive = agentObsLive{State: st}
 	s.mu.Unlock()
 	dest, _ := s.obsDest()
+	s.cpuBase()
+	if s.obsLedgerOn() {
+		s.obsLedger(dest, observe.BootLine(os.Getpid(), agentBuild(), s.cpu.wall))
+	}
 	s.writeBeat(relay, dest)
 	done := make(chan struct{})
 	wg.Add(2)
@@ -666,8 +671,9 @@ func (s *serverAgent) obsTry(ctx, octx context.Context, ls *obsLoopState, rk str
 	}
 	recheck := kind == observe.KindResync && ls.capGen < sl.reachGen
 	gen, tr, clk := sl.reachGen, sl.capture(), ls.clock
+	wait := obsWait{active: obsActive(sl, s.liveSet(), time.Now()), since: sl.waitSince}
 	out, ok := boundedIO(ctx, &ls.io, s.k.ObsOnce+s.k.ObsIOWait, func() obsTryOut {
-		return s.obsTryIO(octx, rk, kind, trig, recheck, w, clk)
+		return s.obsTryIO(octx, rk, kind, trig, recheck, w, clk, wait)
 	})
 	if !ok {
 		if ctx.Err() != nil {
@@ -715,14 +721,17 @@ func (s *serverAgent) obsTry(ctx, octx context.Context, ls *obsLoopState, rk str
 
 // obsTryIO 는 시도 하나의 파일 · git · 네트워크 몫이다(떼어 낸 작업 - 공유 상태를 쓰지 않고 값만 낸다).
 func (s *serverAgent) obsTryIO(octx context.Context, rk string, kind observe.Kind, trig string, recheck bool, w time.Time,
-	clk observe.Clock) obsTryOut {
+	clk observe.Clock, wait obsWait) obsTryOut {
 	s.obsIOHook("try")
 	p, t, skip := s.obsTargetNow(rk, w)
 	if skip != "" {
+		if dest, ok := s.obsDest(); ok {
+			obsLedgerSkip(obsRoot(s.r.get, s.r.home), observe.DestKey(dest), observe.LedgerRK(rk), kind, trig, skip, w, s.log)
+		}
 		return obsTryOut{t: t, skip: skip, r: observe.Result{Outcome: observe.ResSkipped, Skip: skip}}
 	}
 	out := obsTryOut{t: t, hasAfter: true}
-	if g := observe.Gate(peekObs(p.Root, t, kind, recheck, w)); g != "" {
+	if g := gateObs(p.Root, t, kind, recheck, trig, w, s.log); g != "" {
 		out.r = observe.Result{Outcome: observe.ResSkipped, Skip: g}
 	} else {
 		how := obsHow{clk: clk}
@@ -732,9 +741,21 @@ func (s *serverAgent) obsTryIO(octx context.Context, rk string, kind observe.Kin
 		cctx, cancel := context.WithTimeout(octx, s.k.ObsOnce)
 		out.r = onceObs(cctx, p, t, s.r.get, trig, observe.Options{Kind: kind, RecheckCap: recheck}, s.log, how)
 		cancel()
+		if out.r.Sent() {
+			ln := observe.SendLine(trig, observe.LedgerRepoKey(t.CommonDir), wait.active, s.k.Mono().Sub(wait.since), s.k.Wall())
+			if err := observe.AppendLedger(p.Root, t.DestKey, ln); err != nil {
+				s.log.Debug("관측 장부를 못 썼다", "reason", "ledger_write_failed")
+			}
+		}
 	}
 	out.after = peekObs(p.Root, t, observe.KindAgent, false, s.k.Wall())
 	return out
+}
+
+// obsWait 는 시도를 고른 순간의 대상 모습이다 - 올리면 장부 send 줄에 활동 여부와 대기(고를 수 있게 된 단조 시각부터 올림까지)로 남긴다.
+type obsWait struct {
+	active bool
+	since  time.Time
 }
 
 // obsWhy 는 결과의 사유 코드 한 낱말이다(상태 줄).
@@ -846,7 +867,61 @@ func (s *serverAgent) obsBeatLoop(ctx context.Context, relay *agentRelay, obsDon
 		case <-t.C:
 		}
 		s.writeBeat(relay, dest)
+		s.sampleCPU(dest)
 	}
+}
+
+// ── 장부 ──
+
+// agentCPU 는 cpu 표본의 기준이다(단조 · 벽 시각과 그때의 누적 CPU).
+type agentCPU struct {
+	mono, wall time.Time
+	user, sys  time.Duration
+	ok         bool
+}
+
+// agentBuild 는 장부 boot · cpu 줄의 판 좌표다(리비전 앞 7자, 모르면 unknown).
+func agentBuild() string {
+	if c := buildinfo.Self(); c.Known && c.Revision != "" {
+		return buildinfo.ShortRev(c.Revision)
+	}
+	return "unknown"
+}
+
+// cpuBase 는 지금을 다음 cpu 표본의 기준으로 둔다.
+func (s *serverAgent) cpuBase() {
+	u, sy, ok := observe.ProcessCPU()
+	s.cpu = agentCPU{mono: s.k.Mono(), wall: s.k.Wall(), user: u, sys: sy, ok: ok}
+}
+
+// obsLedgerOn 은 이 agent 가 장부를 써도 되는가다 - 자동 관측이 켜졌고 덮어쓰기가 없을 때만(꺼짐 뒤 obs/ 쓰기 0).
+func (s *serverAgent) obsLedgerOn() bool {
+	s.mu.Lock()
+	on := s.obsOn
+	s.mu.Unlock()
+	return on && !obsEnvOverride(s.r.get)
+}
+
+func (s *serverAgent) obsLedger(dest string, l observe.LedgerLine) {
+	if err := observe.AppendLedger(obsRoot(s.r.get, s.r.home), observe.DestKey(dest), l); err != nil {
+		s.log.Debug("관측 장부를 못 썼다", "reason", "ledger_write_failed")
+	}
+}
+
+// sampleCPU 는 기준 뒤 ObsCPUEvery(단조)가 지났으면 이 프로세스의 CPU 차분을 장부 cpu 줄로 적고 기준을 옮긴다(맥박 writer 만 부른다).
+// 꺼진 동안도 기준은 옮긴다 - 켠 뒤 첫 줄의 경과는 기준부터라 덮음 상한(judge.DeviceCPUGapMax)을 넘으면 그 사이는 덮지 않는다.
+func (s *serverAgent) sampleCPU(dest string) {
+	if s.k.Mono().Sub(s.cpu.mono) < s.k.ObsCPUEvery {
+		return
+	}
+	prev := s.cpu
+	s.cpuBase()
+	if !prev.ok || !s.cpu.ok || !s.obsLedgerOn() {
+		return
+	}
+	s.obsLedger(dest, observe.CPULine(s.cpu.user-prev.user, s.cpu.sys-prev.sys, s.cpu.mono.Sub(prev.mono), s.cpu.wall.Sub(prev.wall),
+		os.Getpid(), agentBuild(), s.cpu.wall))
+	s.obsTrace("cpu")
 }
 
 // beatFor 는 지금 쓸 맥박이다. 순수 함수다. write 가 거짓이면 쓰지 않는다, remove 가 참이면 지운다.

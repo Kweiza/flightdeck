@@ -158,6 +158,7 @@ fd doctor                         # 이 머신과 서버의 상태를 실제로 
 fd doctor --observations          # 관측 그림자의 합산과 기준 판정만(관리자 계정의 기기 토큰, --days · --project · --resolve)
 fd attach ./shot.png --item <id>  # 파일 하나를 첨부로 올리고 att: 줄을 낸다(아래 「이 기기에서 올리기」)
 fd observe                        # 이 저장소의 기기 관측을 한 번 올린다(--status 로 상태, --on · --off 로 자동 관측 켜고 끄기 - 기본 꺼짐)
+fd observe --tally                # 이 기기 관측 장부의 요약과 D1~D5 판정(--days 1~10 · --json, 읽기만)
 fd add --id pick-x --title "고르기" --decision @decision.json   # 사람에게 고르게 할 카드(서버가 질문 · 보기 · 선택: 줄을 짓는다)
 fd amend pick-x --lines '{"human":["보드에서 고른다"]}' --reason "사람 줄"   # 규약 줄만 갈아 끼움([] 면 지움)
 fd hook worker-replay <…/fd-worker-close.rejected/<이름>.replay.json>   # 실패한 작업자 finish 를 (거절이면 고쳐서) 다시 보낸다 - 같은 서버 · 프로젝트 · 세션에서만
@@ -444,6 +445,17 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
     `obs_shadow_forbidden` 이다. 서버는 경로 · 브랜치 · 워크트리 원문을 내지 않고 지문(`sha256(프로젝트 ‖ 0 ‖ 원문)` 앞 12자)만 낸다.
     `--resolve` 를 붙이면 최근 불일치의 지문을 **그 기기의 저장소**(워크트리 · 브랜치 · `git ls-files -co`)에서 같은 식으로 맞춰 이 화면에만
     원문을 찍는다 - 서버에는 같은 GET 하나만 간다.
+  - **기기 관측 장부**: 자동 관측이 켜진 동안(그리고 사람 `fd observe` 가) 모든 시도 · 건너뜀(잠금 busy · 예산 · git 예산 · 신선함 ·
+    물러섬 · 훅 예약 · agent 대상 재판정 포함) · agent 올림(활동 여부와 고를 수 있게 된 뒤 올림까지 대기) · agent CPU(5분마다 getrusage
+    차분) · agent 시작을 `${FD_STATE_DIR:-~/.flightdeck}/obs/<목적지>/ledger/YYYYMMDD.jsonl`(UTC 하루 한 파일)에 한 줄씩 붙인다. 줄은 512
+    바이트 안이고 경로 · 원문 없이 사유 코드 · 수 · 저장소 열쇠 해시만 싣는다. 하루 8 MiB 를 넘으면 상한 줄 하나 뒤 그날은 멈추고(빈틈으로
+    보인다) 10일 지난 파일은 지운다. 꺼져 있으면 아무것도 안 쓴다.
+  - `fd observe --tally [--days N] [--json]`(1~10, 기본 7)은 서버 항목마다 그 장부를 읽어(파일 · 폴더를 만들지 않는다) 분당 관측 git 합의
+    p95(git 이 돈 분만) · 20 넘는 분 비율, 활동 대상 대기 p95, 요청 전 관측의 결과별 수와 예산 · 잠금 · busy 로 빠진 비율, `stale_seq` ·
+    `obs_seq_reused` 수, agent 평균 CPU 와 덮음(agent cpu 표본이 실제로 덮은 시간)을 내고 D1~D5 를 판정한다: D1 분당 git p95 ≤ 60, D2
+    활동 대상 대기 p95 ≤ 60초(올림 500 이상), D3 요청 전 관측 빠짐 ≤ 5%(100 이상), D4 `stale_seq` · `obs_seq_reused` 0, D5 agent CPU
+    < 1%. 덮음이 창의 95% 미만(D1 · D4 · D5) · 하루 상한에 걸림 · 장부 줄이 없는 상태 기록(장부를 모르는 옛 판 fd 가 관측했다) · 모르는
+    판의 줄 · 못 읽은 줄 · 분모 0 · 최솟값 미달은 **판정 불가**다(0 건으로 접지 않는다).
 
 ### 스킬 4개
 
