@@ -169,6 +169,7 @@ fd agent install                  # set up fd agent, which rings board notificat
 fd agent status                   # whether fd agent runs · service · version · connection per server
 fd doctor                         # actually measure this machine and the server
 fd attach ./shot.png --item <id>  # upload one file as an attachment and print its att: line ("Uploading from this device" below)
+fd observe                        # upload this repository's device observation once (--status for state, --off · --on to turn automatic observation off and on)
 ```
 
 ### Parent cards (subtasks)
@@ -481,8 +482,19 @@ fd agent run             # run it in the foreground without a service (ends on C
   `GET /api/v1/devices/self/attempts` (the tries this device should ring now) · `POST /api/v1/notifications/{id}/delivered` (the
   result of a try - not a read receipt). Fields and error codes are in DESIGN "알림 원장" (notification ledger), "기기 API".
 - Device observations (account device tokens only): `PUT /api/v1/observations` takes a full snapshot of one repository as one device
-  sees it. No fd sends it yet (the collector comes in a later release) - whether a server takes it is `observations` in `/healthz`.
-  Fields, limits and error codes are in DESIGN "기기 관측" (device observations).
+  sees it. Whether a server takes it is `observations` in `/healthz`. Fields, limits and error codes are in DESIGN "기기 관측" (device
+  observations).
+  - fd is the sender: the hooks (SessionStart · PostToolUse · Stop) start an observation child (`fd observe --background`, unix only), and
+    pick · finish · land · `fd project sub` upload once before the request (within 3 seconds, the same target at most once per 30 seconds per
+    process). People call `fd observe` (`--all` · `--dry-run` · `--json`) and see the local state with `fd observe --status`.
+  - It goes only to the server this repository opened a session with, only with the device token stored for that server's address. With an
+    `FD_URL` · `FD_TOKEN` override, no session opened yet or no stored token it sends nothing (and runs no git).
+  - **Off switch**: `fd observe --off` (or `FD_OBSERVE=0`) pauses the hook child, the pre-request observation and `fd observe` - the off
+    file is `${FD_STATE_DIR:-~/.flightdeck}/obs/off`. The moment this version is installed every session's hooks start observation
+    children, so install it switched off, upload once, then turn it on. **Before** installing (an older fd does not know `observe`):
+    `( set -eu; d="${FD_STATE_DIR:-$HOME/.flightdeck}/obs"; mkdir -p -m 700 "$d"; : > "$d/off" )`. After installing:
+    `( set -eu; fd observe --on; fd observe || { fd observe --off; exit 1; }; fd observe --status )` - if `fd observe` does not upload (exit
+    0) it switches off again and exits 1.
 
 ### 4 skills
 

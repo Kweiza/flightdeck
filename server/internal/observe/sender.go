@@ -11,6 +11,9 @@ type Sender interface {
 	Capability(ctx context.Context) (Capability, error)
 	// Put 은 body 를 그대로 PUT /api/v1/observations 로 보낸다(멱등 키 없음). 응답은 상태 · 머리 · 본문(상한 안)을 그대로 넘긴다.
 	Put(ctx context.Context, body []byte) Reply
+	// Bound 는 이 송신이 실제로 가는 곳의 origin 과 싣는 자격의 지문(CredFP)이다. Once 는 대상과 이 둘이 같을 때만 보낸다 - 잠금 · 순번 ·
+	// 상태를 고르는 대상(t.Origin)과 실제 송신 목적지가 갈리면 저장소 자료가 다른 서버로 간다.
+	Bound() (origin, credFP string)
 }
 
 // Capability 는 healthz 의 관측 능력과 빌드 좌표다.

@@ -2496,6 +2496,9 @@ Host 이름(모드와 상관없이 비었으면 「적은 이름 없음」) · �
 | `PreToolUse` | `Agent` | `fd hook worker-card` → 작업자 지시에 `fd:<id>`(또는 `fd:none`)가 없거나 카드 기록 · 꼬리표를 못 달면 **거절**(permissionDecision deny), 있으면 `status:running` + 닫는 줄 꼬리글(updatedInput). **유일하게 막는 훅**이다 |
 | `SubagentStop` | — | `fd hook worker-close` → 작업자 마지막 말의 `FD_FINISH`·`FD_OWNER`·`FD_BLOCKED` 로 finish · 꼬리표 · 막힘 판단, 그 작업자를 띄운 호출에 이 세션이 기록한 카드만. 결과는 systemMessage + 설정 폴더 로그. 줄 규약은 board/README 「작업자 카드 훅」 |
 
+SessionStart(배너 뒤) · PostToolUse(beat 뒤) · Stop(좌표를 확인한 갈래)은 끝에 기기 관측 찌르기를 한다 - 파일만 읽고 분리 자식
+(`fd observe --background`, 유닉스만)을 띄우며 기다리지 않는다(위 「기기 관측」의 「보내는 쪽」). `hooks.json` 은 그대로다.
+
 **`Stop` 의 "발화 5조건"은 `judge.Prescribe` 가 부르는 생성기 다섯이다** —
 `lane-turn` · `overlap` · `outside` · `unclaimed` · `silent`(`judge/prescribe.go` 의 상수 다섯).
 넷에서 다섯이 된 것은 랜딩 레인의 **차례 통지**(`lane-turn`)가 들어오면서다.
@@ -4009,9 +4012,34 @@ UTC 로 옮기면 범위를 넘을 수 있고, 그 글은 적혀도 다시 읽�
 **fork 나무는 「미확인」이다.** 이 판은 워크트리 fork 커밋의 나무를 받지 않는다 - 브랜치 몫 서브 프로젝트 판정이 관측을 읽게 되면 fork
 쪽은 미확인으로 다룬다(그림자 비교 카드 몫).
 
+**보내는 쪽(클라이언트 몫).** 관측 함수는 `observe.Observer.Once` 하나이고, 세 표면이 모두 `cmd/fd` 의 `observeWith`(대상 판정 → 송신
+어댑터 → Once)만 지난다.
+
+- **대상은 세션이 증명한 좌표뿐이다.** 세션 열기가 서버에서 새로 받은 응답이면(캐시 갈래는 아니다) 그 응답이 채택한 프로젝트 · 기본 브랜치를
+  `obs/<origin 열쇠>/hint-<저장소 열쇠>.json`(세션 단서)에 남긴다. 목적지는 일반 요청과 같은 고르기(`SelectServer`)의 서버 항목이고, 자격은
+  그 항목이 그 주소의 origin 에서 받은 저장 토큰(`TokenFor`)뿐이다. `ResolveEndpointFor` 를 쓰지 않는다 - 그것은 `FD_TOKEN` 을 origin
+  대조 전에 돌려주고 `FD_URL` 이 다른 등록 서버의 토큰을 고를 수 있다. `FD_URL` · `FD_TOKEN` 이 있으면 관측은 건너뛴다. 단서 없음 · 묶기와
+  단서의 프로젝트 다름 · 같은 (origin, 프로젝트) 를 다른 저장소도 주장 · 토큰 없음도 건너뛴다(git · 네트워크 0).
+- **전송**: PUT 은 리다이렉트를 전부 거절하는 HTTP 사본(같은 origin 의 다른 경로도), healthz 는 자격 없이. 응답 본문은 64 KiB 까지만 읽고,
+  출력 · 상태에는 허용 목록 코드만 남긴다(서버 message · 본문 원문은 없다).
+- **훅 찌르기**(SessionStart 배너 뒤 · PostToolUse beat 뒤 · Stop 의 좌표 확인 갈래 - 재진입 · 대기 갈래는 안 찌른다): 파일만 읽어 대상을
+  판정하고, 관측 상태는 쓰지 않는다. 예약 파일(`poke-v1.json`)만 비대기 잠금(`poke.lock`) 안에서 읽고-쓴다 - 저장소 2초 · 서버 4초 간격,
+  물러섬 · 자격 물러섬 · 음성 능력 · 예산 양보 문턱(남은 토큰 4 미만)을 읽기 전용으로 잰다. 통과면 `fd observe --background` 를 새 세션
+  (Setsid) · 표준 입출력 없음으로 띄우고 기다리지 않는다. 유닉스만 - 그 밖은 취소가 손자 git 을 거둔다고 보장하지 못해 자동 분리 실행이
+  없다. 자식은 `newApp` **전에** 갈려(저장소 좌표를 기한 없는 git 으로 다시 풀지 않는다) 좌표를 인자로만 받고, 프로세스 시작부터 15초 한
+  기한 안에서 잠금을 한 번만 재며, 기한을 넘기면 스스로 끝낸다. 물러섬 · 예산은 잠금 안에서 다시 잰다.
+- **요청 전 동기 관측**: `Client.Write` 맨 앞의 꽂개. 표(`writeObserveTrigger` - 모든 쓰기 명령이 「관측함/안 함」으로 올라 있고 시험이
+  소스의 `Write` 호출 전부와 맞댄다)에서 pick · finish · land(acquire · report) · project-sub 만, 요청 본문 · 경로의 대상 프로젝트가 관측
+  대상과 같을 때만. 부모 기한을 줄이지도 늘리지도 않는다: 부모에 기한이 있으면 남은 몫이 8초 이상일 때만 `min(3초, 남은 몫 − 5초)`, 없으면
+  3초인 부모의 자식 ctx. 한 프로세스에서 같은 대상은 30초에 한 번(닫기 훅의 pick → finish 둘째는 건너뜀), 30초 안 미도달 기록이 있으면
+  건너뜀, 잠금 대기 0.5초. `fd lane wait` 의 둘째 취득부터는 `WithoutSync`. 아웃박스 재생은 `Write` 를 안 지나 관측하지 않는다. 실패 ·
+  건너뜀은 원래 요청에 영향이 없고 사람 CLI 만 stderr 한 줄이다(끔 · 덮어쓰기 · 토큰 없음 · 단서 없음은 침묵).
+- **끄기**: `obs/off` 파일(`fd observe --off|--on`) 또는 `FD_OBSERVE=0`. 대상 판정의 맨 앞이라 훅 자식 · git · healthz · 관측 HTTP 가 모두
+  0 이다. 처음 깔 때의 켜는 절차는 README 「기기 관측」 줄.
+
 ### CLI `bin/fd`
 
-`status open beat note next pick add finish close move label assign inbox parent amend attach show after land lane claim project alloc setup login logout whoami doctor agent admin migrate import export`
+`status open beat note next pick add finish close move label assign inbox parent amend attach show after land lane claim project alloc observe setup login logout whoami doctor agent admin migrate import export`
 
 **`serve`·`mcp`·`hook` 처럼 사람이 직접 안 부르는 서브명령이 이 목록 밖에 있다.**
 `selfcheck` 가 그중 하나다 — 자동 갱신 축이 새 바이너리를 **자식으로 돌려 검증**할 때만 쓴다(§7).

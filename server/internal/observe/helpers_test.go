@@ -151,6 +151,16 @@ type fakeSender struct {
 	maxFlight atomic.Int32
 	reply     func(body []byte) Reply
 	hold      time.Duration
+	origin    string // Bound - 비면 testTarget 의 것
+	cred      string
+}
+
+func (s *fakeSender) Bound() (string, string) {
+	if s.origin == "" {
+		t := testTarget()
+		return t.Origin, t.CredFP
+	}
+	return s.origin, s.cred
 }
 
 func (s *fakeSender) Capability(context.Context) (Capability, error) {

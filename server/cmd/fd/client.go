@@ -257,6 +257,9 @@ type Client struct {
 	attachLimits *blob.Limits
 	// sendHeld 는 첨부 보류를 이번 재생에서 풀 아웃박스 줄 하나의 키다(fd attach --send-held).
 	sendHeld string
+	// observe 는 요청 전 동기 관측 자리다(App.wireClient 가 꽂는다 - nil 이면 없다). Write 맨 앞에서 부른다 - 아웃박스 재생(Flush)은 Write 를
+	// 안 지나므로 관측하지 않는다.
+	observe func(ctx context.Context, cmd, path string, body any)
 }
 
 // newClient 는 클라이언트를 조립한다.
@@ -529,6 +532,9 @@ type WriteResult struct {
 // 그림 · 영상 · 파일 줄을 바꾸고(attachPrepare), 바꾼 바이트로 멱등 키 · POST · 아웃박스 적재를 한다. MCP 넷 · CLI · 닫기 훅이 모두
 // 이 함수를 지난다.
 func (c *Client) Write(ctx context.Context, cmd, path string, body any) (WriteResult, error) {
+	if c.observe != nil {
+		c.observe(ctx, cmd, path, body)
+	}
 	body, pw, err := c.attachPrepare(ctx, cmd, path, body)
 	if err != nil {
 		return WriteResult{}, err
@@ -780,6 +786,9 @@ type healthzResponse struct {
 	// PickOpenChildren 은 서버가 열린 자식이 있는 부모의 새 선점을 거절하는가다(능력 표지 - 진단용). 집은 응답의 경고는 이 칸이 아니라
 	// 그 선점 응답 자신의 표지로 판정한다(pickcaveat.go - 따로 읽으면 두 요청 사이 배포로 다른 서버를 잰다).
 	PickOpenChildren bool `json:"pick_open_children"`
+	// Observations 는 서버가 기기 관측(PUT /api/v1/observations)을 받는가다(능력 표지). 옛 서버는 칸이 없어 거짓으로 온다 - 관측 송신
+	// 어댑터(observe_send.go)가 그때 보내지 않는다.
+	Observations bool `json:"observations"`
 	// SelfUpdate 는 서버의 자동 갱신 축이다(internal/api.SelfUpdateStatus 와 같은 모양).
 	// 이 축을 안 내는 옛 서버면 전부 제로값이다 — Watching=false·Reason="" 이 되고,
 	// 그 침묵은 "안 보고 있다"가 아니라 "이 축을 아직 모른다"다. 옛 서버 대조는

@@ -1071,8 +1071,11 @@ func (a *App) runLaneWaitWith(ctx context.Context, args []string, out io.Writer,
 		return 1
 	}
 	a.cli.Session = sess
+	// 요청 전 관측은 첫 취득에서만 한다 - 차례를 기다리며 되풀이하는 취득이 관측을 되풀이하지 않게(observe_seam.go).
+	actx := ctx
 	acquire := func() (service.LandResult, bool) {
-		res, err := a.cli.Write(ctx, CmdLandAcquire, landingPath, landReq{
+		defer func() { actx = WithoutSync(ctx) }()
+		res, err := a.cli.Write(actx, CmdLandAcquire, landingPath, landReq{
 			Project: a.TargetProject(*project), SessionID: sess, Mode: api.LandModeAcquire, Resources: resources,
 		})
 		if err != nil || !res.Sent {

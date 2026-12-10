@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/buildinfo"
@@ -71,6 +72,13 @@ type App struct {
 	now    func() time.Time
 	// hookCC · flagCC 는 이 실행이 받은 세션 cc 다(훅 페이로드 · --cc-session). 첨부 허용 뿌리(세션 스크래치)를 정하는 attachCC 가 읽는다.
 	hookCC, flagCC string
+
+	// 관측(observe_seam.go): obsLast 는 이 프로세스의 요청 전 관측 기억((origin, project) → 시각, obsMu 아래), obsHuman 은 사람 CLI 의
+	// stderr(mcp · hook 이면 nil - 침묵), obsSpawn 은 훅 자식 띄우기(nil 이면 spawnObserveChild - 시험이 바꾼다).
+	obsMu    sync.Mutex
+	obsLast  map[string]time.Time
+	obsHuman io.Writer
+	obsSpawn func(args []string) error
 }
 
 func newApp(env func(string) (string, bool), log *slog.Logger, cwd string, stdin io.Reader) *App {
@@ -127,7 +135,7 @@ func newApp(env func(string) (string, bool), log *slog.Logger, cwd string, stdin
 		stdin:      stdin,
 		now:        func() time.Time { return time.Now().UTC() },
 	}
-	a.wireAttach(cli)
+	a.wireClient(cli)
 	return a
 }
 
@@ -143,7 +151,7 @@ func (a *App) bindProject(p ProjectCoord) {
 	}
 	cli := newClientFor(a.sd, a.env, homeDir(a.env), p.CommonDir, a.log)
 	cli.Session = a.cli.Session
-	a.wireAttach(cli)
+	a.wireClient(cli)
 	a.cli, a.cliRepo = cli, p.CommonDir
 	if w := strings.TrimSpace(cli.Endpoint.Warn); w != "" && !strings.Contains(a.notice, w) {
 		a.notice = strings.TrimSpace(a.notice + " · " + w)
@@ -334,6 +342,7 @@ func (a *App) openSession(ctx context.Context, in openReq) (res service.SessionR
 		}
 		a.cli.Session = res.Session.ID
 		a.adoptResolvedProject(res.Project.ID)
+		a.rememberSessionHint(in, res) // 서버에서 새로 받은 응답만 - 캐시 갈래는 단서를 안 쓴다
 		key := sessionCachePath + "/" + ccSession
 		if cerr := a.cli.Cache.Put(key, raw, a.now()); cerr != nil {
 			a.log.Warn("세션 캐시 보관 실패", "error", cerr.Error())

@@ -536,6 +536,7 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	}
 	in.FirstLineTail += agentTail
 	emitContext(out, "SessionStart", a.lang.Text(RenderSessionStart(in)))
+	a.pokeObserve("hook:session-start")
 }
 
 // findWindow 는 내 조상 사슬 위의 비콘을 찾는다.
@@ -665,6 +666,7 @@ func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) 
 func (a *App) hookPostTool(ctx context.Context, p HookPayload) {
 	a.bindHookCWD(p)
 	_, _ = a.beatFromHook(ctx, p, model.SignalTool, DropIgnoredPaths(a.log, EditedPaths(p.ToolInput, p.CWD)))
+	a.pokeObserve("hook:post-tool")
 }
 
 // hookPreCompact 는 압축 직전에 초안 판단을 남긴다.
@@ -784,6 +786,8 @@ func (a *App) hookStop(ctx context.Context, p HookPayload, perr error, out io.Wr
 		return
 	}
 	a.bindHookCWD(p)
+	// 관측 찌르기는 좌표를 확인한(bindHookCWD 를 지난) 이 갈래에서만 - 재진입 · 대기 갈래는 위에서 이미 돌아갔다.
+	defer a.pokeObserve("hook:stop")
 	cc := a.ccSessionID(p.SessionID)
 	if cc == "" {
 		a.log.Warn("stop: 세션 id 를 못 읽어 처방을 못 냈다")

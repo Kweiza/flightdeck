@@ -42,6 +42,8 @@ func (s roundSender) Capability(ctx context.Context) (observe.Capability, error)
 	return observe.Capability{Observations: hz.Observations}, err
 }
 
+func (s roundSender) Bound() (string, string) { return s.ts.URL, observe.CredFP(s.tok) }
+
 func (s roundSender) Put(ctx context.Context, body []byte) observe.Reply {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPut, s.ts.URL+model.ObservationsPath, bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+s.tok)

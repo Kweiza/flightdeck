@@ -35,6 +35,7 @@ const (
 	SkipUnreachable      Skip = "unreachable"              // 방금 서버에 닿지 못했다(동기 관측만 건너뛴다)
 	SkipBudget           Skip = "budget"                   // origin 예산이 모자라다
 	SkipCollectFailed    Skip = "collect_failed"           // 워크트리 목록 · 기본 브랜치를 못 읽었다
+	SkipSenderMismatch   Skip = "sender_mismatch"          // 송신의 목적지 · 자격이 대상과 다르다(배선 결함 - 보내지 않는다)
 )
 
 // hintMaxAge 는 같은 좌표 주장을 셀 때 쓰는 단서의 나이 상한이다.

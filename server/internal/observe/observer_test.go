@@ -365,3 +365,15 @@ func TestObsHelperProcess(t *testing.T) {
 	}
 	fmt.Printf("RESULT skip=%s puts=%d\n", skip, s.puts())
 }
+
+// 송신의 목적지 · 자격이 대상과 다르면(배선 결함) git · 능력 · PUT 0 으로 건너뛴다 - 잠금 · 순번을 고른 대상과 다른 서버로 가지 않는다.
+func TestOnceRefusesASenderBoundElsewhere(t *testing.T) {
+	for name, bind := range map[string][2]string{"다른 origin": {"https://other.test", CredFP("tok")}, "다른 자격": {"https://fd.test", CredFP("x")}} {
+		o, g, s, _ := newObs(t)
+		s.origin, s.cred = bind[0], bind[1]
+		r := o.Once(context.Background(), testTarget(), "cmd:observe", Options{})
+		if r.Skip != SkipSenderMismatch || g.execs.Load() != 0 || s.puts() != 0 || s.capCalls != 0 {
+			t.Fatalf("%s: %+v git %d put %d cap %d", name, r, g.execs.Load(), s.puts(), s.capCalls)
+		}
+	}
+}

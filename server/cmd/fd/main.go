@@ -104,6 +104,10 @@ const usage = `fd — flightdeck 클라이언트/서버
                                           이 저장소를 설정의 서버 항목에 묶는다(요청이 그 서버로 간다)
   fd project unregister                   이 저장소의 묶기를 지운다
   fd alloc <counter>                      원자 발번
+  fd observe [--all] [--dry-run] [--json] 이 저장소(--all 이면 묶은 저장소 전부)의 기기 관측을 한 번 올린다 - 그 저장소에서
+                                          세션을 연 서버로, 설정의 저장 토큰으로만(FD_URL · FD_TOKEN 이 있으면 안 보낸다)
+  fd observe --status                     관측 로컬 상태(서버 · 저장소마다 마지막 결과 · 물러섬 · 예산 · git 횟수)
+  fd observe --off | --on                 자동 관측(훅 자식 · 요청 전 관측)을 끄고 켠다. FD_OBSERVE=0 도 끈다
   fd doctor                               이 머신과 서버의 축을 실제로 잰다
   fd login [<url>] [--name <서버>]        기기 코드로 기기 토큰을 받는다(브라우저에서 코드를 넣는다). 토큰은 그 주소에만 실린다.
                                           루프백 밖 평문 http 서버는 그 주소를 보이고 묻는다(비대화형은 --allow-http-to <주소>)
@@ -173,6 +177,14 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 		return 0
 	}
 
+	// ★ 관측의 셋(--background 훅 자식 · --status · --off/--on)은 일반 초기화 **전에** 갈린다 - newApp 은 저장소 좌표를 기한 없는 git 으로
+	// 풀고(resolveProject), 훅 자식은 프로세스 시작부터 한 기한이어야 하며, --status 는 git · 네트워크를 안 부른다(observe.go).
+	if args[0] == "observe" {
+		if code, ok := runObserveEarly(args[1:], env, stdout, log); ok {
+			return code
+		}
+	}
+
 	// ★ --harness 는 **전역**이다. hook 도 mcp 도 같은 선언을 받아야 하고, 서브명령마다
 	// 따로 파싱하면 한 곳만 고칠 때 조용히 어긋난다(DESIGN 「14. 하네스 축」 ②).
 	harness, args := SplitHarnessFlag(args)
@@ -192,6 +204,7 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 	// JSON 계약이라 각자 자기 결과에 싣는다(mcpsrv 꼬리 · 닫기 훅 결과 줄).
 	if args[0] != "mcp" && args[0] != "hook" {
 		defer app.printAttachTail(stdout)
+		app.obsHuman = stderr // 요청 전 관측의 건너뜀 · 실패 한 줄은 사람 CLI 에만(observe_seam.go)
 	}
 	switch args[0] {
 	case "mcp":
@@ -251,6 +264,8 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 		return app.runProject(ctx, args[1:], stdout)
 	case "alloc":
 		return app.runAlloc(ctx, args[1:], stdout)
+	case "observe":
+		return app.runObserve(ctx, args[1:], stdout)
 	case "setup":
 		return app.runSetup(ctx, args[1:], stdout)
 	case "login":

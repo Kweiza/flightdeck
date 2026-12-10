@@ -156,6 +156,7 @@ fd agent install                  # 보드 알림을 이 기기의 세션에 울
 fd agent status                   # fd agent 가 도는지 · 서비스 · 판 · 서버마다 연결
 fd doctor                         # 이 머신과 서버의 상태를 실제로 잰다
 fd attach ./shot.png --item <id>  # 파일 하나를 첨부로 올리고 att: 줄을 낸다(아래 「이 기기에서 올리기」)
+fd observe                        # 이 저장소의 기기 관측을 한 번 올린다(--status 로 상태, --off · --on 으로 자동 관측 끄고 켜기)
 ```
 
 ### 부모 카드(서브태스크)
@@ -407,8 +408,18 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
 - 기기 API(fd agent 가 쓴다, 계정 기기 토큰만): `PUT /api/v1/devices/self/sessions`(살아 있는 세션 목록) ·
   `GET /api/v1/devices/self/attempts`(이 기기가 지금 울릴 시도) · `POST /api/v1/notifications/{id}/delivered`(시도 결과 보고 - 수신 확인이
   아니다). 칸 · 오류 코드는 DESIGN 「알림 원장」의 「기기 API」.
-- 기기 관측(계정 기기 토큰만): `PUT /api/v1/observations` 는 기기가 저장소 하나를 채집한 전체 스냅숏을 받는다. 아직 이것을 보내는
-  fd 는 없다(수집기는 다음 판) - 서버가 받는지는 `/healthz` 의 `observations` 로 안다. 칸 · 상한 · 오류 코드는 DESIGN 「기기 관측」.
+- 기기 관측(계정 기기 토큰만): `PUT /api/v1/observations` 는 기기가 저장소 하나를 채집한 전체 스냅숏을 받는다. 서버가 받는지는
+  `/healthz` 의 `observations` 로 안다. 칸 · 상한 · 오류 코드는 DESIGN 「기기 관측」.
+  - 보내는 쪽은 fd 다: 훅(SessionStart · PostToolUse · Stop)이 관측 자식(`fd observe --background`, 유닉스만)을 띄우고, pick · finish ·
+    land · `fd project sub` 는 요청 전에 한 번(3초 안, 같은 대상은 프로세스마다 30초에 한 번) 올린다. 사람은 `fd observe`(`--all` ·
+    `--dry-run` · `--json`)로 부르고 `fd observe --status` 로 로컬 상태를 본다.
+  - 그 저장소에서 세션을 연 서버로, 설정에 저장된 그 서버 주소의 기기 토큰으로만 간다. `FD_URL` · `FD_TOKEN` 덮어쓰기가 있거나 세션을 연
+    적이 없거나 저장 토큰이 없으면 보내지 않는다(git 도 안 부른다).
+  - **끄기**: `fd observe --off`(또는 `FD_OBSERVE=0`)면 훅 자식 · 요청 전 관측 · `fd observe` 가 모두 쉰다 - 끄기 파일은
+    `${FD_STATE_DIR:-~/.flightdeck}/obs/off` 다. 이 판을 처음 깔면 그 순간 모든 세션의 훅이 관측 자식을 띄우므로 끈 채로 깔고 한 번 올려
+    본 뒤 켠다. 깔기 **전**(옛 fd 는 `observe` 를 모른다): `( set -eu; d="${FD_STATE_DIR:-$HOME/.flightdeck}/obs"; mkdir -p -m 700 "$d"; : > "$d/off" )`.
+    깐 뒤: `( set -eu; fd observe --on; fd observe || { fd observe --off; exit 1; }; fd observe --status )` - `fd observe` 가 「관측 올림」
+    으로 0 이 아니면 다시 끄고 1 로 끝난다.
 
 ### 스킬 4개
 

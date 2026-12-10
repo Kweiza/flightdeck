@@ -1,0 +1,544 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/gitreader"
+	"github.com/kweiza/flightdeck/internal/observe"
+)
+
+// `fd observe` - 기기 관측의 사람 표면(설계 「fd observe CLI」). 관측 함수는 observe.Observer.Once 하나다: 이 파일 · 훅 자식 · 요청 전
+// 동기 관측(observe_seam.go)이 모두 observeWith 를 거쳐 그것만 부른다.
+//
+//	fd observe                 이 저장소 한 번(trigger cmd:observe)
+//	fd observe --all           묶기(repos[]) 전부 + 지금 저장소, origin 마다 고루틴 하나
+//	fd observe --dry-run       채집 · 검사까지(순번 · 상태 · 송신 없음)
+//	fd observe --json          결과를 JSON 한 줄로
+//	fd observe --status        로컬 파일만 읽는다(git · 네트워크 0)                       ┐
+//	fd observe --off | --on    자동 관측 끄기 · 켜기(파일)                                 ├ 일반 초기화(newApp) 전에 분기한다
+//	fd observe --background --trigger hook:<x> --common-dir <p>   훅 자식(숨김)            ┘
+//
+// 종료: 0 = 올림(accepted · unchanged) · 마른 실행, 1 = 시도했으나 못 올림(stale 포함), 2 = 사용법, 3 = 시도 안 함(건너뜀). --all 은 1 > 3 > 0.
+
+const (
+	obsCLIBudget     = 30 * time.Second // 사람 명령 한 번의 기한
+	obsCLILockWait   = 5 * time.Second
+	obsChildDeadline = 15 * time.Second // 훅 자식: 프로세스 시작부터 끝까지 한 기한
+	obsChildGrace    = 2 * time.Second  // 그 기한을 넘기면 스스로 끝낸다(기한을 안 듣는 대기가 있어도)
+)
+
+// obsRoot 는 관측 로컬 파일의 뿌리다(설정 파일 옆의 obs - FD_STATE_DIR 이 있으면 그 아래). 자리 계산은 ConfigPath 한 곳을 따른다.
+func obsRoot(get func(string) (string, bool), home string) string {
+	p, _ := ConfigPath(get, home)
+	return filepath.Join(filepath.Dir(p), "obs")
+}
+
+// envGetter 는 주입 환경을 observe 의 getenv 꼴로 낸다.
+func envGetter(get func(string) (string, bool)) func(string) string {
+	return func(k string) string { v, _ := get(k); return v }
+}
+
+// obsEnvOverride 는 이 실행에 요청 주소 · 토큰의 환경 덮어쓰기가 있는가다. 관측은 덮어쓰기를 따라가지 않는다(건너뛴다).
+func obsEnvOverride(get func(string) (string, bool)) bool {
+	for _, k := range []string{"FD_URL", "FD_TOKEN"} {
+		if v, ok := get(k); ok && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// obsPlan 은 저장소 하나의 관측 재료다 - 파일 · 환경에서만 읽었다(git · 네트워크 0). Dest 는 대상 판정이 통과할 때만 쓴다.
+type obsPlan struct {
+	Root string
+	In   observe.TargetInput
+	Dest obsDest
+}
+
+// loadObsPlan 은 저장소(git 공통 디렉토리 commonDir)의 관측 재료를 읽는다. 끄기 · 환경 덮어쓰기면 그 밖은 읽지 않는다(끄기가 맨 앞).
+// 서버는 일반 요청과 같은 고르기(SelectServer)이고, 자격은 그 항목이 그 주소의 origin 에서 받은 저장 토큰(TokenFor)뿐이다.
+func loadObsPlan(get func(string) (string, bool), home, commonDir string, now time.Time) obsPlan {
+	p := obsPlan{Root: obsRoot(get, home)}
+	p.In = observe.TargetInput{Off: observe.IsOff(p.Root, envGetter(get)), EnvOverride: obsEnvOverride(get), Now: now}
+	if p.In.Off || p.In.EnvOverride {
+		return p
+	}
+	if strings.TrimSpace(commonDir) != "" {
+		if real, err := filepath.EvalSymlinks(commonDir); err == nil {
+			p.In.CommonDir = real
+		}
+	}
+	path, _ := ConfigPath(get, home)
+	cfg, _, _ := LoadConfig(path)
+	key := commonDir
+	r := cfg.Repo(commonDir)
+	if r < 0 && p.In.CommonDir != "" {
+		if r = cfg.Repo(p.In.CommonDir); r >= 0 {
+			key = p.In.CommonDir
+		}
+	}
+	if r >= 0 {
+		b := cfg.Repos[r]
+		p.In.Binding = &observe.Binding{Server: b.Server, Project: b.Project, Fingerprint: slices.Clone(b.Fingerprint)}
+	}
+	sel, _, _ := cfg.SelectServer(key)
+	if sel < 0 {
+		return p
+	}
+	e := cfg.Servers[sel]
+	u := serverURL(e)
+	origin, ok := OriginOf(u)
+	if !ok {
+		return p
+	}
+	p.In.Server = &observe.ServerEntry{Name: e.Name, Origin: origin}
+	if tf, found, _, _ := cfg.TokenFor(path, e.Name, origin); found {
+		p.In.Token = tf.Token
+	}
+	p.In.Hints = observe.LoadHints(p.Root, origin)
+	pc, _ := cfg.PlaintextConsentAt(u)
+	p.Dest = obsDest{Server: e.Name, URL: strings.TrimRight(strings.TrimSpace(u), "/"), Token: p.In.Token, Consent: pc.URL, CfgPath: path}
+	return p
+}
+
+// deviceGit 은 관측의 git 이다 - 대상의 주 저장소를 기기 관측용 제한 실행 정책으로 읽고, 로그는 이 실행의 로거로 낸다.
+func deviceGit(log *slog.Logger) func(observe.Target) observe.Git {
+	return func(t observe.Target) observe.Git {
+		return gitreader.New(t.MainPath, gitreader.WithDevicePolicy(), gitreader.WithLogger(log))
+	}
+}
+
+// observeWith 는 관측 한 번의 유일한 입구다: 대상 판정(순수) → 송신 어댑터(설정의 목적지) → Once. 판정이 막으면 git · 네트워크 0 이다.
+func observeWith(ctx context.Context, p obsPlan, get func(string) (string, bool), trigger string, opt observe.Options,
+	log *slog.Logger) (observe.Target, observe.Result) {
+	t, skip, claimed := observe.JudgeTarget(p.In)
+	if skip != "" {
+		return t, observe.Result{Outcome: observe.ResSkipped, Skip: skip, Claimed: claimed}
+	}
+	return t, onceObs(ctx, p, t, get, trigger, opt, log)
+}
+
+// onceObs 는 판정을 지난 대상 t 를 p 의 목적지로 한 번 관측한다(Observer.Once).
+func onceObs(ctx context.Context, p obsPlan, t observe.Target, get func(string) (string, bool), trigger string, opt observe.Options,
+	log *slog.Logger) observe.Result {
+	ob := &observe.Observer{Root: p.Root, Git: deviceGit(log), Sender: newObsSender(p.Dest, log), Getenv: envGetter(get), Log: log}
+	return ob.Once(ctx, t, trigger, opt)
+}
+
+// obsExit 는 결과의 종료 코드다. 순수 함수다.
+func obsExit(r observe.Result) int {
+	switch {
+	case r.Sent() || r.Outcome == observe.ResDryRun:
+		return 0
+	case r.Outcome == observe.ResSkipped:
+		return 3
+	}
+	return 1
+}
+
+// obsExitAll 은 여러 결과의 종료 코드다(1 > 3 > 0). 순수 함수다.
+func obsExitAll(rs []observe.Result) int {
+	code := 0
+	for _, r := range rs {
+		switch c := obsExit(r); {
+		case c == 1:
+			return 1
+		case c == 3:
+			code = 3
+		}
+	}
+	return code
+}
+
+// obsSkipText 는 건너뜀 사유의 한국어 한 줄이다.
+var obsSkipText = map[observe.Skip]string{
+	observe.SkipOff:              "관측이 꺼져 있다(fd observe --on 으로 켠다)",
+	observe.SkipEnvOverride:      "FD_URL · FD_TOKEN 덮어쓰기가 있다 - 관측은 설정의 저장 토큰으로만 보낸다",
+	observe.SkipNoServer:         "이 저장소가 고를 서버 항목이 설정에 없다",
+	observe.SkipBindingBroken:    "이 저장소의 묶기가 설정에 없는 서버를 가리킨다",
+	observe.SkipNoDeviceToken:    "그 서버 주소에서 받은 저장 토큰이 없다(fd login)",
+	observe.SkipNoSessionHint:    "이 저장소에서 그 서버로 세션을 연 기록이 없다(fd open 뒤 다시)",
+	observe.SkipBindingProject:   "묶기의 프로젝트가 세션이 연 프로젝트와 다르다",
+	observe.SkipClaimedTwice:     "같은 프로젝트를 이 기기의 다른 저장소도 주장한다",
+	observe.SkipBadBranch:        "세션이 알려 준 기본 브랜치 이름을 보낼 수 없다",
+	observe.SkipWorktreePath:     "워크트리 경로를 그대로 보낼 수 없다(UTF-8 이 아니거나 꼴 밖)",
+	observe.SkipTooManyWorktrees: "워크트리가 상한을 넘었다",
+	observe.SkipNoFingerprint:    "저장소 지문(뿌리 커밋)이 없다",
+	observe.SkipNoLock:           "이 플랫폼은 파일 잠금을 못 건다",
+	observe.SkipBusy:             "같은 서버의 다른 관측이 진행 중이다",
+	observe.SkipBackoff:          "서버가 물러서라 했다 - 잠시 뒤 다시",
+	observe.SkipCredBackoff:      "이 토큰이 거절됐다 - 잠시 뒤 다시(토큰을 바꾸면 바로 풀린다)",
+	observe.SkipNoProject:        "서버에 이 프로젝트가 없다 - 10분 뒤 다시",
+	observe.SkipNoCapability:     "서버가 관측을 받지 않는다(서버 판이 낡았다)",
+	observe.SkipUnreachable:      "방금 서버에 닿지 못했다",
+	observe.SkipBudget:           "관측 예산이 모자라다 - 잠시 뒤 다시",
+	observe.SkipCollectFailed:    "저장소를 읽지 못했다",
+	observe.SkipRecentPoke:       "방금 찔렀다",
+	observe.SkipSenderMismatch:   "송신 목적지가 대상과 다르다(결함 - 보내지 않았다)",
+}
+
+func obsSkipLine(r observe.Result) string {
+	s := obsSkipText[r.Skip]
+	if s == "" {
+		s = string(r.Skip)
+	}
+	if r.Reason != "" {
+		s += " (" + r.Reason + ")"
+	}
+	if len(r.Claimed) > 0 {
+		s += ": " + clip(strings.Join(r.Claimed, ", "), 400)
+	}
+	return "관측 안 함: " + s
+}
+
+// renderObs 는 결과 한 줄이다. 서버 message · 본문 원문은 싣지 않는다(허용 목록 코드 · 사유 코드만).
+func renderObs(t observe.Target, r observe.Result) string {
+	switch r.Outcome {
+	case observe.ResSkipped:
+		return obsSkipLine(r)
+	case observe.ResDryRun:
+		return fmt.Sprintf("관측 마른 실행 · %s · %s · 워크트리 %d · %d바이트 · git %d회", t.ServerName, t.Project, r.Worktrees, r.Bytes, r.GitExecs)
+	}
+	if r.Sent() {
+		return fmt.Sprintf("관측 올림 · %s · %s · seq %d · 워크트리 %d · 나이 %dms · git %d회 · 다음 %d초",
+			t.ServerName, t.Project, r.Seq, r.Worktrees, r.AgeMS, r.GitExecs, r.NextAfterS)
+	}
+	what := r.Outcome
+	switch r.Outcome {
+	case observe.OutUnreachable:
+		what = "서버 미도달"
+	case observe.OutResultLost:
+		what = "결과 모름(다시 보내지 않는다)"
+	case observe.ResDiscarded:
+		what = "나이가 넘어 버렸다"
+	case observe.ResBug:
+		what = "보낼 본문의 결함"
+	case observe.ResLocal:
+		what = "로컬 파일을 못 썼다"
+	}
+	var tail []string
+	if r.Status != 0 {
+		tail = append(tail, fmt.Sprint(r.Status))
+	}
+	for _, s := range []string{r.Load, r.Code, r.Reason} {
+		if s != "" {
+			tail = append(tail, s)
+		}
+	}
+	return strings.TrimSpace("관측 못 올림: " + what + " " + strings.Join(tail, " "))
+}
+
+// obsJSON 은 --json 의 한 줄이다.
+type obsJSON struct {
+	Repo        string   `json:"repo,omitempty"`
+	Server      string   `json:"server,omitempty"`
+	Project     string   `json:"project,omitempty"`
+	Outcome     string   `json:"outcome"`
+	Skip        string   `json:"skip,omitempty"`
+	Load        string   `json:"load,omitempty"`
+	Status      int      `json:"status,omitempty"`
+	Code        string   `json:"code,omitempty"`
+	Reason      string   `json:"reason,omitempty"`
+	WantUnknown bool     `json:"want_unknown,omitempty"`
+	Seq         int64    `json:"seq,omitempty"`
+	AgeMS       int64    `json:"age_ms,omitempty"`
+	Worktrees   int      `json:"worktrees"`
+	GitExecs    int64    `json:"git_execs"`
+	Bytes       int      `json:"bytes"`
+	CollectMS   int64    `json:"collect_ms"`
+	NextAfterS  int      `json:"next_after_s,omitempty"`
+	Refused     int      `json:"refused,omitempty"`
+	Claimed     []string `json:"claimed,omitempty"`
+}
+
+func toObsJSON(repo string, t observe.Target, r observe.Result) obsJSON {
+	return obsJSON{Repo: repo, Server: t.ServerName, Project: t.Project, Outcome: r.Outcome, Skip: string(r.Skip), Load: r.Load,
+		Status: r.Status, Code: r.Code, Reason: r.Reason, WantUnknown: r.WantUnknown, Seq: r.Seq, AgeMS: r.AgeMS, Worktrees: r.Worktrees,
+		GitExecs: r.GitExecs, Bytes: r.Bytes, CollectMS: r.CollectMS, NextAfterS: r.NextAfterS, Refused: r.Refused, Claimed: r.Claimed}
+}
+
+// runObserve 는 일반 경로의 `fd observe`(한 번 · --all · --dry-run · --json)다.
+func (a *App) runObserve(ctx context.Context, args []string, out io.Writer) int {
+	fs := newFlagSet("observe")
+	all := fs.Bool("all", false, "묶은 저장소 전부와 지금 저장소를 관측한다(서버마다 따로)")
+	dry := fs.Bool("dry-run", false, "채집 · 검사까지만 한다(순번 · 상태 · 송신 없음)")
+	asJSON := fs.Bool("json", false, "결과를 JSON 으로 낸다")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(ctx, obsCLIBudget)
+	defer cancel()
+	opt := observe.Options{LockWait: obsCLILockWait, DryRun: *dry}
+	home := homeDir(a.env)
+	repos := []string{a.proj.CommonDir}
+	if *all {
+		repos = a.observeAllRepos(home)
+	}
+	now := time.Now()
+	plans := make([]obsPlan, len(repos))
+	for i, repo := range repos {
+		plans[i] = loadObsPlan(a.env, home, repo, now)
+	}
+	results := observeRepos(ctx, plans, func(ctx context.Context, p obsPlan) (observe.Target, observe.Result) {
+		return observeWith(ctx, p, a.env, "cmd:observe", opt, a.log)
+	})
+	var rs []observe.Result
+	for i, res := range results {
+		rs = append(rs, res.r)
+		switch {
+		case *asJSON:
+			b, _ := json.Marshal(toObsJSON(repos[i], res.t, res.r))
+			fmt.Fprintln(out, string(b))
+		case *all:
+			fmt.Fprintf(out, "%s: %s\n", clip(repos[i], 200), renderObs(res.t, res.r))
+		default:
+			fmt.Fprintln(out, renderObs(res.t, res.r))
+		}
+	}
+	return obsExitAll(rs)
+}
+
+// observeAllRepos 는 --all 의 저장소 목록이다: 지금 저장소 + 설정의 묶기 전부(실경로로 겹침을 뺀다).
+func (a *App) observeAllRepos(home string) []string {
+	path, _ := ConfigPath(a.env, home)
+	cfg, _, _ := LoadConfig(path)
+	cands := []string{a.proj.CommonDir}
+	for _, b := range cfg.Repos {
+		cands = append(cands, b.CommonDir)
+	}
+	var out, seen []string
+	for _, cd := range cands {
+		if strings.TrimSpace(cd) == "" {
+			continue
+		}
+		k := cd
+		if real, err := filepath.EvalSymlinks(cd); err == nil {
+			k = real
+		}
+		if !slices.Contains(seen, k) {
+			seen, out = append(seen, k), append(out, cd)
+		}
+	}
+	return out
+}
+
+type obsRepoResult struct {
+	t observe.Target
+	r observe.Result
+}
+
+// observeRepos 는 저장소마다 관측하되 서버(origin)마다 고루틴 하나다 - 한 서버의 대기가 다른 서버를 막지 않고, 같은 서버 안은 차례로
+// 간다(send.lock 도 origin 단위다). 서버를 못 정한 저장소는 각자 판정만 한다(git · 네트워크 0). 결과는 plans 의 순서다.
+func observeRepos(ctx context.Context, plans []obsPlan, one func(context.Context, obsPlan) (observe.Target, observe.Result)) []obsRepoResult {
+	out := make([]obsRepoResult, len(plans))
+	groups := map[string][]int{}
+	var order []string
+	for i, p := range plans {
+		k := fmt.Sprintf("plan:%d", i)
+		if p.In.Server != nil {
+			k = "origin:" + p.In.Server.Origin
+		}
+		if _, ok := groups[k]; !ok {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], i)
+	}
+	var wg sync.WaitGroup
+	for _, k := range order {
+		wg.Add(1)
+		go func(idx []int) {
+			defer wg.Done()
+			for _, i := range idx {
+				t, r := one(ctx, plans[i])
+				out[i] = obsRepoResult{t, r}
+			}
+		}(groups[k])
+	}
+	wg.Wait()
+	return out
+}
+
+// runObserveEarly 는 일반 초기화(newApp - 저장소 좌표를 기한 없는 git 으로 푼다) **전에** 처리하는 갈래다: --background(훅 자식) ·
+// --status(로컬 파일만) · --off/--on(파일). 해당하지 않으면 handled 가 거짓이다.
+func runObserveEarly(args []string, env func(string) (string, bool), out io.Writer, log *slog.Logger) (code int, handled bool) {
+	early := ""
+	for _, a := range args {
+		switch a {
+		case "--background", "-background", "--status", "-status", "--off", "-off", "--on", "-on":
+			if early != "" {
+				fmt.Fprintln(out, "fd observe: --background · --status · --off · --on 은 하나만 준다")
+				return 2, true
+			}
+			early = strings.TrimLeft(a, "-")
+		}
+	}
+	home := homeDir(env)
+	switch early {
+	case "":
+		return 0, false
+	case "background":
+		return runObserveBackground(args, env, home, log), true
+	case "status":
+		if len(args) != 1 {
+			return 2, true
+		}
+		return runObserveStatus(env, home, out), true
+	}
+	if len(args) != 1 {
+		return 2, true
+	}
+	root := obsRoot(env, home)
+	if early == "off" {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			fmt.Fprintf(out, "관측을 못 껐다: %s\n", clip(err.Error(), 300))
+			return 1, true
+		}
+		if err := os.WriteFile(observe.OffPath(root), nil, 0o600); err != nil {
+			fmt.Fprintf(out, "관측을 못 껐다: %s\n", clip(err.Error(), 300))
+			return 1, true
+		}
+		fmt.Fprintln(out, "관측을 껐다 - 훅 · 요청 전 관측 · fd observe 가 모두 쉰다. 다시 켜려면 fd observe --on")
+		return 0, true
+	}
+	if err := os.Remove(observe.OffPath(root)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(out, "관측을 못 켰다: %s\n", clip(err.Error(), 300))
+		return 1, true
+	}
+	if observe.IsOff(root, envGetter(env)) {
+		fmt.Fprintln(out, "끄기 파일은 지웠지만 FD_OBSERVE=0 이라 이 환경에서는 여전히 꺼져 있다")
+		return 1, true
+	}
+	fmt.Fprintln(out, "관측을 켰다 - fd observe 로 한 번 올려 보고 fd observe --status 로 확인한다")
+	return 0, true
+}
+
+// obsHookTriggers 는 훅 자식이 받는 계기다(서버 trigger 꼴 - 시험이 정규식을 지나는지 잰다).
+var obsHookTriggers = []string{"hook:session-start", "hook:post-tool", "hook:stop"}
+
+// runObserveBackground 는 훅이 띄운 자식이다. 프로세스 시작에서 한 기한(15초, --deadline 이 더 짧으면 그것)으로 대상 판정 → Once(잠금은
+// 한 번만 재고 예산은 양보 문턱까지) → 끝. 좌표는 인자로만 받는다(저장소를 git 으로 다시 풀지 않는다). 기한을 넘기면 스스로 끝낸다.
+func runObserveBackground(args []string, env func(string) (string, bool), home string, log *slog.Logger) int {
+	start := time.Now()
+	fs := flag.NewFlagSet("observe --background", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Bool("background", true, "")
+	trigger := fs.String("trigger", "", "")
+	commonDir := fs.String("common-dir", "", "")
+	deadline := fs.Duration("deadline", obsChildDeadline, "")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 || !slices.Contains(obsHookTriggers, *trigger) ||
+		!filepath.IsAbs(*commonDir) || *deadline <= 0 {
+		return 2
+	}
+	d := min(*deadline, obsChildDeadline)
+	ctx, cancel := context.WithDeadline(context.Background(), start.Add(d))
+	defer cancel()
+	stop := time.AfterFunc(time.Until(start.Add(d+obsChildGrace)), func() { os.Exit(1) })
+	defer stop.Stop()
+	_, r := observeWith(ctx, loadObsPlan(env, home, *commonDir, time.Now()), env, *trigger, observe.Options{Hook: true}, log)
+	return obsExit(r)
+}
+
+// runObserveStatus 는 로컬 파일만 읽어 서버(origin)마다 · 저장소(세션 단서)마다 상태를 낸다. git · 네트워크 0. 서버 message · 토큰은
+// 상태 파일에 없으므로 나올 자리가 없다.
+func runObserveStatus(env func(string) (string, bool), home string, out io.Writer) int {
+	now := time.Now()
+	root := obsRoot(env, home)
+	switch {
+	case observe.IsOff(root, envGetter(env)):
+		fmt.Fprintln(out, "관측: 꺼짐(fd observe --on 으로 켠다)")
+	case obsEnvOverride(env):
+		fmt.Fprintln(out, "관측: 이 환경은 FD_URL · FD_TOKEN 덮어쓰기가 있어 보내지 않는다")
+	default:
+		fmt.Fprintln(out, "관측: 켜짐")
+	}
+	path, _ := ConfigPath(env, home)
+	cfg, _, _ := LoadConfig(path)
+	for _, e := range cfg.Servers {
+		origin, ok := OriginOf(serverURL(e))
+		if !ok {
+			continue
+		}
+		sv := observe.LoadServerState(root, observe.Target{Origin: origin, OriginKey: observe.OriginKey(origin)})
+		fmt.Fprintf(out, "서버 %s · %s\n", e.Name, origin)
+		fmt.Fprintf(out, "  %s\n", obsServerLine(sv, now))
+		for _, h := range observe.LoadHints(root, origin) {
+			p := loadObsPlan(env, home, h.CommonDir, now)
+			t, skip, claimed := observe.JudgeTarget(p.In)
+			fmt.Fprintf(out, "  저장소 %s · 프로젝트 %s\n", clip(h.CommonDir, 200), clip(h.Project, 80))
+			if skip != "" {
+				fmt.Fprintf(out, "    %s\n", obsSkipLine(observe.Result{Skip: skip, Claimed: claimed}))
+				continue
+			}
+			for _, l := range obsRepoLines(observe.LoadRepoState(root, t), now) {
+				fmt.Fprintf(out, "    %s\n", l)
+			}
+		}
+	}
+	return 0
+}
+
+func obsServerLine(sv observe.ServerState, now time.Time) string {
+	parts := []string{"능력 모름"}
+	if sv.CapKnown {
+		parts[0] = fmt.Sprintf("능력 %t(%s 전 확인)", sv.Observations, now.Sub(sv.CapAt).Round(time.Second))
+	}
+	if now.Before(sv.BackoffUntil) {
+		parts = append(parts, fmt.Sprintf("물러섬 %s 남음(%s)", sv.BackoffUntil.Sub(now).Round(time.Second), sv.BackoffWhy))
+	}
+	if now.Before(sv.Cred.Until) {
+		parts = append(parts, fmt.Sprintf("자격 물러섬 %s 남음", sv.Cred.Until.Sub(now).Round(time.Second)))
+	}
+	if !sv.Unreachable.IsZero() {
+		parts = append(parts, fmt.Sprintf("마지막 미도달 %s 전", now.Sub(sv.Unreachable).Round(time.Second)))
+	}
+	if !sv.Budget.At.IsZero() {
+		parts = append(parts, fmt.Sprintf("예산 %.1f(%s 기준)", sv.Budget.Tokens, sv.Budget.At.Local().Format(time.TimeOnly)))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func obsRepoLines(rs observe.RepoState, now time.Time) []string {
+	var out []string
+	switch {
+	case rs.TreePaths == nil:
+		out = append(out, "나무 경로: 모름")
+	default:
+		out = append(out, fmt.Sprintf("나무 경로: %d", len(*rs.TreePaths)))
+	}
+	if rs.Want != nil {
+		out = append(out, fmt.Sprintf("남은 물음: 조상 %d · 파일 %d", len(rs.Want.Ancestry), len(rs.Want.Files)))
+	}
+	if now.Before(rs.NoProjectUntil) {
+		out = append(out, fmt.Sprintf("서버에 프로젝트 없음 - %s 남음", rs.NoProjectUntil.Sub(now).Round(time.Second)))
+	}
+	var execs, perMin int64
+	for _, r := range rs.History {
+		execs += r.GitExecs
+		if now.Sub(r.At) < time.Minute {
+			perMin += r.GitExecs
+		}
+	}
+	out = append(out, fmt.Sprintf("최근 %d건 git %d회 · 지난 1분 git %d회", len(rs.History), execs, perMin))
+	if l := rs.Last; l != nil {
+		s := fmt.Sprintf("마지막: %s 전 %s", now.Sub(l.At).Round(time.Second), l.Outcome)
+		for _, v := range []string{l.Load, l.Code} {
+			if v != "" {
+				s += " " + v
+			}
+		}
+		out = append(out, s+fmt.Sprintf(" · seq %d · 워크트리 %d · git %d회 · %s", l.Seq, l.Worktrees, l.GitExecs, l.Trigger))
+	}
+	return out
+}

@@ -105,6 +105,10 @@ func (o *Observer) Once(ctx context.Context, t Target, trigger string, opt Optio
 	if IsOff(o.Root, o.Getenv) {
 		return skipped(SkipOff)
 	}
+	if origin, cred := o.Sender.Bound(); origin != t.Origin || cred != t.CredFP {
+		o.log().Error("관측 송신의 목적지 · 자격이 대상과 다르다 - 보내지 않는다", "skip", string(SkipSenderMismatch))
+		return skipped(SkipSenderMismatch)
+	}
 	wait := opt.LockWait
 	if opt.Hook {
 		wait = 0
@@ -132,17 +136,13 @@ func (o *Observer) locked(ctx context.Context, t Target, trigger string, opt Opt
 		return r
 	}
 	sv, rs := loadServer(o.Root, t), LoadRepoState(o.Root, t)
-	switch {
-	case now.Before(sv.BackoffUntil):
-		return skipped(SkipBackoff)
-	case sv.Cred.CredFP == t.CredFP && now.Before(sv.Cred.Until):
-		return skipped(SkipCredBackoff)
+	switch s := serverSkip(sv, t, now); {
+	case s != "":
+		return skipped(s)
 	case now.Before(rs.NoProjectUntil):
 		return skipped(SkipNoProject)
 	case opt.QuietIfUnreachable > 0 && !sv.Unreachable.IsZero() && now.Sub(sv.Unreachable) < opt.QuietIfUnreachable:
 		return skipped(SkipUnreachable)
-	case capFresh(sv, now) && !sv.Observations:
-		return skipped(SkipNoCapability)
 	case !opt.DryRun && !sv.Budget.Allow(now, opt.Hook):
 		return skipped(SkipBudget)
 	}
