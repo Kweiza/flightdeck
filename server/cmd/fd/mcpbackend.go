@@ -320,6 +320,9 @@ func (b *mcpBackend) Note(ctx context.Context, in service.NoteInput) (service.No
 }
 
 func (b *mcpBackend) AddItem(ctx context.Context, in service.AddItemInput) (service.AddItemResult, error) {
+	if in.Card != nil {
+		return service.AddItemResult{}, cardFieldsNotWired("add")
+	}
 	if in.Parent != nil {
 		if err := b.app.requireItemParent(ctx); err != nil {
 			return service.AddItemResult{}, &service.RefusedError{What: "add", Reason: err.Error()}
@@ -346,6 +349,11 @@ func (b *mcpBackend) AddItem(ctx context.Context, in service.AddItemInput) (serv
 
 func (b *mcpBackend) Finish(ctx context.Context, in service.FinishInput) (service.FinishResult, error) {
 	var r service.FinishResult
+	for _, f := range in.Followups {
+		if f.Card != nil {
+			return r, cardFieldsNotWired("finish")
+		}
+	}
 	fs := make([]followupReq, 0, len(in.Followups))
 	for _, f := range in.Followups {
 		fs = append(fs, followupReq{
@@ -520,6 +528,9 @@ func (b *mcpBackend) SetLabels(ctx context.Context, in service.LabelInput) (serv
 // 적용된다. 이 백엔드도 (label·note·add·finish·land·pick 과 같이) `b.app.cli.Session` 을
 // 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절이 그 안전 조건이다.
 func (b *mcpBackend) AmendItem(ctx context.Context, in service.AmendInput) (service.AmendResult, error) {
+	if in.Card != nil {
+		return service.AmendResult{}, cardFieldsNotWired(CmdAmend)
+	}
 	b.app.cli.Session = in.SessionID
 	var res service.AmendResult
 	raw, err := b.write(ctx, CmdAmend, amendPath(in.ItemID), amendReq{
@@ -581,4 +592,11 @@ func toLinkWire(in []model.JudgmentLink) []linkWire {
 		out = append(out, linkWire{TargetKind: l.TargetKind, TargetID: l.TargetID})
 	}
 	return out
+}
+
+// cardFieldsNotWired 는 카드 칸(decision · lines)을 아직 REST 전용 경로로 보내지 못하는 이 백엔드의 거절이다 - 칸을 옛 경로에 실으면
+// 서버가 card_fields_route 로 거절하고, 칸을 버리고 보내면 결정 없는 카드가 생긴다. 아무것도 안 보낸다.
+func cardFieldsNotWired(what string) error {
+	return &service.RefusedError{What: what, Reason: "이 클라이언트는 decision · lines 칸을 아직 못 보낸다 - 아무것도 안 보냈다",
+		Guidance: "본문(body)만으로 보내거나 fd 플러그인을 올려라(/fd-update)."}
 }

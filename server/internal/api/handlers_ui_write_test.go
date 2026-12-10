@@ -121,8 +121,9 @@ func TestUITransitionPrincipalsWrite(t *testing.T) {
 	const body = "고를 것\n선택: 예 | 아니오" // 질문 · 보기 묶음 없는 선택: 줄만
 	add := func(t *testing.T, e *env, labels []string, who ...reqOpt) {
 		t.Helper()
-		e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": "c1", "title": "c1", "body": body,
+		e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": "c1", "title": "c1", "body": "고를 것",
 			"labels": labels}, who...), "항목")
+		e.rawExec("UPDATE item SET body = " + sqlLit(body) + " WHERE id = 'c1'") // 옛 꼴(결정 없는 선택: 줄)은 원장에 직접 둔다
 	}
 	note := map[string]any{"project": testProject, "id": "c1", "action": "note", "text": "전환 댓글"}
 	notes := func(e *env) string {

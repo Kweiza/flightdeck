@@ -187,6 +187,7 @@ const (
 	// 자산이 사라진다 — finish_preflight_after_and_links_test.go 가 그 둘을 잠근다.
 	GateFollowupAfter    FinishGate = "followup-after"     // 후속의 선행 형식이 틀렸다(축이 0개 또는 둘 이상)
 	GateJudgmentLinkKind FinishGate = "judgment-link-kind" // 판단 링크의 target_kind 가 열거 밖이다
+	GateCardConvention   FinishGate = "card-convention"    // 새 후속 본문 · 꼬리표가 카드 규약 밖이다(card_convention.go)
 )
 
 // logFinishRefused 는 **트랜잭션에 들어가기도 전에** 끊긴 시도를 원장에 남긴다.

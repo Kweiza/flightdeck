@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -27,6 +28,9 @@ type AmendInput struct {
 	// ExpectBodySHA256 · ExpectOpen 은 조건부 개정이다(store.AmendPatch 의 같은 칸 - 쓰기 Tx 안에서 잰다). 비었으면 옛 동작이다.
 	ExpectBodySHA256 string
 	ExpectOpen       bool
+	// Card 는 카드 칸이다(결정 · 규약 줄 - 전용 경로 /amend/card). Body 와 함께면 Body 는 자유 본문이고, 없으면 지금 본문 위에 칸만 갈아
+	// 끼운다(board.Merge). nil 이면 칸 없는 개정이다.
+	Card *board.CardFields
 }
 
 // AmendResult 는 고친 결과다.
@@ -94,7 +98,7 @@ func (s *Service) AmendItem(ctx context.Context, in AmendInput) (AmendResult, er
 	//   errors.New 는 아무 갈래에도 안 걸리고 500 internal 로 나간다. 이 갈래는 MCP 에서
 	//   정상 도달 가능하다: amend 도구의 필수 인자는 item_id·reason 뿐이라(tools.go)
 	//   title·body·paths 를 셋 다 안 준 호출이 그대로 여기까지 온다.
-	if in.Title == nil && in.Body == nil && in.Paths == nil {
+	if in.Title == nil && in.Body == nil && in.Paths == nil && (in.Card == nil || in.Card.Empty()) {
 		return res, &RefusedError{
 			What:   "amend",
 			Reason: "고칠 축을 하나는 줘라 — title·body·paths 중 하나도 안 주면 개정 이력만 늘어난다",
@@ -144,6 +148,8 @@ func (s *Service) AmendItem(ctx context.Context, in AmendInput) (AmendResult, er
 		rec, e = t.AmendItem(in.Project, in.ItemID, store.AmendPatch{
 			Title: in.Title, Body: in.Body, Paths: in.Paths, Reason: in.Reason, At: s.now(),
 			ExpectBodySHA256: in.ExpectBodySHA256, ExpectOpen: in.ExpectOpen,
+			// 카드 규약 판정은 열림 · 해시 409 뒤, 같은 Tx 의 지금 본문으로(card_convention.go 의 amendCheck).
+			Check: amendCheck(in),
 		}, in.SessionID)
 		return e
 	})

@@ -1,5 +1,7 @@
 package mcpsrv
 
+import "github.com/kweiza/flightdeck/internal/board"
+
 // 도구 10개 — 설계 §6 표에 랜딩 순서 큐 설계(2026-08-05-landing-order-queue-design.md)가
 // land 를, 항목 꼬리표 표면(2026-08-12-item-label-surface-design.md)이 label 을,
 // 항목 본문 수정 표면(2026-09-16-item-amend-surface)이 amend 를, 항목 이력 읽기 표면
@@ -84,18 +86,45 @@ func projectArg() map[string]any {
 		"오타가 조용히 새 프로젝트를 만드는 것을 막는다")
 }
 
+// decisionSchema 는 결정 카드 칸이다 - 서버가 머리 · (추천) · 선택: 줄을 짓는다(손으로 결정 꼴을 쓰면 거절). 꼴은 board/README 「결정 카드」.
+func decisionSchema() map[string]any {
+	return obj(map[string]any{
+		"question":   str("무엇을 고르나"),
+		"background": str("고를 때 알아야 할 것"),
+		"options": map[string]any{"type": "array", "description": "보기 2~9. 이름은 한 줄 · `|` 없음",
+			"items": obj(map[string]any{"name": str("보기 이름"), "body": str("좋은 점 · 나쁜 점 · 되돌림")}, "name", "body")},
+		"recommend": obj(map[string]any{"name": str("추천 보기 이름(보기 하나와 같게)"), "why": str("까닭")}, "name", "why"),
+		"judges": map[string]any{"type": "array", "description": "판정자 의견(선택, 6까지)",
+			"items": obj(map[string]any{"judge": str("Claude · Codex · Fable · Opus · astra"), "pick": str("고른 보기 이름"),
+				"why": str("한 줄 까닭")}, "judge", "pick", "why")},
+	}, "question", "background", "options", "recommend")
+}
+
+// linesSchema 는 규약 줄 칸이다. 키를 빼면 그대로 두고, [] 면 그 키 줄을 지운다.
+func linesSchema() map[string]any {
+	return obj(map[string]any{
+		"preview": strArr("미리보기 주소(절대 http(s) 또는 ? · / · # 로 시작)"),
+		"link": map[string]any{"type": "array", "description": "링크(이름 · 절대 http(s) 주소)",
+			"items": obj(map[string]any{"name": str("이름"), "url": str("주소")}, "name", "url")},
+		"commit": strArr("커밋 sha"),
+		"human":  strArr("사람이 할 일 한 줄씩"),
+	})
+}
+
 func followupSchema() map[string]any {
 	return map[string]any{
 		"type":        "array",
 		"description": "이번에 나온 후속. 같은 호출에 넣으면 판단에 이어진다",
 		"items": obj(map[string]any{
-			"id":      str("항목 id — 브랜치 이름이 된다. **이미 있는 id 면 만들지 않고 잇는다**(이 세션이 이 선점 뒤 만든 열린 항목만 — 없는 id 면 새로 만드니 제목·본문이 필요하다)"),
-			"title":   str("한 줄 제목. 새로 만들 때만 쓴다 — 이미 있는 id 면 안 읽는다"),
-			"body":    str("무엇을 해야 하는가. 새로 만들 때만 쓴다 — 이미 있는 id 면 안 읽는다"),
-			"paths":   strArr("이 항목이 건드릴 경로"),
-			"labels":  strArr("표시 전용 꼬리표. 'tickler' 만 굶김 축에서 빠진다"),
-			"after":   afterSchema(),
-			"project": str("후속을 **다른 프로젝트**에 만든다(워크스페이스 멤버). 비면 이 항목과 같은 프로젝트다 — 판단과의 링크는 프로젝트를 넘어 이어진다"),
+			"id":       str("항목 id — 브랜치 이름이 된다. **이미 있는 id 면 만들지 않고 잇는다**(이 세션이 이 선점 뒤 만든 열린 항목만 — 없는 id 면 새로 만드니 제목·본문이 필요하다)"),
+			"title":    str("한 줄 제목. 새로 만들 때만 쓴다 — 이미 있는 id 면 안 읽는다"),
+			"body":     str("무엇을 해야 하는가. 새로 만들 때만 쓴다 — 이미 있는 id 면 안 읽는다"),
+			"paths":    strArr("이 항목이 건드릴 경로"),
+			"labels":   strArr("표시 전용 꼬리표. 'tickler' 만 굶김 축에서 빠진다"),
+			"after":    afterSchema(),
+			"project":  str("후속을 **다른 프로젝트**에 만든다(워크스페이스 멤버). 비면 이 항목과 같은 프로젝트다 — 판단과의 링크는 프로젝트를 넘어 이어진다"),
+			"decision": decisionSchema(),
+			"lines":    linesSchema(),
 		}, "id"),
 	}
 }
@@ -158,15 +187,17 @@ var tools = []Tool{
 		Name:        "add",
 		Description: "큐 항목을 만든다. id 가 그대로 브랜치 이름이 된다.",
 		InputSchema: obj(map[string]any{
-			"id":      str("항목 id — [A-Za-z0-9._/-] 만. 브랜치·워크트리 이름으로 그대로 나간다"),
-			"title":   str("한 줄 제목"),
-			"body":    str("무엇을 해야 하는가. 비면 거절한다"),
-			"paths":   strArr("이 항목이 건드릴 경로(겹침 판정의 축)"),
-			"labels":  strArr("표시 전용 꼬리표. 배제 판정에 안 쓴다 — 'tickler' 하나만 굶김 축(집계·기아 가중)에서 빠진다"),
-			"after":   afterSchema(),
-			"project": projectArg(),
-			"parent":  parentSchema(),
-		}, "id", "title", "body"),
+			"id":       str("항목 id — [A-Za-z0-9._/-] 만. 브랜치·워크트리 이름으로 그대로 나간다"),
+			"title":    str("한 줄 제목"),
+			"body":     str("무엇을 해야 하는가. body 또는 decision 이 있어야 한다"),
+			"paths":    strArr("이 항목이 건드릴 경로(겹침 판정의 축)"),
+			"labels":   strArr("표시 전용 꼬리표. 배제 판정에 안 쓴다 — 'tickler' 하나만 굶김 축(집계·기아 가중)에서 빠진다"),
+			"after":    afterSchema(),
+			"project":  projectArg(),
+			"parent":   parentSchema(),
+			"decision": decisionSchema(),
+			"lines":    linesSchema(),
+		}, "id", "title"),
 	},
 	{
 		Name:        "finish",
@@ -219,12 +250,14 @@ var tools = []Tool{
 		Name:        "amend",
 		Description: "항목의 제목·본문·경로를 고친다. 옛 값은 개정 이력에 남는다.",
 		InputSchema: obj(map[string]any{
-			"item_id": str("고칠 항목 id"),
-			"title":   str("새 제목(안 주면 안 고친다)"),
-			"body":    str("새 본문(안 주면 안 고친다)"),
-			"paths":   strArr("새 경로 목록 — **통째로 교체한다**. 겹침 판정의 입력이라 남의 화면도 움직인다"),
-			"reason":  str("왜 고치나. 개정 이력에 남는다"),
-			"project": projectArg(),
+			"item_id":  str("고칠 항목 id"),
+			"title":    str("새 제목(안 주면 안 고친다)"),
+			"body":     str("새 본문(안 주면 안 고친다)"),
+			"paths":    strArr("새 경로 목록 — **통째로 교체한다**. 겹침 판정의 입력이라 남의 화면도 움직인다"),
+			"reason":   str("왜 고치나. 개정 이력에 남는다"),
+			"project":  projectArg(),
+			"decision": decisionSchema(),
+			"lines":    linesSchema(),
 		}, "item_id", "reason"),
 	},
 	{
@@ -307,6 +340,9 @@ type addArgs struct {
 	After   []afterArgs `json:"after"`
 	Project string      `json:"project"`
 	Parent  *parentArgs `json:"parent"`
+	// Decision · Lines 는 카드 칸이다(서버가 정본 본문을 짓는다). lines 안 칸은 포인터 - 생략과 [] 가 갈린다.
+	Decision *board.DecisionInput `json:"decision"`
+	Lines    *board.LinesInput    `json:"lines"`
 }
 
 // parentArgs 는 add 의 parent 다. 원문 그대로 넘긴다(다듬지 않는다 - 공백 품은 id 는 서버가 꼴로 거절한다).
@@ -323,6 +359,9 @@ type followupArgs struct {
 	Labels  []string    `json:"labels"`
 	After   []afterArgs `json:"after"`
 	Project string      `json:"project"`
+	// Decision · Lines 는 새로 만드는 후속의 카드 칸이다(잇는 후속에는 못 싣는다).
+	Decision *board.DecisionInput `json:"decision"`
+	Lines    *board.LinesInput    `json:"lines"`
 }
 
 type finishArgs struct {
@@ -373,6 +412,9 @@ type amendArgs struct {
 	Paths   *[]string `json:"paths"`
 	Reason  string    `json:"reason"`
 	Project string    `json:"project"`
+	// Decision · Lines 는 카드 칸이다. body 와 함께면 body 는 자유 본문, 없으면 지금 본문 위에 칸만 갈아 끼운다.
+	Decision *board.DecisionInput `json:"decision"`
+	Lines    *board.LinesInput    `json:"lines"`
 }
 
 // showArgs 는 읽기 하나의 인자다. **고칠 축이 없다** — 그것이 이 동사가 닫힌 항목을
@@ -380,4 +422,12 @@ type amendArgs struct {
 type showArgs struct {
 	ItemID  string `json:"item_id"`
 	Project string `json:"project"`
+}
+
+// cardOf 는 도구 인자의 두 칸을 묶는다(둘 다 없으면 nil - 칸 없는 쓰기).
+func cardOf(d *board.DecisionInput, l *board.LinesInput) *board.CardFields {
+	if d == nil && l == nil {
+		return nil
+	}
+	return &board.CardFields{Decision: d, Lines: l}
 }

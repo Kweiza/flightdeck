@@ -75,6 +75,12 @@ func sessionWriteCases() []sessionWriteCase {
 		{"POST /api/v1/items/{id}/amend", http.MethodPost, fixed(item + "/amend"), withSess(map[string]any{"title": "남이 고친 제목", "reason": "남"})},
 		{"POST /api/v1/items/{id}/amend/conditional", http.MethodPost, fixed(item + "/amend/conditional"), withSess(map[string]any{
 			"body": "남이 고친 본문", "reason": "남", "expected_body_sha256": strings.Repeat("a", 64)})},
+		{"POST /api/v1/items/card", http.MethodPost, fixed("/api/v1/items/card"), withSess(map[string]any{"id": "x-2", "title": "t", "body": "b",
+			"lines": map[string]any{"human": []string{"남이 맡겼다"}}})},
+		{"POST /api/v1/items/{id}/amend/card", http.MethodPost, fixed(item + "/amend/card"), withSess(map[string]any{
+			"lines": map[string]any{"human": []string{"남이 고쳤다"}}, "reason": "남"})},
+		{"POST /api/v1/items/{id}/finish/card", http.MethodPost, fixed(item + "/finish/card"), withSess(map[string]any{
+			"outcome": "dropped", "title": "남의 마무리", "body": "b", "close_reason": "남이 닫았다"})},
 		{"POST /api/v1/judgments", http.MethodPost, fixed("/api/v1/judgments"), withSess(map[string]any{"kind": "decision", "title": "남의 판단", "body": "b"})},
 		{"POST /api/v1/landing", http.MethodPost, fixed("/api/v1/landing"), withSess(map[string]any{"mode": "acquire"})},
 		{"POST /api/v1/landing", http.MethodPost, fixed("/api/v1/landing"), withSess(map[string]any{"mode": "report", "kind": "ok"})},

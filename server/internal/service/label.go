@@ -107,6 +107,11 @@ func (s *Service) SetLabels(ctx context.Context, in LabelInput) (LabelResult, er
 		}
 	}
 
+	// 더하는 status: 꼬리표는 정본 철자만(card_convention.go). 요청 꼴만 보는 판정이라 Tx 앞이다 - 남의 원장 사실을 안 읽는다.
+	if v := judgeCardWrite("label", []cardPart{{AddLabels: in.Add}}); v.Err != nil {
+		return res, v.Err
+	}
+
 	var before, after []string
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// ★ 주체 · 세션을 이 잠금 안에서 다시 잰다(labelwrite.go 의 requireWriter) - 아무것도 읽거나 쓰기 전이다.

@@ -18,15 +18,17 @@ import (
 // (머리 Fd-Ring 이 ledger 면 ledger, 없으면 outside, 그 밖 값이면 처리기 전 400). 거짓은 서버 보드 쓰기다(늘 ledger - 원장이 계획하고 fd agent 가
 // 울린다). 새 처리기가 알림에 닿으면 감사가 빨개진다 - 그 처리기가 누구의 발송인지 정해 이 표에 올린다.
 var ringEntrances = map[string]bool{
-	"POST /api/v1/items":             true, // 세션 없는 새 카드
-	"POST /api/v1/items/{id}/act":    true,
-	"POST /api/v1/items/{id}/assign": true,
-	"POST /api/v1/judgments":         true, // 사람 노트 꼴
-	"POST /api/v1/items/{id}/finish": true, // 마지막 자식의 닫을 차례
-	"POST /ui/act":                   false,
-	"POST /ui/add":                   false,
-	"POST /ui/assign":                false,
-	"POST /ui/drop":                  false, // 마지막 자식 폐기 → 부모의 닫을 차례
+	"POST /api/v1/items":                  true, // 세션 없는 새 카드
+	"POST /api/v1/items/card":             true, // 세션 없는 새 카드(카드 칸)
+	"POST /api/v1/items/{id}/finish/card": true, // 마지막 자식의 닫을 차례(후속 카드 칸)
+	"POST /api/v1/items/{id}/act":         true,
+	"POST /api/v1/items/{id}/assign":      true,
+	"POST /api/v1/judgments":              true, // 사람 노트 꼴
+	"POST /api/v1/items/{id}/finish":      true, // 마지막 자식의 닫을 차례
+	"POST /ui/act":                        false,
+	"POST /ui/add":                        false,
+	"POST /ui/assign":                     false,
+	"POST /ui/drop":                       false, // 마지막 자식 폐기 → 부모의 닫을 차례
 }
 
 // ringEntrancePath 는 표의 패턴을 실제 요청 경로로 편다({id} 자리는 아무 카드).
@@ -169,6 +171,12 @@ func TestRingEntryHandlers(t *testing.T) {
 				append([]reqOpt{u.alice}, ring...)...), "새 카드")
 			return id, judge.NotifyAdd
 		}},
+		"POST /api/v1/items/card": {fire: func(t *testing.T, n int, ring []reqOpt) (string, string) {
+			id := fmt.Sprintf("ring-addcard-%d", n)
+			u.okBody(t, u.write(http.MethodPost, "/api/v1/items/card", map[string]any{"project": testProject, "id": id, "title": id, "body": "b",
+				"lines": map[string]any{"human": []string{"본다"}}}, append([]reqOpt{u.alice}, ring...)...), "새 카드(칸)")
+			return id, judge.NotifyAdd
+		}},
 		"POST /api/v1/items/{id}/act": {fire: func(t *testing.T, n int, ring []reqOpt) (string, string) {
 			u.okBody(t, u.write(http.MethodPost, "/api/v1/items/w1/act", map[string]any{"project": testProject, "action": "note",
 				"text": fmt.Sprintf("댓글 %d", n)}, append([]reqOpt{u.alice}, ring...)...), "댓글")
@@ -201,6 +209,19 @@ func TestRingEntryHandlers(t *testing.T) {
 				par, kid := fmt.Sprintf("ring-par-%d", n), fmt.Sprintf("ring-kid-%d", n)
 				u.okBody(t, u.write(http.MethodPost, "/api/v1/items/"+kid+"/finish", map[string]any{"project": testProject, "session_id": u.admSess,
 					"outcome": "done", "title": "닫음", "body": "닫는다. 기각한 것 없음, 안 한 것 없음"}, append([]reqOpt{u.adm}, ring...)...), "마무리")
+				return par, judge.NotifyChildrenClosed
+			},
+		},
+		"POST /api/v1/items/{id}/finish/card": {
+			prep: func(t *testing.T, n int) {
+				par, kid := fmt.Sprintf("ring-cpar-%d", n), fmt.Sprintf("ring-ckid-%d", n)
+				family(t, par, kid)
+				u.okBody(t, u.write(http.MethodPost, "/api/v1/items/"+kid+"/claim", map[string]any{"project": testProject, "session_id": u.admSess}, u.adm), "선점")
+			},
+			fire: func(t *testing.T, n int, ring []reqOpt) (string, string) {
+				par, kid := fmt.Sprintf("ring-cpar-%d", n), fmt.Sprintf("ring-ckid-%d", n)
+				u.okBody(t, u.write(http.MethodPost, "/api/v1/items/"+kid+"/finish/card", map[string]any{"project": testProject, "session_id": u.admSess,
+					"outcome": "done", "title": "닫음", "body": "닫는다. 기각한 것 없음, 안 한 것 없음"}, append([]reqOpt{u.adm}, ring...)...), "마무리(칸)")
 				return par, judge.NotifyChildrenClosed
 			},
 		},

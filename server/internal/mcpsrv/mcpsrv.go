@@ -945,6 +945,7 @@ func (s *Server) toolAdd(ctx context.Context, sessionID string, raw json.RawMess
 		Project: s.target(a.Project), SessionID: sessionID,
 		ID: strings.TrimSpace(a.ID), Title: a.Title, Body: a.Body,
 		Paths: a.Paths, Labels: a.Labels, After: toAfter(a.After), Parent: parent,
+		Card: cardOf(a.Decision, a.Lines),
 	})
 	// 같은 키의 재생(값과 표식이 함께 온다)은 첫 응답 본문으로 부모 확인 · 폈다를 낸다 - 표식만 내면 첫 201 에 부모가 없었어도 확인 없이
 	// 성공으로 접힌다. 표식(재생 사실)은 본문 앞에 싣는다.
@@ -990,6 +991,7 @@ func (s *Server) toolFinish(ctx context.Context, sessionID string, raw json.RawM
 			ID: strings.TrimSpace(f.ID), Title: f.Title, Body: f.Body,
 			Paths: f.Paths, Labels: f.Labels, After: toAfter(f.After),
 			Project: strings.TrimSpace(f.Project),
+			Card:    cardOf(f.Decision, f.Lines),
 		})
 	}
 	res, err := s.be.Finish(ctx, service.FinishInput{
@@ -1128,7 +1130,7 @@ func (s *Server) toolAmend(ctx context.Context, sessionID string, raw json.RawMe
 		Project: s.target(a.Project), SessionID: sessionID,
 		ItemID: strings.TrimSpace(a.ItemID),
 		Title:  a.Title, Body: a.Body, Paths: a.Paths,
-		Reason: a.Reason,
+		Reason: a.Reason, Card: cardOf(a.Decision, a.Lines),
 	})
 	if err != nil {
 		if r, ok := s.degradedResult(ctx, "amend", err); ok {
@@ -1233,6 +1235,11 @@ func (s *Server) errText(tool string, err error) string {
 	var ref *service.RefusedError
 	if errors.As(err, &ref) {
 		return RenderRefusal(ref.What, ref.Reason, ref.Guidance)
+	}
+	// 카드 규약 거절(같은 프로세스 백엔드 - REST 백엔드는 400 card_convention 의 message · guidance 로 온다). 곳마다 하위 코드를 싣는다.
+	var card *service.CardConventionError
+	if errors.As(err, &card) {
+		return RenderRefusal(tool, card.Message(), card.Guidance())
 	}
 	// 열린 자식이 있는 부모의 선점 거절(같은 프로세스 백엔드 - REST 백엔드는 409 open_children 의 message · guidance 로 온다).
 	var children *service.OpenChildrenError

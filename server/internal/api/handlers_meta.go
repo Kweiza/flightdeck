@@ -64,6 +64,9 @@ type HealthzBody struct {
 	LedgerBackup LedgerBackupStatus `json:"ledger_backup"`
 	// Attachments 는 첨부가 도는가와, 멈췄으면 그 까닭 코드다(attachments_off · attachment_store_* - 수 · 경로는 안 싣는다).
 	Attachments service.AttachmentHealth `json:"attachments"`
+	// CardFields 는 이 서버가 카드 칸(decision · lines)의 전용 경로(/items/card · /amend/card · /finish/card)를 받는가다. 판 능력 표지일 뿐이다 -
+	// 클라이언트는 쓰기를 전용 경로로 보내 확인과 쓰기를 한 요청으로 합친다(옛 서버는 404 no_route = 쓰기 0). 이 칸은 안내 문구의 근거다.
+	CardFields bool `json:"card_fields"`
 	// HumanAct 는 이 서버가 사람 동작 한 요청(POST /api/v1/items/{id}/act)을 받는가다 - 능력 표지라 늘 참이다. 칸반 보드가 이 칸으로
 	// 길을 고른다: 참이면 /act 하나, 칸이 없는(옛 서버) 정상 응답일 때만 옛 두 요청 길(/label · /judgments). 상태가 아니라 판의
 	// 능력이라 무인증 응답에 실어도 원장의 무엇도 알리지 않는다.
@@ -273,6 +276,7 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	}
 	body := HealthzOf(h, s.opt.Token != "", s.opt.AuthMode, s.opt.TLS.Mode, buildinfo.Self(), su, lb)
 	body.Attachments = s.attachments().Health()
+	body.CardFields = true
 	status := http.StatusOK
 	if !body.OK {
 		status = http.StatusServiceUnavailable

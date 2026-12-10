@@ -51,6 +51,9 @@ type FollowupInput struct {
 	// 그 링크가 끊기면 「왜 이 항목이 생겼나」의 답이 사라진다(judgment_link.target_project
 	// 가 증분 009 에서 같은 결함을 고쳤다).
 	Project string
+	// Card 는 카드 칸이다(결정 · 규약 줄 - 전용 경로 /finish/card). 있으면 Body 는 자유 본문이고 서버가 정본 본문을 짓는다. 잇는 후속에는
+	// 못 싣는다(followup_link_fields - 기존 카드 본문을 안 덮는다).
+	Card *board.CardFields
 }
 
 // FinishInput 은 마무리 한 번의 인자다.
@@ -282,6 +285,15 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			"project", clip(in.Project, 64), "session_id", clip(in.SessionID, 64),
 			"item", clip(in.ItemID, 64))
 		return FinishResult{}, refused
+	}
+	// ②' 카드 규약 - 교차 프로젝트 후속 관문(classifyFollowups) 뒤, 트랜잭션 앞. 거절은 통째다(업무 행 · 선점 · 자원 변화 0, 거절 이벤트 1).
+	//    통과면 지은 본문을 **저장 고리가 읽는 원소**(plan.Create[i].Item.Body)에 대입한다(card_convention.go).
+	if err := judgeFollowupCards(in, &plan); err != nil {
+		s.logFinishRefused(ctx, in, GateCardConvention)
+		s.log.WarnContext(ctx, "마무리 거절 — 후속 카드 규약",
+			"project", clip(in.Project, 64), "session_id", clip(in.SessionID, 64),
+			"item", clip(in.ItemID, 64))
+		return FinishResult{}, err
 	}
 	// ③ 제목·본문·경로 좌표는 **새로 만드는 것에만** 건다. 잇기는 기존 항목의 본문을
 	//    안 덮으므로 다시 적게 할 이유가 없다 — 적게 하고 버리는 것이 조용한 거짓이다.

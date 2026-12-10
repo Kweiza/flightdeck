@@ -40,8 +40,9 @@ func newActEnv(t *testing.T) actEnv {
 func (a actEnv) card(t *testing.T, id string) {
 	t.Helper()
 	a.okBody(t, a.write(http.MethodPost, "/api/v1/items", map[string]any{
-		"project": testProject, "id": id, "title": id, "body": actCardBody, "labels": []string{"status:human"}}, a.adm), "항목")
-	a.rawExec("UPDATE item SET assignee = 'alice' WHERE id = " + sqlLit(id))
+		"project": testProject, "id": id, "title": id, "body": "결정 카드", "labels": []string{"status:human"}}, a.adm), "항목")
+	// 손 꼴 결정 본문은 새 쓰기에서 거절이다(카드 규약) - 옛 카드 꼴은 원장에 직접 둔다(읽기 · 고르기는 옛 꼴을 그대로 받는다).
+	a.rawExec("UPDATE item SET assignee = 'alice', body = " + sqlLit(actCardBody) + " WHERE id = " + sqlLit(id))
 }
 
 // view 는 상세(GET /api/v1/items/{id})의 view 다 - 화면이 본 표지.

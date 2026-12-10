@@ -181,17 +181,22 @@ func TestConditionalAmendRoute(t *testing.T) {
 	e := newEnv(t, nil)
 	sess := e.openSession("cc-1")
 	e.addItemIn(t, testProject, sess, "c1", nil)
+	// 조건부 개정은 첨부 줄 값 치환만 받는다(board.MediaOnlyRewrite) - 이관 전 경로 줄을 가진 본문을 원장에 직접 둔다.
+	const orig, moved = "c1 본문\n그림: /x/a.png", "c1 본문\n그림: (못 올림: a.png, 허용 밖)"
+	if _, err := e.st.DB().Exec(`UPDATE item SET body = $1 WHERE project = $2 AND id = 'c1'`, orig, testProject); err != nil {
+		t.Fatal(err)
+	}
 	post := func(body map[string]any) *httptest.ResponseRecorder {
 		return e.write(http.MethodPost, "/api/v1/items/c1/amend/conditional", body)
 	}
 	base := func(sha string) map[string]any {
-		return map[string]any{"project": testProject, "session_id": sess, "body": "덮기", "reason": "r", "expected_body_sha256": sha}
+		return map[string]any{"project": testProject, "session_id": sess, "body": moved, "reason": "r", "expected_body_sha256": sha}
 	}
 	if w := post(base(store.BodyDigest("다른 본문"))); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), store.AmendBodyChanged) {
 		t.Fatalf("해시 다름 %d %s", w.Code, w.Body.String())
 	}
 	for _, b := range []map[string]any{base(""), base("ABC"), {"project": testProject, "session_id": sess, "reason": "r",
-		"expected_body_sha256": store.BodyDigest("c1 본문")}} {
+		"expected_body_sha256": store.BodyDigest(orig)}} {
 		if w := post(b); w.Code != http.StatusBadRequest {
 			t.Fatalf("조건 없는 요청 %v → %d %s", b, w.Code, w.Body.String())
 		}
@@ -199,20 +204,29 @@ func TestConditionalAmendRoute(t *testing.T) {
 	if _, err := e.st.DB().Exec(`UPDATE item SET state = 'done' WHERE project = $1 AND id = 'c1'`, testProject); err != nil {
 		t.Fatal(err)
 	}
-	if w := post(base(store.BodyDigest("c1 본문"))); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), store.AmendItemClosed) {
+	if w := post(base(store.BodyDigest(orig))); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), store.AmendItemClosed) {
 		t.Fatalf("닫힘 %d %s", w.Code, w.Body.String())
 	}
 	it, err := e.st.GetItem(context.Background(), testProject, "c1")
-	if err != nil || it.Body != "c1 본문" {
+	if err != nil || it.Body != orig {
 		t.Fatalf("본문이 바뀌었다: %+v %v", it, err)
 	}
 	if _, err := e.st.DB().Exec(`UPDATE item SET state = 'open' WHERE project = $1 AND id = 'c1'`, testProject); err != nil {
 		t.Fatal(err)
 	}
-	if w := post(base(store.BodyDigest("c1 본문"))); w.Code != http.StatusOK {
+	// 첨부 값 치환 밖을 바꾼 본문은 열림 · 해시를 지난 뒤 400 이고 본문이 그대로다.
+	over := base(store.BodyDigest(orig))
+	over["body"] = moved + "\n덧붙임"
+	if w := post(over); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "backfill_not_media_only") {
+		t.Fatalf("첨부 밖 바꿈 %d %s", w.Code, w.Body.String())
+	}
+	if it, _ := e.st.GetItem(context.Background(), testProject, "c1"); it.Body != orig {
+		t.Fatalf("거절인데 본문이 바뀌었다: %q", it.Body)
+	}
+	if w := post(base(store.BodyDigest(orig))); w.Code != http.StatusOK {
 		t.Fatalf("조건 맞음 %d %s", w.Code, w.Body.String())
 	}
-	if it, _ := e.st.GetItem(context.Background(), testProject, "c1"); it.Body != "덮기" {
+	if it, _ := e.st.GetItem(context.Background(), testProject, "c1"); it.Body != moved {
 		t.Fatalf("조건이 맞았는데 안 고쳤다: %q", it.Body)
 	}
 }

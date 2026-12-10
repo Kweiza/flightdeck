@@ -42,6 +42,8 @@ type ErrorDetail struct {
 	// Current 는 낡은 기대값 거절(사람 동작의 409)이 싣는 지금 표지다. 화면이 그것으로 다시 그린 뒤 사람에게 다시 묻는다.
 	// 인가를 지난 거절에만 실린다(service.HumanActConflictError).
 	Current any `json:"current,omitempty"`
+	// Problems 는 카드 규약 거절(400 card_convention)의 곳마다 하위 코드 · 자리 · 까닭 · 고친 꼴이다(글은 가린 뒤).
+	Problems []board.Problem `json:"problems,omitempty"`
 }
 
 // Classified 는 오류 하나의 분류 결과다.
@@ -57,6 +59,8 @@ type Classified struct {
 	Internal bool
 	// Current 는 응답 본문의 current 다(ErrorDetail.Current). nil 이면 안 싣는다.
 	Current any
+	// Problems 는 응답 본문의 problems 다(ErrorDetail.Problems - 카드 규약 거절).
+	Problems []board.Problem
 }
 
 // SessionNotYoursGuidance 는 403 session_not_yours 의 처방이다. 세 갈래가 다른 표면이다 - 세션 몫의 쓰기는 그 기기에서, 남의 카드
@@ -374,6 +378,23 @@ func ClassifyError(err error) Classified {
 	var moveRefused *store.MoveRefusedError
 	if errors.As(err, &moveRefused) {
 		return Classified{Status: moveRefused.Status(), Code: moveRefused.Code, Message: moveRefused.Error()}
+	}
+
+	// 카드 규약(service/card_convention.go). 입력 어긋남은 400 card_convention(곳마다 problems), 서버가 지은 본문의 다시 읽기 어긋남은
+	// 500 card_compose_failed(서버 결함 - 고정 문구, 로그엔 자리 이름뿐), 조건부 개정의 첨부 밖 바꿈은 400 backfill_not_media_only.
+	var cardBad *service.CardConventionError
+	if errors.As(err, &cardBad) {
+		return classifyCardConvention(cardBad)
+	}
+	var cardCompose *service.CardComposeError
+	if errors.As(err, &cardCompose) {
+		return Classified{Status: http.StatusInternalServerError, Code: "card_compose_failed", Internal: true,
+			Message: "서버가 지은 카드 본문이 다시 읽기와 어긋나 쓰지 않았다 - 서버 결함이다"}
+	}
+	var backfill *service.BackfillNotMediaOnlyError
+	if errors.As(err, &backfill) {
+		return badRequest(service.CodeBackfillNotMediaOnly, backfill.Error(),
+			"조건부 개정은 fd attach --backfill 전용이다 - 본문을 고치려면 POST /api/v1/items/{id}/amend 로.")
 	}
 
 	var refused *service.RefusedError

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/shellq"
@@ -1652,6 +1653,9 @@ type AddItemInput struct {
 	// 프로젝트면 같은 워크스페이스 명부 안 이름). 원문 그대로 받는다(다듬지 않는다 - 공백 품은 id 는 꼴 거절). 판정 · 펴기는 쓰기
 	// 트랜잭션 안 store.Tx.SetParent 하나다.
 	Parent *model.ItemRef
+	// Card 는 카드 칸이다(결정 · 규약 줄 - 전용 경로 /items/card). 있으면 Body 는 자유 본문이고 서버가 정본 본문을 짓는다(board.Compose).
+	// nil 이면 칸 없는 등록이다(Body 를 손 꼴 판정 - card_convention.go).
+	Card *board.CardFields
 }
 
 // AddItemResult 는 등록 결과다. 항목(쓴 뒤 다시 읽은 행 - Parent 가 실린다)에 더해, 요청한 부모가 다른 카드의 자식이라 그 뿌리 밑으로
@@ -1779,7 +1783,12 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (Ad
 	if strings.TrimSpace(in.Title) == "" {
 		return AddedItem{}, &RefusedError{What: "add", Reason: "제목이 비었다"}
 	}
-	if strings.TrimSpace(in.Body) == "" {
+	// 카드 규약 판정은 여기서 계산하고 반환은 Tx 안 재인가 · 멱등 재생 뒤다(card_convention.go). 빈 본문은 지은 본문으로 잰다(body 또는 decision).
+	card := judgeCardWrite("add", []cardPart{{Body: in.Body, Fields: in.Card, AddLabels: in.Labels}})
+	if card.Err == nil {
+		in.Body = card.Bodies[0]
+	}
+	if card.Err == nil && strings.TrimSpace(in.Body) == "" {
 		return AddedItem{}, &RefusedError{What: "add",
 			Reason: "본문이 비었다",
 			Guidance: "무엇을 해야 하는지가 없으면 다음 세션이 이 항목을 집을 수 없다 — " +
@@ -1837,6 +1846,10 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (Ad
 			if done, err := replayTxIdem(t, ai.idem, txIdemConflict(), ai.out); done || err != nil {
 				return err
 			}
+		}
+		// 카드 규약 거절은 재인가 · 재생 뒤, 예약 이벤트 앞이다 - 쓰기 · 이벤트 0.
+		if card.Err != nil {
+			return card.Err
 		}
 		if err := labelItem(t, w, &it); err != nil {
 			return err

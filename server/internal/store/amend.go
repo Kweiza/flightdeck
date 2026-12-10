@@ -42,6 +42,10 @@ type AmendPatch struct {
 	ExpectBodySHA256 string
 	// ExpectOpen 이면 항목이 아직 열린 · 선점된 상태일 때만 고친다(닫힌 항목은 그대로 둔다는 약속 - backfill).
 	ExpectOpen bool
+	// Check 는 본문 판정이다: 조건(ExpectOpen · ExpectBodySHA256) 검사 **직후** · 쓰기 직전에 전역 쓰기 잠금 아래 방금 읽은 지금 본문으로
+	// 부른다(409 가 판정보다 먼저인 순서가 이 함수 안에서 고정된다). 오류면 쓰기 0 이다. 지금 본문에서 새 본문을 짓는 개정(카드 칸만 -
+	// board.Merge)이면 지은 본문을 돌려준다(nil 이면 Body 그대로). nil 이면 판정 없음(옛 동작).
+	Check func(old string) (*string, error)
 }
 
 // AmendConditionError 는 조건부 개정(AmendPatch 의 Expect*)이 지금 원장과 안 맞아 아무것도 안 쓴 거절이다. Code 는 응답 코드다.
@@ -118,6 +122,15 @@ func (t *Tx) AmendItem(project, itemID string, p AmendPatch, sessionID string) (
 	}
 	if p.ExpectBodySHA256 != "" && BodyDigest(before.Body) != p.ExpectBodySHA256 {
 		return out, &AmendConditionError{Code: AmendBodyChanged, Project: project, ID: itemID}
+	}
+	if p.Check != nil {
+		body, err := p.Check(before.Body)
+		if err != nil {
+			return out, err
+		}
+		if body != nil {
+			p.Body = body
+		}
 	}
 
 	after := before

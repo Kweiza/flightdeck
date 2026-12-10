@@ -80,6 +80,8 @@ const (
 	subprojectPinPattern = "POST /api/v1/items/{id}/subproject"
 	// itemAddPattern 은 REST 등록 라우트다(replayItemAdd).
 	itemAddPattern = "POST /api/v1/items"
+	// itemAddCardPattern 은 카드 칸이 있는 REST 등록 라우트다(replayItemAdd - 같은 업무 트랜잭션 멱등).
+	itemAddCardPattern = "POST /api/v1/items/card"
 	// itemParentPattern 은 카드 부모 라우트다(replayItemParent).
 	itemParentPattern = "POST /api/v1/items/{id}/parent"
 )
@@ -101,7 +103,7 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayNeedsHumanAct
 	case uiAddPattern:
 		return replayUIAdd
-	case itemAddPattern:
+	case itemAddPattern, itemAddCardPattern:
 		return replayItemAdd
 	case uiReclaimPattern, uiLaneReleasePattern, uiDropPattern:
 		return replayUIRecover

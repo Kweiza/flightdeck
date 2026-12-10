@@ -463,6 +463,10 @@ func (s *server) routes() *http.ServeMux {
 	// 닫힌 항목 목록(읽기). 열린 항목은 dashboard.json 의 open_items 가 정본이라 여기 없다.
 	mux.HandleFunc("GET /api/v1/items", s.handleListClosedItems)
 	mux.HandleFunc("POST /api/v1/items", s.handleAddItem)
+	// 카드 칸(decision · lines)이 있는 쓰기의 전용 경로 셋 - 옛 서버는 404 no_route = 쓰기 0(card_convention.go).
+	mux.HandleFunc("POST /api/v1/items/card", s.handleAddItemCard)
+	mux.HandleFunc("POST /api/v1/items/{id}/finish/card", s.handleFinishItemCard)
+	mux.HandleFunc("POST /api/v1/items/{id}/amend/card", s.handleAmendItemCard)
 	mux.HandleFunc("POST /api/v1/items/{id}/claim", s.handleClaimItem)
 	mux.HandleFunc("POST /api/v1/items/{id}/claim/release", s.handleReclaimClaim)
 	// 반납은 항목 id 가 **선택**이라 경로에 안 싣는다 — 세션이 쥔 전부가 대상일 수 있다.

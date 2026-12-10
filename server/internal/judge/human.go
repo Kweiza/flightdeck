@@ -1,6 +1,9 @@
 package judge
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // 사람 차례 꼬리표의 이름표 - 정본은 이 파일 하나다(순수).
 //
@@ -182,4 +185,58 @@ func EntersHumanTurn(before, after []string) bool {
 // 잰다 - 옛 이름 status:owner 는 쓰기에서 새 이름으로 바뀌므로 원장의 옛 철자는 이관 전의 행이다(스키마 트리거도 새 이름만 잰다).
 func NeedsAssignee(labels []string, assignee string) bool {
 	return assignee == "" && HasLabel(labels, StatusHuman)
+}
+
+// 더하는 status: 꼬리표의 판정 코드.
+const (
+	LabelStatusUnknown = "label_status"      // 정본 철자 일곱(새 넷 · 옛 셋) 밖의 status: 꼬리표
+	LabelStatusCase    = "label_status_case" // 대소문자만 다른 정본 철자
+)
+
+// LabelProblem 은 더하려는 꼬리표 하나의 어긋남이다. Fix 는 고친 꼴(정본 철자 - 모르는 이름이면 빈 글)이다.
+type LabelProblem struct {
+	Code  string
+	Label string
+	Fix   string
+}
+
+// statusSpellings 는 더해도 되는 status: 꼬리표 철자다: 사람 셋 · status:running(새 이름) · 옛 이름 셋(훅 · 보드가 섞인 판 몫으로 일부러
+// 옛 철자를 보낸다 - WireName). 세 표에서 짓는다.
+func statusSpellings() []string {
+	out := append(append([]string{}, HumanStatuses...), StatusRunning)
+	for old := range LegacyHumanStatus {
+		out = append(out, old)
+	}
+	return out
+}
+
+// CheckStatusLabels 는 **더하는** 꼬리표 가운데 예약 접두 status: 를 단 것(대소문자 무관하게 감지)이 정본 철자와 정확히 같은지 잰다. 순수
+// 함수다. 빼기는 판정하지 않는다(어긋난 옛 꼬리표를 걷는 길을 막지 않는다). 정규화하지 않고 거절한다 - 저장값이 사람 차례 판정값과 언제나
+// 같다(LabelKey 는 대소문자를 안 접는다).
+func CheckStatusLabels(add []string) []LabelProblem {
+	var out []LabelProblem
+	spell := statusSpellings()
+	for _, l := range add {
+		t := strings.TrimSpace(l)
+		if !strings.HasPrefix(strings.ToLower(t), "status:") {
+			continue
+		}
+		k := LabelKey(l)
+		exact := false
+		fix := ""
+		for _, s := range spell {
+			exact = exact || k == s
+			if strings.EqualFold(t, s) {
+				fix = s
+			}
+		}
+		switch {
+		case exact:
+		case fix != "":
+			out = append(out, LabelProblem{Code: LabelStatusCase, Label: l, Fix: fix})
+		default:
+			out = append(out, LabelProblem{Code: LabelStatusUnknown, Label: l})
+		}
+	}
+	return out
 }

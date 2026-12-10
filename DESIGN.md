@@ -2106,6 +2106,7 @@ POST   /items/{id}/label            (고칠 수 있는 축은 꼬리표 하나�
 POST   /items/{id}/assign           (담당자를 바꾼다 — 소유자·관리자·그 카드의 지금 담당자만, 공용 토큰·무인증은 거절. 행위자는 토큰에서)
 POST   /items/{id}/amend            (제목·본문·경로를 제자리에서 고친다 — 준 것만 고치고 응답은 실제 변화분 + 개정 번호를 낸다. 옛 값은 item_revision 에 쌓인다, §11)
 POST   /items/{id}/amend/conditional (조건부 개정 - fd attach --backfill 전용: 열린 · 선점된 항목의 본문을 지금 본문 해시가 expected_body_sha256 일 때만 바꾼다, 어긋나면 409. 옛 서버에 없는 경로라 거기 닿은 쓰기는 404 다. 아래 「첨부」)
+POST   /items/card                  POST   /items/{id}/amend/card       POST   /items/{id}/finish/card  (카드 칸 decision · lines 의 전용 경로 - 서버가 정본 본문을 짓고 다시 읽어 맞댄다. 옛 경로에 칸이 오면 400 card_fields_route, 옛 서버에 닿은 쓰기는 404 다)
 POST   /items/{id}/act              (칸반의 사람 동작 하나 — 고르기·했어·옮기기·댓글. 화면이 본 표지(GET /items/{id} 의 view, dashboard.json 의 open_marks)를 기대값으로 받아 쓰기 잠금 아래에서 맞대고, 꼬리표와 판단 노트를 한 Tx 에 쓴다. 차례 세대는 스키마 칸이 아니라 원장 이벤트 둘에서 파생한다 - 꼬리표 쓰기가 카드를 사람 차례에 넣으면 같은 Tx 에 `item.human_turn`, 고르기·했어 노트를 쓰면(옛 길 `/judgments` 도) 같은 Tx 에 `item.human_act`(그 노트의 판단 id 를 싣고, 고른 보기는 그 노트에서 읽는다). 순서 축은 event.id(전역 쓰기 잠금 아래의 커밋 순서)다. 두 기록은 증분 023 의 부분 인덱스 `event_human_turn_by_item`(project, kind, payload 의 item, id)으로 항목 키 하나의 마지막 행을 바로 찾는다. 진입 기록이 없는 배포 전 카드에 세션 없는 고르기 노트가 있으면 이미 고른 것으로 본다. 멱등 기록은 카드 부모와 같은 업무 Tx 안이다 - 꼬리표 · 노트 · 멱등 기록이 한 Tx, 재생은 지금 주체 · 담당자 관문 뒤 첫 응답 바이트, 거절은 어느 층에도 안 남는다. board/README 「사람 동작」)
 POST   /landing                     (줄 서기·보고·이탈 셋이 한 표면 — 셋 다 자기 줄 행 하나를 다룬다)
 POST   /landing/rows/{id}/release   (물린 줄 행을 사람이 회수 — 남의 점유를 끊는 일이라 위와 갈랐다)

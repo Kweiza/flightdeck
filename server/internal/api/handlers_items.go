@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"github.com/kweiza/flightdeck/internal/board"
 	"net/http"
 	"strings"
 
@@ -177,6 +178,9 @@ type addItemRequest struct {
 	After     []afterInput `json:"after"`
 	// Parent 는 이 항목의 부모다(생략 · null 이면 부모 없음). after 원소와 같은 낱말이다 - item 필수, project 는 다른 프로젝트일 때만.
 	Parent *parentInput `json:"parent"`
+	// Decision · Lines 는 카드 칸이다 - 전용 경로 POST /api/v1/items/card 만 받는다(card_convention.go). 옛 경로에 오면 400 card_fields_route.
+	Decision *board.DecisionInput `json:"decision"`
+	Lines    *board.LinesInput    `json:"lines"`
 }
 
 // parentInput 은 부모 좌표 하나다(after 원소의 item · project 와 같은 낱말). 문자열 하나(「프로젝트/id」)로 받지 않는다 - 항목 id 에
@@ -193,17 +197,33 @@ func (p *parentInput) ref() *model.ItemRef {
 	return &model.ItemRef{Project: p.Project, Item: p.Item}
 }
 
-// handleAddItem 은 큐 항목을 만든다.
+// handleAddItem 은 큐 항목을 만든다(칸 없는 등록 - 칸이 오면 400 card_fields_route).
 func (s *server) handleAddItem(w http.ResponseWriter, r *http.Request) {
 	var req addItemRequest
-	if !s.decode(w, r, &req) {
+	if s.decode(w, r, &req) {
+		s.addItemOn(w, r, req, false)
+	}
+}
+
+// handleAddItemCard 는 카드 칸(decision · lines)이 있는 등록이다(POST /api/v1/items/card).
+func (s *server) handleAddItemCard(w http.ResponseWriter, r *http.Request) {
+	var req addItemRequest
+	if s.decode(w, r, &req) {
+		s.addItemOn(w, r, req, true)
+	}
+}
+
+// addItemOn 은 두 경로(칸 없음 · 칸)의 같은 처리다. card 면 칸을 받고, 아니면 칸이 오면 400 card_fields_route 다.
+func (s *server) addItemOn(w http.ResponseWriter, r *http.Request, req addItemRequest, card bool) {
+	infoFrom(r.Context()).setSession(req.SessionID)
+	cf := cardFieldsOf(req.Decision, req.Lines)
+	if s.refuseCardFieldsRoute(w, r, card, cf != nil, "POST /api/v1/items/card") {
 		return
 	}
-	infoFrom(r.Context()).setSession(req.SessionID)
 	s.serveAddItem(w, r, service.AddItemInput{
 		Project: req.Project, SessionID: req.SessionID, ID: req.ID,
 		Title: req.Title, Body: req.Body, Paths: req.Paths, Labels: req.Labels,
-		After: toAfter(req.After), Parent: req.Parent.ref(),
+		After: toAfter(req.After), Parent: req.Parent.ref(), Card: cf,
 	})
 }
 
@@ -392,6 +412,9 @@ type followupRequest struct {
 	After  []afterInput `json:"after"`
 	// Project 는 이 후속이 만들어질 프로젝트다(증분 015). 비면 마무리하는 항목과 같다.
 	Project string `json:"project"`
+	// Decision · Lines 는 카드 칸이다 - 전용 경로 POST /api/v1/items/{id}/finish/card 만 받는다.
+	Decision *board.DecisionInput `json:"decision"`
+	Lines    *board.LinesInput    `json:"lines"`
 }
 
 type finishRequest struct {
@@ -411,10 +434,29 @@ type finishRequest struct {
 // body 없이 부르면 무엇을 적어야 하는지가 거절 사유의 처방으로 그 자리에서 나온다.
 func (s *server) handleFinishItem(w http.ResponseWriter, r *http.Request) {
 	var req finishRequest
-	if !s.decode(w, r, &req) {
+	if s.decode(w, r, &req) {
+		s.finishItemOn(w, r, req, false)
+	}
+}
+
+// handleFinishItemCard 는 후속에 카드 칸이 있는 마무리다(POST /api/v1/items/{id}/finish/card).
+func (s *server) handleFinishItemCard(w http.ResponseWriter, r *http.Request) {
+	var req finishRequest
+	if s.decode(w, r, &req) {
+		s.finishItemOn(w, r, req, true)
+	}
+}
+
+// finishItemOn 은 두 경로(칸 없음 · 칸)의 같은 처리다. card 면 칸을 받고, 아니면 칸이 오면 400 card_fields_route 다.
+func (s *server) finishItemOn(w http.ResponseWriter, r *http.Request, req finishRequest, card bool) {
+	infoFrom(r.Context()).setSession(req.SessionID)
+	has := false
+	for _, f := range req.Followups {
+		has = has || cardFieldsOf(f.Decision, f.Lines) != nil
+	}
+	if s.refuseCardFieldsRoute(w, r, card, has, "POST /api/v1/items/{id}/finish/card") {
 		return
 	}
-	infoFrom(r.Context()).setSession(req.SessionID)
 	in := service.FinishInput{
 		Project: req.Project, SessionID: req.SessionID, ItemID: r.PathValue("id"),
 		Outcome: model.ItemState(req.Outcome), Title: req.Title, Body: req.Body,
@@ -424,6 +466,7 @@ func (s *server) handleFinishItem(w http.ResponseWriter, r *http.Request) {
 		in.Followups = append(in.Followups, service.FollowupInput{
 			ID: f.ID, Title: f.Title, Body: f.Body,
 			Paths: f.Paths, Labels: f.Labels, After: toAfter(f.After), Project: f.Project,
+			Card: cardFieldsOf(f.Decision, f.Lines),
 		})
 	}
 	res, err := s.svc.Finish(r.Context(), in)
@@ -680,19 +723,39 @@ type amendRequest struct {
 	Body      *string   `json:"body" nul:"text"`
 	Paths     *[]string `json:"paths"`
 	Reason    string    `json:"reason" nul:"text"`
+	// Decision · Lines 는 카드 칸이다 - 전용 경로 POST /api/v1/items/{id}/amend/card 만 받는다. body 와 함께면 body 는 자유 본문, 없으면 지금
+	// 본문 위에 칸만 갈아 끼운다. lines 의 키는 생략 = 그대로, [] = 지움.
+	Decision *board.DecisionInput `json:"decision"`
+	Lines    *board.LinesInput    `json:"lines"`
 }
 
 func (s *server) handleAmendItem(w http.ResponseWriter, r *http.Request) {
 	var req amendRequest
-	if !s.decode(w, r, &req) {
+	if s.decode(w, r, &req) {
+		s.amendItemOn(w, r, req, false)
+	}
+}
+
+// handleAmendItemCard 는 카드 칸이 있는 개정이다(POST /api/v1/items/{id}/amend/card).
+func (s *server) handleAmendItemCard(w http.ResponseWriter, r *http.Request) {
+	var req amendRequest
+	if s.decode(w, r, &req) {
+		s.amendItemOn(w, r, req, true)
+	}
+}
+
+// amendItemOn 은 두 경로(칸 없음 · 칸)의 같은 처리다. card 면 칸을 받고, 아니면 칸이 오면 400 card_fields_route 다.
+func (s *server) amendItemOn(w http.ResponseWriter, r *http.Request, req amendRequest, card bool) {
+	infoFrom(r.Context()).setSession(req.SessionID)
+	cf := cardFieldsOf(req.Decision, req.Lines)
+	if s.refuseCardFieldsRoute(w, r, card, cf != nil, "POST /api/v1/items/{id}/amend/card") {
 		return
 	}
-	infoFrom(r.Context()).setSession(req.SessionID)
 	res, err := s.svc.AmendItem(r.Context(), service.AmendInput{
 		Project: req.Project, SessionID: req.SessionID,
 		ItemID: r.PathValue("id"),
 		Title:  req.Title, Body: req.Body, Paths: req.Paths,
-		Reason: req.Reason,
+		Reason: req.Reason, Card: cf,
 	})
 	s.amended(w, r, req.Project, req.SessionID, res, err)
 }
@@ -707,6 +770,9 @@ type conditionalAmendRequest struct {
 	Body               *string `json:"body" nul:"text"`
 	Reason             string  `json:"reason" nul:"text"`
 	ExpectedBodySHA256 string  `json:"expected_body_sha256"`
+	// Decision · Lines 는 이 경로가 받지 않는 칸이다 - 실려 오면 버리지 않고 400 card_fields_route.
+	Decision *board.DecisionInput `json:"decision"`
+	Lines    *board.LinesInput    `json:"lines"`
 }
 
 func (s *server) handleConditionalAmend(w http.ResponseWriter, r *http.Request) {
@@ -715,6 +781,9 @@ func (s *server) handleConditionalAmend(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	infoFrom(r.Context()).setSession(req.SessionID)
+	if s.refuseCardFieldsRoute(w, r, false, cardFieldsOf(req.Decision, req.Lines) != nil, "POST /api/v1/items/{id}/amend/card") {
+		return
+	}
 	if req.Body == nil || !blob.ValidSHA(req.ExpectedBodySHA256) {
 		s.writeError(w, r, badRequest("bad_conditional_amend", "본문(body)과 기대 본문 해시(expected_body_sha256 - 소문자 hex 64자)가 다 있어야 한다",
 			"지금 본문을 읽어 그 store.BodyDigest 를 실어라 - 조건 없는 개정은 POST /api/v1/items/{id}/amend 다."))

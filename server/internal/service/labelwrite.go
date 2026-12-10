@@ -252,7 +252,9 @@ func refusedBeforeWrite(err error) bool {
 	var nf *store.NotFoundError
 	var parent *judge.ParentRefusal
 	var gate *store.ParentGateError
-	return errors.Is(err, auth.ErrActorGone) || errors.As(err, &forbidden) || errors.As(err, &refused) ||
+	var card *CardConventionError
+	var composed *CardComposeError
+	return errors.As(err, &card) || errors.As(err, &composed) || errors.Is(err, auth.ErrActorGone) || errors.As(err, &forbidden) || errors.As(err, &refused) ||
 		errors.As(err, &conflict) || (errors.As(err, &nf) && nf.Kind == store.NFSession) ||
 		errors.As(err, &parent) || errors.As(err, &gate)
 }
