@@ -348,9 +348,10 @@ You rarely need the manual ack: leaving a handling trace acknowledges it - the s
 When another account claims the card or anyone closes it, that is recorded separately as "handled", not acknowledged, and it leaves
 the unacknowledged count. A claim not bound to an account (a shared token, say) leaves other accounts' notifications alone - it
 cannot tell who took the card. One exception: while the card has an open asked turn, the answers made in that turn belong to the
-asking conversation - a judgment (`note`), a revision or a release of one's own claim does not acknowledge them; `pick`, `finish` or
-the manual ack (`fd inbox ack` - typed inside a session it is sent as that session's ack) clears them. Even `finish` acknowledges them
-only when the asking conversation closes the card or that conversation has already ended; otherwise (the session holding the card's
+asking conversation - a judgment (`note`), a revision or a release of one's own claim does not acknowledge them; `pick` (resuming a
+card you already hold too, when you are the asking conversation), `finish` or the manual ack (`fd inbox ack` - typed inside a session it
+is sent as that session's ack) clears them. Even `finish` acknowledges them only when the asking conversation closes the card or there is
+no asking conversation to receive them (no asking session recorded, or it went quiet past the grace period); otherwise (the session holding the card's
 claim, a close without a session) they are "handled". While anything is unacknowledged, MCP and CLI reply tails carry one line,
 "보드 알림 미확인 n건, `fd inbox`" ("보드 알림: 못 읽었다" when the count could not be read). That line only goes to a coordinator session a
 person launched (Claude Code opened in a terminal - the launch record the SessionStart hook writes); unattended sessions such as
@@ -368,18 +369,26 @@ claim, writes without a session (a person's shell, board actions), a turn with n
 unattended worker with its own cc is not the asking conversation and is refused - the coordinator conversation that launched it wraps
 the card up. A bundle claim is a 409 as a whole when its lead is refused; a later member is left out of a partial success
 (`asker-only`), and the `fd pick` recommendation drops such cards with the rejection reason `asker-only` as well. The worker close hook's
-replay sends the blocked turn as `expect_turn`, so if the turn ended or was asked again in the meantime it gets 409 `turn_changed` and
-does not close the card (it only sends that to a server with the gate marker - `asker_gate` in `/healthz`). Codes and fields are in the
+replay sends a single `finish` carrying the blocked turn as `expect_turn` (no claim or label removal first - so it cannot revive an
+ended turn), and if the turn ended, was asked again or the card was already closed in the meantime it gets 409 `turn_changed` and does
+not close the card (it only sends that to a server with the gate marker - `asker_gate` in `/healthz`). A bundle that does not know which
+turn blocked it is not sent; it is handed off. `fd pick` and `fd finish` go through the same session-clue check as label writes too - if
+an `FD_SESSION` inherited by another conversation points at a different session than that conversation's harness session variable, they
+send nothing. Codes and fields are in the
 [Tool reference](docs/reference.md), "The asked-turn gate - refusal codes and the split inbox".
 
-**Inbox per conversation.** `fd inbox` called inside a session shows only that conversation's share - it decides the calling
-conversation from the same session clues as writes (`FD_SESSION`, the harness session variable) and sends it. With a clue but no
-session it could decide, it does not read and ends with 1; a person's shell with no clue is not split. Cards another live conversation
+**Inbox per conversation.** `fd inbox` called inside a session shows only that conversation's share - it sends the harness session
+variable's conversation as is (if the ledger has no session for it, the server answers 404), and with only `FD_SESSION` it sends that
+session's current conversation. If `FD_SESSION` cannot be found or points at a different conversation than the harness session
+variable, it does not read and ends with 1; if that session has no conversation, it reads unsplit and says so in one line. A person's
+shell with no clue is not split. Cards another live conversation
 asked (returned cards, that turn's answers, that card's human notes) are hidden and counted in one line, "이 대화의 몫만 보인다 - 살아 있는
 다른 대화가 물은 카드 N장은 숨겼다" (only this conversation's share is shown - N cards asked by another live conversation were hidden). Cards
 with no asking session, or whose asking conversation went quiet, gather under "받을 세션 없음 - pick 하면 맡는다" (no session to receive -
-pick to take it). Notifications outside a turn and older ones all show, and the unacknowledged count stays account-wide. When the
-candidates to split reach the read cap, one line says so. Against an old server that does not split, one line is added: "이 서버는 수신함을
+pick to take it). Notifications outside a turn and older ones all show. The unacknowledged count is this conversation's share, with the
+account-wide count (other conversations' share included) given separately - unacknowledged notifications on hidden cards are counted
+in the hidden line. The reply tail's "보드 알림 미확인 n건" is account-wide (other conversations' share included). When the candidates to
+split reach the read cap, one line says so. Against an old server that does not split, one line is added: "이 서버는 수신함을
 대화별로 가르지 않는다(/fd-update) - 다른 대화가 물은 카드의 답도 보인다" (this server does not split the inbox per conversation - answers to
 cards other conversations asked show too); with `--json` it goes to stderr and stdout stays the server's reply.
 

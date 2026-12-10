@@ -161,7 +161,9 @@ func (s *Service) requireWriterAs(ctx context.Context, t *store.Tx, pr writeProb
 //     누구로: DefaultAssignee(이 Tx 에서 다시 잰 주체, 이 Tx 스냅숏의 소유자) - CanAssign 이 통과하는 주체(관리자 · 소유자 계정)는
 //     자기 계정, 그 밖(회원 · 공용 토큰 · 무인증 · 서버 안 호출)은 소유자 계정이다. 정할 계정이 없거나(no_assignee_account) 정한
 //     계정이 꺼져 있으면(assignee_disabled) AssignRefusedError(409, 원장 변화 0) - defaultAssignee.
-//   - 띄운 세션: 더하기에 status:running 이 있고(이미 붙어 있어도) 쓰기를 부른 세션이 원장에 있으면 그 세션. 세션 없는 더하기는 칸을
+//   - 띄운 세션: 더하기에 status:running 이 있고 지금 꼬리표에 그것이 없으며(이번 쓰기가 새로 단다) 쓰기를 부른 세션이 원장에 있으면 그
+//     세션. 이미 running 인 카드에 다시 더하면 칸을 안 바꾼다 - 남의 다중 카드 띄우기가 뒤 카드에서 거절돼 작업자가 안 떠도, 앞 카드의
+//     띄운 대화(물은 차례의 대변 · 무인 작업자가 물으면 답을 받는 대화)가 실제로 띄운 쪽에서 바뀌지 않게. 세션 없는 더하기는 칸을
 //     안 바꾸고, status:running 을 떼도 그대로 둔다(그 카드의 답을 띄운 세션이 받는다).
 func planLabelWrite(t *store.Tx, w writer, cur []string, curAssignee string, add, rm []string) (store.LabelWrite, error) {
 	add2, rm2, err := judge.PlanHumanLabels(add, rm)
@@ -182,7 +184,7 @@ func planLabelWrite(t *store.Tx, w writer, cur []string, curAssignee string, add
 		out.Assignee = &a
 		out.Note["assignee_default"] = a
 	}
-	if w.session != "" && judge.HasLabel(add2, judge.StatusRunning) {
+	if w.session != "" && judge.HasLabel(add2, judge.StatusRunning) && !judge.HasLabel(cur, judge.StatusRunning) {
 		sess := w.session
 		out.DispatchedBy = &sess
 		out.Note["dispatched_by"] = sess

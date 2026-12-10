@@ -501,7 +501,7 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 		overlaps = judge.OverlapsWithLive(fresh.Paths, live, in.SessionID, selfCC, []model.Item{fresh})
 		if v.Resume {
 			resumed = &cur
-			return nil
+			return s.ackResumedTurn(ctx, t, proj.ID, fresh, in.SessionID)
 		}
 		// ★ 포함 축 — 항목의 Paths 는 상류(AddItem·AddFollowup)의 좌표계 관문만 지나왔다.
 		// 그 관문이 쓰는 judge.JudgePathCoordinate 는 자기 주석에 "포함 축은 여기 없다"고
@@ -1080,6 +1080,30 @@ func rejectionOf(id string, err error) *model.Rejection {
 		code = judge.RejectClosed // 항목이 이미 끝났거나 폐기됐다
 	}
 	return &model.Rejection{Item: id, Reason: code, Detail: clip(err.Error(), 200)}
+}
+
+// ackResumedTurn 은 이미 쥔 선점의 재개(쓰기 0)가 물은 대화의 것일 때 그 대화 계정 몫의 열린 알림을 확인으로 친다(선점 흔적과 같은
+// AckClaim, 처리됨은 안 친다). 받는 세션의 규약은 답을 받으면 pick 하라고 하는데, 물은 대화가 선점을 쥔 채 물었으면 그 pick 은 재개다 -
+// 판단 · 개정은 열린 차례의 답을 확인하지 않으므로(generalTrace) 재개가 흔적을 안 남기면 처리한 답이 미확인으로 남아 초인종이 다시 운다.
+//
+// ★ 열린 물은 차례 카드에서만, 이 잠금 안에서 주체 · 세션을 다시 잰 **뒤** 관문 판정(judge.AskerGate - 쓰기 관문과 같은 재료 · 같은
+// 판정)이 PassAsker 일 때만 확인한다. 선점 행 예외(다른 대화가 쥔 선점의 재개)는 답의 수신권이 아니라 확인하지 않는다 - 그 답은 물은
+// 대화의 몫이다. 재개는 거절하지 않는다(관문 밖) - 판정은 확인 여부만 가른다.
+func (s *Service) ackResumedTurn(ctx context.Context, t *store.Tx, project string, it model.Item, sessionID string) error {
+	if it.State.Closed() || !judge.AskedTurnOpen(it.Labels) {
+		return nil
+	}
+	if _, err := s.requireWriterAs(ctx, t, writeProbe{sessionID: sessionID}, "pick"); err != nil {
+		return err
+	}
+	in, err := t.AskerGateInput(judge.GatePick, project, it.ID, sessionID, principalOf(ctx), s.now())
+	if err != nil {
+		return err
+	}
+	if judge.AskerGate(in).Kind != judge.PassAsker {
+		return nil
+	}
+	return t.NotifyTrace(store.TraceBy{Principal: principalOf(ctx), At: s.now()}, project, it.ID, sessionID, store.AckClaim, "")
 }
 
 // askerPreview 는 열린 물은 차례 후보(judge.AskedTurnOpen)마다 「이 세션이 지금 집으면」의 물은 차례 관문 판정을 Candidate.Asker 에

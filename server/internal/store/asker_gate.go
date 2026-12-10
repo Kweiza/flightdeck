@@ -131,7 +131,7 @@ func (t *Tx) AskedTurn(project, item string) (judge.AskedOpen, error) {
 }
 
 // askedOpenOf 는 카드 행 칸(꼬리표 원문 · 상태 · 생성 시각 원문)에서 그 카드의 지금 물은 차례를 읽는다(cardAsked). 쓰기 Tx 의 한 카드
-// 읽기(AskedTurn)와 읽기 스냅숏의 여러 카드 읽기(AskerGatesIn)가 이 하나를 지난다.
+// 읽기(AskedTurn)다 - 여러 카드 읽기(AskerGatesIn)는 같은 경계 규칙(askedTurnFrom)의 일괄판(askedTurnsIn)을 지난다.
 func askedOpenOf(ctx context.Context, q Reader, project, item, labels, state, born string) (judge.AskedOpen, error) {
 	bornAt, err := parseTime(born)
 	if err != nil {
@@ -221,9 +221,10 @@ const askerGatesChunk = 200
 // 한다면 judge.AskerGate 가 무엇을 낼까. 수신함 가르기(judge.InboxShare)와 추천의 asker-only 가 쓴다 - 판정은 쓰기 관문과 같은 함수 ·
 // 같은 재료 규칙(cardAsked · fillGate)이고, 쓰기 Tx 밖의 미리 보기라 실제 쓰기는 그 Tx 안에서 다시 잰다.
 //
-// ★ 카드 동일성은 (project, item) 이다 - 같은 id 의 두 프로젝트 카드는 따로 판정하고, 물은 차례의 경계는 카드마다 cardAsked(이동 경계 ·
-// 생성 시각)로 읽는다. 카드 행은 프로젝트마다 묶어 읽고, 물은 대화의 관측은 대화마다 한 번 읽는다. 없는 카드는 차례 밖이다. 읽기 오류는
-// 오류다(못 읽은 것을 「차례 밖」으로 접어 보이지 않는다).
+// ★ 카드 동일성은 (project, item) 이다 - 같은 id 의 두 프로젝트 카드는 따로 판정하고, 물은 차례의 경계는 카드마다 같은 규칙(askedTurnFrom -
+// 이동 경계 · 생성 시각)으로 짓는다. 질의는 카드 수에 비례하지 않는다: 카드 행과 물은 차례 경계는 프로젝트마다 묶음 하나씩(askedTurnsIn),
+// 물은 대화의 관측은 대화마다 한 번이다(선점 행은 finish 미리 보기만 카드마다 읽는다 - 수신함 · 추천은 pick 이라 안 읽는다). 없는 카드는
+// 차례 밖이다. 읽기 오류는 오류다(못 읽은 것을 「차례 밖」으로 접어 보이지 않는다).
 func AskerGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.ItemRef, writer *judge.CardSession, authMachine string,
 	now time.Time) (map[model.ItemRef]CardGate, error) {
 	out := make(map[model.ItemRef]CardGate, len(keys))
@@ -278,17 +279,40 @@ func AskerGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.I
 		seen[k] = v
 		return v, nil
 	}
+	// 열린 물은 차례 카드만 경계를 읽는다(cardAsked 의 앞 거름과 같은 판정) - 프로젝트마다 묶음 하나다.
+	turnBorn := map[string]map[string]time.Time{}
 	for k, r := range rows {
-		open, err := askedOpenOf(ctx, q, k.Project, k.Item, r.labels, r.state, r.born)
+		if !cardTurnOpen(r.labels, r.state) {
+			continue
+		}
+		born, err := parseTime(r.born)
+		if err != nil {
+			return nil, fmt.Errorf("물은 차례 카드 생성 시각 해석 실패(project=%q item=%q): %w", clip(k.Project, 64), clip(k.Item, 64), err)
+		}
+		if turnBorn[k.Project] == nil {
+			turnBorn[k.Project] = map[string]time.Time{}
+		}
+		turnBorn[k.Project][k.Item] = born
+	}
+	for _, p := range projects {
+		if len(turnBorn[p]) == 0 {
+			continue
+		}
+		turns, err := askedTurnsIn(ctx, q, p, turnBorn[p])
 		if err != nil {
 			return nil, err
 		}
-		in := judge.GateInput{Op: op, Asked: open.Asked, Turn: open.Turn, Writer: writer, AuthMachine: authMachine, Now: now}
-		if in, err = fillGate(ctx, q, k.Project, k.Item, in, seenOf); err != nil {
-			return nil, err
+		for item := range turnBorn[p] {
+			k := model.ItemRef{Project: p, Item: item}
+			lim, origin := turns[item].limit()
+			open := judge.AskedOpen{Turn: origin, Asked: lim}
+			in := judge.GateInput{Op: op, Asked: open.Asked, Turn: open.Turn, Writer: writer, AuthMachine: authMachine, Now: now}
+			if in, err = fillGate(ctx, q, k.Project, k.Item, in, seenOf); err != nil {
+				return nil, err
+			}
+			v, _ := judge.AskerGateStep(in)
+			out[k] = CardGate{Open: open, Verdict: v}
 		}
-		v, _ := judge.AskerGateStep(in)
-		out[k] = CardGate{Open: open, Verdict: v}
 	}
 	return out, nil
 }

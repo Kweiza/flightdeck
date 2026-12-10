@@ -156,8 +156,13 @@ func (a *App) fdCallW(ctx context.Context, run func(*App, context.Context, []str
 }
 
 // runWorkerFinish 는 작업자 카드 하나를 닫는다: pick → status:running 떼기 → finish → (확정 거절이면) 되달기. 훅과 worker-replay 가 이
-// 하나를 지난다. sess 는 `--cc-session` 인자다(비면 없음). 세 쓰기 모두 같은 프로젝트(project)로 간다. expectTurn 이 0 이 아니면 finish 에
-// 차례 조건(--expect-turn)을 싣는다(다시 태우기가 관문 표지를 확인한 뒤에만 준다). 셋 가운데 처음 확정 거절된 단계를 결과에 남긴다.
+// 하나를 지난다. sess 는 `--cc-session` 인자다(비면 없음). 세 쓰기 모두 같은 프로젝트(project)로 간다. 셋 가운데 처음 확정 거절된 단계를
+// 결과에 남긴다.
+//
+// ★ expectTurn 이 0 이 아니면(물은 차례 관문에 막혔던 보고의 다시 태우기 - 관문 표지를 확인한 뒤에만 준다) 차례 조건(--expect-turn)을 실은
+// finish **하나만** 보낸다 - pick · 꼬리표 떼기를 먼저 보내지 않는다. 그 둘은 서버가 차례를 재기 전의 쓰기라, 물은 대화가 running 을 달아
+// 차례를 끝낸 카드에서 pick 이 차례 밖이라 서고(선점 행 = 이 세션) running 떼기가 끝난 차례를 되살려, 뒤의 finish 가 같은 차례 · 선점 행
+// 예외로 그 카드를 닫는다. finish 는 차례 확인과 닫기를 한 쓰기 Tx 에서 한다(열린 물은 차례면 running 이 없으므로 뗄 것도 없다).
 //
 // ★ 되달기는 셋이 모두 설 때만이다: (1) 실제로 뗐다(label 응답의 removed), (2) finish 가 확정 거절이다(결과 모름이면 서버가 이미 닫았을 수
 // 있어 건드리지 않는다), (3) 이 세션이 그 카드를 쥐었고(처음 pick 성공) 지금 그 카드에 running 이 없다(되달기 직전 다시 읽음) - 그 사이 다른
@@ -170,24 +175,27 @@ func (a *App) runWorkerFinish(ctx context.Context, item, project string, w worke
 		}
 		return append(args, sess...)
 	}
-	// 이미 쥐었으면 재개로 성공한다. 남이 쥐었으면 실패 - 닫힘 여부는 finish 결과가 정한다
 	var r workerFinishResult
-	picked, _, rec := a.fdCallW(ctx, (*App).runPick, "", with(item)...)
-	r.refused(workerStepPick, rec)
-	// 꼬리표는 finish 앞에서 뗀다: 서버는 끝난 항목의 꼬리표를 고치지 않는다(400)
-	removed := false
-	code, o, rec := a.fdCallW(ctx, (*App).runLabel, "", with(item, "--rm", judge.StatusRunning)...)
-	if code != 0 {
-		r.LabelNote = " (꼬리표 실패 " + runeHead(o, 120) + ")"
-		r.refused(workerStepUnlabel, rec)
-	} else {
-		removed = labelRemoved(rec, judge.StatusRunning)
-	}
+	picked, removed := 1, false // 차례 조건이면 pick 을 안 보낸다 - 되달기 조건 (3)(이 세션이 쥐었다)이 서지 않는다
 	args := w.finishArgs(item, "")
 	if expectTurn > 0 {
 		args = append(args, "--expect-turn", strconv.FormatInt(expectTurn, 10))
+	} else {
+		// 이미 쥐었으면 재개로 성공한다. 남이 쥐었으면 실패 - 닫힘 여부는 finish 결과가 정한다
+		var rec *writeRecord
+		picked, _, rec = a.fdCallW(ctx, (*App).runPick, "", with(item)...)
+		r.refused(workerStepPick, rec)
+		// 꼬리표는 finish 앞에서 뗀다: 서버는 끝난 항목의 꼬리표를 고치지 않는다(400)
+		code, o, rec := a.fdCallW(ctx, (*App).runLabel, "", with(item, "--rm", judge.StatusRunning)...)
+		if code != 0 {
+			r.LabelNote = " (꼬리표 실패 " + runeHead(o, 120) + ")"
+			r.refused(workerStepUnlabel, rec)
+		} else {
+			removed = labelRemoved(rec, judge.StatusRunning)
+		}
 	}
-	code, r.Out, r.Rec = a.fdCallW(ctx, (*App).runFinish, w.Body, with(args...)...)
+	code, out, rec := a.fdCallW(ctx, (*App).runFinish, w.Body, with(args...)...)
+	r.Out, r.Rec = out, rec
 	if code == 0 {
 		r.OK = true
 		return r
@@ -488,6 +496,13 @@ func (a *App) runWorkerReplay(ctx context.Context, args []string, out io.Writer)
 			return refuse("followups 를 못 읽었다: %v", err)
 		}
 	}
+	// ★ 물은 차례 관문의 거절(asker_only)인데 차례 번호가 없는 묶음은 다시 보내지 않는다 - 어느 차례의 보고인지 증명할 수 없어 차례 조건
+	//   (expect_turn)을 못 싣고, 조건 없이 보내면 그 사이 끝났거나 새로 물은 차례를 옛 보고로 닫는다. 원보고를 물은 세션에 넘긴다.
+	if b.Code == service.CodeAskerOnly && b.Turn <= 0 {
+		fmt.Fprintln(out, b.Result)
+		fmt.Fprintln(out, "물은 차례 관문에 막혔는데 어느 차례의 보고인지 모르는 묶음이라 자동으로 다시 보내지 않는다 - 인계: 보고는 "+report)
+		return 1
+	}
 	// ★ 「아직 준비 안 됨」 거절(api.IsNotReadyCode - 물은 차례 관문의 asker_only 등)은 고치지 않아도 다시 보낸다: 서버는 그 거절을 멱등 표에
 	//   안 남겨 같은 요청이 지금 관문을 다시 지난다. 그 밖의 확정 거절은 첫 거절이 되돌아올 뿐이라 막는다(코드 없는 옛 묶음도).
 	if b.Definite && requestDigest(w) == b.SentSHA256 && !api.IsNotReadyCode(b.Code) {
@@ -509,17 +524,18 @@ func (a *App) runWorkerReplay(ctx context.Context, args []string, out io.Writer)
 		sess = []string{"--cc-session", a.hookCC}
 	}
 	if b.FDSession != "" {
-		got, err := a.sessionID(ctx, a.hookCC)
+		// 뒤의 pick · finish 가 실을 세션과 같은 정하기(writeSession - 단서 대조)로 견준다
+		got, err := a.writeSession(ctx, a.hookCC, "fd hook worker-replay", true, nil)
 		if err != nil {
-			return refuse("세션을 못 열었다: %v", err)
+			return refuse("지금 fd 세션을 못 정해 훅의 세션과 견주지 못했다: %v", err)
 		}
 		if got != b.FDSession {
 			return refuse("지금 fd 세션이 훅의 세션과 다르다 - FD_SESSION 을 비우고 불러라")
 		}
 	}
-	// ★ 물은 차례에 막혔던 묶음(Turn)은 그 차례일 때만 닫는다(expect_turn). 그 조건을 아는 서버(관문 표지)에만 보낸다 - 옛 서버는 모르는
-	//   조건을 버리고 닫아, 그 사이 새로 물은 차례를 옛 보고로 닫는다.
-	//   finish 도 같은 확인을 하지만 여기서 먼저 잰다 - pick · 꼬리표 떼기를 보내기 전에.
+	// ★ 물은 차례에 막혔던 묶음(Turn)은 그 차례일 때만 닫는다(expect_turn - finish 하나만 보낸다, runWorkerFinish 의 ★). 그 조건을 아는
+	//   서버(관문 표지)에만 보낸다 - 옛 서버는 모르는 조건을 버리고 닫아, 그 사이 새로 물은 차례를 옛 보고로 닫는다. fd finish --expect-turn
+	//   도 같은 확인을 하지만 여기서 먼저 재 인계 글(보고 자리)을 낸다.
 	if b.Turn > 0 {
 		if err := a.requireAskerGate(ctx); err != nil {
 			return refuse("%v - 인계: 보고는 %s", err, report)

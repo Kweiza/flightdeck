@@ -17,8 +17,9 @@ import (
 // 허용 목록에 있는지 맞댄다. 관문을 지나는 자리는 셋을 더 잰다: 관문 호출(s.askerGate)의 거절을 버리지 않고 return 으로 나른다, 관문
 // 앞에 주체 · 세션 재인가가 있다, 관문 뒤에 이벤트 예약 · 그 쓰기가 온다(DESIGN 「처리 자격 관문」의 순서).
 
-// gatedWriteNames 는 관문이 거는 원장 쓰기(Tx 메서드)의 이름이다.
-var gatedWriteNames = []string{"ClaimItem", "FinishItemAs", "SetLabels", "AckNotification"}
+// gatedWriteNames 는 관문이 거는 원장 쓰기(Tx 메서드)의 이름이다. 닫기는 finish 의 FinishItemAs 만이 아니라 그 밑의 닫기 원시(CloseItem ·
+// 닫힌 상태로의 SetItemState)도 센다 - 세션 몫의 새 닫기 길이 원시를 바로 부르면 관문 없이 닫는다.
+var gatedWriteNames = []string{"ClaimItem", "FinishItemAs", "SetLabels", "AckNotification", "CloseItem", "SetItemState"}
 
 // gateSite 는 관문을 지나는 자리 하나의 순서 약속이다: before 의 호출이 모두 관문보다 앞, after 의 호출이 모두 관문보다 뒤다.
 type gateSite struct {
@@ -37,6 +38,7 @@ var gateSites = map[string]gateSite{
 // gateExempt 는 관문 밖에서 관문 쓰기를 부르는 함수와 그 까닭이다(DESIGN 「처리 자격 관문」의 관문 밖 표).
 var gateExempt = map[string]string{
 	"humanActOnce": "보드의 사람 동작(HumanAct - /act, 세션 없는 쓰기)이다. 옮기기가 차례를 끝내면 관문이 풀린다(소유자의 탈출구)",
+	"DropItem":     "화면의 폐기(웹 세션 · 사람 표면 - CloseViaWeb 과 같은 관문 밖)다. 선점이 있으면 회수 판정(CanReclaim)을 지난다",
 }
 
 // gateAuditFunc 는 함수 하나에서 본 것이다.
@@ -260,7 +262,7 @@ func TestAskerGateGuardsEveryGatedWrite(t *testing.T) {
 		}
 	}
 	sort.Strings(writers)
-	if want := []string{"AckNotification", "Finish", "SetLabels", "humanActOnce", "pickExplicit"}; !slices.Equal(writers, want) {
+	if want := []string{"AckNotification", "DropItem", "Finish", "SetLabels", "humanActOnce", "pickExplicit"}; !slices.Equal(writers, want) {
 		t.Fatalf("관문 쓰기를 부르는 함수 %q, 소스에서 찾은 것이 %q 여야 한다(새 쓰기 길이면 관문 자리 · 관문 밖 표에 더하라)", writers, want)
 	}
 }

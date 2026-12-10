@@ -555,7 +555,8 @@ cc)로 맞댄다: 같은 cc 의 `--resume` 은 같은 세션이고, `/clear` · 
    `recent_owner_notes` 30개) 오래 못 읽었으면 카드마다 `fd show` 로 더 본다.
 2. 처리할 카드는 **먼저 `fd pick <카드 id>`** 로 선점한다(카드 id 는 알림 글이 아니라 수신함 응답의 것). 다른 세션이 선점 중이거나 물은
    세션 몫(409 `asker_only`)이라 거절되면 그 세션 몫이니 건너뛴다(두 세션이 같은 일을 하지 않게). 이 거절은 자원을 풀지 않으니 쥔 선점은
-   `fd pick --leave`, 쥔 랜딩 레인은 `fd land --leave` 로 놓는다. 닫힌 카드에 남은 댓글은 선점 없이 읽기만 한다.
+   `fd pick --leave`, 쥔 랜딩 레인은 `fd land --leave` 로 놓는다. 이미 쥔 카드도 `fd pick` 한다(재개) - 물은 대화의 재개는 그 차례의 답을
+   확인한다(다른 세션의 재개는 확인이 아니다). 닫힌 카드에 남은 댓글은 선점 없이 읽기만 한다.
 3. 처리는 위 「조정자가 읽는 곳」 대로: 확인 끝이면 `finish`(선점도 반납), 일을 이어 가면 선점을 쥔 채 `status:running`,
    사람에게 되물을 것이면 `-rm status:owner-done -add status:owner` 뒤 `fd claim release --item <카드 id> --reason "사람에게 되물음"`
    (선점이 남으면 카드가 진행 중에 머문다).

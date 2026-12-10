@@ -332,12 +332,17 @@ type InboxNotifications struct {
 //   - Hidden: 살아 있는 다른 대화의 몫이라 숨긴 카드 수(읽은 범위 안 - 세 목록에서 겹치면 한 장).
 //   - NoReceiver: 보인 카드 가운데 「받을 세션 없음 - pick 하면 맡는다」 카드 수(물은 세션 「없음」 · 유예 지남).
 //   - Truncated: 몫을 가르려고 읽은 후보가 읽기 상한(InboxSplitReadMax)에 닿았다 - 안 보인 것이 없다는 뜻이 아니다.
+//   - Unacked · HiddenNotifications: 읽은 범위의 미확인 알림 가운데 이 대화에 보이는 몫의 수와 숨긴(살아 있는 다른 대화 몫) 수다. 표시
+//     상한 밖의 보이는 몫은 Unacked - len(items) 다. 알림 칸의 unacked 는 계정 전체 그대로다(다른 대화 몫 · 읽기 상한 밖 포함) - 둘을
+//     섞어 「더 읽으라」고 하면 가르지 않는 길로 남의 몫을 집으러 간다.
 type InboxScope struct {
-	ForCC      string `json:"for_cc"`
-	Split      bool   `json:"split"`
-	Hidden     int    `json:"hidden"`
-	NoReceiver int    `json:"no_receiver"`
-	Truncated  bool   `json:"truncated"`
+	ForCC               string `json:"for_cc"`
+	Split               bool   `json:"split"`
+	Hidden              int    `json:"hidden"`
+	NoReceiver          int    `json:"no_receiver"`
+	Truncated           bool   `json:"truncated"`
+	Unacked             int    `json:"unacked"`
+	HiddenNotifications int    `json:"hidden_notifications"`
 }
 
 // InboxNotifyPart 는 새 수신함의 알림 칸이다.
@@ -455,7 +460,19 @@ func (s *Service) InboxNotify(ctx context.Context, q InboxQuery) (InboxNotificat
 		}
 		for _, n := range ns {
 			room := len(out.Notifications.Items) < InboxNotifyMax
-			if split == nil && room || split != nil && visible(model.ItemRef{Project: n.Project, Item: n.Item}, split.notification(n), room) {
+			if split == nil {
+				if room {
+					out.Notifications.Items = append(out.Notifications.Items, n)
+				}
+				continue
+			}
+			sh := split.notification(n)
+			if sh == judge.ShareOthers {
+				out.Scope.HiddenNotifications++
+			} else {
+				out.Scope.Unacked++
+			}
+			if visible(model.ItemRef{Project: n.Project, Item: n.Item}, sh, room) {
 				out.Notifications.Items = append(out.Notifications.Items, n)
 			}
 		}

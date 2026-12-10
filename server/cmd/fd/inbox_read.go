@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -58,22 +59,29 @@ func (a *App) runInbox(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintln(out, "프로젝트를 모른다 - git 저장소 안에서 부르거나 --project 를 줘라")
 		return 2
 	}
-	// ★ 부른 대화(for_cc)는 쓰기와 같은 세션 단서 규칙으로 정한다(clueSession - 찾기만 한다, 읽기가 세션을 열지 않는다). 단서가 없으면
-	//   가르지 않고(사람 셸), 단서가 있는데 못 정하면(부딪힘 · 없는 FD_SESSION · 미도달) 읽지 않는다 - 가르지 않은 수신함을 그 대화의
-	//   몫인 양 내면 남의 답을 집으러 간다. cc 는 그 세션 행의 지금 cc 다(/clear 뒤의 새 대화).
-	sess, err := a.clueSession(ctx, "", "fd inbox", false, nil)
+	forCC, why, err := a.inboxConversation(ctx)
 	if err != nil {
 		fmt.Fprintf(out, "수신함을 읽지 않았다(부른 대화를 못 정했다): %v\n", err)
 		return 1
 	}
-	path := "/api/v1/inbox?project=" + urlValue(p) + "&view=notifications"
-	forCC := strings.TrimSpace(sess.CCSessionID)
+	if why != "" { // 단서가 있는데 가를 대화가 없다 - 말없이 가르지 않으면 계정 전체를 그 대화의 몫으로 읽는다
+		if *asJSON {
+			if a.errOut != nil {
+				fmt.Fprintln(a.errOut, why) // stdout 의 JSON 바이트는 서버 응답 그대로다
+			}
+		} else {
+			fmt.Fprintln(out, why)
+		}
+	}
+	path, head := "/api/v1/inbox?project="+urlValue(p)+"&view=notifications", "수신함을 못 읽었다"
 	if forCC != "" {
+		// 그 (기계, cc)의 세션 행이 원장에 없으면 서버가 404 not_found 다 - 머리에 그 대화를 적어 무엇이 없는지 보인다
 		path += "&for_cc=" + urlValue(forCC)
+		head += "(부른 대화 " + clip(forCC, 8) + ")"
 	}
 	raw, err := a.cli.ReadFresh(ctx, path)
 	if err != nil {
-		return inboxFailure(out, "수신함을 못 읽었다", err)
+		return inboxFailure(out, head, err)
 	}
 	inbox, verdict := ParseInboxResponse(raw)
 	switch verdict {
@@ -98,6 +106,46 @@ func (a *App) runInbox(ctx context.Context, args []string, out io.Writer) int {
 	fmt.Fprint(out, RenderInbox(inbox, a.now()))
 	return 0
 }
+
+// inboxConversation 은 fd inbox 가 실을 부른 대화(for_cc)다 - 읽기라 세션 행을 열지도, 이 워크트리 좌표로 찾지도 않는다(DESIGN §3 D 계층
+// 「처리 자격 관문」의 수신함 가르기). 순서:
+//
+//   - 하네스의 cc 단서는 그대로 싣는다. 그 (기계, cc)의 세션 행이 원장에 없으면 서버가 404 로 말한다 - 이 워크트리에 행이 아직 없는 cd
+//     직후에도 읽고, 계정 없는 원장이면 그 안내(403)가 먼저 온다.
+//   - FD_SESSION 은 id 로 찾아 그 행의 지금 cc 를 쓴다(/clear 뒤의 새 대화). cc 단서도 있는데 그 행의 cc 와 다르면 다른 대화가 물려받은
+//     FD_SESSION 이라 읽지 않는다(오류). 행에 cc 가 없으면(대화 없는 CLI 세션) 가르지 않고 읽되 why 한 줄로 그렇게 말한다.
+//   - 단서가 하나도 없으면 가르지 않는다(사람 셸 - 말없이).
+//
+// ★ 단서가 있는데 못 정하면 읽지 않는다 - 가르지 않은 수신함을 그 대화의 몫인 양 내면 남의 답을 집으러 간다.
+func (a *App) inboxConversation(ctx context.Context) (forCC, why string, err error) {
+	cc, conflict := a.sessionAxis("", "fd inbox")
+	if conflict != "" {
+		return "", "", errors.New(conflict)
+	}
+	fdSess := ""
+	if v, ok := a.env("FD_SESSION"); ok {
+		fdSess = strings.TrimSpace(v)
+	}
+	if fdSess == "" {
+		return cc, "", nil
+	}
+	sess, err := a.freshSession(ctx, url.Values{"id": {fdSess}}, "FD_SESSION", nil)
+	if err != nil {
+		return "", "", err
+	}
+	own := strings.TrimSpace(sess.CCSessionID)
+	switch {
+	case cc != "" && own != cc:
+		return "", "", fmt.Errorf("세션 환경 둘이 다른 대화를 가리킨다(FD_SESSION %s 의 대화 %s · %s %s) - 어느 대화의 수신함인지 모른다",
+			clip(sess.ID, 40), clip(own, 40), a.sessionEnvName(), clip(cc, 40))
+	case own == "":
+		return "", inboxNoConversation, nil
+	}
+	return own, "", nil
+}
+
+// inboxNoConversation 은 FD_SESSION 의 세션에 대화(cc)가 없어 수신함을 가르지 않을 때의 한 줄이다.
+const inboxNoConversation = "이 세션은 대화가 없어 수신함을 가르지 않는다(계정 전체 - 남의 대화 몫도 보인다)"
 
 func (a *App) runInboxAck(ctx context.Context, args []string, out io.Writer) int {
 	if len(args) != 1 {
@@ -270,16 +318,34 @@ func RenderInbox(in service.InboxNotifications, now time.Time) string {
 	card := cardRefOf(in)
 	var b strings.Builder
 	fmt.Fprintf(&b, "수신함 · 프로젝트 %s · 계정 %s\n", safeLine(in.Project, 64), safeLine(in.Account, 64))
-	if in.Notifications.Unacked == 0 {
+	// 가른 읽기(scope)의 미확인 수는 이 대화에 보이는 몫이다 - 알림 칸의 unacked 는 계정 전체(다른 대화 몫 포함)라 그것으로 「더 있다」를 세면
+	// 숨긴 남의 답을 가르지 않는 길로 읽으러 보낸다.
+	sc := in.Scope
+	total, mine := in.Notifications.Unacked, in.Notifications.Unacked
+	if sc != nil {
+		mine = sc.Unacked
+	}
+	switch {
+	case mine == 0 && total == 0:
 		b.WriteString("미확인 알림 없음\n")
-	} else {
-		fmt.Fprintf(&b, "미확인 알림 %d건 - 처리 흔적(note · pick · amend · finish)을 남기면 저절로 확인된다(열린 물은 차례의 답은 pick · finish 만), 손 확인은 fd inbox ack <id>\n",
-			in.Notifications.Unacked)
+	case mine == 0:
+		fmt.Fprintf(&b, "이 대화 몫의 미확인 알림 없음(계정 전체 %d건 - 숨긴 다른 대화의 몫 포함)\n", total)
+	default:
+		head := fmt.Sprintf("미확인 알림 %d건", mine)
+		if sc != nil && total != mine {
+			head += fmt.Sprintf("(이 대화 몫 - 계정 전체 %d건)", total)
+		}
+		b.WriteString(head + " - 처리 흔적(note · pick · amend · finish)을 남기면 저절로 확인된다(열린 물은 차례의 답은 pick · finish 만), " +
+			"손 확인은 fd inbox ack <id>\n")
 		for _, n := range in.Notifications.Items {
 			fmt.Fprintf(&b, "  #%d %s · %s 「%s」 · %s 전\n", n.ID, kindName(n.Kind), card(n.Project, n.Item), safeLine(n.Title, 80),
 				ageOf(now, n.CreatedAt))
 		}
-		if more := in.Notifications.Unacked - len(in.Notifications.Items); more > 0 {
+		switch more := mine - len(in.Notifications.Items); {
+		case more <= 0:
+		case sc != nil:
+			fmt.Fprintf(&b, "  … %d건 더(이 대화 몫 - 표시 상한 밖)\n", more)
+		default:
 			fmt.Fprintf(&b, "  … %d건 더 - fd inbox --json 이 아니라 GET /api/v1/notifications 로 끝까지 읽는다\n", more)
 		}
 	}
@@ -312,12 +378,16 @@ func RenderInbox(in service.InboxNotifications, now time.Time) string {
 			fmt.Fprintf(&b, "  %s · %s 전 · %s\n", card(h.Project, h.Item), ageOf(now, h.At), safeLine(h.Body, 120))
 		}
 	}
-	if sc := in.Scope; sc != nil {
-		if sc.Hidden > 0 {
+	if sc != nil {
+		switch {
+		case sc.HiddenNotifications > 0:
+			fmt.Fprintf(&b, "이 대화의 몫만 보인다 - 살아 있는 다른 대화가 물은 카드 %d장(미확인 알림 %d건 포함)은 숨겼다(그 대화가 처리한다)\n",
+				sc.Hidden, sc.HiddenNotifications)
+		case sc.Hidden > 0:
 			fmt.Fprintf(&b, "이 대화의 몫만 보인다 - 살아 있는 다른 대화가 물은 카드 %d장은 숨겼다(그 대화가 처리한다)\n", sc.Hidden)
 		}
 		if sc.Truncated {
-			b.WriteString("몫을 가를 후보가 읽기 상한에 닿았다 - 더 오래된 카드는 안 보였을 수 있다(보인 것을 처리하면 다음 읽기에 보인다)\n")
+			b.WriteString("몫을 가를 후보가 읽기 상한에 닿았다 - 더 오래된 카드 · 알림은 안 보였을 수 있다\n")
 		}
 	}
 	return b.String()

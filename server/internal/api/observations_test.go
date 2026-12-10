@@ -422,7 +422,7 @@ func TestObservationAgeFromAnIndependentCollectionTime(t *testing.T) {
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- e.putObsRaw(body, adm) }()
 	deadline := time.Now().Add(4 * time.Second)
-	for e.rawCell("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted") == "0" {
+	for e.rawCell(waitingAdvisoryQuery) == "0" {
 		if time.Now().After(deadline) {
 			t.Fatal("관측 적재가 잠금을 기다리지 않았다")
 		}

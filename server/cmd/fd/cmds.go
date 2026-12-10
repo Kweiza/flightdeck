@@ -408,7 +408,7 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 		return 2
 	}
 	a.cli.Flush(ctx)
-	sess, err := a.sessionID(ctx, *session)
+	sess, err := a.requiredSession(ctx, *session, "pick")
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("선점하지 못했다", err, nil))
 		return 1
@@ -623,7 +623,7 @@ func (a *App) runFinish(ctx context.Context, args []string, out io.Writer) int {
 			return 1
 		}
 	}
-	sess, err := a.sessionID(ctx, *session)
+	sess, err := a.requiredSession(ctx, *session, "finish")
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("마무리하지 못했다", err, nil))
 		return 1

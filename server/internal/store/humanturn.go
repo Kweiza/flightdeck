@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -205,44 +207,94 @@ type askedTurn struct {
 // 옛 카드의 진입이 되살아나지 않는다).
 // ★ 경계 기록이 지금 카드보다 이르면(RecordOfCard) 같은 좌표에 살다 떠난 옛 카드의 것이라 기록 없음이다 - 같은 id 로 다시 만든 카드가 옛
 // 카드의 물은 세션을 읽지 않는다. 시각을 못 읽어도 기록 없음이다(못 읽은 기록을 이 카드의 것으로 짓지 않는다).
+// 경계 규칙은 askedTurnFrom 하나이고 일괄 읽기(askedTurnsIn)와 같이 쓴다. 문장은 따로다 - 이 읽기는 쓰기 Tx(전역 쓰기 잠금 안)에서도 돌고,
+// 쓰기 Tx 의 칸 관문은 배열 인자(일괄 문장의 unnest)를 받지 않는다.
 func askedTurnOf(ctx context.Context, q Reader, project, itemID string, born time.Time) (askedTurn, error) {
 	fail := func(what string, err error) (askedTurn, error) {
 		return askedTurn{}, fmt.Errorf("물은 차례 %s 조회 실패(project=%q item=%q): %w", what, clip(project, 64), clip(itemID, 64), err)
 	}
-	var entry, id int64
-	var at sql.NullString
-	var payload string
-	switch err := q.QueryRowContext(ctx, humanTurnEntrySQL, project, itemID).Scan(&entry, &at, &payload); {
+	var entry, boundary turnRecord
+	switch err := q.QueryRowContext(ctx, humanTurnEntrySQL, project, itemID).Scan(&entry.id, &entry.at, &entry.payload); {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return fail("진입 기록", err)
-	default:
-		id = entry
 	}
-	var bid int64
-	var bat sql.NullString
-	var bpayload string
-	switch err := q.QueryRowContext(ctx, humanTurnBoundarySQL, project, itemID, entry).Scan(&bid, &bat, &bpayload); {
+	switch err := q.QueryRowContext(ctx, humanTurnBoundarySQL, project, itemID, entry.id.Int64).
+		Scan(&boundary.id, &boundary.at, &boundary.payload); {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return fail("이동 경계", err)
-	default:
-		id, at, payload = bid, bat, bpayload
 	}
-	if id == 0 {
-		return askedTurn{}, nil
+	return askedTurnFrom(entry, boundary, born), nil
+}
+
+// turnRecord 는 물은 차례 경계를 정하는 기록 한 줄(event 의 id · at · payload)이다. 기록이 없으면 id 가 NULL 이다.
+type turnRecord struct {
+	id      sql.NullInt64
+	at      sql.NullString
+	payload sql.NullString
+}
+
+// askedTurnFrom 은 마지막 진입 기록 entry 와 그 뒤 이동이 이어 남긴 마지막 기록 boundary 에서 카드(생성 시각 born)의 물은 차례 묶음을 짓는다
+// (askedTurnOf 의 경계 규칙 - 한 카드 읽기와 일괄 읽기 askedTurnsIn 이 이 하나를 지난다). 순수 함수다.
+func askedTurnFrom(entry, boundary turnRecord, born time.Time) askedTurn {
+	r := entry
+	if boundary.id.Valid {
+		r = boundary
 	}
-	if stamp, err := recordTime(at); err != nil || stamp.IsZero() || !RecordOfCard(stamp, born) {
-		return askedTurn{}, nil
+	if !r.id.Valid || r.id.Int64 == 0 {
+		return askedTurn{}
 	}
-	out := askedTurn{Origin: id}
-	if raw, ok, err := payloadTopRaw(payload, turnCarriedKey); err == nil && ok {
+	if stamp, err := recordTime(r.at); err != nil || stamp.IsZero() || !RecordOfCard(stamp, born) {
+		return askedTurn{}
+	}
+	out := askedTurn{Origin: r.id.Int64}
+	if raw, ok, err := payloadTopRaw(r.payload.String, turnCarriedKey); err == nil && ok {
 		var origin int64
 		if json.Unmarshal(raw, &origin) == nil && origin > 0 {
 			out.Origin = origin
 		}
 	}
-	out.Asker, out.Known = turnAskerOf(payload)
+	out.Asker, out.Known = turnAskerOf(r.payload.String)
+	return out
+}
+
+// askedTurnsSQL 은 askedTurnOf 의 일괄판이다: 한 프로젝트의 카드 id 묶음마다 마지막 진입 기록과 그 뒤 이동이 이어 남긴 마지막 기록을
+// 한 문장으로 읽는다(humanTurnEntrySQL · humanTurnBoundarySQL 과 같은 두 범위 · 같은 「진입 id 뒤」 규칙 - lastHumanTurnsSQL 과 같은 꼴).
+// 카드마다 문장 두 개를 내면 수신함 · 추천이 물은 차례 카드 수에 비례해 질의한다. 읽기 스냅숏 전용이다(배열 인자).
+const askedTurnsSQL = `SELECT t.item, e.id, e.at, e.payload, b.id, b.at, b.payload FROM unnest(?::text[]) AS t(item)
+	LEFT JOIN LATERAL (SELECT id, at, payload FROM event
+		WHERE project = ? AND kind = 'item.human_turn' AND (payload::json ->> 'item') = t.item
+		ORDER BY id DESC LIMIT 1) e ON true
+	LEFT JOIN LATERAL (SELECT id, at, payload FROM event
+		WHERE project = ? AND kind = 'item.human_act' AND (payload::json ->> 'item') = t.item AND id > COALESCE(e.id, 0)
+		AND (payload::json ->> 'carried_turn') IS NOT NULL
+		ORDER BY id DESC LIMIT 1) b ON true`
+
+// askedTurnsBatch 는 askedTurnsIn 이 한 문장으로 읽는 카드 수다.
+const askedTurnsBatch = 200
+
+// askedTurnsIn 은 프로젝트 project 의 카드 born(id → 지금 카드의 생성 시각)마다 물은 차례 묶음을 읽는다(askedTurnOf 의 일괄판 - 경계 규칙은
+// askedTurnFrom 하나). 묶음마다 문장 하나다(카드 수가 아니라 묶음 수만큼 질의한다). 읽기 오류는 오류다.
+func askedTurnsIn(ctx context.Context, q Reader, project string, born map[string]time.Time) (map[string]askedTurn, error) {
+	ids := slices.Sorted(maps.Keys(born)) // 질의 순서를 고정한다(같은 입력에 같은 질의)
+	out := make(map[string]askedTurn, len(ids))
+	for len(ids) > 0 {
+		n := min(len(ids), askedTurnsBatch)
+		args := []any{ids[:n:n], project, project}
+		ids = ids[n:]
+		if err := eachRow(ctx, q, askedTurnsSQL, args, "물은 차례 일괄", func(r *rowSet) error {
+			var item string
+			var entry, boundary turnRecord
+			if err := r.Scan(&item, &entry.id, &entry.at, &entry.payload, &boundary.id, &boundary.at, &boundary.payload); err != nil {
+				return err
+			}
+			out[item] = askedTurnFrom(entry, boundary, born[item])
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 
@@ -250,19 +302,30 @@ func askedTurnOf(ctx context.Context, q Reader, project, itemID string, born tim
 // 물은 차례(judge.AskedTurnOpen - 선점은 안 본다)면 그 차례의 제한과 처음 진입 id, 아니면 제한 없음 · 0 이다. 꼬리표 칸을 해석하지
 // 못하면 차례를 모르므로 제한 없음 · 0 이다. 사다리 재료(DoorbellCardIn)와 알림의 차례 묶음(Tx.Notify)이 이 하나로 읽는다.
 func cardAsked(ctx context.Context, q Reader, project, itemID, labelsJSON, state string, born time.Time) (judge.AskedLimit, int64, error) {
-	var ls []string
-	if model.ItemState(state).Closed() || json.Unmarshal([]byte(labelsJSON), &ls) != nil || !judge.AskedTurnOpen(ls) {
+	if !cardTurnOpen(labelsJSON, state) {
 		return judge.AskedLimit{}, 0, nil
 	}
 	at, err := askedTurnOf(ctx, q, project, itemID, born)
 	if err != nil {
 		return judge.AskedLimit{}, 0, err
 	}
+	lim, origin := at.limit()
+	return lim, origin, nil
+}
+
+// cardTurnOpen 은 카드 행 칸(꼬리표 원문 · 상태)이 닫히지 않은 물은 차례(judge.AskedTurnOpen)인가다. 꼬리표를 못 읽으면 거짓이다.
+func cardTurnOpen(labelsJSON, state string) bool {
+	var ls []string
+	return !model.ItemState(state).Closed() && json.Unmarshal([]byte(labelsJSON), &ls) == nil && judge.AskedTurnOpen(ls)
+}
+
+// limit 은 물은 차례 묶음의 물은 세션 제한과 처음 진입 id 다(cardAsked 의 값).
+func (at askedTurn) limit() (judge.AskedLimit, int64) {
 	lim := judge.AskedLimit{Only: at.Known}
 	if a := at.Asker; a != nil {
 		lim.Asker = &judge.CardSession{ID: a.Session, Machine: a.Machine, CC: a.CC}
 	}
-	return lim, at.Origin, nil
+	return lim, at.Origin
 }
 
 // RecordHumanAct 는 사람 동작(고르기 · 했어) 노트 judgmentID 가 항목에 남았다는 기록을 같은 트랜잭션에 넣는다. 어떤 노트가 사람

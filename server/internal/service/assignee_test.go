@@ -260,10 +260,20 @@ func TestLabelRunningRecordsDispatchingSession(t *testing.T) {
 	if got := f.item(t, "x").DispatchedBy; got != "" {
 		t.Fatalf("세션 없는 더하기가 띄운 세션을 %q 로 채웠다", got)
 	}
-	// 이미 붙어 있어도 세션이 더하면 그 세션이다
+	// 이미 running 인 카드에 세션이 다시 더해도 띄운 세션은 안 바뀐다 - 띄움은 running 을 새로 다는 쓰기뿐이다
 	if _, err := f.s.SetLabels(aliceDevice(), LabelInput{Project: "p", SessionID: f.sess, ItemID: "x",
 		Add: []string{judge.StatusRunning}}); err != nil {
 		t.Fatal(err)
+	}
+	if got := f.item(t, "x").DispatchedBy; got != "" {
+		t.Fatalf("이미 running 인 카드에 다시 단 running 이 띄운 세션을 %q 로 바꿨다", got)
+	}
+	// 떼고 다시 달면 그 세션이 띄운 세션이다
+	for _, in := range []LabelInput{{Rm: []string{judge.StatusRunning}}, {Add: []string{judge.StatusRunning}}} {
+		in.Project, in.SessionID, in.ItemID = "p", f.sess, "x"
+		if _, err := f.s.SetLabels(aliceDevice(), in); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got := f.item(t, "x").DispatchedBy; got != f.sess {
 		t.Fatalf("띄운 세션 = %q, want %q", got, f.sess)

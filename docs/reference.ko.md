@@ -61,7 +61,7 @@ dropped) · 물은 차례를 건드리는 `label`(사람 상태를 바꾸거나 
 | 코드 | HTTP | 언제 | 처방 |
 |---|---|---|---|
 | `asker_only` | 409 | 살아 있는 다른 대화가 물은 차례 카드를 처리하려 했다. 아무것도 안 쓴다(`pick` 만 실패 계측 `item.claim.fail` 하나). 「아직 준비 안 됨」이라 멱등 기록에 안 남는다 | 건너뛴다. 쥔 선점은 `fd pick --leave`, 쥔 랜딩 레인은 `fd land --leave`(이 거절은 자원을 풀지 않는다). 유예 뒤 같은 요청이 선다. 사람은 보드에서 카드를 옮겨 차례를 끝낼 수 있다 |
-| `turn_changed` | 409 | `finish` 의 `expect_turn` 이 지금 열린 물은 차례와 다르거나 차례가 끝났다. 관문보다 먼저 잰다. 확정 거절 · 쓰기 0 · `current` 없음 | 그 보고를 물은 세션에 넘긴다(인계) |
+| `turn_changed` | 409 | `finish` 의 `expect_turn` 이 지금 열린 물은 차례와 다르거나 차례가 끝났거나 카드가 이미 닫혔다. 관문보다 먼저 잰다. 확정 거절 · 쓰기 0 · `current` 없음. 같은 코드가 보드 사람 동작(`/act`)에서도 나지만 그쪽은 `current` 를 싣는 다른 라우트의 거절이다(board/README 「사람 동작」) | 그 보고를 물은 세션에 넘긴다(인계) |
 | `bad_expect_turn` | 400 | `expect_turn` 이 음수다 | 칸을 빼거나 처음 진입 id(양수)를 싣는다 |
 | `bad_query` | 400 | 수신함의 `for_cc` 가 두 번 · 빈 값 · 앞뒤 공백이다 | 원값 하나를 싣는다. 가르지 않으려면 뺀다 |
 | `not_found` | 404 | `for_cc` 의 대화가 이 기계(토큰의 기계)의 원장에 없다 | 부른 대화의 cc 를 확인한다 |
@@ -71,15 +71,19 @@ dropped) · 물은 차례를 건드리는 `label`(사람 상태를 바꾸거나 
   구성원이면 200 부분 성공(그 구성원 `reason_code: asker-only`)이고 같은 키는 재기동 뒤에도 첫 응답을 재생한다. 추천(`pick` 인자 없음)은
   같은 판정의 미리 보기로 탈락 사유 `asker-only` 를 낸다.
 - `POST /api/v1/items/{id}/finish` 본문 `expect_turn`(선택, 0 이상): 그 카드의 지금 열린 물은 차례(처음 진입 id)가 이것일 때만 닫는다.
-  작업자 닫기 훅의 다시 태우기가 싣는다(`fd finish --expect-turn N` - 관문 표지가 없는 서버면 보내지 않는다, 쓰기 0).
+  작업자 닫기 훅의 다시 태우기가 싣는다(`fd finish --expect-turn N` - 관문 표지가 없는 서버면 보내지 않는다, 쓰기 0). 다시 태우기는 이
+  `finish` 하나만 보낸다(선점 · 꼬리표 떼기를 먼저 보내면 끝난 차례를 되살린다). 차례 번호가 없는 `asker_only` 묶음은 보내지 않고 인계한다.
 - `POST /api/v1/notifications/{id}/ack` 본문 `session_id`(선택): 실으면 그 세션의 확인이고, 지금 열린 차례에 묶인 미확인 답이면 관문을 탄다.
 - `GET /api/v1/inbox?project=P&view=notifications&for_cc=<cc>`: 부른 대화(토큰의 기계, cc)의 몫만 낸다. 빼면 가르지 않는다. 응답에 선택
-  칸 `scope{for_cc(앞 8자), split, hidden, no_receiver, truncated}`, 돌아온 카드에 `share`(`mine` 물은 대화 · `open` 열린 물은 차례 아님 ·
+  칸 `scope{for_cc(앞 8자), split, hidden, no_receiver, truncated, unacked, hidden_notifications}`, 돌아온 카드에 `share`(`mine` 물은 대화 · `open` 열린 물은 차례 아님 ·
   `no_receiver` 받을 세션 없음 - pick 하면 맡는다). 몫은 (프로젝트, 카드)마다 「그 대화가 지금 pick 하면」의 관문 판정이고 돌아온 카드 ·
   그 카드의 지금 열린 차례에 묶인 알림 · 그 카드의 사람 노트에 같이 걸린다. 살아 있는 다른 대화의 몫은 숨기고 `hidden` 으로 센다. 차례
   밖 · 옛 알림은 다 보인다. 몫을 먼저 가르고 표시 상한(알림 20 · 돌아온 카드 50 · 사람 노트 30)을 건다. 목록마다 읽기 상한 256 에 닿으면
-  `truncated`. 미확인 수(`unacked`)는 계정 전체 그대로이고, 조회는 원장을 쓰지 않는다. `fd inbox` 는 세션 단서(`FD_SESSION` · 하네스 세션
-  변수)로 for_cc 를 싣는다 - 단서가 없으면 안 싣고, 있는데 세션을 못 정하면 읽지 않고 1 로 끝난다.
+  `truncated`. 알림 칸의 미확인 수(`notifications.unacked`)는 계정 전체 그대로이고, `scope.unacked` · `scope.hidden_notifications` 는 읽은
+  범위의 미확인 알림 가운데 보이는 몫 · 숨긴 몫의 수다(표시 상한 밖의 보이는 몫 = `scope.unacked` - 실린 줄 수). 조회는 원장을 쓰지 않는다.
+  `fd inbox` 는 하네스 세션 변수의 cc 를 그대로 for_cc 로 싣고(그 대화의 세션 행이 없으면 404), `FD_SESSION` 만 있으면 그 세션 행의 지금
+  cc 를 싣는다 - `FD_SESSION` 을 못 찾거나 하네스 cc 와 다른 대화면 읽지 않고 1 로 끝나고, 그 세션에 대화가 없으면 안 싣고 한 줄로 알린다.
+  단서가 없으면 안 싣는다.
 - `GET /healthz` 의 `asker_gate: true`: 관문을 켠 서버의 표지. 새 CLI 는 이것이 없는 서버에 차례 조건을 안 보내고 자동 재전송도 안 한다.
 
 ## 스킬 4개 — 순서를 외우지 않으려고 있다

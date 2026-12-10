@@ -232,3 +232,100 @@ func TestConversationQueriesUseTheConversationIndex(t *testing.T) {
 		})
 	}
 }
+
+// 생존 표는 내림이 그 증분이 만든 꼴일 때만 비운다: 증분 036 의 표를 다른 이름으로 옮겨 두고(행 있음) 같은 스키마 같은 이름에 다른 정의의
+// 표(행 있음)를 만들면 37→35 는 거절하고, 두 표의 행과 판 37 이 그대로다. 이름만 보면 남의 표를 비우고 지운다(뒤의 행 세기는 빈 표를 본다).
+func TestMigrate036DownKeepsAReplacedTable(t *testing.T) {
+	ctx := context.Background()
+	path, s := ledgerAtVersion(t, 37)
+	addAccount(t, s, "a", auth.RoleMember)
+	addDevice(t, s, "m-a", "a", true)
+	seenRow(t, s, "m-a", "cc-1")
+	for _, q := range []string{
+		`ALTER TABLE public.conversation_seen RENAME TO conversation_seen_kept`,
+		`CREATE TABLE public.conversation_seen (machine_id text, cc_session_id text, note text)`,
+		`ALTER TABLE public.conversation_seen OWNER TO ` + pg.OwnerRole,
+		`INSERT INTO public.conversation_seen VALUES ('m-x', 'cc-x', '남의 행')`,
+	} {
+		pgExec(t, s, q)
+	}
+	err := MigrateTo(ctx, path, 35, quietLog())
+	if err == nil || !strings.Contains(err.Error(), "그 증분이 만든 꼴이 아니다") {
+		t.Fatalf("다른 정의의 같은 이름 표가 있는데 37→35 가 %v(want 꼴 거절)", err)
+	}
+	if _, v, _, rerr := readMigrationState(ctx, s.db); rerr != nil || v != 37 {
+		t.Fatalf("거절된 내림 뒤 판 %d(%v), want 37", v, rerr)
+	}
+	if n := pgCount(t, s, `SELECT count(*) FROM public.conversation_seen WHERE note = '남의 행'`); n != 1 {
+		t.Fatalf("같은 이름의 남의 표 행 %d(want 1 그대로)", n)
+	}
+	if n := pgCount(t, s, `SELECT count(*) FROM public.conversation_seen_kept`); n != 1 {
+		t.Fatalf("옮겨 둔 036 표의 행 %d(want 1 그대로)", n)
+	}
+}
+
+// 생존 표의 꼴 표(downVolatileShapes)는 생존 표마다 하나씩 있고, 그 표를 만든 증분까지 갓 올린 원장의 꼴(내림 Tx 와 같이 원장 스키마에
+// 묶고 잰 것)과 같다 - 다르면 멀쩡한 원장의 내림이 거절된다. 맨 위 판의 꼴도 같다: 여러 판의 내림은 위 판을 지우기 전에 모든 단을 재므로,
+// 뒤의 증분이 생존 표를 고치면 그 내림이 제 표를 남의 표로 보고 거절한다(그때는 꼴 표를 판마다로 넓힌다).
+func TestDownVolatileShapesMatchTheirIncrement(t *testing.T) {
+	ctx := context.Background()
+	shapeIn := func(s *Store, table string) string {
+		t.Helper()
+		c, err := s.db.raw.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+		tx, err := c.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.ExecContext(ctx, enginePG.ledgerPin()); err != nil {
+			t.Fatal(err)
+		}
+		q, err := enginePG.bind(volatileShapeQuery)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := tx.QueryRowContext(ctx, q, ledgerSchema, table).Scan(&got); err != nil {
+			t.Fatalf("%s 의 꼴: %v", table, err)
+		}
+		return got
+	}
+	seen := map[string]bool{}
+	for _, m := range pgMigrations {
+		add, ok := downShape(m)
+		if !ok {
+			continue
+		}
+		for _, table := range add.Tables {
+			if _, ok := downVolatileTables[table]; !ok {
+				continue
+			}
+			seen[table] = true
+			_, s := ledgerAtVersion(t, m.To)
+			if got, want := shapeIn(s, table), downVolatileShapes[table]; got != want {
+				t.Errorf("증분 %d 의 생존 표 %s 꼴이 표와 다르다:\n지금 %q\n  표 %q", m.To, table, got, want)
+			}
+		}
+	}
+	for table := range downVolatileTables {
+		if !seen[table] {
+			t.Errorf("생존 표 %s 를 만든 증분을 못 찾았다", table)
+		}
+	}
+	for table := range downVolatileShapes {
+		if _, ok := downVolatileTables[table]; !ok {
+			t.Errorf("꼴 표의 %s 가 생존 표가 아니다", table)
+		}
+	}
+	top := pgMigrations[len(pgMigrations)-1].To
+	_, latest := ledgerAtVersion(t, top)
+	for table, want := range downVolatileShapes {
+		if got := shapeIn(latest, table); got != want {
+			t.Errorf("맨 위 판 %d 의 생존 표 %s 꼴이 그 증분의 꼴과 다르다 - 뒤의 증분이 고친 표다:\n지금 %q\n  표 %q", top, table, got, want)
+		}
+	}
+}

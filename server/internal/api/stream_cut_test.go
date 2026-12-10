@@ -133,8 +133,7 @@ func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
 	// gated 는 흘리기의 이벤트 INSERT 가 시험 잠금을 기다리는 중인가다(pg_locks 의 못 받은 advisory 잠금).
 	gated := func() bool {
 		var n int
-		if err := f.e.st.DB().QueryRow(fmt.Sprintf(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
-			AND ((classid::bigint << 32) | objid::bigint) = %d`, gateKey)).Scan(&n); err != nil {
+		if err := f.e.st.DB().QueryRow(fmt.Sprintf(waitingAdvisoryQuery+` AND ((classid::bigint << 32) | objid::bigint) = %d`, gateKey)).Scan(&n); err != nil {
 			t.Fatalf("잠금 대기 읽기: %v", err)
 		}
 		return n == 1

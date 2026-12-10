@@ -506,9 +506,10 @@ func (a *App) readSession(ctx context.Context, q url.Values) (model.Session, boo
 	return body.Session, res.Fresh, nil
 }
 
-// writeSession 은 쓰기 요청이 실을 세션 몫이다 - 카드 꼬리표(fd label) · 사람이 치는 계정 쓰기(서브 프로젝트 정의 · 고정 · 카드 부모)가
-// 이 하나를 지난다. flag 는 --cc-session 값(없으면 빈 글), cmd 는 그 명령(세션 환경이 부딪힐 때의 말), open 은 단서의 cc 로 세션을 열어도
-// 되는가(에이전트의 카드 쓰기 - 세션 열기가 곧 등록이다), fail 은 세션을 서버에서 못 찾은 실패 한 줄이다(nil 이면 오류 글 그대로). 순서:
+// writeSession 은 쓰기 요청이 실을 세션 몫이다 - 카드 꼬리표(fd label) · 손 확인(fd inbox ack) · 사람이 치는 계정 쓰기(서브 프로젝트 정의
+// · 고정 · 카드 부모)가 이 하나를 지나고, 세션 필수 쓰기(fd pick · fd finish)는 requiredSession 으로 지난다. flag 는 --cc-session 값(없으면
+// 빈 글), cmd 는 그 명령(세션 환경이 부딪힐 때의 말), open 은 단서의 cc 로 세션을 열어도 되는가(에이전트의 카드 쓰기 - 세션 열기가 곧
+// 등록이다), fail 은 세션을 서버에서 못 찾은 실패 한 줄이다(nil 이면 오류 글 그대로). 순서:
 //
 //   - 세션 단서(FD_SESSION · --cc-session · 하네스의 세션 변수)가 하나도 없으면 빈 글이다 - 세션 밖의 사람 쓰기다.
 //   - 있으면 그 세션을 서버에서 **방금** 찾는다(캐시 값은 안 쓴다). FD_SESSION 은 id 로 찾고, cc 는 open 이면서 FD_SESSION 이 없을
@@ -518,13 +519,6 @@ func (a *App) readSession(ctx context.Context, q url.Values) (model.Session, boo
 // ★ 단서가 있는데 빈 세션으로 떨어지면 그 세션의 쓰기가 사람의 쓰기로 남는다 - 서버의 물은 차례 관문은 세션 없는 쓰기를 사람의 쓰기로
 // 보고 연다(DESIGN 「처리 자격 관문」). 그래서 탐지 실패는 빈 세션이 아니라 쓰지 않음이다.
 func (a *App) writeSession(ctx context.Context, flag, cmd string, open bool, fail func(error) string) (string, error) {
-	sess, err := a.clueSession(ctx, flag, cmd, open, fail)
-	return sess.ID, err
-}
-
-// clueSession 은 writeSession 의 몸이다 - 세션 단서가 가리키는 원장 세션 행(지금 cc 포함)을 낸다(단서가 없으면 0값). 수신함 읽기(fd
-// inbox)는 그 행의 지금 cc 로 부른 대화를 싣는다 - 쓰기와 같은 규칙이라 단서가 있는데 못 정하면 읽지 않는다.
-func (a *App) clueSession(ctx context.Context, flag, cmd string, open bool, fail func(error) string) (model.Session, error) {
 	if fail == nil {
 		fail = func(err error) string { return err.Error() }
 	}
@@ -537,28 +531,16 @@ func (a *App) clueSession(ctx context.Context, flag, cmd string, open bool, fail
 	}
 	cc, why := a.sessionAxis(flag, cmd)
 	if why != "" {
-		return model.Session{}, errors.New(why)
+		return "", errors.New(why)
 	}
 	if fdSess == "" && cc == "" {
-		return model.Session{}, nil
-	}
-	find := func(q url.Values, what string) (model.Session, error) {
-		sess, fresh, err := a.readSession(ctx, q)
-		switch {
-		case err != nil:
-			return model.Session{}, fmt.Errorf("세션 환경(%s)의 세션을 서버에서 못 찾았다: %s", what, fail(err))
-		case !fresh:
-			return model.Session{}, fmt.Errorf("세션 환경(%s)의 세션을 서버에서 확인하지 못했다(미도달 - 캐시 값은 안 쓴다)", what)
-		case sess.ID == "":
-			return model.Session{}, fmt.Errorf("세션 환경(%s)의 세션이 서버에 없다", what)
-		}
-		return sess, nil
+		return "", nil
 	}
 	var byID, byCC model.Session
 	var err error
 	if fdSess != "" {
-		if byID, err = find(url.Values{"id": {fdSess}}, "FD_SESSION"); err != nil {
-			return model.Session{}, err
+		if byID, err = a.freshSession(ctx, url.Values{"id": {fdSess}}, "FD_SESSION", fail); err != nil {
+			return "", err
 		}
 	}
 	switch {
@@ -566,25 +548,64 @@ func (a *App) clueSession(ctx context.Context, flag, cmd string, open bool, fail
 	case open && fdSess == "":
 		res, stale, oerr := a.OpenSession(ctx, cc, "")
 		switch {
-		case oerr != nil:
-			return model.Session{}, fmt.Errorf("세션 환경(%s)의 세션을 열지 못했다: %s", a.sessionEnvName(), fail(oerr))
-		case stale:
-			return model.Session{}, fmt.Errorf("세션 환경(%s)의 세션을 서버에서 확인하지 못했다(미도달 - 캐시 값은 안 쓴다)", a.sessionEnvName())
+		case oerr != nil && !Unreachable(oerr, 0):
+			return "", fmt.Errorf("세션 환경(%s)의 세션을 열지 못했다: %s", a.sessionEnvName(), fail(oerr))
+		case oerr != nil || stale:
+			return "", sessionUnreached(a.sessionEnvName())
 		}
 		byCC = res.Session
 	default:
-		if byCC, err = find(a.sessionCoord(cc), a.sessionEnvName()); err != nil {
-			return model.Session{}, err
+		if byCC, err = a.freshSession(ctx, a.sessionCoord(cc), a.sessionEnvName(), fail); err != nil {
+			return "", err
 		}
 	}
 	if byID.ID != "" && byCC.ID != "" && byID.ID != byCC.ID {
-		return model.Session{}, fmt.Errorf("세션 환경 둘이 다른 세션을 가리킨다(FD_SESSION %s · %s %s) - 어느 세션의 쓰기인지 모른다",
+		return "", fmt.Errorf("세션 환경 둘이 다른 세션을 가리킨다(FD_SESSION %s · %s %s) - 어느 세션의 쓰기인지 모른다",
 			clip(byID.ID, 40), a.sessionEnvName(), clip(byCC.ID, 40))
 	}
 	if byID.ID != "" {
-		return byID, nil
+		return byID.ID, nil
 	}
-	return byCC, nil
+	return byCC.ID, nil
+}
+
+// requiredSession 은 세션이 꼭 있어야 하는 쓰기(fd pick · fd finish - verb)의 세션이다. writeSession 과 같은 단서 대조를 지난다(에이전트
+// 쓰기라 cc 단서로 세션을 열어도 된다) - 같은 기기의 다른 대화가 물려받은 FD_SESSION 과 그 대화의 cc 가 서로 다른 세션이면 보내지 않는다.
+// 그 단서를 FD_SESSION 하나로 접으면 다른 대화의 쓰기가 서버에는 그 세션의 쓰기로 보여 물은 차례 관문을 지난다. 단서가 하나도 없으면
+// 오류다(세션 없는 pick · finish 는 없다). 서버에 못 닿아 세션을 못 정했으면 그 동사의 열화 처방(JudgeOffline)으로 말한다 - 어차피 그
+// 쓰기도 미도달이면 거절이다.
+func (a *App) requiredSession(ctx context.Context, flag, verb string) (string, error) {
+	sess, err := a.writeSession(ctx, flag, "fd "+verb, true, nil)
+	switch {
+	case err != nil && Unreachable(err, 0):
+		return "", fmt.Errorf("%w · %s: %s", ErrUnreachable, verb, JudgeOffline(verb).Reason)
+	case err == nil && sess == "":
+		err = fmt.Errorf("%s 를 못 읽었다 — 그 탐지가 깨진 것이다(fd doctor 가 그 축을 잰다)", a.sessionEnvName())
+	}
+	return sess, err
+}
+
+// sessionUnreached 는 세션 단서(what)의 세션을 서버에서 방금 확인하지 못한 오류다 - ErrUnreachable 로 풀린다(Unreachable).
+func sessionUnreached(what string) error {
+	return fmt.Errorf("세션 환경(%s)의 세션을 서버에서 확인하지 못했다(미도달 - 캐시 값은 안 쓴다): %w", what, ErrUnreachable)
+}
+
+// freshSession 은 세션 단서 하나(what)가 가리키는 원장 세션 행을 서버에서 **방금** 읽는다 - 못 찾거나 미도달 · 캐시뿐이면 오류다(캐시
+// 값은 안 쓴다). 쓰기의 세션 정하기(writeSession)와 수신함의 부른 대화 정하기(inboxConversation)가 이 하나를 지난다.
+func (a *App) freshSession(ctx context.Context, q url.Values, what string, fail func(error) string) (model.Session, error) {
+	if fail == nil {
+		fail = func(err error) string { return err.Error() }
+	}
+	sess, fresh, err := a.readSession(ctx, q)
+	switch {
+	case err != nil && !Unreachable(err, 0):
+		return model.Session{}, fmt.Errorf("세션 환경(%s)의 세션을 서버에서 못 찾았다: %s", what, fail(err))
+	case err != nil || !fresh:
+		return model.Session{}, sessionUnreached(what)
+	case sess.ID == "":
+		return model.Session{}, fmt.Errorf("세션 환경(%s)의 세션이 서버에 없다", what)
+	}
+	return sess, nil
 }
 
 // SessionByID 는 카드 한 장을 **id 로** 읽는다. 3중키 좌표를 안 보낸다.

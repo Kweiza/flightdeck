@@ -51,6 +51,11 @@ func (e *env) rawCell(q string) string {
 	return s
 }
 
+// waitingAdvisoryQuery 는 **이 시험의 DB** 에서 권고 잠금을 기다리는(못 받은) 백엔드 수다. pg_locks 는 클러스터 전체라 DB 를 거르지 않으면
+// 같은 시험 서버를 쓰는 다른 패키지의 잠금 대기를 세어, 「요청이 잠금에 섰다」를 그 요청이 닿기 전에 참으로 읽는다(흔들림).
+const waitingAdvisoryQuery = `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+	AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`
+
 func (e *env) rawExec(q string) {
 	e.t.Helper()
 	if _, err := e.st.DB().Exec(q); err != nil {

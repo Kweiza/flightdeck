@@ -136,7 +136,9 @@ func TestInboxSplitsByTheCallingConversation(t *testing.T) {
 	if want := []string{"p/i-mine", "p/i-null"}; !slices.Equal(mine.notes, want) {
 		t.Errorf("물은 대화의 사람 노트 %v, want %v", mine.notes, want)
 	}
-	if sc := mine.scope; sc == nil || *sc != (InboxScope{ForCC: "cc-p", Split: true, Hidden: 1, NoReceiver: 1}) {
+	// 미확인 수: 보이는 몫은 보인 알림 전부(표시 상한 안), 숨긴 몫은 남의 차례에 묶인 알림이다
+	if sc := mine.scope; sc == nil || *sc != (InboxScope{ForCC: "cc-p", Split: true, Hidden: 1, NoReceiver: 1, Unacked: len(mine.notified),
+		HiddenNotifications: len(bound["i-other"])}) {
 		t.Errorf("물은 대화의 범위 %+v", sc)
 	}
 

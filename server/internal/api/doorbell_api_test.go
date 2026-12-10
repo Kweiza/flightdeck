@@ -455,7 +455,7 @@ func TestReportFactsChangeInLock(t *testing.T) {
 			got := make(chan *httptest.ResponseRecorder, 1)
 			go func() { got <- f.report(f.kim, n, 1, []map[string]any{item(a, 1, 1, model.OutcomeDelivered)}) }()
 			deadline := time.Now().Add(10 * time.Second)
-			for f.e.rawCell(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`) == "0" {
+			for f.e.rawCell(waitingAdvisoryQuery) == "0" {
 				if time.Now().After(deadline) {
 					close(release)
 					t.Fatal("보고가 전역 잠금을 기다리지 않았다")

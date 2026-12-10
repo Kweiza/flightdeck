@@ -1335,6 +1335,13 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 			return fmt.Errorf("소유 역할로 바꾸지 못했다: %w", err)
 		}
 	}
+	// 이름 찾기를 원장 스키마에 묶는다(올림의 증분 Tx 와 같다) - 생존 표의 꼴(volatileShape)이 담는 제약 정의의 표 이름이 접속의 search_path
+	// 에 따라 달리 찍히지 않게. 재기 · 잠금 · 지우기는 이와 무관하게 원장 스키마로 한정한다(inLedger).
+	if pin := tx.dialect().ledgerPin(); pin != "" {
+		if _, err := tx.ExecContext(ctx, pin); err != nil {
+			return fmt.Errorf("원장 스키마에 묶지 못했다: %w", err)
+		}
+	}
 	plan := make([]downStep, 0, len(steps))
 	var locks []string
 	for _, m := range steps {
@@ -1362,6 +1369,27 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 		if _, err := tx.ExecContext(ctx, "LOCK TABLE "+strings.Join(qualified, ", ")+" IN ACCESS EXCLUSIVE MODE"); err != nil {
 			return fmt.Errorf("내릴 표(%s)를 잠그지 못했다: %w", strings.Join(locks, ", "), err)
 		}
+	}
+	// ★ 생존 표는 비우기 **전에** 그 증분이 만든 꼴인지 잰다(volatileShapeRefusal) - 이름만 보고 비우면 원래 표를 다른 이름으로 옮기고 같은
+	//   이름에 다른 정의로 만든 남의 표의 행을 지운다(뒤의 행 세기 · 지우기는 이미 빈 표를 본다). 하나라도 다르면 행 · 판을 그대로 두고 거절한다.
+	var misshapen []string
+	for _, d := range plan {
+		for _, t := range d.add.Tables {
+			if _, ok := downVolatileTables[t]; !ok {
+				continue
+			}
+			why, err := volatileShapeRefusal(ctx, tx, d, t)
+			if err != nil {
+				return err
+			}
+			if why != "" {
+				misshapen = append(misshapen, why)
+			}
+		}
+	}
+	if len(misshapen) > 0 {
+		return fmt.Errorf("%s - 아무것도 바꾸지 않았다(행 · 판 그대로). 그 이름을 비우거나 증분이 만든 꼴로 되돌린 뒤 다시 내려라",
+			strings.Join(misshapen, "; "))
 	}
 	// 휘발 기록 칸 · 생존 표는 잃을 것이 거의 없어(downVolatileColumns · downVolatileTables) 재기 전에 이 Tx 에서 비운다 - 다른 거절이
 	// 나면 함께 되감긴다.
@@ -1673,6 +1701,39 @@ func addedCheckRefusal(ctx context.Context, tx *txConn, d downStep) (string, err
 	}
 	return fmt.Sprintf("증분 %d(%s)가 단 CHECK 이름의 제약이 그 꼴로 있지 않다(%s) - 칸만 지우면 그 제약이 남아 다시 올릴 때 그 이름에 "+
 		"부딪힌다. 그 이름을 비우거나 증분이 만든 꼴로 되돌려라", d.m.To, d.m.Name, strings.Join(bad, " · ")), nil
+}
+
+// volatileShapeQuery 는 원장 스키마의 표 하나의 꼴이다: 칸(이름 · 종류 · NOT NULL · 기본값, 선언 순서)과 제약(종류 · 정의, 정렬)과 제약 밖
+// 인덱스(정의, 정렬). 표가 없으면 행이 없다. 제약 정의의 참조 표 이름은 search_path 에 따라 찍히므로 내림 Tx 가 원장 스키마에 묶은 뒤 잰다.
+const volatileShapeQuery = `SELECT
+	  COALESCE((SELECT string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod) ||
+	      CASE WHEN a.attnotnull THEN ' not null' ELSE '' END || COALESCE(' default ' || pg_get_expr(d.adbin, d.adrelid), ''), ', ' ORDER BY a.attnum)
+	    FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+	    WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), '') || ' | ' ||
+	  COALESCE((SELECT string_agg(k.contype::text || ' ' || pg_get_constraintdef(k.oid), '; ' ORDER BY k.contype::text, pg_get_constraintdef(k.oid))
+	    FROM pg_constraint k WHERE k.conrelid = c.oid), '') || ' | ' ||
+	  COALESCE((SELECT string_agg(pg_get_indexdef(i.indexrelid), '; ' ORDER BY pg_get_indexdef(i.indexrelid))
+	    FROM pg_index i WHERE i.indrelid = c.oid AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid)), '')
+	FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ? AND c.relname = ? AND c.relkind = 'r'`
+
+// volatileShapeRefusal 은 생존 표 table 이 원장 스키마에 증분 d 가 만든 꼴(downVolatileShapes)로 있지 않을 때의 사유다(같으면 빈 글). 잠근
+// 뒤에 잰다. 꼴을 이 판이 모르면(목록에 없음) 거절이다 - 모르는 것을 같다고 치지 않는다.
+func volatileShapeRefusal(ctx context.Context, tx *txConn, d downStep, table string) (string, error) {
+	want, ok := downVolatileShapes[table]
+	if !ok {
+		return fmt.Sprintf("증분 %d(%s)의 생존 표 %s 의 꼴을 이 판이 모른다 - 비우지 않는다", d.m.To, d.m.Name, table), nil
+	}
+	var got string
+	switch err := tx.QueryRowContext(ctx, volatileShapeQuery, ledgerSchema, table).Scan(&got); {
+	case errors.Is(err, sql.ErrNoRows):
+		return fmt.Sprintf("증분 %d(%s)의 생존 표 %s 가 원장 스키마에 없다", d.m.To, d.m.Name, table), nil
+	case err != nil:
+		return "", fmt.Errorf("생존 표 %s 의 꼴을 읽지 못했다: %w", table, err)
+	case got != want:
+		return fmt.Sprintf("증분 %d(%s)의 생존 표 %s 가 그 증분이 만든 꼴이 아니다(지금 %q) - 같은 이름의 남의 표를 비우지 않는다", d.m.To,
+			d.m.Name, table, got), nil
+	}
+	return "", nil
 }
 
 // ledgerSchema 는 원장 객체가 사는 스키마다. 내림의 재기 · 잠금 · 지우기가 이 하나로 같은 객체를 가리킨다(inLedger).
