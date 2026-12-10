@@ -105,9 +105,10 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd project unregister                   이 저장소의 묶기를 지운다
   fd alloc <counter>                      원자 발번
   fd observe [--all] [--dry-run] [--json] 이 저장소(--all 이면 묶은 저장소 전부)의 기기 관측을 한 번 올린다 - 그 저장소에서
-                                          세션을 연 서버로, 설정의 저장 토큰으로만(FD_URL · FD_TOKEN 이 있으면 안 보낸다)
-  fd observe --status                     관측 로컬 상태(서버 · 저장소마다 마지막 결과 · 물러섬 · 예산 · git 횟수)
-  fd observe --off | --on                 자동 관측(훅 자식 · 요청 전 관측)을 끄고 켠다. FD_OBSERVE=0 도 끈다
+                                          세션을 연 서버 주소로, 설정의 저장 기기 토큰으로만(FD_URL · FD_TOKEN 이 있으면 안 보낸다).
+                                          자동 관측이 꺼져 있어도 돈다
+  fd observe --status                     관측 로컬 상태(서버 · 저장소마다 마지막 시도 · 물러섬 · 예산 · 지난 1분 git 횟수)
+  fd observe --on | --off                 자동 관측(훅 자식 · 요청 전 관측)을 켜고 끈다 - 기본은 꺼짐. FD_OBSERVE=1 은 켜고 0 은 끈다
   fd doctor                               이 머신과 서버의 축을 실제로 잰다
   fd login [<url>] [--name <서버>]        기기 코드로 기기 토큰을 받는다(브라우저에서 코드를 넣는다). 토큰은 그 주소에만 실린다.
                                           루프백 밖 평문 http 서버는 그 주소를 보이고 묻는다(비대화형은 --allow-http-to <주소>)

@@ -1,7 +1,10 @@
 package observe
 
 import (
+	"unicode/utf8"
+
 	"github.com/kweiza/flightdeck/internal/gitreader"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -17,7 +20,8 @@ const (
 	ErrTooLarge       = "too_large"
 	ErrBodyTooLarge   = "body_too_large"
 	ErrOutputTooLarge = "output_too_large"
-	ErrNoBase         = "no_base" // 기본 브랜치의 로컬 끝이 없어 갈래 · 앞섬 · 바뀐 경로를 잴 기준이 없다
+	ErrNoBase         = "no_base"       // 기본 브랜치의 로컬 끝이 없어 갈래 · 앞섬 · 바뀐 경로를 잴 기준이 없다
+	ErrFilterDriver   = "filter_driver" // filter 드라이버(clean · process)가 설정된 워크트리라 미커밋 축을 읽지 않았다(외부 프로그램 실행 0)
 )
 
 // AxisRead 는 경로 축 하나(changed · uncommitted)의 채집이다. Err 가 있으면 축이 실패한 것이다.
@@ -56,9 +60,16 @@ type RepoFacts struct {
 	At          Stamp
 	Branch      string
 	LocalSHA    string
-	Remote      *gitreader.RemoteTip // 셋(원격 · 끝 · 시각)이 다 증명됐을 때만
+	Remote      *gitreader.RemoteTip // gitreader 가 증명했다고 낸 것 - 싣고 나무를 읽는 판정은 ProvenRemote 하나다
 	DefaultTree *TreeRead
 	Worktrees   []WorktreeFacts
 	Fingerprint []string
 	Answers     AnswerSet
+}
+
+// ProvenRemote 는 원격 끝을 기본 브랜치의 끝으로 써도 되는가다 - 셋(원격 이름 · 끝 · 시각)이 모두 서버 꼴로 증명됐다. 순수 함수다.
+// 채집(기본 브랜치 나무를 읽을 커밋)과 인코딩(원격 셋을 싣는가)이 이 술어 하나를 지난다 - 둘이 갈리면 서버는 로컬 끝을 고르는데 나무는
+// 원격 커밋 것이 실린다.
+func ProvenRemote(r *gitreader.RemoteTip) bool {
+	return r != nil && judge.ObsIsSHA(r.SHA) && judge.ObsRefName(r.Remote) && utf8.ValidString(r.Remote) && !r.FetchedAt.IsZero()
 }

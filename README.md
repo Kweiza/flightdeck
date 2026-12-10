@@ -169,7 +169,7 @@ fd agent install                  # set up fd agent, which rings board notificat
 fd agent status                   # whether fd agent runs · service · version · connection per server
 fd doctor                         # actually measure this machine and the server
 fd attach ./shot.png --item <id>  # upload one file as an attachment and print its att: line ("Uploading from this device" below)
-fd observe                        # upload this repository's device observation once (--status for state, --off · --on to turn automatic observation off and on)
+fd observe                        # upload this repository's device observation once (--status for state, --on · --off to turn automatic observation on and off - off by default)
 ```
 
 ### Parent cards (subtasks)
@@ -484,17 +484,23 @@ fd agent run             # run it in the foreground without a service (ends on C
 - Device observations (account device tokens only): `PUT /api/v1/observations` takes a full snapshot of one repository as one device
   sees it. Whether a server takes it is `observations` in `/healthz`. Fields, limits and error codes are in DESIGN "기기 관측" (device
   observations).
-  - fd is the sender: the hooks (SessionStart · PostToolUse · Stop) start an observation child (`fd observe --background`, unix only), and
-    pick · finish · land · `fd project sub` upload once before the request (within 3 seconds, the same target at most once per 30 seconds per
-    process). People call `fd observe` (`--all` · `--dry-run` · `--json`) and see the local state with `fd observe --status`.
-  - It goes only to the server this repository opened a session with, only with the device token stored for that server's address. With an
-    `FD_URL` · `FD_TOKEN` override, no session opened yet or no stored token it sends nothing (and runs no git).
-  - **Off switch**: `fd observe --off` (or `FD_OBSERVE=0`) pauses the hook child, the pre-request observation and `fd observe` - the off
-    file is `${FD_STATE_DIR:-~/.flightdeck}/obs/off`. The moment this version is installed every session's hooks start observation
-    children, so install it switched off, upload once, then turn it on. **Before** installing (an older fd does not know `observe`):
-    `( set -eu; d="${FD_STATE_DIR:-$HOME/.flightdeck}/obs"; mkdir -p -m 700 "$d"; : > "$d/off" )`. After installing:
-    `( set -eu; fd observe --on; fd observe || { fd observe --off; exit 1; }; fd observe --status )` - if `fd observe` does not upload (exit
-    0) it switches off again and exits 1.
+  - fd is the sender. People call `fd observe` (`--all` · `--dry-run` · `--json`) and see the local state with `fd observe --status`
+    (automatic observation on or off · observation git runs in the last minute · backoffs · the last attempt and skip).
+  - **Automatic observation is off by default.** Turn it on with `fd observe --on` (or `FD_OBSERVE=1`) and the hooks (SessionStart ·
+    PostToolUse · Stop) start an observation child (`fd observe --background`), and pick · finish · land · `fd project sub` upload once
+    before the request (within 3 seconds). Automatic observation runs on linux · darwin only. `fd observe --off` turns it off, and
+    `FD_OBSERVE=0` wins over the on file. A person's `fd observe` runs even while it is off.
+  - Automatic observation throttles itself: the hook waits 60 seconds after the last attempt per repository, the pre-request observation
+    waits 30 seconds after the last upload, an unreachable server, an unknown result or a failed collection backs off from 30 seconds,
+    doubling, up to 5 minutes, and observation git across this whole device stays within 60 runs a minute. The hook child logs to
+    `${FD_STATE_DIR:-~/.flightdeck}/obs/child.log` (one older file is kept past 256 KiB).
+  - It goes only to the server this repository opened a session with (the same host with a different base path is a different server),
+    only with the **account device token** stored for that server's address. With a shared token, an `FD_URL` · `FD_TOKEN` override, no
+    session opened (within 7 days), no stored token, or a repository re-cloned at the same path it sends nothing (and runs no git). After
+    re-cloning, run `fd open` once.
+  - First use: open a session in that repository once, upload once by hand, then turn it on.
+    `( set -eu; cd <repository>; fd open; fd observe; fd observe --on; fd observe --status )` - if `fd observe` does not upload (exit 0) it
+    stops there and automatic observation stays off.
 
 ### 4 skills
 

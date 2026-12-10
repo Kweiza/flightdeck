@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -33,6 +35,8 @@ type fakeGit struct {
 	ancCalls    int
 	anc         judge.AncestryResult
 	block       chan struct{} // 있으면 BoundedWorktrees 가 기다린다
+	uncErr      error         // 있으면 UncommittedPaths 가 이 오류
+	wtErr       error         // 있으면 BoundedWorktrees 가 이 오류
 }
 
 func newFakeGit() *fakeGit {
@@ -54,6 +58,9 @@ func (g *fakeGit) BoundedWorktrees(ctx context.Context) ([]gitreader.Worktree, e
 	g.n()
 	if g.block != nil {
 		<-g.block
+	}
+	if g.wtErr != nil {
+		return nil, g.wtErr
 	}
 	return g.wts, nil
 }
@@ -85,6 +92,9 @@ func (g *fakeGit) AheadBehind(context.Context, string, string) (int, int, error)
 }
 func (g *fakeGit) UncommittedPaths(_ context.Context, wt string) ([]string, error) {
 	g.n()
+	if g.uncErr != nil {
+		return nil, g.uncErr
+	}
 	return g.uncommitted[wt], nil
 }
 func (g *fakeGit) UncommittedDelta(context.Context, string) (map[string]model.LineDelta, error) {
@@ -153,12 +163,14 @@ type fakeSender struct {
 	hold      time.Duration
 	origin    string // Bound - 비면 testTarget 의 것
 	cred      string
+	// beforePrepare 는 Put 이 prepare 를 부르기 직전이다(실제 송신 어댑터의 마지막 로컬 I/O 자리).
+	beforePrepare func()
 }
 
 func (s *fakeSender) Bound() (string, string) {
 	if s.origin == "" {
 		t := testTarget()
-		return t.Origin, t.CredFP
+		return t.Dest, t.CredFP
 	}
 	return s.origin, s.cred
 }
@@ -170,7 +182,14 @@ func (s *fakeSender) Capability(context.Context) (Capability, error) {
 	return s.cap, s.capErr
 }
 
-func (s *fakeSender) Put(_ context.Context, body []byte) Reply {
+func (s *fakeSender) Put(_ context.Context, prepare func() ([]byte, bool)) Reply {
+	if s.beforePrepare != nil {
+		s.beforePrepare()
+	}
+	body, ok := prepare()
+	if !ok {
+		return Reply{NotSent: true}
+	}
 	n := s.inFlight.Add(1)
 	defer s.inFlight.Add(-1)
 	for {
@@ -227,7 +246,7 @@ func errReply(status int, code string, marked bool, extra ...string) Reply {
 
 func testTarget() Target {
 	origin := "https://fd.test"
-	return Target{Origin: origin, OriginKey: OriginKey(origin), ServerName: "s", CredFP: CredFP("tok"), Project: "proj",
+	return Target{Dest: origin, DestKey: DestKey(origin), ServerName: "s", CredFP: CredFP("tok"), Project: "proj",
 		DefaultBranch: "main", CommonDir: "/w/main/.git", MainPath: "/w/main"}
 }
 
@@ -238,4 +257,39 @@ func newObs(t *testing.T) (*Observer, *fakeGit, *fakeSender, *fakeClock) {
 	o := &Observer{Root: t.TempDir(), Clock: c, Git: func(Target) Git { return g }, Sender: s,
 		InRepo: func(string, string) (bool, error) { return true, nil }}
 	return o, g, s, c
+}
+
+// turnOn 은 자동 관측 켜기 파일을 둔다.
+func turnOn(t *testing.T, root string) {
+	t.Helper()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(OnPath(root), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// putState 는 대상의 저장소 상태를 고쳐 쓴다(잠금 밖 - 시험이 Once 앞에서만 부른다).
+func putState(t *testing.T, o *Observer, mut func(*RepoState)) {
+	t.Helper()
+	tg := testTarget()
+	rs := LoadRepoState(o.Root, tg)
+	mut(&rs)
+	os.MkdirAll(filepath.Join(o.Root, tg.DestKey), 0o700)
+	if err := os.WriteFile(statePath(o.Root, tg), marshal(rs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// putServer 는 목적지 상태를 고쳐 쓴다.
+func putServer(t *testing.T, o *Observer, mut func(*ServerState)) {
+	t.Helper()
+	tg := testTarget()
+	sv := loadServer(o.Root, tg)
+	mut(&sv)
+	os.MkdirAll(filepath.Join(o.Root, tg.DestKey), 0o700)
+	if err := os.WriteFile(serverPath(o.Root, tg.DestKey), marshal(sv), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -1,6 +1,7 @@
 package observe
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,8 +136,8 @@ type EncodeInput struct {
 
 // Encode 는 채집을 송신 꼴로 옮긴다. 순수 함수다. 축 규칙(경로 꼴 · 정렬 · 5,000 자르기 · delta ⊆ paths), 최상위 규칙(gitlink · Lossy ·
 // 꼴 밖 이름 빼기, 200 자르기), 8 MiB 내림을 건 뒤 최종 꼴(가장 긴 숫자를 박은)을 서버와 같은 해석 · 꼴 검사로 잰다. 보내지 말아야 하면
-// *SkipError, 검사가 실패하면 *BugError 다.
-func Encode(in EncodeInput) (Encoded, error) {
+// *SkipError, 검사가 실패하면 *BugError, ctx 가 끝나면 그 오류다(내림 되풀이마다 본문 전체를 다시 직렬화하므로 채집 기한 안에서만 돈다).
+func Encode(ctx context.Context, in EncodeInput) (Encoded, error) {
 	f := in.Facts
 	if len(f.Worktrees) > model.ObsWorktreesMax {
 		return Encoded{}, &SkipError{SkipTooManyWorktrees}
@@ -161,6 +162,9 @@ func Encode(in EncodeInput) (Encoded, error) {
 		body.Answers = a
 	}
 	for {
+		if err := ctx.Err(); err != nil {
+			return Encoded{}, err
+		}
 		tail := marshal(body)
 		e := Encoded{tail: tail[1:], Worktrees: len(body.Worktrees)}
 		final := e.Final(maxAgeDigits, maxSeq)
@@ -196,7 +200,7 @@ func strp(s string) *string {
 
 func encodeBranch(f RepoFacts) wireBranch {
 	b := wireBranch{Name: f.Branch, LocalSHA: shaOrNil(f.LocalSHA)}
-	if r := f.Remote; r != nil && judge.ObsIsSHA(r.SHA) && judge.ObsRefName(r.Remote) && utf8.ValidString(r.Remote) && !r.FetchedAt.IsZero() {
+	if r := f.Remote; ProvenRemote(r) {
 		at := r.FetchedAt.UTC().Format(time.RFC3339Nano)
 		b.Remote, b.RemoteSHA, b.FetchedAt = &r.Remote, &r.SHA, &at
 	}

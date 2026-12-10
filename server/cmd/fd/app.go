@@ -10,13 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/buildinfo"
 	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/observe"
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
@@ -73,12 +73,12 @@ type App struct {
 	// hookCC · flagCC 는 이 실행이 받은 세션 cc 다(훅 페이로드 · --cc-session). 첨부 허용 뿌리(세션 스크래치)를 정하는 attachCC 가 읽는다.
 	hookCC, flagCC string
 
-	// 관측(observe_seam.go): obsLast 는 이 프로세스의 요청 전 관측 기억((origin, project) → 시각, obsMu 아래), obsHuman 은 사람 CLI 의
-	// stderr(mcp · hook 이면 nil - 침묵), obsSpawn 은 훅 자식 띄우기(nil 이면 spawnObserveChild - 시험이 바꾼다).
-	obsMu    sync.Mutex
-	obsLast  map[string]time.Time
-	obsHuman io.Writer
-	obsSpawn func(args []string) error
+	// 관측(observe_seam.go): obsHuman 은 사람 CLI 의 stderr(mcp · hook 이면 nil - 침묵), obsSpawn 은 훅 자식 띄우기(nil 이면
+	// spawnObserveChild), obsLoadPlan 은 요청 전 관측의 재료 읽기(nil 이면 loadObsPlan) - 둘 다 시험이 바꾼다. 「최근에 관측했나」는
+	// 프로세스 메모가 아니라 관측 상태 파일 하나(observe.Gate)가 잰다.
+	obsHuman    io.Writer
+	obsSpawn    func(args []string) error
+	obsLoadPlan func(get func(string) (string, bool), home, commonDir string, now time.Time, kind observe.Kind) obsPlan
 }
 
 func newApp(env func(string) (string, bool), log *slog.Logger, cwd string, stdin io.Reader) *App {

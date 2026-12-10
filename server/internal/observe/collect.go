@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,7 +41,9 @@ type Collector struct {
 	InRepo func(worktree, commonDir string) (bool, error)
 }
 
-// axisCode 는 git 실패를 서버로 가는 사유 코드로 접는다(원문 없음).
+// axisCode 는 git 실패를 서버로 가는 사유 코드로 접는다(원문 · 경로 없음 - gitreader.ReasonCode 만 본다). 서버의 errors 값은 1~200 자
+// 글이면 받으므로 filter_driver 를 따로 싣는다 - git_failed 로 접으면 「git 이 깨졌다」와 「외부 프로그램을 안 띄우려고 안 읽었다」가
+// 같아진다.
 func axisCode(err error) string {
 	switch gitreader.ReasonCode(err) {
 	case "timeout", "canceled":
@@ -49,31 +52,52 @@ func axisCode(err error) string {
 		return ErrOutputTooLarge
 	case model.TreeErrTooLarge:
 		return ErrTooLarge
+	case "filter_driver":
+		return ErrFilterDriver
 	}
 	return ErrGitFailed
 }
 
-// Collect 는 대상 t 를 계획 p 대로 채집한다. at 은 채집을 시작한 순간이다(부르는 쪽이 읽어 넘긴다). 워크트리 목록 · 기본 브랜치 끝을
-// 못 읽으면 오류다(전체 포기). 축 하나의 실패는 그 축의 사유로 남고 채집은 이어진다. ctx 의 기한이 지나면 남은 축은 timeout 이다.
-func (c Collector) Collect(ctx context.Context, t Target, p Plan, fp []string, at Stamp) (RepoFacts, error) {
+// Collect 는 대상 t 를 계획 p 대로 채집한다. at 은 채집을 시작한 순간이다(부르는 쪽이 읽어 넘긴다). known 은 이 저장소라고 알려진
+// 지문들(묶기 · 지난 관측)이다.
+//
+// 순서가 비용 순이다: 워크트리 목록 → 수가 상한을 넘으면 곧바로 SkipError(워크트리마다 git 을 돌기 전에) → 기본 브랜치 끝 → 지금
+// 저장소의 뿌리 커밋(지문) → known 의 어느 것과도 겹치지 않으면 SkipError(repo_changed - 같은 경로에 다른 저장소를 다시 클론했다, 그
+// 저장소의 무엇도 옛 좌표로 안 읽는다) → 원격 끝 · 나무 · 워크트리 · 답. 보내는 지문은 늘 지금 읽은 뿌리 커밋이다.
+//
+// 워크트리 목록 · 기본 브랜치 끝을 못 읽으면 오류다(전체 포기). 축 하나의 실패는 그 축의 사유로 남고 채집은 이어진다. ctx 의 기한이
+// 지나면 남은 축은 timeout 이다.
+func (c Collector) Collect(ctx context.Context, t Target, p Plan, known [][]string, at Stamp) (RepoFacts, error) {
 	f := RepoFacts{At: at, Branch: t.DefaultBranch}
 	wts, err := c.Git.BoundedWorktrees(ctx)
 	if err != nil {
 		return f, err
+	}
+	if nonBare(wts) > model.ObsWorktreesMax {
+		return f, &SkipError{SkipTooManyWorktrees}
 	}
 	if tip, err := c.Git.BranchTip(ctx, t.DefaultBranch); err == nil && judge.ObsIsSHA(tip) {
 		f.LocalSHA = tip
 	} else if ctx.Err() != nil {
 		return f, ctx.Err()
 	}
+	if rev := rootRev(f.LocalSHA, wts); rev != "" {
+		if roots, err := c.Git.RootCommits(ctx, rev); err == nil {
+			f.Fingerprint = roots
+		} else if ctx.Err() != nil {
+			return f, ctx.Err()
+		}
+	}
+	if len(f.Fingerprint) == 0 {
+		return f, &SkipError{SkipNoFingerprint}
+	}
+	for _, k := range known {
+		if len(k) > 0 && !overlaps(k, f.Fingerprint) {
+			return f, &SkipError{SkipRepoChanged}
+		}
+	}
 	if rt, ok, err := c.Git.RemoteTip(ctx, t.DefaultBranch); err == nil && ok {
 		f.Remote = &rt
-	}
-	f.Fingerprint = fp
-	if len(f.Fingerprint) == 0 && f.LocalSHA != "" {
-		if roots, err := c.Git.RootCommits(ctx, f.LocalSHA); err == nil {
-			f.Fingerprint = roots
-		}
 	}
 	if tip := defaultTreeCommit(f); tip != "" && len(p.TreePaths) > 0 {
 		r := c.tree(ctx, tip, p.TreePaths)
@@ -84,9 +108,42 @@ func (c Collector) Collect(ctx context.Context, t Target, p Plan, fp []string, a
 	return f, nil
 }
 
-// defaultTreeCommit 는 기본 브랜치 나무를 읽을 커밋이다: 증명된 원격 끝, 없으면 로컬 끝(서버의 끝 고르기가 원격을 먼저 본다).
+func nonBare(wts []gitreader.Worktree) int {
+	n := 0
+	for _, w := range wts {
+		if !w.Bare {
+			n++
+		}
+	}
+	return n
+}
+
+// rootRev 는 뿌리 커밋을 읽을 커밋이다: 기본 브랜치의 로컬 끝, 없으면 주 워크트리의 HEAD.
+func rootRev(local string, wts []gitreader.Worktree) string {
+	if local != "" {
+		return local
+	}
+	if len(wts) > 0 && !wts[0].Bare && judge.ObsIsSHA(wts[0].HEAD) {
+		return wts[0].HEAD
+	}
+	return ""
+}
+
+// overlaps 는 두 뿌리 커밋 목록이 하나라도 겹치는가다. 순수 함수다(같은 저장소는 뿌리를 나눈다 - 관계없는 역사를 합쳐 뿌리가 늘어도
+// 옛 뿌리는 남는다).
+func overlaps(a, b []string) bool {
+	for _, x := range a {
+		if slices.Contains(b, x) {
+			return true
+		}
+	}
+	return false
+}
+
+// defaultTreeCommit 는 기본 브랜치 나무를 읽을 커밋이다: 증명된 원격 끝(ProvenRemote - 인코딩이 원격 셋을 싣는 것과 같은 술어), 없으면
+// 로컬 끝(서버의 끝 고르기가 원격을 먼저 본다).
 func defaultTreeCommit(f RepoFacts) string {
-	if f.Remote != nil && judge.ObsIsSHA(f.Remote.SHA) {
+	if ProvenRemote(f.Remote) {
 		return f.Remote.SHA
 	}
 	return f.LocalSHA

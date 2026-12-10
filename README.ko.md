@@ -156,7 +156,7 @@ fd agent install                  # 보드 알림을 이 기기의 세션에 울
 fd agent status                   # fd agent 가 도는지 · 서비스 · 판 · 서버마다 연결
 fd doctor                         # 이 머신과 서버의 상태를 실제로 잰다
 fd attach ./shot.png --item <id>  # 파일 하나를 첨부로 올리고 att: 줄을 낸다(아래 「이 기기에서 올리기」)
-fd observe                        # 이 저장소의 기기 관측을 한 번 올린다(--status 로 상태, --off · --on 으로 자동 관측 끄고 켜기)
+fd observe                        # 이 저장소의 기기 관측을 한 번 올린다(--status 로 상태, --on · --off 로 자동 관측 켜고 끄기 - 기본 꺼짐)
 ```
 
 ### 부모 카드(서브태스크)
@@ -410,16 +410,20 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
   아니다). 칸 · 오류 코드는 DESIGN 「알림 원장」의 「기기 API」.
 - 기기 관측(계정 기기 토큰만): `PUT /api/v1/observations` 는 기기가 저장소 하나를 채집한 전체 스냅숏을 받는다. 서버가 받는지는
   `/healthz` 의 `observations` 로 안다. 칸 · 상한 · 오류 코드는 DESIGN 「기기 관측」.
-  - 보내는 쪽은 fd 다: 훅(SessionStart · PostToolUse · Stop)이 관측 자식(`fd observe --background`, 유닉스만)을 띄우고, pick · finish ·
-    land · `fd project sub` 는 요청 전에 한 번(3초 안, 같은 대상은 프로세스마다 30초에 한 번) 올린다. 사람은 `fd observe`(`--all` ·
-    `--dry-run` · `--json`)로 부르고 `fd observe --status` 로 로컬 상태를 본다.
-  - 그 저장소에서 세션을 연 서버로, 설정에 저장된 그 서버 주소의 기기 토큰으로만 간다. `FD_URL` · `FD_TOKEN` 덮어쓰기가 있거나 세션을 연
-    적이 없거나 저장 토큰이 없으면 보내지 않는다(git 도 안 부른다).
-  - **끄기**: `fd observe --off`(또는 `FD_OBSERVE=0`)면 훅 자식 · 요청 전 관측 · `fd observe` 가 모두 쉰다 - 끄기 파일은
-    `${FD_STATE_DIR:-~/.flightdeck}/obs/off` 다. 이 판을 처음 깔면 그 순간 모든 세션의 훅이 관측 자식을 띄우므로 끈 채로 깔고 한 번 올려
-    본 뒤 켠다. 깔기 **전**(옛 fd 는 `observe` 를 모른다): `( set -eu; d="${FD_STATE_DIR:-$HOME/.flightdeck}/obs"; mkdir -p -m 700 "$d"; : > "$d/off" )`.
-    깐 뒤: `( set -eu; fd observe --on; fd observe || { fd observe --off; exit 1; }; fd observe --status )` - `fd observe` 가 「관측 올림」
-    으로 0 이 아니면 다시 끄고 1 로 끝난다.
+  - 보내는 쪽은 fd 다. 사람은 `fd observe`(`--all` · `--dry-run` · `--json`)로 부르고 `fd observe --status` 로 로컬 상태(자동 관측
+    켜짐 · 지난 1분 관측 git 수 · 물러섬 · 마지막 시도와 건너뜀)를 본다.
+  - **자동 관측은 기본 꺼짐이다.** `fd observe --on` 으로 켜면(또는 `FD_OBSERVE=1`) 훅(SessionStart · PostToolUse · Stop)이 관측 자식(`fd
+    observe --background`)을 띄우고, pick · finish · land · `fd project sub` 는 요청 전에 한 번(3초 안) 올린다. 자동 관측은 linux ·
+    darwin 만이다. `fd observe --off` 로 끄고, `FD_OBSERVE=0` 은 켜기 파일을 이긴다. 꺼져 있어도 사람 `fd observe` 는 돈다.
+  - 자동 관측은 스스로 줄인다: 훅은 저장소마다 마지막 시도 뒤 60초, 요청 전 관측은 마지막 올림 뒤 30초를 쉬고, 서버에 닿지 못하거나 결과를
+    모르거나 채집이 실패하면 30초에서 5분까지 두 배씩 물러서며, 이 기기 전체의 관측 git 은 1분에 60회를 넘지 않는다. 훅 자식의 로그는
+    `${FD_STATE_DIR:-~/.flightdeck}/obs/child.log`(256 KiB 넘으면 하나 밀어 둔다).
+  - 그 저장소에서 세션을 연 서버로(같은 호스트라도 기준 경로가 다르면 다른 서버다), 설정에 저장된 그 서버 주소의 **계정 기기 토큰**으로만
+    간다. 공용 토큰 · `FD_URL` · `FD_TOKEN` 덮어쓰기가 있거나 세션을 연 적이 없거나(7일 안) 저장 토큰이 없거나 그 자리에 저장소를 다시
+    클론했으면 보내지 않는다(git 도 안 부른다). 다시 클론했으면 `fd open` 을 한 번 하면 된다.
+  - 처음 쓸 때: 그 저장소에서 세션을 한 번 열고, 손으로 한 번 올려 본 뒤 켠다.
+    `( set -eu; cd <저장소>; fd open; fd observe; fd observe --on; fd observe --status )` - `fd observe` 가 「관측 올림」으로 0 이 아니면
+    거기서 멈추고 자동 관측은 꺼진 채다.
 
 ### 스킬 4개
 

@@ -15,7 +15,7 @@ import (
 // Observer 는 관측 함수의 부작용 묶음이다. Once 하나가 관측의 유일한 입구다.
 type Observer struct {
 	Root      string                                         // ~/.flightdeck/obs
-	Clock     Clock                                          // nil 이면 RealClock
+	Clock     Clock                                          // nil 이면 RealClock(필드를 고쳐 쓰지 않는다 - 여러 고루틴이 함께 쓴다)
 	Git       func(t Target) Git                             // 대상의 주 저장소 경로로 지은 기기 정책 Reader
 	InRepo    func(worktree, commonDir string) (bool, error) // nil 이면 gitreader.WorktreeInRepo
 	Sender    Sender
@@ -23,18 +23,18 @@ type Observer struct {
 	WriteFile func(path string, b []byte) error // nil 이면 durable.ReplaceFile
 	Log       *slog.Logger
 
-	// 시험의 끼움 자리(운영은 nil): 검사 · seq 쓰기를 끝낸 뒤 시계를 읽기 직전, 응답을 반영하기 직전.
+	// 시험의 끼움 자리(운영은 nil): 잠금을 잡은 직후, 검사 · seq 쓰기를 끝낸 뒤, 응답을 반영하기 직전.
+	afterLock   func()
 	afterSeq    func()
 	beforeApply func()
 }
 
 // Options 는 부르는 갈래의 차이다.
 type Options struct {
-	Hook               bool          // 훅 계기(자식): 잠금은 한 번만 재고, 예산은 양보 문턱까지
-	LockWait           time.Duration // 잠금 대기(Hook 이면 무시하고 0)
-	CollectBudget      time.Duration // 채집 기한(0 이면 3.5초)
-	QuietIfUnreachable time.Duration // 이 안에 미도달 기록이 있으면 건너뛴다(동기 관측 30초)
-	DryRun             bool          // 채집 · 검사까지 - seq · 상태 · 송신 없음
+	Kind          Kind          // 계기 갈래(사람 · 훅 · 요청 전) - 켜기 스위치 · 문턱이 갈린다
+	LockWait      time.Duration // 잠금 대기(KindHook 이면 무시하고 0)
+	CollectBudget time.Duration // 채집 · 인코딩 기한(0 이면 3.5초)
+	DryRun        bool          // 채집 · 검사까지 - seq · 상태 · 송신 없음
 }
 
 // Result 의 Outcome 가운데 Classify 의 갈래가 아닌 것.
@@ -64,6 +64,8 @@ type Result struct {
 	NextAfterS  int
 	Refused     int // 허용 판정이 버린 물음 수
 	Claimed     []string
+
+	tried bool // git · 네트워크를 썼다(시도 기록 · 최근 시도 문턱 · 다시 시도 물러섬의 대상)
 }
 
 // Sent 는 적재가 됐는가(accepted · unchanged)다.
@@ -73,7 +75,7 @@ func (r Result) Sent() bool {
 
 func (o *Observer) clock() Clock {
 	if o.Clock == nil {
-		o.Clock = RealClock()
+		return RealClock()
 	}
 	return o.Clock
 }
@@ -94,26 +96,32 @@ func (o *Observer) log() *slog.Logger {
 
 func skipped(s Skip) Result { return Result{Outcome: ResSkipped, Skip: s} }
 
+// off 는 이 계기가 지금 꺼져 있는가다(자동 계기만 켜기 스위치를 본다).
+func (o *Observer) off(k Kind) bool { return k.Auto() && !AutoOn(o.Root, o.Getenv) }
+
 // Once 는 대상 t 를 한 번 관측해 올린다. 흐름(설계 「Observer.Once 흐름」):
 //
-//	끄기 → send.lock → 잠금 안 다시 판정(같은 좌표 주장 · 물러섬 · 자격 · 프로젝트 없음 · 미도달 · 능력 · 예산) → 능력(healthz)
-//	→ 채집(at = 시작) → 인코딩 · 최종 꼴 검사 → seq 쓰기 → 시계 읽기 · 나이 판정(버리면 한 번만 다시 채집) → 숫자 박기 → PUT
-//	→ 분류 · 반영(상태 원자 쓰기) → 잠금 놓기
+//	켜기(자동) → 목적지 대조 → send.lock → 켜기 다시(자동) → 같은 좌표 주장 → Gate(물러섬 · 최근 시도 · 신선함 · 예산 · git 예산) →
+//	능력(healthz) → 채집(at = 시작 · 워크트리 수 · 지문 대조) → 인코딩 · 최종 꼴 검사 → seq 쓰기 → PUT[마지막 로컬 I/O → 켜기 다시(자동) →
+//	나이 판정(버리면 한 번만 다시 채집) → 숫자 박기] → 분류 · 반영 → 결과 기록(모든 갈래) → 잠금 놓기
 //
-// 순번 · 상태 · 예산은 잠금 안에서 읽은 값으로만 쓴다.
+// 순번 · 상태 · 예산은 잠금 안에서 읽은 값으로만 쓴다. 잠금 안의 모든 반환이 한 자리(noteResult)에서 상태에 남는다.
 func (o *Observer) Once(ctx context.Context, t Target, trigger string, opt Options) Result {
-	if IsOff(o.Root, o.Getenv) {
+	if o.off(opt.Kind) {
 		return skipped(SkipOff)
 	}
-	if origin, cred := o.Sender.Bound(); origin != t.Origin || cred != t.CredFP {
+	if ctx.Err() != nil { // 부르는 쪽 기한이 이미 끝났다 - 파일 하나 만들지 않는다(버려 둔 요청 전 관측)
+		return skipped(SkipDeadline)
+	}
+	if dest, cred := o.Sender.Bound(); dest != t.Dest || cred != t.CredFP {
 		o.log().Error("관측 송신의 목적지 · 자격이 대상과 다르다 - 보내지 않는다", "skip", string(SkipSenderMismatch))
 		return skipped(SkipSenderMismatch)
 	}
 	wait := opt.LockWait
-	if opt.Hook {
+	if opt.Kind == KindHook {
 		wait = 0
 	}
-	release, skip, err := lockFile(o.Root, t.OriginKey, wait)
+	release, skip, err := lockFile(o.Root, t.DestKey, wait)
 	if err != nil {
 		return Result{Outcome: ResLocal, Reason: "lock_failed"}
 	}
@@ -121,50 +129,60 @@ func (o *Observer) Once(ctx context.Context, t Target, trigger string, opt Optio
 		return skipped(skip)
 	}
 	defer release()
-	res := o.locked(ctx, t, trigger, opt)
+	if o.afterLock != nil {
+		o.afterLock()
+	}
+	// 잠금을 기다리는 사이 꺼졌거나 기한이 끝났으면 상태도 안 쓴다(꺼짐 뒤 obs/ 쓰기 0).
+	if o.off(opt.Kind) {
+		return skipped(SkipOff)
+	}
+	if ctx.Err() != nil {
+		return skipped(SkipDeadline)
+	}
+	clk := o.clock()
+	now := clk.Now().Wall
+	sv, rs := loadServer(o.Root, t), LoadRepoState(o.Root, t)
+	res := o.attempt(ctx, clk, t, trigger, opt, &sv, &rs, now)
+	if !opt.DryRun && res.Skip != SkipOff && res.Skip != SkipDeadline {
+		o.record(t, sv, rs, res, trigger, clk.Now().Wall)
+	}
 	o.log().Info("관측", "outcome", res.Outcome, "skip", string(res.Skip), "load", res.Load, "status", res.Status, "code", res.Code,
 		"reason", res.Reason, "seq", res.Seq, "age_ms", res.AgeMS, "worktrees", res.Worktrees, "git_execs", res.GitExecs, "bytes", res.Bytes)
 	return res
 }
 
-func (o *Observer) locked(ctx context.Context, t Target, trigger string, opt Options) Result {
-	clk := o.clock()
-	now := clk.Now().Wall
-	if c := Claimants(LoadHints(o.Root, t.Origin), t.Origin, t.Project, now); len(c) > 1 {
+// attempt 는 잠금 안의 관측 한 번이다. 상태(sv · rs)는 잠금 안에서 읽은 값을 고쳐 가며, 기록 · 쓰기는 부르는 쪽(record)이 한다.
+func (o *Observer) attempt(ctx context.Context, clk Clock, t Target, trigger string, opt Options, sv *ServerState, rs *RepoState,
+	now time.Time) Result {
+	if c := Claimants(LoadProjectHints(o.Root, t.Dest, t.Project), t.Dest, t.Project, now); len(c) > 1 {
 		r := skipped(SkipClaimedTwice)
 		r.Claimed = c
 		return r
 	}
-	sv, rs := loadServer(o.Root, t), LoadRepoState(o.Root, t)
-	switch s := serverSkip(sv, t, now); {
-	case s != "":
+	if s := Gate(GateInput{Server: *sv, Repo: *rs, GitLast: LoadGitLedger(o.Root).LastMinute(now), Kind: opt.Kind, DryRun: opt.DryRun,
+		Now: now}); s != "" {
 		return skipped(s)
-	case now.Before(rs.NoProjectUntil):
-		return skipped(SkipNoProject)
-	case opt.QuietIfUnreachable > 0 && !sv.Unreachable.IsZero() && now.Sub(sv.Unreachable) < opt.QuietIfUnreachable:
-		return skipped(SkipUnreachable)
-	case !opt.DryRun && !sv.Budget.Allow(now, opt.Hook):
-		return skipped(SkipBudget)
 	}
-	if !opt.DryRun && !capFresh(sv, now) {
+	// 능력: 기억이 없거나 지났으면 healthz. 사람 관측은 음성 기억을 믿지 않고 다시 잰다 - 서버를 올린 뒤 fd observe 한 번이 자동 관측의
+	// 15분 음성 기억을 새 답(빌드 좌표 포함)으로 바꾼다.
+	if !opt.DryRun && (!capFresh(*sv, now) || opt.Kind == KindManual && !sv.Observations) {
 		c, err := o.Sender.Capability(ctx)
 		if err != nil {
-			sv.Unreachable = now
-			o.saveServer(t, sv)
-			return Result{Outcome: OutUnreachable, Reason: "healthz"}
+			return Result{Outcome: OutUnreachable, Reason: "healthz", tried: true}
+		}
+		if sv.CapKnown && sv.CapBuild != c.Build {
+			o.log().Info("서버 빌드 좌표가 바뀌어 능력을 새로 적는다", "observations", c.Observations)
 		}
 		sv.CapKnown, sv.Observations, sv.CapAt, sv.CapBuild = true, c.Observations, now, c.Build
-		o.saveServer(t, sv)
+		sv.Unreach = Retry{}
 		if !c.Observations {
-			return skipped(SkipNoCapability)
+			r := skipped(SkipNoCapability)
+			r.tried = true
+			return r
 		}
 	}
 
-	plan := PlanFrom(rs, t, now)
-	fp := t.Fingerprint
-	if len(fp) == 0 {
-		fp = rs.Fingerprint
-	}
+	plan := PlanFrom(*rs, t, now)
 	g := o.Git(t)
 	inRepo := o.InRepo
 	if inRepo == nil {
@@ -176,79 +194,141 @@ func (o *Observer) locked(ctx context.Context, t Target, trigger string, opt Opt
 	if budget <= 0 {
 		budget = collectBudget
 	}
-	res := Result{Refused: plan.Refused}
-	for attempt := 0; ; attempt++ {
+	res := Result{Refused: plan.Refused, tried: true}
+	done := func() Result { res.GitExecs = g.Execs() - execs0; return res }
+	known := [][]string{t.Fingerprint, rs.Fingerprint}
+	for again := false; ; again = true {
 		at := clk.Now()
 		cctx, cancel := context.WithTimeout(ctx, budget)
-		facts, err := col.Collect(cctx, t, plan, fp, at)
+		facts, err := col.Collect(cctx, t, plan, known, at)
+		var enc Encoded
+		if err == nil {
+			enc, err = Encode(cctx, EncodeInput{Target: t, Trigger: trigger, Facts: facts})
+		}
 		cancel()
 		res.CollectMS = clk.Now().Wall.Sub(at.Wall).Milliseconds()
-		res.GitExecs = g.Execs() - execs0
-		if err != nil {
-			res.Outcome, res.Skip, res.Reason = ResSkipped, SkipCollectFailed, gitreader.ReasonCode(err)
-			return res
-		}
-		enc, err := Encode(EncodeInput{Target: t, Trigger: trigger, Facts: facts})
 		var se *SkipError
 		var be *BugError
 		switch {
 		case errors.As(err, &se):
 			res.Outcome, res.Skip = ResSkipped, se.Skip
-			return res
+			return done()
 		case errors.As(err, &be):
 			o.log().Error("관측 인코딩 결함 - 보내지 않는다", "check", checkCode(be.Err))
 			res.Outcome, res.Reason = ResBug, checkCode(be.Err)
-			return res
+			return done()
+		case err != nil:
+			res.Outcome, res.Skip, res.Reason = ResSkipped, SkipCollectFailed, gitreader.ReasonCode(err)
+			return done()
 		}
 		res.Worktrees = enc.Worktrees
 		if opt.DryRun {
 			res.Outcome, res.Bytes = ResDryRun, len(enc.Final(0, 1))
-			return res
+			return done()
 		}
 		seq, err := o.takeSeq(t, now)
 		if err != nil {
 			res.Outcome, res.Reason = ResLocal, "seq_write_failed"
-			return res
+			return done()
 		}
 		res.Seq = seq
 		if o.afterSeq != nil {
 			o.afterSeq()
 		}
-		age, ok, why := JudgeSend(at, clk.Now())
-		if !ok {
-			if attempt == 0 {
-				continue
+		var offAtSend bool
+		var why string
+		rep := o.Sender.Put(ctx, func() ([]byte, bool) {
+			if offAtSend = o.off(opt.Kind); offAtSend {
+				return nil, false
 			}
+			age, ok, w := JudgeSend(at, clk.Now())
+			if !ok {
+				why = w
+				return nil, false
+			}
+			body := enc.Final(age, seq)
+			res.AgeMS, res.Bytes = age, len(body)
+			sv.Budget = sv.Budget.Take(clk.Now().Wall)
+			return body, true
+		})
+		switch {
+		case rep.NotSent && offAtSend:
+			res.Outcome, res.Skip = ResSkipped, SkipOff
+			return done()
+		case rep.NotSent && why != "" && !again:
+			continue
+		case rep.NotSent:
 			res.Outcome, res.Reason = ResDiscarded, why
-			return res
+			return done()
 		}
-		body := enc.Final(age, seq)
-		res.AgeMS, res.Bytes = age, len(body)
-		sendAt := clk.Now().Wall
-		sv.Budget = sv.Budget.Take(sendAt)
-		out := Classify(o.Sender.Put(ctx, body))
+		out := Classify(rep)
 		if o.beforeApply != nil {
 			o.beforeApply()
 		}
 		after := clk.Now().Wall
-		sv, rs = Apply(sv, rs, out, t, after)
-		if len(t.Fingerprint) == 0 {
+		*sv, *rs = Apply(*sv, *rs, out, t, after)
+		if out.Kind == OutLoaded {
 			rs.Fingerprint = facts.Fingerprint
 		}
-		rs = rememberAnswers(rs, facts.Answers.Ancestry)
+		*rs = rememberAnswers(*rs, facts.Answers.Ancestry)
+		switch out.Kind {
+		case OutBug, OutPathCollision:
+			o.log().Error("관측이 꼴 거절을 받았다(기기 쪽 결함) - 같은 본문을 되풀이하지 않게 물러선다", "status", out.Status, "code", out.Code)
+		case OutSeqReused:
+			o.log().Warn("관측 순번이 이미 쓰였다 - 다음 순번이 더 크다", "code", out.Code)
+		}
 		res.Outcome, res.Load, res.Status, res.Code, res.WantUnknown, res.NextAfterS = out.Kind, out.Load, out.Status, out.Code, out.WantUnknown, rs.NextAfterS
-		rec := Record{At: after, Outcome: out.Kind, Load: out.Load, Code: out.Code, Seq: seq, AgeMS: age, Worktrees: res.Worktrees,
-			GitExecs: res.GitExecs, Bytes: res.Bytes, CollectMS: res.CollectMS, Trigger: trigger}
-		rs.Last = &rec
-		rs.History = append(rs.History, rec)
-		if len(rs.History) > historyMax {
-			rs.History = rs.History[len(rs.History)-historyMax:]
+		res.Reason = out.Why
+		return done()
+	}
+}
+
+// noteResult 는 결과 하나를 상태에 남긴다. 순수 함수다. 잠금 안의 모든 반환이 이것을 지난다(Once 의 record).
+//   - 시도(git · 네트워크를 썼다): 마지막 기록 · 최근 10건 · 시도 시각. 올렸으면 올린 시각, 서버에 닿았으면 미도달 물러섬을 푼다.
+//     미도달은 목적지의 미도달 물러섬, 결과 모름 · 채집 실패 · 결함(인코딩 · 400 · 413)은 이 저장소의 다시 시도 물러섬(지수).
+//   - 시도 없는 건너뜀(Gate · 같은 좌표 주장): 마지막 건너뜀만(시도 시각 · 마지막 기록은 그대로 - 「마지막: accepted」를 덮지 않는다).
+func noteResult(sv ServerState, rs RepoState, res Result, trigger string, now time.Time) (ServerState, RepoState) {
+	if !res.tried {
+		rs.LastSkip = &SkipRecord{At: now, Skip: string(res.Skip), Trigger: trigger}
+		return sv, rs
+	}
+	rec := Record{At: now, Outcome: res.Outcome, Skip: string(res.Skip), Reason: res.Reason, Load: res.Load, Code: res.Code, Seq: res.Seq,
+		AgeMS: res.AgeMS, Worktrees: res.Worktrees, GitExecs: res.GitExecs, Bytes: res.Bytes, CollectMS: res.CollectMS, Trigger: trigger}
+	rs.Last = &rec
+	rs.History = append(rs.History, rec)
+	if len(rs.History) > historyMax {
+		rs.History = rs.History[len(rs.History)-historyMax:]
+	}
+	rs.AttemptAt = now
+	if res.Status != 0 {
+		sv.Unreach = Retry{}
+	}
+	switch {
+	case res.Outcome == OutUnreachable:
+		sv.Unreach = sv.Unreach.bump(now, OutUnreachable)
+	case res.Sent():
+		rs.SentAt, rs.Retry = now, Retry{}
+	case res.Outcome == OutLoaded:
+		rs.Retry = Retry{}
+	case res.Outcome == OutResultLost, res.Skip == SkipCollectFailed, res.Outcome == ResBug, res.Outcome == OutBug:
+		why := res.Outcome
+		if res.Skip != "" {
+			why = string(res.Skip)
 		}
-		o.saveServer(t, sv)
-		if err := o.write(statePath(o.Root, t), marshal(rs)); err != nil {
-			o.log().Warn("관측 상태를 못 썼다", "reason", "state_write_failed")
-		}
-		return res
+		rs.Retry = rs.Retry.bump(now, why)
+	}
+	return sv, rs
+}
+
+// record 는 결과를 상태에 남기고(noteResult) 기기 git 장부에 이번 git 실행 수를 더한다 - PUT 없이 끝난 채집 · 버림도 센다.
+func (o *Observer) record(t Target, sv ServerState, rs RepoState, res Result, trigger string, now time.Time) {
+	sv, rs = noteResult(sv, rs, res, trigger, now)
+	if err := addGitExecs(o.Root, now, res.GitExecs); err != nil {
+		o.log().Warn("관측 git 장부를 못 썼다", "reason", "git_ledger_write_failed")
+	}
+	o.saveServer(t, sv)
+	if err := o.write(statePath(o.Root, t), marshal(rs)); err != nil {
+		o.log().Warn("관측 상태를 못 썼다", "reason", "state_write_failed")
 	}
 }
 
@@ -265,7 +345,7 @@ func (o *Observer) takeSeq(t Target, now time.Time) (int64, error) {
 }
 
 func (o *Observer) saveServer(t Target, sv ServerState) {
-	if err := o.write(serverPath(o.Root, t.OriginKey), marshal(sv)); err != nil {
+	if err := o.write(serverPath(o.Root, t.DestKey), marshal(sv)); err != nil {
 		o.log().Warn("관측 서버 상태를 못 썼다", "reason", "state_write_failed")
 	}
 }

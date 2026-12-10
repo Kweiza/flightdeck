@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,21 +49,40 @@ func TestOnceFirstPutThenTreePaths(t *testing.T) {
 	}
 }
 
-// 끄기: 끄기 파일이나 FD_OBSERVE=0 이면 git · healthz · PUT 이 0 이다.
-func TestOffTouchesNothing(t *testing.T) {
-	o, g, s, _ := newObs(t)
-	os.MkdirAll(o.Root, 0o700)
-	os.WriteFile(OffPath(o.Root), nil, 0o600)
-	if r := once(o, Options{}); r.Skip != SkipOff {
-		t.Fatalf("끈 뒤 %+v", r)
-	}
-	os.Remove(OffPath(o.Root))
-	o.Getenv = func(k string) string { return map[string]string{"FD_OBSERVE": "0"}[k] }
-	if r := once(o, Options{}); r.Skip != SkipOff {
-		t.Fatalf("FD_OBSERVE=0 뒤 %+v", r)
+// 켜기 스위치(기본 꺼짐): 켜기 파일이 없으면 자동 계기(훅 · 요청 전)는 git · healthz · PUT 0 이고 상태 파일도 안 쓴다. 사람 관측은 꺼져
+// 있어도 돈다. 켜기 파일 · FD_OBSERVE=1 이면 자동도 돌고, FD_OBSERVE=0 은 켜기 파일을 이긴다.
+func TestAutoIsOffByDefaultManualRuns(t *testing.T) {
+	o, g, s, c := newObs(t)
+	for _, k := range []Kind{KindHook, KindSync} {
+		if r := once(o, Options{Kind: k}); r.Skip != SkipOff {
+			t.Fatalf("기본 꺼짐인데 자동 %d 가 %+v", k, r)
+		}
 	}
 	if g.Execs() != 0 || s.capCalls != 0 || s.puts() != 0 {
-		t.Fatalf("끈 뒤 git %d healthz %d PUT %d", g.Execs(), s.capCalls, s.puts())
+		t.Fatalf("꺼진 자동이 git %d healthz %d PUT %d", g.Execs(), s.capCalls, s.puts())
+	}
+	if ents, _ := os.ReadDir(filepath.Join(o.Root, testTarget().DestKey)); slices.ContainsFunc(ents, func(e os.DirEntry) bool {
+		return strings.HasSuffix(e.Name(), stateSuffix) || e.Name() == serverName
+	}) {
+		t.Fatal("꺼진 자동이 상태를 썼다")
+	}
+	if r := once(o, Options{}); !r.Sent() {
+		t.Fatalf("사람 관측은 꺼져 있어도 돈다: %+v", r)
+	}
+	os.WriteFile(OnPath(o.Root), nil, 0o600)
+	c.step(2*time.Minute, 2*time.Minute)
+	if r := once(o, Options{Kind: KindHook}); !r.Sent() {
+		t.Fatalf("켠 뒤 훅 %+v", r)
+	}
+	o.Getenv = func(k string) string { return map[string]string{"FD_OBSERVE": "0"}[k] }
+	if r := once(o, Options{Kind: KindSync}); r.Skip != SkipOff {
+		t.Fatalf("FD_OBSERVE=0 은 켜기 파일을 이긴다: %+v", r)
+	}
+	os.Remove(OnPath(o.Root))
+	o.Getenv = func(k string) string { return map[string]string{"FD_OBSERVE": "1"}[k] }
+	c.step(2*time.Minute, 2*time.Minute)
+	if r := once(o, Options{Kind: KindSync}); !r.Sent() {
+		t.Fatalf("FD_OBSERVE=1 이면 파일 없이도 켜진다: %+v", r)
 	}
 }
 
@@ -205,14 +225,19 @@ func TestApplyHappensInsideTheLock(t *testing.T) {
 	var ra Result
 	done := make(chan struct{})
 	go func() { ra = once(o, Options{}); close(done) }()
-	<-paused
+	waitOrFail(t, paused, done, "A 가 응답 반영 전에 끝났다")
 	o.beforeApply = nil
 	bdone := make(chan Result)
 	go func() { bdone <- once(o, Options{LockWait: 10 * time.Second}) }()
 	time.Sleep(50 * time.Millisecond)
 	close(resume)
 	<-done
-	rb := <-bdone
+	var rb Result
+	select {
+	case rb = <-bdone:
+	case <-time.After(15 * time.Second):
+		t.Fatal("B 가 끝나지 않았다")
+	}
 	if ra.Outcome != OutBackoff || rb.Skip != SkipBackoff || s.puts() != 1 {
 		t.Fatalf("A %+v B %+v puts %d", ra, rb, s.puts())
 	}
@@ -227,12 +252,16 @@ func TestCapabilityAcrossUpgradeAndDowngrade(t *testing.T) {
 	}
 	s.cap = Capability{Observations: true}
 	c.step(10*time.Minute, 10*time.Minute)
-	if r := once(o, Options{}); r.Skip != SkipNoCapability {
-		t.Fatalf("음성 기억 15분 안 %+v", r)
+	os.WriteFile(OnPath(o.Root), nil, 0o600)
+	caps := s.capCalls
+	for _, k := range []Kind{KindHook, KindSync} {
+		if r := once(o, Options{Kind: k}); r.Skip != SkipNoCapability || s.capCalls != caps {
+			t.Fatalf("자동 %d: 음성 기억 15분 안 %+v (healthz %d→%d)", k, r, caps, s.capCalls)
+		}
 	}
-	c.step(6*time.Minute, 6*time.Minute)
-	if r := once(o, Options{}); !r.Sent() {
-		t.Fatalf("새 서버 %+v", r)
+	// 사람 관측은 음성 기억을 믿지 않고 다시 잰다(서버를 올린 뒤 한 번이면 자동도 풀린다).
+	if r := once(o, Options{}); !r.Sent() || s.capCalls != caps+1 {
+		t.Fatalf("새 서버 %+v (healthz %d→%d)", r, caps, s.capCalls)
 	}
 	s.reply = func([]byte) Reply { return errReply(503, "obs_schema_mismatch", true, "Retry-After", "2") }
 	if r := once(o, Options{}); r.Outcome != OutBackoff {
@@ -243,7 +272,7 @@ func TestCapabilityAcrossUpgradeAndDowngrade(t *testing.T) {
 	}
 	c.step(3*time.Second, 3*time.Second)
 	s.reply = nil
-	caps := s.capCalls
+	caps = s.capCalls
 	if r := once(o, Options{}); !r.Sent() || s.capCalls != caps {
 		t.Fatalf("복구 %+v (503 이 능력을 바꿨다: healthz %d→%d)", r, caps, s.capCalls)
 	}
@@ -284,28 +313,30 @@ func TestNoOutboxNoResend(t *testing.T) {
 			return nil
 		})
 		for _, n := range names {
-			if n != sendLockName && n != serverName && !strings.HasSuffix(n, seqSuffix) && !strings.HasSuffix(n, stateSuffix) {
+			if n != sendLockName && n != serverName && n != gitLockName && n != gitLedgerName && !strings.HasSuffix(n, seqSuffix) &&
+				!strings.HasSuffix(n, stateSuffix) {
 				t.Fatalf("모르는 파일 %s", n)
 			}
 		}
 	}
 }
 
-// 훅 계기는 예산이 반 넘게 비면 양보하고, 사람이 부른 관측은 바닥까지 쓴다.
+// 훅 계기는 예산이 양보 문턱(4) 아래면 양보하고, 사람이 부른 관측은 바닥까지 쓴다.
 func TestHookYieldsTheBudget(t *testing.T) {
-	o, _, s, _ := newObs(t)
-	n := 0
-	for once(o, Options{Hook: true}).Sent() {
-		n++
-	}
-	if n != budgetBurst-budgetHookFloor+1 {
-		t.Fatalf("훅이 쓴 수 %d", n)
+	o, _, s, c := newObs(t)
+	os.WriteFile(OnPath(o.Root), nil, 0o600)
+	tg := testTarget()
+	os.MkdirAll(filepath.Join(o.Root, tg.DestKey), 0o700)
+	sv := ServerState{Schema: stateSchema, Dest: tg.Dest, Budget: Bucket{Tokens: budgetHookFloor - 0.5, At: c.Now().Wall}}
+	os.WriteFile(serverPath(o.Root, tg.DestKey), marshal(sv), 0o600)
+	if r := once(o, Options{Kind: KindHook}); r.Skip != SkipBudget || s.puts() != 0 {
+		t.Fatalf("훅이 양보하지 않았다 %+v", r)
 	}
 	m := 0
 	for once(o, Options{}).Sent() {
 		m++
 	}
-	if m == 0 || s.puts() != n+m || n+m > budgetBurst {
+	if m != budgetHookFloor-1 || s.puts() != m {
 		t.Fatalf("사람 몫 %d, 합 %d", m, s.puts())
 	}
 }
@@ -323,7 +354,7 @@ func TestTwoClonesClaimingOneProjectSendNothing(t *testing.T) {
 		d := filepath.Join(repos, n, ".git")
 		os.MkdirAll(d, 0o700)
 		dirs = append(dirs, d)
-		if err := WriteHint(root, Hint{Origin: origin, CommonDir: d, Project: "proj", DefaultBranch: "main", At: time.Now()}); err != nil {
+		if err := WriteHint(root, Hint{Dest: origin, CommonDir: d, Project: "proj", DefaultBranch: "main", At: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -355,7 +386,7 @@ func TestObsHelperProcess(t *testing.T) {
 	}
 	root, cd, _ := strings.Cut(v, "|")
 	origin := "https://fd.test"
-	tg, skip, _ := JudgeTarget(TargetInput{CommonDir: cd, Server: &ServerEntry{Name: "s", Origin: origin}, Token: "tok",
+	tg, skip, _ := JudgeTarget(TargetInput{CommonDir: cd, Server: &ServerEntry{Name: "s", Dest: origin}, Token: "tok",
 		Hints: LoadHints(root, origin), Now: time.Now()})
 	s := &fakeSender{cap: Capability{Observations: true}}
 	if skip == "" {

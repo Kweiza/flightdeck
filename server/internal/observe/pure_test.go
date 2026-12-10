@@ -75,10 +75,11 @@ func TestJudgeTargetTable(t *testing.T) {
 	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 	origin := "https://a.test"
 	hint := func(real, project string, age time.Duration, exists bool) Hint {
-		return Hint{Schema: 1, Origin: origin, CommonDir: real, Real: real, DirExists: exists, Project: project, DefaultBranch: "main", At: now.Add(-age)}
+		return Hint{Schema: 1, Dest: origin, CommonDir: real, DirID: "1:1", Real: real, DirExists: exists, Project: project, DefaultBranch: "main",
+			At: now.Add(-age)}
 	}
 	base := func() TargetInput {
-		return TargetInput{CommonDir: "/r/a/.git", Server: &ServerEntry{Name: "a", Origin: origin}, Token: "fdd_x",
+		return TargetInput{CommonDir: "/r/a/.git", DirID: "1:1", Server: &ServerEntry{Name: "a", Dest: origin}, Token: "fdd_x",
 			Hints: []Hint{hint("/r/a/.git", "p", time.Hour, true)}, Now: now}
 	}
 	cases := []struct {
@@ -93,13 +94,16 @@ func TestJudgeTargetTable(t *testing.T) {
 		{"묶기 깨짐", func(in *TargetInput) { in.Binding = &Binding{Server: "gone"} }, SkipBindingBroken},
 		{"토큰 없음", func(in *TargetInput) { in.Token = "" }, SkipNoDeviceToken},
 		{"단서 없음", func(in *TargetInput) { in.Hints = nil }, SkipNoSessionHint},
-		{"단서 origin 다름", func(in *TargetInput) { in.Hints[0].Origin = "https://b.test" }, SkipNoSessionHint},
+		{"단서 origin 다름", func(in *TargetInput) { in.Hints[0].Dest = "https://b.test" }, SkipNoSessionHint},
 		{"묶기 project 다름", func(in *TargetInput) { in.Binding = &Binding{Server: "a", Project: "q"} }, SkipBindingProject},
 		{"같은 project 두 클론", func(in *TargetInput) { in.Hints = append(in.Hints, hint("/r/b/.git", "p", time.Hour, true)) }, SkipClaimedTwice},
 		{"7일 지난 단서는 안 셈", func(in *TargetInput) { in.Hints = append(in.Hints, hint("/r/b/.git", "p", 8*24*time.Hour, true)) }, ""},
 		{"디렉토리 없는 단서는 안 셈", func(in *TargetInput) { in.Hints = append(in.Hints, hint("/r/b/.git", "p", time.Hour, false)) }, ""},
 		{"다른 project 는 안 셈", func(in *TargetInput) { in.Hints = append(in.Hints, hint("/r/b/.git", "q", time.Hour, true)) }, ""},
 		{"같은 실경로 둘은 하나", func(in *TargetInput) { in.Hints = append(in.Hints, hint("/r/a/.git", "p", time.Minute, true)) }, ""},
+		{"자기 단서도 7일", func(in *TargetInput) { in.Hints[0].At = now.Add(-8 * 24 * time.Hour) }, SkipNoSessionHint},
+		{"디렉토리 정체가 바뀜(재클론)", func(in *TargetInput) { in.DirID = "9:9" }, SkipRepoChanged},
+		{"같은 호스트 다른 기준 경로", func(in *TargetInput) { in.Server.Dest = origin + "/team-b" }, SkipNoSessionHint},
 	}
 	for _, c := range cases {
 		in := base()
@@ -127,18 +131,18 @@ func TestHintAliasesCountOnce(t *testing.T) {
 	}
 	origin, now := "https://a.test", time.Now()
 	for _, cd := range []string{a, filepath.Join(alias, ".git")} {
-		if err := WriteHint(root, Hint{Origin: origin, CommonDir: cd, Project: "p", DefaultBranch: "main", At: now}); err != nil {
+		if err := WriteHint(root, Hint{Dest: origin, CommonDir: cd, Project: "p", DefaultBranch: "main", At: now}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// 별칭이 다른 단서 파일이 되지 않게 적을 때도 실경로로 푼다. 손으로 별칭 그대로 적은 단서도 읽을 때 하나로 센다.
-	raw := fmt.Sprintf(`{"schema":1,"origin":%q,"common_dir":%q,"project":"p","default_branch":"main","at":%q}`, origin,
+	raw := fmt.Sprintf(`{"schema":1,"dest":%q,"common_dir":%q,"project":"p","default_branch":"main","at":%q}`, origin,
 		filepath.Join(alias, ".git"), now.Format(time.RFC3339Nano))
-	os.WriteFile(filepath.Join(root, OriginKey(origin), "hint-handmade.json"), []byte(raw), 0o600)
+	os.WriteFile(filepath.Join(root, DestKey(origin), hintPrefix+"handmade.json"), []byte(raw), 0o600)
 	if c := Claimants(LoadHints(root, origin), origin, "p", now); len(c) != 1 {
 		t.Fatalf("별칭 셈 %v", c)
 	}
-	WriteHint(root, Hint{Origin: origin, CommonDir: b, Project: "p", DefaultBranch: "main", At: now})
+	WriteHint(root, Hint{Dest: origin, CommonDir: b, Project: "p", DefaultBranch: "main", At: now})
 	if c := Claimants(LoadHints(root, origin), origin, "p", now); len(c) != 2 {
 		t.Fatalf("다른 클론 셈 %v", c)
 	}
@@ -179,10 +183,31 @@ func TestClassifyTable(t *testing.T) {
 		{"미도달", Reply{Err: fmt.Errorf("x"), Unreached: true}, OutUnreachable, ""},
 		{"결과 모름", Reply{Err: fmt.Errorf("x")}, OutResultLost, ""},
 		{"200 깨진 본문", Reply{Status: 200, Body: []byte("{")}, OutResultLost, ""},
+		{"409 경로 충돌", errReply(409, "obs_path_collision", true), OutPathCollision, "obs_path_collision"},
 	} {
 		o := Classify(c.r)
 		if o.Kind != c.kind || o.Code != c.code {
 			t.Errorf("%s: %s %q, 바람 %s %q", c.name, o.Kind, o.Code, c.kind, c.code)
+		}
+	}
+	// 결과 모름의 갈래: 상한 넘침과 깨진 JSON 을 가른다(넘친 본문이 우연히 풀려도 넘침이다).
+	ok := okReply(model.ObservationResult{Accepted: true})
+	for name, c := range map[string]struct {
+		r   Reply
+		why string
+	}{
+		"넘침":    {Reply{Status: 200, Body: ok.Body, TooLarge: true}, WhyReplyTooLarge},
+		"깨진 본문": {Reply{Status: 200, Body: []byte("{")}, WhyReplyBadJSON},
+		"끊김":    {Reply{Err: fmt.Errorf("x")}, WhyReplyLost},
+	} {
+		if o := Classify(c.r); o.Kind != OutResultLost || o.Why != c.why {
+			t.Errorf("%s: %s %q", name, o.Kind, o.Why)
+		}
+	}
+	// Retry-After 가 아주 크면 곱하기 전에 상한 - 넘쳐 음수(물러섬 없음)가 되지 않는다.
+	for _, v := range []string{"99999999999", "9223372036854775807"} {
+		if o := Classify(errReply(429, "x", true, "Retry-After", v)); o.RetryAfter != retryMax {
+			t.Errorf("Retry-After %s → %v", v, o.RetryAfter)
 		}
 	}
 	if o := Classify(errReply(429, "x", true, "Retry-After", "9999")); o.RetryAfter != retryMax {
@@ -198,7 +223,7 @@ func TestClassifyTable(t *testing.T) {
 func TestApplyKeepsWantOnWantUnknownAndBacksOffCreds(t *testing.T) {
 	tg, now := testTarget(), time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	prev := []string{"web"}
-	rs := RepoState{TreePaths: &prev, Want: &StoredWant{Origin: tg.Origin, Project: tg.Project, CredFP: tg.CredFP, At: now}}
+	rs := RepoState{TreePaths: &prev, Want: &StoredWant{Dest: tg.Dest, Project: tg.Project, CredFP: tg.CredFP, At: now}}
 	for _, res := range []model.ObservationResult{{StaleSeq: true, WantUnknown: true}, {Accepted: true, Unchanged: true, WantUnknown: true}} {
 		_, got := Apply(ServerState{}, rs, Classify(okReply(res)), tg, now)
 		if got.TreePaths == nil || fmt.Sprint(*got.TreePaths) != "[web]" || got.Want != rs.Want {
@@ -234,13 +259,13 @@ func TestApplyKeepsWantOnWantUnknownAndBacksOffCreds(t *testing.T) {
 func TestPlanFromDropsWantOfAnotherTargetOrAge(t *testing.T) {
 	tg, now := testTarget(), time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	files := []model.ObsWantFile{{Commit: sha(1), Path: model.ObsWorkspaceDoc}}
-	ok := StoredWant{Origin: tg.Origin, Project: tg.Project, CredFP: tg.CredFP, At: now.Add(-time.Minute), Files: files}
+	ok := StoredWant{Dest: tg.Dest, Project: tg.Project, CredFP: tg.CredFP, At: now.Add(-time.Minute), Files: files}
 	if p := PlanFrom(RepoState{Want: &ok}, tg, now); len(p.Files) != 1 {
 		t.Fatalf("맞는 물음 %+v", p)
 	}
 	for name, mut := range map[string]func(*StoredWant){
 		"자격":      func(w *StoredWant) { w.CredFP = "x" },
-		"origin":  func(w *StoredWant) { w.Origin = "https://b.test" },
+		"origin":  func(w *StoredWant) { w.Dest = "https://b.test" },
 		"project": func(w *StoredWant) { w.Project = "q" },
 		"10분 넘음":  func(w *StoredWant) { w.At = now.Add(-11 * time.Minute) },
 		"미래":      func(w *StoredWant) { w.At = now.Add(time.Minute) },

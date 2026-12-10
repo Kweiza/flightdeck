@@ -44,7 +44,11 @@ func (s roundSender) Capability(ctx context.Context) (observe.Capability, error)
 
 func (s roundSender) Bound() (string, string) { return s.ts.URL, observe.CredFP(s.tok) }
 
-func (s roundSender) Put(ctx context.Context, body []byte) observe.Reply {
+func (s roundSender) Put(ctx context.Context, prepare func() ([]byte, bool)) observe.Reply {
+	body, ok := prepare()
+	if !ok {
+		return observe.Reply{NotSent: true}
+	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPut, s.ts.URL+model.ObservationsPath, bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+s.tok)
 	req.Header.Set("Content-Type", contentTypeJSON)
@@ -88,7 +92,7 @@ func obsRepo(t *testing.T, files map[string]string) string {
 }
 
 func obsTarget(ts *httptest.Server, tok, repo string) observe.Target {
-	return observe.Target{Origin: ts.URL, OriginKey: observe.OriginKey(ts.URL), ServerName: "t", CredFP: observe.CredFP(tok),
+	return observe.Target{Dest: ts.URL, DestKey: observe.DestKey(ts.URL), ServerName: "t", CredFP: observe.CredFP(tok),
 		Project: testProject, DefaultBranch: "main", CommonDir: filepath.Join(repo, ".git"), MainPath: repo}
 }
 
@@ -198,5 +202,43 @@ func TestObserveNonUTF8PathsStayUnknownOnTheRealServer(t *testing.T) {
 	if got := e.rawCell(`SELECT COALESCE(changed, 'NULL') || ' ' || errors FROM observation_worktree`); !strings.HasPrefix(got, "NULL ") ||
 		!strings.Contains(got, `"changed":"unrepresentable_path"`) {
 		t.Fatalf("비 UTF-8 축 %s", got)
+	}
+}
+
+// 미추적 디렉토리의 파일(이름에 공백 · 한글)과 추적 파일 수정이 함께 미커밋 축으로 실제 서버에 저장된다(기기 status 는
+// --untracked-files=all - 디렉토리 하나 `새 폴더/` 로 접혀 축 전체가 표현 불가가 되지 않는다). filter 드라이버가 설정된 저장소는 그 축이
+// filter_driver 사유로 적힌다.
+func TestObserveUntrackedDirectoryFilesAndTrackedEditsRoundTrip(t *testing.T) {
+	e, tok, ts := obsConnEnv(t)
+	repo := obsRepo(t, map[string]string{"a.txt": "a\n"})
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("b\n"), 0o644)
+	os.MkdirAll(filepath.Join(repo, "새 폴더", "안 쪽"), 0o755)
+	os.WriteFile(filepath.Join(repo, "새 폴더", "x.txt"), []byte("x\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, "새 폴더", "안 쪽", "y.txt"), []byte("y\n"), 0o644)
+	o := &observe.Observer{Root: t.TempDir(), Sender: roundSender{ts, tok},
+		Git: func(tg observe.Target) observe.Git { return gitreader.New(tg.MainPath, gitreader.WithDevicePolicy()) }}
+	once := func() observe.Result {
+		t.Helper()
+		r := o.Once(context.Background(), obsTarget(ts, tok, repo), "cmd:observe", observe.Options{CollectBudget: 30 * time.Second})
+		if !r.Sent() {
+			t.Fatalf("%+v", r)
+		}
+		return r
+	}
+	once()
+	got := e.rawCell(`SELECT COALESCE(uncommitted::text, 'NULL') || ' ' || COALESCE(errors::text, '') FROM observation_worktree`)
+	for _, p := range []string{`"a.txt"`, `"새 폴더/x.txt"`, `"새 폴더/안 쪽/y.txt"`} {
+		if !strings.Contains(got, p) {
+			t.Fatalf("미커밋 축에 %s 가 없다: %s", p, got)
+		}
+	}
+	if strings.Contains(got, `"새 폴더/"`) || strings.Contains(got, "unrepresentable_path") {
+		t.Fatalf("디렉토리로 접혔다: %s", got)
+	}
+	obsGit(t, repo, "config", "filter.crypt.clean", "false")
+	once()
+	if got := e.rawCell(`SELECT COALESCE(uncommitted::text, 'NULL') || ' ' || errors::text FROM observation_worktree`); !strings.HasPrefix(got, "NULL ") ||
+		!strings.Contains(got, `"uncommitted":"filter_driver"`) {
+		t.Fatalf("filter 드라이버 축 %s", got)
 	}
 }

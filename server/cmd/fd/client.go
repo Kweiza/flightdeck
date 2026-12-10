@@ -362,6 +362,13 @@ func (c *Client) open(ctx context.Context, method, path string, body any, idem s
 // 결과 모름 판정이 이 한 자리다 - JSON 요청(open)과 첨부 올리기(attachServer.Put - 기한 없는 hc 사본 · 원 바이트)가 같이 쓴다.
 func (c *Client) send(ctx context.Context, hc *http.Client, method, path string, rdr io.Reader, size int64, ctype, idem string,
 	hdr http.Header) (*http.Response, error) {
+	return c.sendWith(ctx, hc, method, path, rdr, size, ctype, idem, hdr, c.liveConsent)
+}
+
+// sendWith 는 send 의 몸통이다. consent 는 평문 동의를 읽는 자리다(send 는 보낼 때마다 다시 재는 liveConsent) - 관측 송신은 그 파일 읽기를
+// 본문을 짓기(나이 판정) **전에** 끝내고 읽은 값을 넘긴다(observe_send.go).
+func (c *Client) sendWith(ctx context.Context, hc *http.Client, method, path string, rdr io.Reader, size int64, ctype, idem string,
+	hdr http.Header, consent func() string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.URL+path, rdr)
 	if err != nil {
 		return nil, fmt.Errorf("요청 생성 실패: %w", err)
@@ -381,7 +388,7 @@ func (c *Client) send(ctx context.Context, hc *http.Client, method, path string,
 	// 없는 요청은 무자격증명 GET /healthz 하나다(fd doctor 의 첫 조회 - 서버 상태 · 전송 모드만 읽는다). 그 밖은 토큰이 없어도 작업
 	// 데이터(경로의 프로젝트 · 항목, 본문의 판단 · 로그인 비밀, 응답의 원장)를 싣는다.
 	carries := !(c.Token == "" && method == http.MethodGet && path == healthzPath)
-	if why := CredentialTransportRefusal(c.URL, carries, c.AllowInsecureHTTP, c.liveConsent()); why != "" {
+	if why := CredentialTransportRefusal(c.URL, carries, c.AllowInsecureHTTP, consent()); why != "" {
 		return nil, &TransportRefusal{Reason: why}
 	}
 	if c.Token != "" {

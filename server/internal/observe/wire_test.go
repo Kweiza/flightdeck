@@ -2,6 +2,7 @@ package observe
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -28,7 +29,7 @@ func baseFacts() RepoFacts {
 
 func mustEncode(t *testing.T, f RepoFacts) Encoded {
 	t.Helper()
-	e, err := Encode(EncodeInput{Target: testTarget(), Trigger: "cmd:observe", Facts: f})
+	e, err := Encode(context.Background(), EncodeInput{Target: testTarget(), Trigger: "cmd:observe", Facts: f})
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -117,7 +118,7 @@ func TestEncodeFuzzNeverEmitsWhatTheServerRefuses(t *testing.T) {
 				Asked: []string{"web", name()}}
 			f.Worktrees = append(f.Worktrees, w)
 		}
-		e, err := Encode(EncodeInput{Target: testTarget(), Trigger: "hook:post-tool", Facts: f})
+		e, err := Encode(context.Background(), EncodeInput{Target: testTarget(), Trigger: "hook:post-tool", Facts: f})
 		var se *SkipError
 		switch {
 		case err == nil:
@@ -192,7 +193,7 @@ func TestNonUTF8NamesAreNeverSentAsIdentity(t *testing.T) {
 	bad := baseFacts()
 	bad.Worktrees[1].Path = "/w/\xff"
 	var se *SkipError
-	if _, err := Encode(EncodeInput{Target: testTarget(), Trigger: "cmd:observe", Facts: bad}); !errors.As(err, &se) || se.Skip != SkipWorktreePath {
+	if _, err := Encode(context.Background(), EncodeInput{Target: testTarget(), Trigger: "cmd:observe", Facts: bad}); !errors.As(err, &se) || se.Skip != SkipWorktreePath {
 		t.Fatalf("비 UTF-8 워크트리 경로 %v", err)
 	}
 }

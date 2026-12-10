@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,8 +26,9 @@ import (
 func TestObserveNeverLeaksToTheOtherServer(t *testing.T) {
 	a, b := newObsFake(t), newObsFake(t)
 	e := newObsEnv(t)
-	e.server("a", a, "fdd_tokenA")
-	e.server("b", b, "fdd_tokenB")
+	e.on() // 덮어쓰기가 막는 것을 잰다 - 꺼짐이 먼저 막지 않게
+	e.server("a", a, tokA)
+	e.server("b", b, tokB)
 	repo1, cd1 := obsGitRepo(t)
 	repo2, cd2 := obsGitRepo(t)
 	e.bind(cd1, repo1, "a", a, "p1")
@@ -63,7 +66,7 @@ func TestObserveNeverLeaksToTheOtherServer(t *testing.T) {
 		f       *obsFake
 		tok     string
 		project string
-	}{"A": {a, "fdd_tokenA", "p1"}, "B": {b, "fdd_tokenB", "p2"}} {
+	}{"A": {a, tokA, "p1"}, "B": {b, tokB, "p2"}} {
 		if got := putProjects(t, c.f.requests()); !slices.Equal(got, []string{c.project}) {
 			t.Fatalf("서버 %s 가 받은 관측 = %v, 자기 저장소(%s) 하나여야 한다", name, got, c.project)
 		}
@@ -87,7 +90,7 @@ func TestObservePutRefusesEveryRedirect(t *testing.T) {
 		}
 	})
 	e := newObsEnv(t)
-	e.server("a", a, "fdd_tokenA")
+	e.server("a", a, tokA)
 	repo, cd := obsGitRepo(t)
 	e.bind(cd, repo, "a", a, "p1")
 	code, out, _ := e.runFD(repo, e.env, "observe")
@@ -105,7 +108,8 @@ func TestObservePutRefusesEveryRedirect(t *testing.T) {
 func syncFixture(t *testing.T) (*obsEnv, *obsFake, *App) {
 	a := newObsFake(t)
 	e := newObsEnv(t)
-	e.server("a", a, "fdd_tokenA")
+	e.on()
+	e.server("a", a, tokA)
 	repo, cd := obsGitRepo(t)
 	e.bind(cd, repo, "a", a, "p1")
 	return e, a, e.app(repo, e.env)
@@ -187,13 +191,15 @@ func TestSyncObserveKeepsTheParentDeadline(t *testing.T) {
 	})
 }
 
-// 관측 ctx 는 부모의 자식이다: 부모가 취소되면 멈춘 관측도 곧바로 그친다(제 기한 3초를 다 쓰지 않는다).
+// 관측 ctx 는 부모의 자식이다: 관측 PUT 이 서버에 **들어간 것을 확인한 뒤** 부모를 취소하면 멈춘 관측도 곧바로 그친다(제 기한 3초를
+// 다 쓰지 않는다).
 func TestSyncObserveFollowsParentCancel(t *testing.T) {
 	_, a, app := syncFixture(t)
-	release := make(chan struct{})
+	release, entered := make(chan struct{}), make(chan struct{})
 	defer close(release)
 	a.set(func(f *obsFake) {
 		f.put = func(w http.ResponseWriter, r *http.Request) {
+			close(entered)
 			select {
 			case <-release:
 			case <-r.Context().Done():
@@ -201,19 +207,69 @@ func TestSyncObserveFollowsParentCancel(t *testing.T) {
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(500*time.Millisecond, cancel)
-	start := time.Now()
+	var canceledAt time.Time
+	go func() {
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+		}
+		canceledAt = time.Now()
+		cancel()
+	}()
 	_, _ = app.cli.Write(ctx, "pick", "/api/v1/items/x/claim", claimReq{Project: "p1"})
-	if d := time.Since(start); d > 2*time.Second {
+	if a.count(model.ObservationsPath) != 1 || canceledAt.IsZero() {
+		t.Fatalf("관측 PUT 이 서버에 들어가지 않았다(%d) - 취소를 재지 못했다", a.count(model.ObservationsPath))
+	}
+	if d := time.Since(canceledAt); d > time.Second {
 		t.Fatalf("부모 취소 뒤에도 관측이 %s 붙들었다", d)
 	}
 }
 
-// 한 프로세스에서 같은 대상은 30초에 한 번이다 - 닫기 훅이 항목 둘을 pick → finish 로 닫아도 관측 PUT 은 1, 쓰기는 모두 도착한다.
-func TestSyncObserveOncePerProcess(t *testing.T) {
+// 재료 읽기(단서 · 설정)가 멈춰도 원래 요청은 관측의 절대 종료 시각(입구 + 3초)에 간다 - 관측이 어디서 멈췄든.
+func TestSyncObserveSlowPlanStillLetsTheRequestThrough(t *testing.T) {
 	_, a, app := syncFixture(t)
+	stuck := make(chan struct{})
+	defer close(stuck)
+	app.obsLoadPlan = func(get func(string) (string, bool), home, cd string, now time.Time, k observe.Kind) obsPlan {
+		select {
+		case <-stuck:
+		case <-time.After(20 * time.Second):
+		}
+		return loadObsPlan(get, home, cd, now, k)
+	}
+	for name, mk := range map[string]func() (context.Context, context.CancelFunc){
+		"부모 기한 없음": func() (context.Context, context.CancelFunc) { return context.WithCancel(context.Background()) },
+		"부모 9초": func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 9*time.Second)
+		},
+	} {
+		ctx, cancel := mk()
+		start := time.Now()
+		res, err := app.cli.Write(ctx, "pick", "/api/v1/items/"+name+"/claim", claimReq{Project: "p1"})
+		cancel()
+		if err != nil || !res.Sent {
+			t.Fatalf("%s: claim 이 실패했다: %v %+v", name, err, res)
+		}
+		at, ok := firstAt(a.requests(), "/api/v1/items/"+name+"/claim")
+		if !ok || at.Sub(start) > syncObsMax+time.Second {
+			t.Fatalf("%s: claim 이 %s 뒤에 도착했다(도착 %v)", name, at.Sub(start), ok)
+		}
+	}
+	if n := a.count(model.ObservationsPath) + a.count("/healthz"); n != 0 {
+		t.Fatalf("멈춘 관측이 기한 뒤에 서버를 불렀다(%d)", n)
+	}
+}
+
+// 같은 대상은 마지막 올림 뒤 30초에 한 번이다 - 프로세스 메모가 아니라 관측 상태 파일로 잰다. 닫기 훅이 항목 둘을 pick → finish 로
+// 닫아도, 사람 CLI 가 명령마다 새 프로세스여도 관측 PUT 은 1, 쓰기는 모두 도착한다.
+func TestSyncObserveFreshAcrossProcesses(t *testing.T) {
+	e, a, app := syncFixture(t)
+	repo := filepath.Dir(app.cliRepo)
 	ctx := context.Background()
-	for _, item := range []string{"x", "y"} {
+	for i, item := range []string{"x", "y"} {
+		if i == 1 {
+			app = e.app(repo, e.env) // 다른 프로세스
+		}
 		if _, err := app.cli.Write(ctx, "pick", "/api/v1/items/"+item+"/claim", claimReq{Project: "p1"}); err != nil {
 			t.Fatal(err)
 		}
@@ -332,7 +388,8 @@ func TestSyncObserveBudget(t *testing.T) {
 func hookFixture(t *testing.T) (*obsEnv, *obsFake, string, func() *App, *atomic.Int32) {
 	a := newObsFake(t)
 	e := newObsEnv(t)
-	e.server("a", a, "fdd_tokenA")
+	e.on()
+	e.server("a", a, tokA)
 	repo, cd := obsGitRepo(t)
 	e.bind(cd, repo, "a", a, "p1")
 	var spawned atomic.Int32
@@ -352,17 +409,16 @@ func hookFixture(t *testing.T) (*obsEnv, *obsFake, string, func() *App, *atomic.
 
 // 훅은 git · HTTP 를 부르지 않고 관측 상태 파일을 쓰지 않는다. 2초 안 두 번이면 자식 1, 두 훅이 동시에 찔러도 1.
 func TestHookPokeTouchesNoGitNoNetworkNoState(t *testing.T) {
-	if !obsAutoSpawn {
-		t.Skip("이 플랫폼은 자동 분리 실행을 안 한다")
+	if !obsAutoPlatform {
+		t.Skip("이 플랫폼은 자동 관측을 안 한다")
 	}
 	e, a, _, mk, spawned := hookFixture(t)
 	app1, app2 := mk(), mk()
 	// 관측 상태 파일을 미리 둔다(바이트 불변을 잰다).
-	o := a.origin()
-	dir := filepath.Join(e.root(), observe.OriginKey(o))
+	dir := filepath.Join(e.root(), observe.DestKey(a.dest()))
 	os.MkdirAll(dir, 0o700)
 	srvState := filepath.Join(dir, "server-v1.json")
-	os.WriteFile(srvState, []byte(`{"schema":1,"origin":"`+o+`"}`), 0o600)
+	os.WriteFile(srvState, []byte(`{"schema":1,"dest":"`+a.dest()+`"}`), 0o600)
 	before, _ := os.ReadFile(srvState)
 	marker := fakeGitMarker(t)
 	n0 := len(a.requests())
@@ -414,8 +470,12 @@ func TestHookStopWaitingBranchesDoNotPoke(t *testing.T) {
 	}
 }
 
-// 끄기: --off 뒤에는 훅 · 요청 전 관측 · --all 이 자식 0 · healthz 0 · 관측 0. --on 뒤에 다시 돈다.
-func TestObserveOffSwitchStopsEverything(t *testing.T) {
+// 자동 관측은 기본 꺼짐이다: 켜기 전에는 훅 자식 0 · 요청 전 관측 0(healthz · PUT 0). 사람 fd observe 는 꺼져 있어도 돈다. --on 뒤에는
+// 훅 · 요청 전이 돌고, --off 뒤에는 다시 쉰다. FD_OBSERVE=0 이면 --on 해도 꺼졌다고 알린다.
+func TestAutoObserveIsOptIn(t *testing.T) {
+	if !obsAutoPlatform {
+		t.Skip("이 플랫폼은 자동 관측을 안 한다")
+	}
 	e, a, repo, mk, spawned := hookFixture(t)
 	if code, out, _ := e.runFD("", e.env, "observe", "--off"); code != 0 {
 		t.Fatalf("--off: %d %q", code, out)
@@ -425,27 +485,36 @@ func TestObserveOffSwitchStopsEverything(t *testing.T) {
 	if _, err := app.cli.Write(context.Background(), "pick", "/api/v1/items/x/claim", claimReq{Project: "p1"}); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, _ := e.runFD(repo, e.env, "observe", "--all"); code != 3 {
-		t.Fatalf("꺼졌으면 --all 은 3 이다: %d", code)
-	}
 	if spawned.Load() != 0 || a.count("/healthz")+a.count(model.ObservationsPath) != 0 {
-		t.Fatalf("꺼졌는데 관측이 돌았다: 자식 %d · 요청 %d", spawned.Load(), a.count("/healthz")+a.count(model.ObservationsPath))
+		t.Fatalf("꺼졌는데 자동 관측이 돌았다: 자식 %d · 요청 %d", spawned.Load(), a.count("/healthz")+a.count(model.ObservationsPath))
 	}
-	if code, _, _ := e.runFD("", e.with("FD_OBSERVE", "0"), "observe", "--on"); code != 1 {
-		t.Fatal("FD_OBSERVE=0 이면 --on 뒤에도 꺼졌다고 알려야 한다")
+	if code, out, _ := e.runFD("", e.env, "observe", "--on"); code != 0 || !strings.Contains(out, "켰다") {
+		t.Fatalf("--on: %d %q", code, out)
 	}
-	app2 := mk()
-	if _, err := app2.cli.Write(context.Background(), "pick", "/api/v1/items/x/claim", claimReq{Project: "p1"}); err != nil {
+	mk().pokeObserve("hook:session-start")
+	if spawned.Load() != 1 {
+		t.Fatal("--on 뒤에 훅이 찌르지 않았다")
+	}
+	if _, err := mk().cli.Write(context.Background(), "pick", "/api/v1/items/x/claim", claimReq{Project: "p1"}); err != nil {
 		t.Fatal(err)
 	}
 	if a.count(model.ObservationsPath) != 1 {
 		t.Fatal("--on 뒤에 요청 전 관측이 돌지 않았다")
 	}
-	if obsAutoSpawn {
-		mk().pokeObserve("hook:session-start")
-		if spawned.Load() != 1 {
-			t.Fatal("--on 뒤에 훅이 찌르지 않았다")
+	if code, _, _ := e.runFD("", e.env, "observe", "--off"); code != 0 {
+		t.Fatal("--off 실패")
+	}
+	for _, k := range []observe.Kind{observe.KindHook, observe.KindSync} {
+		if p := loadObsPlan(envOf(e.env), e.env["HOME"], filepath.Join(repo, ".git"), time.Now(), k); !p.In.Off {
+			t.Fatalf("--off 뒤 자동 %d 가 켜져 있다", k)
 		}
+	}
+	// 사람 관측은 꺼져 있어도 돈다(켜기 전에 한 저장소로 확인하는 길).
+	if code, out, _ := e.runFD(repo, e.env, "observe"); code != 0 || a.count(model.ObservationsPath) != 2 {
+		t.Fatalf("꺼진 채 사람 관측: %d %q PUT %d", code, out, a.count(model.ObservationsPath))
+	}
+	if code, out, _ := e.runFD("", e.with("FD_OBSERVE", "0"), "observe", "--on"); code != 1 || !strings.Contains(out, "FD_OBSERVE=0") {
+		t.Fatalf("FD_OBSERVE=0 이면 --on 뒤에도 꺼졌다고 알려야 한다: %d %q", code, out)
 	}
 }
 
@@ -460,7 +529,7 @@ func TestObserveStatusNeedsNoGitAndEchoesNothing(t *testing.T) {
 		}
 	})
 	e := newObsEnv(t)
-	e.server("a", a, "fdd_tokenA")
+	e.server("a", a, tokA)
 	repo, cd := obsGitRepo(t)
 	e.bind(cd, repo, "a", a, "p1")
 	code, out, errOut := e.runFD(repo, e.env, "observe")
@@ -485,7 +554,7 @@ func TestObserveBackgroundSkipsGeneralInit(t *testing.T) {
 	e := newObsEnv(t)
 	_, cd := obsGitRepo(t)
 	marker := fakeGitMarker(t)
-	code, _, _ := e.runFD("", e.env, "observe", "--background", "--trigger", "hook:post-tool", "--common-dir", cd, "--deadline", "2s")
+	code, _, _ := e.runFD("", e.with("FD_OBSERVE", "1"), "observe", "--background", "--trigger", "hook:post-tool", "--common-dir", cd, "--deadline", "2s")
 	if code != 3 {
 		t.Fatalf("서버 없는 자식은 건너뜀(3)이어야 한다: %d", code)
 	}
@@ -510,22 +579,23 @@ func TestSessionHintOnlyFromFreshResponse(t *testing.T) {
 		}
 	})
 	e := newObsEnv(t)
-	e.server("a", a, "fdd_tokenA")
+	e.server("a", a, tokA)
 	repo, cd := obsGitRepo(t)
 	app := e.app(repo, e.env)
 	if _, stale, err := app.OpenSession(context.Background(), "cc1", ""); err != nil || stale {
 		t.Fatalf("세션 열기: %v %v", err, stale)
 	}
-	hs := observe.LoadHints(e.root(), a.origin())
-	if len(hs) != 1 || hs[0].Project != "p1" || hs[0].DefaultBranch != "trunk" || hs[0].Real != cd || hs[0].MainPath != repo {
+	hs := observe.LoadHints(e.root(), a.dest())
+	if len(hs) != 1 || hs[0].Project != "p1" || hs[0].DefaultBranch != "trunk" || hs[0].Real != cd || hs[0].MainPath != repo ||
+		hs[0].DirID == "" || hs[0].DirID != observe.DirIdentity(cd) {
 		t.Fatalf("단서 = %+v", hs)
 	}
-	os.RemoveAll(filepath.Join(e.root(), observe.OriginKey(a.origin())))
+	os.RemoveAll(filepath.Join(e.root(), observe.DestKey(a.dest())))
 	a.srv.Close()
 	if _, stale, err := app.OpenSession(context.Background(), "cc1", ""); err != nil || !stale {
 		t.Fatalf("캐시 갈래여야 한다: %v %v", err, stale)
 	}
-	if hs := observe.LoadHints(e.root(), a.origin()); len(hs) != 0 {
+	if hs := observe.LoadHints(e.root(), a.dest()); len(hs) != 0 {
 		t.Fatalf("캐시 갈래가 단서를 썼다: %+v", hs)
 	}
 }
@@ -550,7 +620,7 @@ func TestObserveCLIAgainstTheRealServer(t *testing.T) {
 	if code, out, errOut := e.runFD(repo, e.env, "open"); code != 0 {
 		t.Fatalf("fd open: %d %q %q", code, out, errOut)
 	}
-	if hs := observe.LoadHints(e.root(), srv.origin()); len(hs) != 1 || hs[0].Project != h.project {
+	if hs := observe.LoadHints(e.root(), srv.dest()); len(hs) != 1 || hs[0].Project != h.project {
 		t.Fatalf("세션 단서 = %+v", hs)
 	}
 	code, out, errOut := e.runFD(repo, e.env, "observe")
@@ -560,5 +630,36 @@ func TestObserveCLIAgainstTheRealServer(t *testing.T) {
 	var n int
 	if err := h.st.DB().QueryRow(`SELECT count(*) FROM observation_repo WHERE project = $1`, h.project).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("적재 행 %d %v", n, err)
+	}
+	// 64 KiB 를 넘는 정상 want: 서브 프로젝트 정의 100 개 × 범위 경로 32 개면 응답의 tree_paths 가 100 KiB 쯤이다. 송신은 성공 응답을 오류
+	// 상한(64 KiB)으로 자르지 않고 풀어 「관측 올림」이고, 나무 경로를 다 받는다.
+	at := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	for i := range 100 {
+		var paths []string
+		for j := range 32 {
+			paths = append(paths, fmt.Sprintf(`"svc-%03d/component-%02d/long-enough-dir"`, i, j))
+		}
+		if _, err := h.st.DB().Exec(`INSERT INTO project_subproject(project, name, paths, created_at, updated_at) VALUES ($1, $2, $3, $4, $4)`,
+			h.project, fmt.Sprintf("sub-%03d", i), "["+strings.Join(paths, ",")+"]", at); err != nil {
+			t.Fatalf("정의 넣기: %v", err)
+		}
+	}
+	code, out, errOut = e.runFD(repo, e.env, "observe")
+	if code != 0 || !strings.Contains(out, "관측 올림") {
+		t.Fatalf("큰 want: %d %q %q", code, out, errOut)
+	}
+	tg := observe.Target{Dest: srv.dest(), DestKey: observe.DestKey(srv.dest()), Project: h.project}
+	ents, _ := os.ReadDir(filepath.Join(e.root(), tg.DestKey))
+	var st observe.RepoState
+	for _, d := range ents {
+		if strings.HasSuffix(d.Name(), ".state-v1.json") {
+			raw, _ := os.ReadFile(filepath.Join(e.root(), tg.DestKey, d.Name()))
+			if err := json.Unmarshal(raw, &st); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if st.TreePaths == nil || len(*st.TreePaths) != 3200 {
+		t.Fatalf("받은 나무 경로 %v", st.TreePaths != nil)
 	}
 }

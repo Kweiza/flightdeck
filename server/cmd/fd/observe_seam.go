@@ -10,10 +10,12 @@ import (
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-// 관측의 꽂개 둘(설계 「요청 전 동기 관측」 · 「훅 찌르기」).
+// 관측의 꽂개 둘(설계 「요청 전 동기 관측」 · 「훅 찌르기」). 둘 다 자동 관측이다 - 켜기 스위치(기본 꺼짐)와 플랫폼(obsAutoPlatform)이
+// 맨 앞이다.
 //
-//   - 요청 전 동기 관측: Client.Write 맨 앞(observeBefore). 표(writeObserveTrigger)에 든 쓰기만, 요청의 대상 프로젝트가 관측 대상(세션
-//     단서의 프로젝트)과 같을 때만, 부모 기한을 줄이지도 늘리지도 않는 하위 기한으로. 실패 · 건너뜀은 원래 요청에 영향이 없다.
+//   - 요청 전 동기 관측: Client.Write 맨 앞(observeBefore). 표(writeObserveTrigger)에 든 쓰기만, 요청의 대상 프로젝트 · 목적지가 관측
+//     대상(세션 단서의 프로젝트 · 목적지)과 같을 때만. 입구에서 부모 기한을 먼저 재고 첫 시각 기준 **절대** 종료 시각을 정한다 - 그 시각이
+//     지나면 관측이 어디서 멈췄든(느린 파일 체계 포함) 원래 요청으로 간다. 실패 · 건너뜀은 원래 요청에 영향이 없다.
 //   - 훅 찌르기(pokeObserve): 파일만 읽고 예약 파일 하나를 잠금 안에서 쓴 뒤 분리 자식을 띄운다. git · HTTP · 관측 상태 쓰기 0.
 
 // writeObserveTrigger 는 Client.Write 의 명령 → 요청 전 관측 계기다. 빈 글은 「관측하지 않음」이다. **모든 쓰기 명령이 이 표에 있어야
@@ -32,11 +34,11 @@ var writeObserveTrigger = map[string]string{
 }
 
 const (
-	syncObsMax      = 3 * time.Second  // 요청 전 관측의 하위 기한 상한
-	syncObsReserve  = 5 * time.Second  // 부모 기한에서 원래 요청 몫으로 남길 것
-	syncObsMinLeft  = 8 * time.Second  // 부모 기한의 남은 몫이 이보다 적으면 관측하지 않는다
-	syncObsOnceEach = 30 * time.Second // 한 프로세스에서 같은 대상은 이 안에 한 번
+	syncObsMax      = 3 * time.Second // 요청 전 관측의 하위 기한 상한
+	syncObsReserve  = 5 * time.Second // 부모 기한에서 원래 요청 몫으로 남길 것
+	syncObsMinLeft  = 8 * time.Second // 부모 기한의 남은 몫이 이보다 적으면 관측하지 않는다
 	syncObsLockWait = 500 * time.Millisecond
+	syncObsGrace    = 250 * time.Millisecond // 종료 시각 뒤 취소된 관측이 결과를 적고 끝나기를 기다리는 유예(멈춘 파일 체계면 안 기다리고 간다)
 )
 
 // syncObsBudget 은 요청 전 관측의 하위 기한이다. 순수 함수다. 부모에 기한이 있으면 남은 몫이 8초 이상일 때만 min(3초, 남은 몫 - 5초),
@@ -76,58 +78,83 @@ func WithoutSync(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noSyncObserveKey{}, true)
 }
 
-// obsQuietSkips 는 사람 CLI 에도 말하지 않는 건너뜀이다 - 관측을 쓰지 않는 사람(끔 · 덮어쓰기 · 토큰 없음 · 세션 전)에게 소음을 내지 않는다.
+// obsQuietSkips 는 사람 CLI 에도 말하지 않는 건너뜀이다 - 관측을 쓰지 않는 사람(끔 · 덮어쓰기 · 토큰 없음 · 세션 전)과 정상 문턱(방금
+// 올림 · 방금 시도)에 소음을 내지 않는다.
 var obsQuietSkips = map[observe.Skip]bool{observe.SkipOff: true, observe.SkipEnvOverride: true, observe.SkipNoDeviceToken: true,
-	observe.SkipNoSessionHint: true}
+	observe.SkipNoSessionHint: true, observe.SkipFresh: true, observe.SkipRecentAttempt: true}
 
-// wireClient 는 App 이 짓는 클라이언트에 꽂개를 꽂는다(첨부 바꾸기 + 요청 전 관측). newApp · bindProject 가 부른다.
+// wireClient 는 App 이 짓는 클라이언트에 꽂개를 꽂는다(첨부 바꾸기 + 요청 전 관측). newApp · bindProject 가 부른다. 관측은 그 클라이언트
+// c 의 목적지와 맞댄다.
 func (a *App) wireClient(c *Client) {
 	a.wireAttach(c)
-	c.observe = a.observeBefore
+	c.observe = func(ctx context.Context, cmd, path string, body any) { a.observeBefore(ctx, c, cmd, path, body) }
 }
 
-// observeBefore 는 요청 전 동기 관측이다(Client.Write 맨 앞). 이 클라이언트를 고른 저장소(cliRepo)가 대상이다.
-func (a *App) observeBefore(ctx context.Context, cmd, path string, body any) {
+// obsSaid 는 동기 관측 하나의 결과 - 사람 CLI 에 한 줄 낼 것(say 가 거짓이면 침묵).
+type obsSaid struct {
+	r   observe.Result
+	t   observe.Target
+	say bool
+}
+
+// observeBefore 는 요청 전 동기 관측이다(Client.Write 맨 앞). 이 클라이언트를 고른 저장소(cliRepo)가 대상이다. 순서: 표 · 플랫폼 →
+// **부모 기한**(입구 시각 하나로 재고 절대 종료 시각을 정한다) → 그 기한 안의 고루틴에서 재료 읽기 · 대상 판정 · 미리 보기(Peek) · Once →
+// 끝나거나 종료 시각(+ 짧은 유예)이 지나면 원래 요청으로. 종료 시각이 지나 버려 둔 관측은 기한이 끝난 ctx 라 git · HTTP · 상태 쓰기를 더
+// 하지 않고(Once 가 잠금 앞에서 기한을 본다), 출력도 내지 않는다.
+func (a *App) observeBefore(ctx context.Context, c *Client, cmd, path string, body any) {
 	trigger := writeObserveTrigger[cmd]
-	if trigger == "" || ctx.Value(noSyncObserveKey{}) != nil {
+	if trigger == "" || !obsAutoPlatform || ctx.Value(noSyncObserveKey{}) != nil {
 		return
 	}
-	now := time.Now()
-	p := loadObsPlan(a.env, homeDir(a.env), a.cliRepo, now)
+	start := time.Now()
+	budget, ok := syncObsBudget(ctx, start)
+	if !ok {
+		return
+	}
+	want := observeTargetProject(cmd, path, body)
+	if want == "" {
+		return
+	}
+	octx, cancel := context.WithDeadline(ctx, start.Add(budget))
+	defer cancel()
+	cliDest, _ := AttachDest(c.URL)
+	out := make(chan obsSaid, 1)
+	go func() { out <- a.syncObserve(octx, start, trigger, want, cliDest) }()
+	select {
+	case s := <-out:
+		if s.say {
+			a.obsSay(s.r, s.t)
+		}
+	case <-octx.Done():
+		select {
+		case <-out:
+		case <-time.After(syncObsGrace):
+		}
+	}
+}
+
+// syncObserve 는 요청 전 관측의 몸통이다(observeBefore 의 기한 안 고루틴).
+func (a *App) syncObserve(ctx context.Context, now time.Time, trigger, want, cliDest string) obsSaid {
+	load := a.obsLoadPlan
+	if load == nil {
+		load = loadObsPlan
+	}
+	p := load(a.env, homeDir(a.env), a.cliRepo, now, observe.KindSync)
+	if ctx.Err() != nil {
+		return obsSaid{}
+	}
 	t, skip, claimed := observe.JudgeTarget(p.In)
 	if skip != "" {
-		a.obsSay(observe.Result{Outcome: observe.ResSkipped, Skip: skip, Claimed: claimed}, t)
-		return
+		return obsSaid{observe.Result{Outcome: observe.ResSkipped, Skip: skip, Claimed: claimed}, t, true}
 	}
-	if want := observeTargetProject(cmd, path, body); want == "" || want != t.Project {
-		return
+	if t.Project != want || t.Dest != cliDest {
+		return obsSaid{}
 	}
-	budget, ok := syncObsBudget(ctx, now)
-	if !ok || !a.obsFirstIn(t, now) {
-		return
+	if s := observe.Peek(p.Root, t, observe.KindSync, now); s != "" {
+		return obsSaid{observe.Result{Outcome: observe.ResSkipped, Skip: s}, t, true}
 	}
-	octx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	r := onceObs(octx, p, t, a.env, trigger, observe.Options{LockWait: syncObsLockWait, QuietIfUnreachable: syncObsOnceEach}, a.log)
-	if !r.Sent() {
-		a.obsSay(r, t)
-	}
-}
-
-// obsFirstIn 은 이 프로세스에서 이 대상을 30초 안에 처음 관측하는가다(참이면 지금 시각을 적는다). 훅 하나가 pick → finish 를 잇달아
-// 부르거나 MCP 가 쓰기를 거듭해도 관측은 한 번이다.
-func (a *App) obsFirstIn(t observe.Target, now time.Time) bool {
-	a.obsMu.Lock()
-	defer a.obsMu.Unlock()
-	k := t.Origin + "\x00" + t.Project
-	if at, ok := a.obsLast[k]; ok && now.Sub(at) < syncObsOnceEach && !now.Before(at) {
-		return false
-	}
-	if a.obsLast == nil {
-		a.obsLast = map[string]time.Time{}
-	}
-	a.obsLast[k] = now
-	return true
+	r := onceObs(ctx, p, t, a.env, trigger, observe.Options{Kind: observe.KindSync, LockWait: syncObsLockWait}, a.log)
+	return obsSaid{r, t, !r.Sent()}
 }
 
 // obsSay 는 사람 CLI 에만 stderr 한 줄을 낸다(MCP · 훅은 침묵 - 로그는 Once 가 남긴다).
@@ -138,14 +165,14 @@ func (a *App) obsSay(r observe.Result, t observe.Target) {
 	fmt.Fprintf(a.obsHuman, "fd: %s\n", renderObs(t, r))
 }
 
-// pokeObserve 는 훅 찌르기다: 끄기 → 플랫폼 → 대상 판정(파일만) → 예약(poke.lock 비대기 · ShouldPoke) → 분리 자식. 훅은 자식을 기다리지
-// 않는다.
+// pokeObserve 는 훅 찌르기다: 플랫폼 → 켜기 스위치 · 대상 판정(파일만) → 예약(poke.lock 비대기 · 60초 간격 · Gate - 프로젝트 없음 ·
+// 물러섬 · 음성 능력 · git 예산을 자식 전에) → 분리 자식. 훅은 자식을 기다리지 않는다.
 func (a *App) pokeObserve(trigger string) {
-	if !obsAutoSpawn {
+	if !obsAutoPlatform {
 		return
 	}
 	now := time.Now()
-	p := loadObsPlan(a.env, homeDir(a.env), a.cliRepo, now)
+	p := loadObsPlan(a.env, homeDir(a.env), a.cliRepo, now, observe.KindHook)
 	t, skip, _ := observe.JudgeTarget(p.In)
 	if skip != "" {
 		return
@@ -166,19 +193,20 @@ func (a *App) pokeObserve(trigger string) {
 }
 
 // rememberSessionHint 는 서버에서 새로 받은 세션 열기 응답을 이 저장소의 세션 단서로 남긴다(observe.RefreshHint). 관측은 이 단서의
-// 좌표(서버가 채택한 프로젝트 · 기본 브랜치)만 쓴다. 이 클라이언트를 고른 저장소의 세션이 아니거나(MCP 가 다른 좌표로 연 세션) 환경
-// 덮어쓰기로 간 요청이면 남기지 않는다.
+// 좌표(서버가 채택한 프로젝트 · 기본 브랜치, 세션을 연 목적지 - 기준 경로까지, 그때의 디렉토리 정체)만 쓴다. 이 클라이언트를 고른
+// 저장소의 세션이 아니거나(MCP 가 다른 좌표로 연 세션) 환경 덮어쓰기로 간 요청이면 남기지 않는다. 자동 관측이 꺼져 있어도 남긴다 -
+// 켠 뒤(또는 사람 fd observe 가) 세션을 다시 열지 않고 쓸 수 있게.
 func (a *App) rememberSessionHint(in openReq, res service.SessionResult) {
 	if strings.TrimSpace(a.cliRepo) == "" || strings.TrimSpace(res.Project.ID) == "" || in.ProjectPath != a.proj.Path ||
 		obsEnvOverride(a.env) {
 		return
 	}
-	origin, ok := OriginOf(a.cli.URL)
+	dest, ok := AttachDest(a.cli.URL)
 	if !ok {
 		return
 	}
-	h := observe.Hint{Origin: origin, CommonDir: a.cliRepo, Project: res.Project.ID, DefaultBranch: res.Project.DefaultBranch,
-		MainPath: in.ProjectPath}
+	h := observe.Hint{Dest: dest, CommonDir: a.cliRepo, DirID: observe.DirIdentity(a.cliRepo), Project: res.Project.ID,
+		DefaultBranch: res.Project.DefaultBranch, MainPath: in.ProjectPath}
 	if err := observe.RefreshHint(obsRoot(a.env, homeDir(a.env)), h, time.Now()); err != nil {
 		a.log.Debug("세션 단서를 못 남겼다", "reason", "hint_write_failed")
 	}

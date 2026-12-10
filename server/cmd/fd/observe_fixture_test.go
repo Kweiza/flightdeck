@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/gitreader"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/observe"
@@ -89,6 +90,15 @@ func (f *obsFake) requests() []obsSeen {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]obsSeen(nil), f.seen...)
+}
+
+// dest 는 가짜 서버 주소의 관측 목적지(origin + 기준 경로)다.
+func (f *obsFake) dest() string {
+	d, ok := AttachDest(f.srv.URL)
+	if !ok {
+		f.t.Fatal("가짜 서버 주소의 목적지를 못 풀었다")
+	}
+	return d
 }
 
 func (f *obsFake) origin() string {
@@ -176,8 +186,16 @@ func (e *obsEnv) bind(commonDir, repo, server string, f *obsFake, project string
 
 func (e *obsEnv) hint(commonDir, repo string, f *obsFake, project string) {
 	e.t.Helper()
-	if err := observe.WriteHint(e.root(), observe.Hint{Origin: f.origin(), CommonDir: commonDir, Project: project,
-		DefaultBranch: "main", MainPath: repo, At: time.Now()}); err != nil {
+	if err := observe.WriteHint(e.root(), observe.Hint{Dest: f.dest(), CommonDir: commonDir, DirID: observe.DirIdentity(commonDir),
+		Project: project, DefaultBranch: "main", MainPath: repo, At: time.Now()}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// on 은 자동 관측을 켠다(켜기 파일 - 기본은 꺼짐).
+func (e *obsEnv) on() {
+	e.t.Helper()
+	if err := setAutoObserve(e.root(), true); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -220,6 +238,17 @@ func (e *obsEnv) runFD(repo string, env map[string]string, args ...string) (int,
 	var out, errb strings.Builder
 	code := run(args, envOf(env), strings.NewReader(""), &out, &errb)
 	return code, out.String(), errb.String()
+}
+
+// 관측 자격은 기기 토큰 꼴만이다 - 시험의 저장 토큰도 그 꼴로 짓는다.
+var tokA, tokB = mustDeviceToken(), mustDeviceToken()
+
+func mustDeviceToken() string {
+	v, err := auth.NewToken(auth.DeviceToken)
+	if err != nil {
+		panic(err)
+	}
+	return v
 }
 
 // putBodies 는 받은 관측 본문들의 project 칸이다.

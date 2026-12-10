@@ -16,17 +16,18 @@ import (
 
 // Outcome 의 갈래.
 const (
-	OutLoaded       = "loaded"        // 200 - Load 를 본다
-	OutBug          = "bug"           // 400 꼴 거절 · 413 - 기기 쪽 결함, 물러섬 없음
-	OutOldServer    = "old_server"    // 머리 없는 400 idempotency_key_required - 옛 서버(능력 음성 15분)
-	OutNoProject    = "no_project"    // 머리 있는 404 not_found - 이 프로젝트 10분
-	OutUnknownPlace = "unknown_place" // 머리 없는 404 · 405 · 그 밖 - 불명 5분(옛 서버로 확정하지 않는다)
-	OutCredRefused  = "cred_refused"  // 401 · 403 - 자격 물러섬
-	OutSeqReused    = "seq_reused"    // 409 - 다음 seq 가 더 크다
-	OutBackoff      = "backoff"       // 429 · 503 - Retry-After
-	OutServerError  = "server_error"  // 500 · 그 밖 5xx - 30초
-	OutUnreachable  = "unreachable"   // 닿지 못했다
-	OutResultLost   = "result_unknown"
+	OutLoaded        = "loaded"         // 200 - Load 를 본다
+	OutBug           = "bug"            // 400 꼴 거절 · 413 - 기기 쪽 결함, 물러섬 없음
+	OutOldServer     = "old_server"     // 머리 없는 400 idempotency_key_required - 옛 서버(능력 음성 15분)
+	OutNoProject     = "no_project"     // 머리 있는 404 not_found - 이 프로젝트 10분
+	OutUnknownPlace  = "unknown_place"  // 머리 없는 404 · 405 · 그 밖 - 불명 5분(옛 서버로 확정하지 않는다)
+	OutCredRefused   = "cred_refused"   // 401 · 403 - 자격 물러섬
+	OutSeqReused     = "seq_reused"     // 409 obs_seq_reused - 다음 seq 가 더 크다
+	OutPathCollision = "path_collision" // 409 obs_path_collision - 같은 본문이 되풀이되므로 이 저장소 10분 물러섬
+	OutBackoff       = "backoff"        // 429 · 503 - Retry-After
+	OutServerError   = "server_error"   // 500 · 그 밖 5xx - 30초
+	OutUnreachable   = "unreachable"    // 닿지 못했다
+	OutResultLost    = "result_unknown"
 )
 
 // 적재 결과.
@@ -42,6 +43,7 @@ type Outcome struct {
 	Load        string
 	Status      int
 	Code        string // 허용 목록 안의 서버 코드만(본문 원문 · message 는 싣지 않는다)
+	Why         string // 로컬 사유 코드(결과 모름의 갈래 - reply_too_large · reply_bad_json · reply_lost)
 	WantUnknown bool
 	Result      *model.ObservationResult
 	RetryAfter  time.Duration
@@ -58,6 +60,14 @@ const (
 	credMax         = 30 * time.Minute
 	retryDefault    = 2 * time.Second
 	retryMax        = 300 * time.Second
+	collisionFor    = 10 * time.Minute
+)
+
+// 결과 모름의 로컬 사유.
+const (
+	WhyReplyTooLarge = "reply_too_large" // 성공 응답이 상한을 넘었다(적재는 됐을 수 있다)
+	WhyReplyBadJSON  = "reply_bad_json"  // 성공 응답을 못 풀었다
+	WhyReplyLost     = "reply_lost"      // 보낸 뒤 응답을 잃었다
 )
 
 // allowedCodes 는 출력 · 상태에 실어도 되는 서버 코드다(상태 숫자마다 한 목록). 목록 밖 코드는 빈 글로 접는다 - 프록시가 되비친
@@ -104,17 +114,19 @@ func Classify(r Reply) Outcome {
 		if r.Unreached {
 			return Outcome{Kind: OutUnreachable}
 		}
-		return Outcome{Kind: OutResultLost}
+		return Outcome{Kind: OutResultLost, Why: WhyReplyLost}
 	}
 	o := Outcome{Status: r.Status}
 	code, fd := fdCode(r.Body)
 	o.Code = AllowedCode(r.Status, code)
 	marked := r.Header.Get(model.HeaderObservations) != ""
 	switch s := r.Status; {
+	case s == http.StatusOK && r.TooLarge:
+		o.Kind, o.Why = OutResultLost, WhyReplyTooLarge
 	case s == http.StatusOK:
 		res, ok := decodeResult(r.Body)
 		if !ok {
-			o.Kind = OutResultLost
+			o.Kind, o.Why = OutResultLost, WhyReplyBadJSON
 			return o
 		}
 		o.Kind, o.Result, o.WantUnknown = OutLoaded, &res, res.WantUnknown
@@ -126,7 +138,7 @@ func Classify(r Reply) Outcome {
 		case res.Accepted:
 			o.Load = LoadAccepted
 		default:
-			o.Kind = OutResultLost
+			o.Kind, o.Why = OutResultLost, WhyReplyBadJSON
 		}
 	case s == http.StatusBadRequest && fd && code == "idempotency_key_required" && !marked:
 		o.Kind = OutOldServer
@@ -136,6 +148,8 @@ func Classify(r Reply) Outcome {
 		o.Kind = OutNoProject
 	case s == http.StatusUnauthorized || s == http.StatusForbidden:
 		o.Kind = OutCredRefused
+	case s == http.StatusConflict && o.Code == "obs_path_collision":
+		o.Kind = OutPathCollision
 	case s == http.StatusConflict:
 		o.Kind = OutSeqReused
 	case s == http.StatusTooManyRequests || s == http.StatusServiceUnavailable:
@@ -148,22 +162,26 @@ func Classify(r Reply) Outcome {
 	return o
 }
 
-// retryAfter 는 Retry-After(정수 초)다. 없음 · 깨짐 → 2초, 상한 300초.
+// retryAfter 는 Retry-After(정수 초)다. 없음 · 깨짐 → 2초, 상한 300초. 상한은 곱하기 **전에** 건다 - 큰 수가 넘쳐 음수(물러섬 없음)가
+// 되지 않게.
 func retryAfter(v string) time.Duration {
-	n, err := strconv.Atoi(strings.TrimSpace(v))
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
 	if err != nil || n < 0 {
 		return retryDefault
 	}
-	return min(time.Duration(n)*time.Second, retryMax)
+	if n > int64(retryMax/time.Second) {
+		return retryMax
+	}
+	return time.Duration(n) * time.Second
 }
 
-// Apply 는 분류 o 를 상태에 반영한다. 순수 함수다(값을 받아 값을 낸다). send.lock 안에서 그 잠금 안에서 읽은 상태로만 부른다.
+// Apply 는 분류 o 를 상태에 반영한다. 순수 함수다(값을 받아 값을 낸다). send.lock 안에서 그 잠금 안에서 읽은 상태로만 부른다. 시도
+// 기록 · 미도달 · 다시 시도 물러섬은 모든 결과가 지나는 noteResult 가 적는다.
 func Apply(sv ServerState, rs RepoState, o Outcome, t Target, now time.Time) (ServerState, RepoState) {
 	switch o.Kind {
 	case OutLoaded:
 		sv.CapKnown, sv.Observations, sv.CapAt = true, true, now
 		sv.BackoffUntil, sv.BackoffWhy, sv.Cred = time.Time{}, "", CredBack{}
-		sv.Unreachable = time.Time{}
 		rs.NoProjectUntil = time.Time{}
 		res := o.Result
 		rs.NextAfterS = res.NextAfterS
@@ -174,7 +192,7 @@ func Apply(sv ServerState, rs RepoState, o Outcome, t Target, now time.Time) (Se
 			}
 			rs.TreePaths = &paths
 			anc, files, _ := AllowWant(res.Want.Ancestry, res.Want.Files)
-			rs.Want = &StoredWant{Origin: t.Origin, Project: t.Project, CredFP: t.CredFP, At: now, Ancestry: anc, Files: files}
+			rs.Want = &StoredWant{Dest: t.Dest, Project: t.Project, CredFP: t.CredFP, At: now, Ancestry: anc, Files: files}
 		}
 	case OutOldServer:
 		sv.CapKnown, sv.Observations, sv.CapAt = true, false, now
@@ -192,8 +210,8 @@ func Apply(sv ServerState, rs RepoState, o Outcome, t Target, now time.Time) (Se
 		sv.BackoffUntil, sv.BackoffWhy = now.Add(o.RetryAfter), OutBackoff
 	case OutServerError:
 		sv.BackoffUntil, sv.BackoffWhy = now.Add(serverErrorBack), OutServerError
-	case OutUnreachable:
-		sv.Unreachable = now
+	case OutPathCollision:
+		rs.Retry = Retry{Until: now.Add(collisionFor), Step: retryCap, Why: OutPathCollision}
 	}
 	return sv, rs
 }

@@ -47,7 +47,7 @@ type Plan struct {
 
 func answeredKey(sha, tip string) string { return sha + " " + tip }
 
-// PlanFrom 은 상태 st 와 대상 t 로 이번 채집의 계획을 짓는다. 순수 함수다. 저장된 물음은 받은 (origin, project, 자격) 이 지금 대상과 같고
+// PlanFrom 은 상태 st 와 대상 t 로 이번 채집의 계획을 짓는다. 순수 함수다. 저장된 물음은 받은 (목적지, project, 자격) 이 지금 대상과 같고
 // 10분(서버의 물음 유효기간) 안일 때만 쓰고, 같은 허용 판정을 다시 지난다. 이미 답한 조상(ancestor · not-ancestor)은 git 없이 다시 싣는다.
 func PlanFrom(st RepoState, t Target, now time.Time) Plan {
 	var p Plan
@@ -55,7 +55,7 @@ func PlanFrom(st RepoState, t Target, now time.Time) Plan {
 		p.TreePaths = *st.TreePaths
 	}
 	w := st.Want
-	if w == nil || w.Origin != t.Origin || w.Project != t.Project || w.CredFP != t.CredFP || now.Sub(w.At) > model.ObsWantTTL || now.Before(w.At) {
+	if w == nil || w.Dest != t.Dest || w.Project != t.Project || w.CredFP != t.CredFP || now.Sub(w.At) > model.ObsWantTTL || now.Before(w.At) {
 		return p
 	}
 	anc, files, refused := AllowWant(w.Ancestry, w.Files)

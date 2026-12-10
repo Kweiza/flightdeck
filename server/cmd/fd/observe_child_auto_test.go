@@ -1,4 +1,4 @@
-//go:build unix
+//go:build linux || darwin
 
 package main
 
@@ -48,7 +48,7 @@ func TestObserveChildIsReapedWithItsGit(t *testing.T) {
 	}
 	a := newObsFake(t)
 	e := newObsEnv(t)
-	e.server("a", a, "fdd_tokenA")
+	e.server("a", a, tokA)
 	repo, cd := obsGitRepo(t)
 	e.bind(cd, repo, "a", a, "p1")
 
@@ -59,7 +59,7 @@ func TestObserveChildIsReapedWithItsGit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"FDT_RUN_AS_FD=1", "HOME=" + e.env["HOME"], "FD_STATE_DIR=" + e.state, "FD_LOG=error", "FD_TIMEOUT=5s",
+	env := []string{"FDT_RUN_AS_FD=1", "FD_OBSERVE=1", "HOME=" + e.env["HOME"], "FD_STATE_DIR=" + e.state, "FD_LOG=error", "FD_TIMEOUT=5s",
 		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "CLAUDE_CODE_SESSION_ID=cc-obs-1"}
 	hook := exec.Command(testBinary(t), "hook", "post-tool")
 	hook.Env, hook.Dir = env, repo
@@ -121,11 +121,12 @@ func TestObserveChildHonorsOneDeadline(t *testing.T) {
 		}
 	})
 	e := newObsEnv(t)
-	e.server("a", a, "fdd_tokenA")
+	e.server("a", a, tokA)
 	repo, cd := obsGitRepo(t)
 	e.bind(cd, repo, "a", a, "p1")
 	cmd := exec.Command(testBinary(t), "observe", "--background", "--trigger", "hook:stop", "--common-dir", cd, "--deadline", "2s")
-	cmd.Env = []string{"FDT_RUN_AS_FD=1", "HOME=" + e.env["HOME"], "FD_STATE_DIR=" + e.state, "FD_LOG=error", "PATH=" + os.Getenv("PATH")}
+	cmd.Env = []string{"FDT_RUN_AS_FD=1", "FD_OBSERVE=1", "HOME=" + e.env["HOME"], "FD_STATE_DIR=" + e.state, "FD_LOG=error",
+		"PATH=" + os.Getenv("PATH")}
 	start := time.Now()
 	_ = cmd.Run()
 	if d := time.Since(start); d > 2*time.Second+obsChildGrace+2*time.Second {
