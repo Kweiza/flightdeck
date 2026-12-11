@@ -1264,7 +1264,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
       백오프, 403 `notification_forbidden` → 멈춤, 400 `bad_last_event_id` → 커서 버리고 다시, 409 둘은 위 차지대로. 역할 바꾸기의 끊김은 같은
       토큰으로 곧 다시 붙는다. 옛 서버는 정상 제품 `/healthz` 에 `device_stream_v` 가 없고 스트림 경로가 제품 404(평문 fallback 고정 글 ·
       JSON `no_route`)일 때만 「스트림 없음」(미확인 맞추기만 5분마다)이고, 제품 꼴 아닌 404 는 표지가 있으면 경로 · 프록시 경고 + 백오프,
-      없거나 판별 불가면 백오프다.
+      없거나 판별 불가면 백오프다. 무바이트 기한의 서버 쪽 짝은 아래 「기기 스트림」의 「안 들리는 기기」다.
     - 두 조회는 따로 돈다: ① 미확인 맞추기(`GET /notifications?state=unacked` 를 `more` 가 거짓일 때까지 - 끝까지 읽었을 때만 완료로 적는다) - 모든 ready(v 1 · 2) · resync 에 곧,
       그 뒤 5분마다. 세션 목록 PUT 의 결과(충돌 · 장애)와 무관하다. 결과는 상태 파일의 수 · 최근 50개와 `fd agent status` 의 수에만 실린다 -
       울리지 않고, 오프라인 `fd inbox` 대체 표시도 없다. ② 시도 회수(v 2 만, `GET attempts` 를 after 0 부터 `more` 거짓까지) - 같은 연결의
@@ -1419,8 +1419,8 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
       하나다 - 등록을 게이트 앞으로 옮기지 않는 한 더 줄지 않는다. 화면 `/events` 도 구독 → 끝에 묶인 문맥 → 자리 안의 재인가 ·
       프로젝트 조회 순이고, 드레인 뒤의 구독은 503 `server_draining`, 재인가 동안 끝이 표시됐으면 머리 뒤 첫 줄이 작별이다.
     - 상한(`Hub`): 서버 전체 자리 256(`DeviceStreamMax` - 끊겼어도 반환 안 한 처리기까지 센다, 차면 아무도 안 밀고 503 `stream_full` +
-      `Retry-After: 30`), 후보 64, 기기 하나 4(넘으면 같은 계정 · 같은 기기의 가장 오래된 것을 `bye evicted` 로 민다 - 잠자기 뒤 반쯤 열린
-      TCP. 재판정이 거절할 연결은 아무도 안 민다). Publish 는 화면 구독에만, 깨움(`Wake`)과 계획 깨움(`WakePlan` - 새 시도 · 재임대를 받은
+      `Retry-After: 30`), 후보 64, 기기 하나 4(넘으면 같은 계정 · 같은 기기의 가장 오래된 것을 `bye evicted` 로 민다 - 같은 기기의 겹친
+      다시 붙기. 재판정이 거절할 연결은 아무도 안 민다). Publish 는 화면 구독에만, 깨움(`Wake`)과 계획 깨움(`WakePlan` - 새 시도 · 재임대를 받은
       기기의 구독, 깨움과 따로 된 크기 1 채널이라 둘이 서로를 접지 않는다)은 기기 구독에만, 후보는 끊기만 받는다.
     - 와이어: 첫 프레임은 늘 ready 다(`retry: 2000` · `id: C0` · `{kind, v: 2, cursor: C0, ping_s, retry_ms}` - C0 은 받은 Last-Event-ID,
       없으면 H). 그다음 resync(`{kind, cursor: H, reason}` · `id: H` - `cursor_ahead` 는 L > H, `backlog` 는 열린 재생이 200 을 넘음) 또는
@@ -1429,7 +1429,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
       정본은 미완료 시도 목록이다). plan 도 notify 와 같은 프레임 관문 · 재인가를 지나고, 재인가를 못 해 미룬 것은 다음 박자에 하나로 낸다
       (`TestStreamPlanFrame`). `event:` 줄은 없다
       (화면과 같은 `EncodeSSE`). `: ping` 은 Heartbeat(20초)마다, 끝은 `: bye <사유>`(보장 안 함 - revoked · replaced · reauth · evicted ·
-      draining · db).
+      draining · db · unheard).
     - 커서는 계정 자기 번호 공간이고 새 알림 전용이다: H 는 그 계정 대상의 가장 큰 알림 번호(상태 무관), 초기 재생은 L < id ≤ H 의
       열린 것을 201 행까지 읽어 201 번째가 있으면 backlog, 깨움 뒤 읽기는 커서 뒤 열린 것을 100 행 쪽으로 읽는다(같은 문장 하나 -
       `store.StreamPageIn`). H 를 승격 뒤에 읽으므로 승격 앞의 커밋은 재생이, 뒤의 커밋은 깨움이 맡는다. 알림 번호는 전역 쓰기 잠금 Tx
@@ -1464,12 +1464,24 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
       아니면 먼저 다시 잰다(ping 마다도 - ping 을 먼저 쓰고 그 뒤). 거절이면 `bye revoked`, 인가된 역할이 달라졌으면 `bye reauth`,
       원장을 못 읽으면 데이터를 미루고 다음 박자에 커서부터 다시 읽는다. 신호를 잃어도 마지막 성공 인가 뒤 데이터를 내는 시간은
       Heartbeat + 쓰기 기한까지다.
+    - **안 들리는 기기**(2026-12-12): 앞단 TLS 프록시 뒤에서는 서버 소켓의 상대가 로컬 전달기라 ping 쓰기가 늘 성공해, 쓰기 기한 · TCP 로는
+      반쯤 열린 연결(그리고 얼어붙은 프로세스)을 못 잡는다. 서버는 (계정, 기기)마다 그 기기 토큰으로 인가를 지난 마지막 요청을 단조 시각으로
+      적고(요청 입구 `withAuth` 한 자리, 큰 값만, 메모리뿐이라 재시작에 빈다. 스트림 자신의 재인가 · 화면 세션 · 공용 토큰은 맥박이 아니다,
+      `machine.last_seen` 에는 안 쓴다), 스트림의 재인가(쉬면 박자마다, 데이터를 내면 인가가 낡은 뒤 첫 프레임 앞) 맨 앞에서
+      max(마지막 맥박, 그 스트림의 승격 시각)이 240초(`model.DeviceUnheardSeconds`)를 넘었으면 `bye unheard` 로 끊는다 - 기본값에서 마지막
+      요청 뒤 길어야 275초(240 + 박자 20 + 프레임 쓰기 기한 10 + 쪽 읽기 예산 5)다. 판정은 DB 재인가 앞이라 끊을 스트림은 DB 자리를 안 쓰고,
+      판정 · 끝 표시는 허브 잠금 → 맥박 잠금을 쥔 한 임계 구역이라 그 앞에 적힌 맥박은 스트림을 살리고 뒤에 온 맥박은 끝난 스트림을 되살리지
+      않는다(먼저 끝난 철회 · 밀기 · 드레인은 그 사유 그대로). 기기 하나가 통째로 말이 없을 때의 장치다: 살아 있는 기기의 옛 연결은 기기
+      상한(밀기)이 맡고, 서버 전체 자리가 찼을 때는 그것도 못 민다. 살아 있는 `fd agent` 는 1분마다 세션 목록을 PUT 해 보통 안 끊기지만,
+      REST 가 인증 입구에 못 닿는 동안(속도 제한 · 앞단 장애 · 훑기가 오래 막힘)은 끊길 수 있다 - 그때는 다시 붙어 알림 · 시도 원장을 다시
+      읽어 맞춘다. 끊을 때 INFO 한 줄(기기 id 앞 8자 · `silent_s` · `floor`(heard · promoted) · `lived_s`, 토큰 · 지문 없음)을 남긴다.
     - DB: 스트림의 읽기(입장 재판정 · `/events` 의 재인가와 프로젝트 조회 · 머리 · 쪽 · 재인가)는 세마포어 자리(`StreamDBSlots`, 기본 2
       - 운영 풀 8 에서 서버 잠금 1 · 이것 2 를 빼면 업무 몫 5) 안에서 기한 5초(자리 대기 포함)로 돈다. 읽기는 풀 연결 하나를
       쥐고(`Store.StreamRead` - 트랜잭션 · 잠금 없음) 행을 메모리로 다 읽은 뒤 놓고 나서 쓴다 - 막힌 피어가 연결 · 자리를 쥐지 않고,
       쉬는 스트림은 연결 0 이다. 깨움 뒤 쪽 읽기가 한 번 실패하면 커서를 두고 다음 박자에 다시 읽는다. 재인가 · 쪽 읽기의 DB 실패가
       두 번 잇달면 `bye db` 이고, 재인가 성공만 그 셈을 되돌린다.
-    - 지표: `flightdeck_device_streams`(자리), `flightdeck_device_stream_closes_total{reason}`, `_evictions_total`,
+    - 지표: `flightdeck_device_streams`(자리),
+      `flightdeck_device_stream_closes_total{reason=client|revoked|replaced|reauth|evicted|draining|write|db|unheard}`, `_evictions_total`,
       `_refused_total{reason=full|draining|retry|db}`, `_events_total{kind=notify|resync|plan}`(flush 가 성공한 프레임만 - 초기 재생도),
       `flightdeck_device_stream_signal_flush_seconds`(신호 → 그 깨움의 첫 프레임 flush - 초기 재생은 빼고, 두 신호가 합쳐지면 앞 신호가
       기준), `flightdeck_device_stream_db_acquire_seconds`(세마포어 대기 + 연결 획득 - 기한 · 끝으로 못 얻고 나온 대기도 센다),

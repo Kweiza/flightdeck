@@ -24,6 +24,7 @@ import (
 //   - 계획 깨움(Hub.WakePlan - 이 기기에 새 시도 · 재임대)마다 `data: {"kind":"plan"}` - **id 줄이 없다**(알림 커서를 안 움직이는 「시도
 //     목록 다시 읽기」 힌트, 정본은 GET /api/v1/devices/self/attempts). notify 와 같은 인가 관문(emit)을 지난다.
 //   - `: ping` 20초(Options.Heartbeat), 끝은 `: bye <사유>`(보장하지 않는다).
+//   - 그 기기 토큰으로 인가를 지난 요청이 Options.DeviceUnheard(240초) 넘게 없으면 다음 재인가에서 `: bye unheard`(Hub.EndIfUnheard).
 //   - 커서는 계정 자기 번호 공간이고 **새 알림 전용**이다. 다른 계정의 대상 · 내용 · 전역 머리를 내지 않는다.
 
 // 기기 스트림의 상수.
@@ -32,7 +33,8 @@ const (
 	DeviceStreamMaxDefault = 256
 	// deviceStreamCandidates 는 재인가를 기다리는 후보의 상한이다 - 후보가 끝없이 쌓이지 않게.
 	deviceStreamCandidates = 64
-	// deviceStreamsPerDevice 는 기기 하나의 살아 있는 스트림 상한이다 - 넘으면 같은 기기의 가장 오래된 것을 민다(잠자기 뒤 반쯤 열린 TCP).
+	// deviceStreamsPerDevice 는 기기 하나의 살아 있는 스트림 상한이다 - 넘으면 같은 기기의 가장 오래된 것을 민다(같은 기기의 겹친 다시 붙기 -
+	// 서버가 옛 연결의 끝을 아직 못 본 사이 · 여러 실행). 통째로 말이 없는 기기의 연결은 밀 새 연결이 없어 안 들리는 기기 끊기가 맡는다.
 	deviceStreamsPerDevice = 4
 	// streamRetry 는 ready 의 retry 다 - agent 백오프의 실제 최솟값(지터는 그 위로만).
 	streamRetry = 2 * time.Second
@@ -59,6 +61,8 @@ const (
 	reasonExpired  = "expired"
 	reasonWrite    = "write"
 	reasonDB       = "db"
+	// reasonUnheard 는 그 기기가 Options.DeviceUnheard 넘게 안 들려 서버가 끊은 것이다(Hub.EndIfUnheard).
+	reasonUnheard = "unheard"
 )
 
 // streamEventKinds 는 기기 스트림이 ready 뒤에 내는 데이터 프레임 종류 전부다(/metrics 의 device_stream_events_total 라벨 - 늘 다 낸다).
@@ -66,7 +70,7 @@ var streamEventKinds = []string{model.StreamFrameNotify, model.StreamFrameResync
 
 // streamCloseReasons 는 기기 스트림 닫힘의 라벨 전부다(/metrics 가 늘 다 낸다).
 var streamCloseReasons = []string{reasonClient, store.EndRevoked, store.EndReplaced, store.EndReauth, reasonEvicted, reasonDraining,
-	reasonWrite, reasonDB}
+	reasonWrite, reasonDB, reasonUnheard}
 
 var lastEventIDShape = regexp.MustCompile(`^[0-9]{1,19}$`)
 
@@ -609,7 +613,18 @@ func (ds *deviceStream) fresh() bool { return time.Since(ds.lastAuth) < ds.s.opt
 
 // reauth 는 게이트로 다시 잰다(자리 안). 거절 · 역할이 달라졌으면 스트림을 닫고 거짓이다. 자리 · 원장을 못 얻으면 그 박자는 건너뛰되 잇단 DB
 // 실패가 둘이면 bye db.
+//
+// ★ 맨 앞에서 그 기기가 안 들리는지 먼저 잰다(Hub.EndIfUnheard) - 앞단 프록시 뒤에서는 서버 소켓의 상대가 로컬 전달기라 ping 쓰기가 늘
+// 성공해, 잠든 · 망이 끊긴 · 얼어붙은 기기의 스트림이 쓰기 기한으로는 안 끝난다. 재인가는 쉬는 스트림에서는 박자마다, 데이터를 내는
+// 스트림(초기 재생 · 잇단 쪽 · plan)에서는 인가가 Heartbeat 넘게 낡은 뒤 첫 프레임 앞(emit)에서 도므로 바쁜 루프도 이 기한을 지난다. DB 재인가
+// 앞이라 끊을 스트림은 마지막 재인가에 DB 자리를 안 쓴다.
 func (ds *deviceStream) reauth(ctx context.Context) bool {
+	if e, cut := ds.s.hub.EndIfUnheard(ds.sub, ds.s.opt.DeviceUnheard); cut {
+		ds.s.log.InfoContext(ctx, "기기 스트림을 끊는다 - 그 기기가 안 들린다", "machine", auth.Prefix(ds.sub.owner.Machine),
+			"silent_s", int64(e.Silent/time.Second), "floor", e.Floor, "lived_s", int64(e.Lived/time.Second))
+		ds.close(ds.sub.gate.ended()) // 끝 표시는 허브가 했다 - 첫 사유를 그대로 작별로 쓴다
+		return false
+	}
 	d, started := ds.s.slotAuth(ctx, ds.req, nil)
 	if g := ds.sub.gate.ended(); g != "" {
 		ds.close(g)

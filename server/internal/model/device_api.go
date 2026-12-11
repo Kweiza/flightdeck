@@ -49,6 +49,10 @@ const (
 	DeviceAliveSeconds  = 120 // 관측 생존 창(observed_at + 120초)
 	AttemptLeaseSeconds = 90  // 시도 임대 기한
 	ChargeHoldSeconds   = 120 // 다른 실행의 차지를 거절하는 창(지금 점유가 이만큼 안에 보고했으면 409 agent_conflict)
+	// DeviceUnheardSeconds 는 기기 스트림의 끊기 문턱이다: 그 기기 토큰으로 인가를 지난 요청이 이만큼 넘게 없으면 서버가 그 기기의 스트림을
+	// 다음 재인가에서 `bye unheard` 로 끊는다. 보장에서 끌어낸 값이 아니라 고른 값이다 - 살아 있는 agent 의 세션 목록 PUT(60초 주기, 409 한 번이면
+	// 약 2분)을 넷 못 들은 것이고 관측 생존 창의 두 배다. REST 가 인증 입구에 못 닿는 동안은 살아 있는 기기도 끊길 수 있다(다시 붙으면 된다).
+	DeviceUnheardSeconds = 240
 )
 
 // 기기 API 의 오류 코드(error.code). not_found · 401 · 403 notification_forbidden 은 이미 나간 계약 그대로다.

@@ -300,7 +300,10 @@ type Sub struct {
 	seq     uint64 // 들어온 순서(밀기는 가장 오래된 것부터)
 	cand    bool   // 후보 자리를 센다
 	slot    bool   // 기기 스트림 자리를 쥐었다(승격 ~ Unsubscribe)
-	gate    *frameGate
+	// promoted 는 승격한 때의 단조 시각이다(허브 mono) - 안 들리는 기기 판정의 바닥이다(그 기기의 맥박이 이보다 앞이거나 없으면 이것부터 센다).
+	// 허브 잠금 안에서만 쓰고 읽는다.
+	promoted time.Time
+	gate     *frameGate
 }
 
 // StreamOwner 는 스트림을 연 주체다 - 열린 스트림을 (계정, 기기 | 화면 세션)으로 묶은 목록의 열쇠다(설계: 철회는 다음 요청부터 듣는데
@@ -365,7 +368,24 @@ type Hub struct {
 	born       time.Time
 	attachedAt map[string]time.Time
 	clock      *stampClock
+	// heard 는 (계정, 기기)마다 그 기기 토큰으로 인가를 지난 마지막 요청의 단조 시각이다(Heard - 큰 값으로만 오른다). 안 들리는 기기의 스트림을
+	// 끊는 재료다(EndIfUnheard). 지우지 않는다 - 크기는 기동 뒤 기기 토큰으로 인가를 지난 서로 다른 (계정, 기기) 수이고 재시작에 빈다. heardMu 는
+	// 그 잎 잠금이다: 잠금 순서는 Hub.mu → heardMu → frameGate.mu, Heard 는 heardMu 만 잡는다(요청 길이 커밋 길의 Hub.mu 를 안 기다린다).
+	heardMu sync.Mutex
+	heard   map[heardKey]time.Time
+	// mono 는 맥박 · 승격의 단조 시계다(기본 time.Now 그대로 - 단조 읽기를 벗기는 .UTC() · Round(0) 를 걸지 않는다). 찍기 시계(clock - 서비스
+	// 시계)와 섞지 않는다: 벽시계 걸음이 살아 있는 스트림을 한꺼번에 끊거나 끊기를 늦추지 않게. 시험이 끼운다.
+	mono func() time.Time
+	// unheardGap 은 시험의 끼움 자리다: EndIfUnheard 가 허브 잠금을 쥔 뒤 · heardMu 앞에서 불린다(운영은 nil). 그 안에서 허브 잠금을 잡는
+	// 것(End · Drain · Promote)을 부르면 교착이다 - heardMu 만 잡는 Heard 만 부른다.
+	unheardGap func()
 }
+
+// heardKey 는 맥박의 열쇠다 - 같은 기기 상한 밀기(Promote)의 열쇠와 같은 (계정, 기기)다.
+type heardKey struct{ account, machine string }
+
+// heardOf 는 스트림 주체의 맥박 열쇠다 - 적는 쪽(Heard - 요청 주체)과 읽는 쪽(EndIfUnheard - 스트림 주인)이 이 하나로 짓는다.
+func heardOf(o StreamOwner) heardKey { return heardKey{account: o.Account, machine: o.Machine} }
 
 // stampClock 은 허브의 붙은 시각과 관측의 받은 시각을 한 줄로 찍는 시계다. 두 시각의 선후로 「관측 뒤 새로 붙음」을 가르므로, 찍기를 한
 // 잠금 안에서 읽어 순서를 매기고 앞 찍기보다 이른 값이 나오면(벽시계가 뒤로 갔다) 그 전 최대를 replayed 에 남긴다 - 그 이하의 시각은
@@ -412,7 +432,7 @@ func NewHub(buf int, now func() time.Time) *Hub {
 	}
 	clock := &stampClock{now: now}
 	return &Hub{subs: map[*Sub]struct{}{}, buf: buf, roleGen: map[string]int64{}, holds: map[*endHold]struct{}{},
-		born: clock.stamp(), attachedAt: map[string]time.Time{}, clock: clock,
+		born: clock.stamp(), attachedAt: map[string]time.Time{}, clock: clock, heard: map[heardKey]time.Time{}, mono: time.Now,
 		lim: hubLimits{devices: DeviceStreamMaxDefault, candidates: deviceStreamCandidates, perDevice: deviceStreamsPerDevice}}
 }
 
@@ -470,10 +490,10 @@ func (h *Hub) Candidate(owner StreamOwner) (*Sub, error) {
 // 쓰기의 결말을 기다려라) · 서버 전체 자리(차면 errStreamFull - 아무것도 안 민다)를 먼저 잰 뒤에만, 같은 계정 · 같은 기기의 살아 있는
 // 스트림이 기기 상한 이상이면 가장 오래된 것부터 evicted 로 민다. 다른 기기 · 다른 계정은 절대 안 민다.
 //
-// 붙은 시각은 잠금 **밖에서** 먼저 찍는다 - 허브 잠금은 커밋 길에서도 잡히므로 그 안에서 시계(시험 빌드는 파일을 읽는다)를 부르지 않는다.
-// 거절되면 찍은 시각은 버린다.
+// 붙은 시각과 승격의 단조 시각은 잠금 **밖에서** 먼저 찍는다 - 허브 잠금은 커밋 길에서도 잡히므로 그 안에서 시계(시험 빌드는 파일을 읽는다)를
+// 부르지 않는다. 거절되면 찍은 시각은 버린다.
 func (h *Hub) Promote(c *Sub) (int, error) {
-	at := h.clock.stamp()
+	at, mono := h.clock.stamp(), h.mono()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if _, ok := h.subs[c]; !ok || c.kind != subCandidate {
@@ -496,11 +516,74 @@ func (h *Hub) Promote(c *Sub) (int, error) {
 	for ; len(same)-evicted >= h.lim.perDevice; evicted++ {
 		h.endLocked(same[evicted], reasonEvicted)
 	}
-	c.kind, c.cand, c.slot = subDevice, false, true
+	c.kind, c.cand, c.slot, c.promoted = subDevice, false, true, mono
 	h.cands--
 	h.slots++
 	h.attachedAt[c.owner.Machine] = at
 	return evicted, nil
+}
+
+// Heard 는 기기 하나가 서버에 닿았다는 것(맥박)을 적는다 - 부르는 자리는 요청 입구(withAuth)의 게이트 통과 하나다. 계정 기기 토큰 주체만
+// 센다(화면 세션 · 공용 토큰 · 무인증은 아니다 - 남의 기기 id 로 그 기기의 스트림을 붙들 수 없게). 스트림 자신의 재인가(slotAuth)는 서버의
+// 행동이라 맥박이 아니다 - 세면 안 들리는 기기의 스트림이 스스로를 살린다. 시각은 잠금 밖에서 뜨고 잠금 안에서 **큰 값만** 적는다(늦게 잠금을
+// 얻은 요청이 앞 시각으로 되돌리지 않게).
+func (h *Hub) Heard(p auth.Principal) {
+	if p.Kind != auth.KindDevice || p.AccountID == "" || p.MachineID == "" || p.DeviceToken == "" {
+		return
+	}
+	now, k := h.mono(), heardOf(OwnerOf(p))
+	h.heardMu.Lock()
+	defer h.heardMu.Unlock()
+	if now.After(h.heard[k]) {
+		h.heard[k] = now
+	}
+}
+
+// unheardEnd 는 안 들리는 기기 끊기 하나의 로그 재료다(잠금 밖에서 쓴다).
+type unheardEnd struct {
+	Silent, Lived time.Duration // 기준(마지막 맥박 · 승격 중 늦은 것) · 승격에서 지금까지
+	Floor         string        // 기준이 맥박이면 "heard", 승격이면 "promoted"
+}
+
+// 안 들리는 기기 판정의 기준 이름(로그 floor).
+const (
+	floorHeard    = "heard"
+	floorPromoted = "promoted"
+)
+
+// unheardFor 는 안 들리는 기기 판정이다. 순수 함수다. 기준은 마지막 맥박과 승격 중 늦은 것이다 - 맥박이 없거나(재시작 뒤 빈 맵 · 안 보임 ≠
+// 안 들림) 승격보다 앞이면 승격이다(같은 열쇠의 옛 맥박이 새 스트림의 나이를 정하지 않는다). 지금 − 기준이 limit 을 **넘으면** 끊는다.
+func unheardFor(heard, promoted, now time.Time, limit time.Duration) (silent time.Duration, floor string, cut bool) {
+	base, floor := promoted, floorPromoted
+	if heard.After(promoted) {
+		base, floor = heard, floorHeard
+	}
+	silent = now.Sub(base)
+	return silent, floor, silent > limit
+}
+
+// EndIfUnheard 는 기기 스트림 s 의 기기가 limit 넘게 안 들렸으면 끝(unheard)을 표시하고 참이다 - 부르는 자리는 그 스트림의 재인가 맨 앞
+// (deviceStream.reauth) 하나다. 「지금」 표본만 잠금 밖에서 뜨고, 허브 잠금 → heardMu 를 쥔 채 집합 확인 · 맥박 읽기 · 판정 · 끝 표시까지 한다:
+// 그래서 이 임계 구역의 heardMu 읽기가 기준점이다 - 그 앞에 적힌 맥박은 스트림을 살리고, 뒤에 온 맥박은 이미 집합 밖인 스트림을 되살리지
+// 않는다. 이미 끝났거나(철회 · 밀기 · 드레인 - 첫 사유가 이긴다) 기기 스트림이 아니면 아무것도 안 하고 거짓이다.
+func (h *Hub) EndIfUnheard(s *Sub, limit time.Duration) (unheardEnd, bool) {
+	now := h.mono()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.unheardGap != nil {
+		h.unheardGap()
+	}
+	if _, ok := h.subs[s]; !ok || s.kind != subDevice {
+		return unheardEnd{}, false
+	}
+	h.heardMu.Lock()
+	defer h.heardMu.Unlock()
+	silent, floor, cut := unheardFor(h.heard[heardOf(s.owner)], s.promoted, now, limit)
+	if !cut {
+		return unheardEnd{}, false
+	}
+	h.endLocked(s, reasonUnheard)
+	return unheardEnd{Silent: silent, Lived: now.Sub(s.promoted), Floor: floor}, true
 }
 
 // Stamp 는 허브 시계로 지금을 찍는다. 관측의 받은 시각은 이것으로 찍는다 - 붙은 시각과 한 줄로 순서가 매겨져야 시계 역행을 알아챈다.
@@ -617,7 +700,7 @@ func (h *Hub) WakePlan(machines []string) {
 	}
 }
 
-// Done 은 이 구독에 끝이 표시됐다는 신호다(끊기 · 밀기 · 드레인 · 만료).
+// Done 은 이 구독에 끝이 표시됐다는 신호다(끊기 · 밀기 · 드레인 · 만료 · 안 들림).
 func (s *Sub) Done() <-chan struct{} { return s.gate.done }
 
 // Unsubscribe 는 구독을 거둔다 - 처리기가 반환하기 전에 한 번 부른다(두 번 불러도 안전하다). 후보 · 기기 자리를 풀고, 집합에 아직 있으면

@@ -28,6 +28,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/mail"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -56,6 +57,9 @@ type Options struct {
 	DeviceStreamMax int
 	// StreamDBSlots 는 기기 스트림 DB 일(머리 · 쪽 읽기 · 재인가)의 동시 자리다. 0 이면 2.
 	StreamDBSlots int
+	// DeviceUnheard 는 기기 스트림의 끊기 문턱이다(그 기기 토큰으로 인가를 지난 요청이 이만큼 넘게 없으면 다음 재인가에서 bye unheard). 0 이면
+	// model.DeviceUnheardSeconds. 시험의 손잡이다 - 환경 변수 · 설정으로 내지 않는다.
+	DeviceUnheard time.Duration
 	// RatePerMinute 는 원격 주소당 분당 허용 요청 수다. **0 이면 한도가 없다.**
 	RatePerMinute int
 	// Burst 는 한도의 순간 허용치다. 0 이면 RatePerMinute.
@@ -142,6 +146,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.StreamDBSlots <= 0 {
 		o.StreamDBSlots = StreamDBSlotsDefault
+	}
+	if o.DeviceUnheard <= 0 {
+		o.DeviceUnheard = model.DeviceUnheardSeconds * time.Second
 	}
 	if o.MaxBodyBytes <= 0 {
 		o.MaxBodyBytes = 1 << 20

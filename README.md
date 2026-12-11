@@ -514,8 +514,11 @@ session to receive, that conversation becomes the receiver. Over REST it is `POS
   notifications from the gap come again in id order (more than 200, or a cursor ahead of the server, gives one `resync` line -
   reconcile with the full unacknowledged list). The stream is a hint: the unacknowledged list is the source of truth, so reconcile
   with it on every connect. Revoking the device, replacing its token or disabling the account cuts open streams within a second of
-  the commit, and the same token cannot reconnect (401). A role change cuts them too, but the same token reconnects. One device keeps
-  at most four streams; a fifth pushes out the oldest. When the server's stream slots are full the answer is 503 `stream_full`, while
+  the commit, and the same token cannot reconnect (401). A role change cuts them too, but the same token reconnects. When no request
+  authorized with that device's token has arrived for more than four minutes, the server cuts its streams (`: bye unheard`) - a live
+  `fd agent` uploads its session list every minute and normally stays connected, and if it is cut it soon reconnects and reads the
+  unacknowledged notifications and tries again. Another receiver that never uploads a session list ends up reconnecting every four to
+  five minutes. One device keeps at most four streams; a fifth pushes out the oldest. When the server's stream slots are full the answer is 503 `stream_full`, while
   the server is shutting down 503 `server_draining`, and when it briefly cannot admit you 503 `stream_retry` or `stream_unavailable`
   (all with `Retry-After`). A request that carries a body gets 400 `stream_body`. Whether a server knows this stream at all is the
   `device_stream_v` field in `/healthz` (now 2 - from 2 on there are `plan` and the device API; without the field, a 404 could come
