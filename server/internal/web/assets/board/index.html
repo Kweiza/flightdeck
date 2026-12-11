@@ -2056,18 +2056,34 @@ var FDPure = (function () {
     if (!w || !w.count) return "";
     return nOf("답 대기 N건", w.count) + (w.since ? " · 가장 오래 " + (ago(w.since, now) || UNKNOWN) : "");
   }
-  // receiverHead 는 머리의 답 대기열 한 줄이다(v.receiver_waits - 원장 「전달 대기」와 따로 센다): 「받을 세션 없음 n장 · 가장 오래 t」. 셀 것이 없거나
-  // 못 읽었으면(null - 그 축은 실패 줄이 말한다) "".
+  // receiverHead 는 머리의 답 대기열 한 줄이다(v.receiver_waits - 원장 「전달 대기」와 따로 센다): 「받을 세션 없음 n장 · 가장 오래 t」. 앞 카드에
+  // 대기가 없고 뒤 카드를 안 셌으면(cards 0 · clipped) 그렇게 한 줄 적는다(실제 0장의 침묵과 가른다 - fd board 의 같은 줄). 셀 것이 없거나 못
+  // 읽었으면(null - 그 축은 실패 줄이 말한다) "".
   function receiverHead(w, now) {
-    if (!w || !w.cards) return "";
+    if (!w) return "";
+    if (!w.cards) return w.clipped ? "받을 세션 없음 카드: 앞 카드에 없음 · 뒤 카드는 안 셌다" : "";
     return nOf("받을 세션 없음 N장", w.cards) + (w.oldest ? " · 가장 오래 " + (ago(w.oldest, now) || UNKNOWN) : "") + (w.clipped ? " (앞 카드만 셈)" : "");
   }
+  // 대화 하나의 정체는 (기계, cc) 전체다(서버 judge.CardSession.SameLedgerConversation). 표지(label - board.ConversationLabel 의 「기기 이름/cc 앞
+  // 8자」)는 사람이 읽는 글이라 다른 두 대화가 같을 수 있다(같은 기기의 /clear 짝, cc 앞 8자가 같은 두 대화) - 화면은 표지로 맞대지 않는다.
+  // sameConv 는 두 대화(machine · cc 칸)가 같은가다: 둘 다 비지 않고 같아야 같다(모르는 대화는 무엇과도 같지 않다 - 서버와 같은 갈래).
+  function sameConv(a, b) { return !!a && !!b && !!a.machine && !!a.cc && a.machine === b.machine && a.cc === b.cc; }
+  // candKey 는 넘길 후보의 고름 열쇠다(세션 행 id, cc): /clear 는 같은 세션 행의 cc 를 바꾼다 - 세션 행 id 만 들면 그 사이 /clear 된 새 대화가 골라진
+  // 채 남는다(서버는 to.cc 가 다르면 409 target_changed).
+  function candKey(c) { return c ? c.session + "\n" + c.cc : ""; }
+  // convName 은 대화 c(label · machine · cc)를 함께 보이는 대화들 peers 와 가르는 이름이다: 표지가 같은 다른 대화가 peers 에 있으면 cc 전체를
+  // 덧붙인다(표지만으로는 /clear 짝을 못 가른다). 표지가 없으면 「미확인」이다.
+  function convName(c, peers) {
+    if (!c || !c.label) return UNKNOWN;
+    var clash = !!c.cc && (peers || []).some(function (p) { return !!p && p.label === c.label && (p.machine !== c.machine || p.cc !== c.cc); });
+    return clash ? c.label + " · cc " + c.cc : c.label;
+  }
   // receiverLines 는 상세 「받는 대화」 칸의 글 줄이다(상태마다 - 없음 · 조용함 · 살아 있음 · 옛 기록, /clear 힌트, 넘겨받은 갈래, 답 대기). 판정 시계는
-  // 읽은 순간의 서버 시각 now 다(표시 - 넘기기는 잠금 뒤 다시 잰다).
+  // 읽은 순간의 서버 시각 now 다(표시 - 넘기기는 잠금 뒤 다시 잰다). peers 는 함께 보이는 대화(넘길 후보 - convName)다.
   var HANDED_NAMES = { board: "보드에서 넘겨받은 차례다.", pick: "대기열에서 pick 한 대화가 맡은 차례다." };
-  function receiverLines(r, now) {
+  function receiverLines(r, now, peers) {
     if (!r || !r.state) return [];
-    var who = r.label || UNKNOWN, out = [];
+    var who = convName(r, peers), out = [];
     if (r.state === "none") out.push("받을 세션 없음 - 이 차례를 연 쓰기에 조정 세션이 없었다(보드 옮기기 · 세션 없는 쓰기).");
     if (r.state === "quiet") out.push("받을 세션 없음 - 조용하다: " + who + " · 마지막 관측 " + (ago(r.last_seen, now) || UNKNOWN) + " · 유예 끝 " + (ago(r.alive_until, now) || UNKNOWN));
     if (r.state === "alive") out.push(who + " 가 받는다 · 마지막 관측 " + (ago(r.last_seen, now) || UNKNOWN) + " · 유예 끝까지 " + (since(now, r.alive_until) || UNKNOWN));
@@ -2078,9 +2094,17 @@ var FDPure = (function () {
     if (w) out.push(w);
     return out;
   }
-  // candidateText 는 넘길 후보 한 줄의 글이다: 표지 · 기계 이름 · 초인종 닿음 · 마지막 관측 · /clear 관계 · 쥔 카드 수. 추천은 칩(.chip.rec)으로 따로 단다.
-  function candidateText(c, now) {
-    var parts = [c.label || c.session];
+  // handoffPeers 는 넘기기 칸에 함께 보이는 대화다(convName 의 peers): 지금 물은 대화, 쥔 대화, 후보.
+  function handoffPeers(rv) {
+    if (!rv) return [];
+    var out = [rv.receiver, rv.hold];
+    (rv.same_asker || []).forEach(function (x) { out.push(x.hold); });
+    return out.concat(rv.candidates || []);
+  }
+  // candidateText 는 넘길 후보 한 줄의 글이다: 표지(peers 와 가른 이름) · 기계 이름 · 초인종 닿음 · 마지막 관측 · /clear 관계 · 쥔 카드 수. 추천은
+  // 칩(.chip.rec)으로 따로 단다.
+  function candidateText(c, now, peers) {
+    var parts = [c.label ? convName(c, peers) : c.session];
     if (c.machine_name) parts.push(c.machine_name);
     parts.push(c.reachable ? "초인종 닿음" : "초인종 안 닿음");
     if (c.last_seen) parts.push("마지막 관측 " + (ago(c.last_seen, now) || UNKNOWN));
@@ -2088,18 +2112,23 @@ var FDPure = (function () {
     if (c.claims && c.claims.length) parts.push(nOf("쥔 카드 N장", c.claims.length));
     return parts.join(" · ");
   }
-  // handoffPick 은 넘기기 칸이 처음 고른 후보(세션 행 id)다: 추천 후보. 지금 물은 대화가 살아 있으면 비운다 - 살아 있는 대화의 답을 옮기는 것은
+  // handoffPick 은 넘기기 칸이 처음 고른 후보(candKey)다: 추천 후보. 지금 물은 대화가 살아 있으면 비운다 - 살아 있는 대화의 답을 옮기는 것은
   // 사람이 고른다(소유자 결정: 살아 있어도 넘기되 확인 창 뒤).
   function handoffPick(rv) {
     if (!rv || !rv.receiver || rv.receiver.state === "alive") return "";
     var r = (rv.candidates || []).filter(function (c) { return c.recommended; })[0];
-    return r ? r.session : "";
+    return r ? candKey(r) : "";
   }
-  // handoffKeep 은 후보를 (다시) 읽은 뒤의 고름이다: 고른 것이 없으면 처음 고름(handoffPick), 앞 고름 pick 이 새 후보 목록에 남아 있으면 그대로,
-  // 빠졌으면(받는 대화가 됐다 · 닫혔다) 비운다 - 사람이 고른 것을 말없이 다른 후보로 바꾸지 않는다(다시 고른다).
+  // handoffKeep 은 후보를 (다시) 읽은 뒤의 고름이다: 아직 고른 적이 없으면(null - 칸을 연 뒤 첫 읽기) 처음 고름(handoffPick), 앞 고름이 새 후보
+  // 목록에 같은 (세션 행, cc)로 남아 있으면 그대로, 빠졌거나(받는 대화가 됐다 · 닫혔다) 그 행이 /clear 로 cc 가 바뀌었으면 비운다 - 사람이 고른
+  // 것을 말없이 다른 대화로 바꾸지 않는다. 한 번 비운 고름("")은 다시 읽어도 추천으로 다시 채우지 않는다(사람이 다시 고른다).
   function handoffKeep(pick, rv) {
-    if (!pick) return handoffPick(rv);
-    return ((rv && rv.candidates) || []).some(function (c) { return c.session === pick; }) ? pick : "";
+    if (pick === null || pick === undefined) return handoffPick(rv);
+    return !!pick && ((rv && rv.candidates) || []).some(function (c) { return candKey(c) === pick; }) ? pick : "";
+  }
+  // pickedCand 는 후보 읽기 rv 에서 고름 pick(candKey)의 후보다(없으면 null).
+  function pickedCand(rv, pick) {
+    return ((rv && rv.candidates) || []).filter(function (c) { return !!pick && candKey(c) === pick; })[0] || null;
   }
   // detailSource 는 상세 넘기기 칸의 카드 후보다(그린 값): 후보 읽기 rv 의 그 카드(receiver · hold)와 같은 물은 대화의 카드(same_asker - 장마다
   // turn · mark · hold, 물은 대화는 같다). queueSource 는 머리 대기열의 카드 후보다: 칸반 카드 가운데 답 대기가 있는 받을 세션 없음 카드(머리 수와
@@ -2116,18 +2145,27 @@ var FDPure = (function () {
       return { project: project, item: c.id, title: c.title, turn: c.receiver.turn, mark: c.receiver.mark, receiver: c.receiver, hold: null };
     });
   }
-  // handoffCards 는 보낼 카드다: 후보 src 가운데 고른 것(on - 카드 열쇠 → 참)에 409 의 지금 값(over - handoffAdopt, 열쇠 → 카드 · 뺄 카드는 null)을
-  // 덮는다. 순서는 src 그대로다.
-  function handoffCards(src, on, over) {
+  // HANDOFF_MAX 는 넘기기 요청 하나의 카드 상한이다(서버 service.HandoffCardsMax - 넘으면 400 으로 전부 거절한다). handoffLimit 은 카드 후보를
+  // 상한 앞 장(src)과 남은 장 수(rest)로 가른다 - 상세는 그 카드를 포함해 셈한다(그 카드가 맨 앞이다).
+  var HANDOFF_MAX = 50;
+  function handoffLimit(src) { return { src: src.slice(0, HANDOFF_MAX), rest: Math.max(0, src.length - HANDOFF_MAX) }; }
+  // handoffCards 는 보낼 카드다: 후보 src 가운데 고른 것(on - 카드 열쇠 → 참)이고 뺄 것(skip - 그 대상으로 못 넘긴 카드, 열쇠 → 사유)이 아닌 것.
+  // 409 의 덮개(over - handoffAdopt)는 그 카드의 그린 차례 · 세대가 덮개와 같을 때만 쓴다: 쥠을 덧대거나(칸반은 쥠을 안 싣는다), 닫혔거나 차례가
+  // 아니게 된 그 차례를 뺀다. 다시 읽은 값이 더 새로우면(차례 · 세대가 다르다) 그 값이 이긴다. 순서는 src 그대로다.
+  function handoffCards(src, on, over, skip) {
     var out = [];
     src.forEach(function (c) {
-      var k = cardKey(c.project, c.item), o = over && Object.prototype.hasOwnProperty.call(over, k) ? over[k] : c;
-      if (on[k] && o) out.push(o);
+      var k = cardKey(c.project, c.item), o = over && Object.prototype.hasOwnProperty.call(over, k) ? over[k] : null;
+      if (!on[k] || (skip && skip[k])) return;
+      if (!o || o.turn !== c.turn || o.mark !== c.mark) { out.push(c); return; }
+      if (o.gone) return;
+      out.push({ project: c.project, item: c.item, title: c.title, turn: c.turn, mark: c.mark, receiver: c.receiver, hold: o.hold });
     });
     return out;
   }
-  // handoffAdopt 는 409 current(장마다 turn · mark · receiver · 쥠)로 그린 카드를 고친 덮개다(앞 덮개 over 에 더한다): 닫혔거나 물은 차례가 아니게 된
-  // 카드는 null(빼고 그린다), 그 밖은 지금 값으로 - 사람이 다시 그린 확인 창을 보고 다시 누른다(자동 재시도 없음).
+  // handoffAdopt 는 409 current(장마다 turn · mark · 쥠)로 고친 덮개다(앞 덮개 over 에 더한다): 닫혔거나 물은 차례가 아니게 된 카드는 보낸 그
+  // 차례 · 세대를 「빠짐」으로(그 차례가 다시 그려져도 빼고, 새 차례가 열리면 다시 든다), 그 밖은 지금 차례 · 세대와 그 쥠으로 - 사람이 다시 그린
+  // 확인 창을 보고 다시 누른다(자동 재시도 없음).
   var HANDOFF_GONE = { item_closed: true, not_asked_turn: true };
   function handoffAdopt(cards, cur, over) {
     var out = {}, byKey = {};
@@ -2136,50 +2174,91 @@ var FDPure = (function () {
     cards.forEach(function (c) {
       var k = cardKey(c.project, c.item), x = byKey[k];
       if (!x) return;
-      if (HANDOFF_GONE[x.result]) { out[k] = null; return; }
-      var r = x.receiver || c.receiver;
-      out[k] = { project: c.project, item: c.item, title: c.title, turn: x.turn, mark: x.mark, receiver: r,
-                 hold: x.holder ? { holder: x.holder, since: x.since, label: x.holder_label || "" } : null };
+      if (HANDOFF_GONE[x.result]) { out[k] = { turn: c.turn, mark: c.mark, gone: true }; return; }
+      out[k] = { turn: x.turn, mark: x.mark, gone: false,
+                 hold: x.holder ? { holder: x.holder, since: x.since, label: x.holder_label || "", machine: x.holder_machine || "", cc: x.holder_cc || "" } : null };
     });
     return out;
   }
-  // frees 는 카드 c 를 대상 to 로 넘길 때 다른 대화의 쥠을 함께 푸는가다(쥔 대화가 받는 대화 자신이면 풀지 않는다 - 서버 HandoffStep 과 같은 갈래,
-  // 표시용 어림이고 판정은 서버가 한다).
-  function frees(c, to) { return !!c.hold && c.hold.holder !== to.session && !(c.hold.label && c.hold.label === to.label); }
-  // handoffBody 는 ui/handoff 의 본문이다: 받을 대상(세션 행 id · 그린 cc)과 카드마다 그린 차례 · 세대, 쥠이 있으면 본 점유자 · 선점 시각(release -
-  // 확인 창이 「쥠도 푼다」를 보였다. 쥔 대화가 대상 자신이면 서버가 풀지 않는다).
-  function handoffBody(to, cards) {
-    return { to: { session: to.session, cc: to.cc }, cards: cards.map(function (c) {
+  // FIT_WHY 는 받을 대상 판정의 사유 글이다(서버 judge.FitWhy · fitWhyText 와 같은 갈래).
+  var FIT_WHY = { not_coordinator: "그 대화는 조정 세션이 아니다", out_of_bounds: "그 세션이 닫혔거나 기기가 철회됐다",
+    no_recipient: "이 카드의 알림이 어느 계정에도 안 간다 - 담당자를 정하거나 옮긴다", not_recipient: "그 세션의 계정은 이 카드의 알림을 받지 않는다",
+    out_of_scope: "그 세션은 이 카드의 프로젝트를 집을 수 없다", target_gone: "그 대화가 살아 있지 않다", no_coordinator: "이 대화도 띄운 대화도 조정 세션이 아니다" };
+  // handoffUnfit 은 409 current 가운데 받을 대상 to 로는 못 넘기는 카드다 {to: candKey, cards: 열쇠 → 사유, gone}: target_unfit 카드는 그 대상에서
+  // 빼고(다른 대상을 고르면 다시 든다), target_gone 은 대상 자신이 끝났다는 것이다(gone - 고름을 비운다). 같은 대상의 앞 기록 prev 에 더한다.
+  function handoffUnfit(cur, to, prev) {
+    var key = candKey(to), out = { to: key, label: to.label || to.session, cards: {}, gone: false };
+    if (prev && prev.to === key) Object.keys(prev.cards).forEach(function (k) { out.cards[k] = prev.cards[k]; });
+    ((cur && cur.cards) || []).forEach(function (x) {
+      if (x.result === "target_gone") out.gone = true;
+      if (x.result === "target_unfit") out.cards[cardKey(x.project, x.item)] = FIT_WHY[x.why] || x.why || x.result;
+    });
+    return out;
+  }
+  // unfitFor 는 고름 pick 에서 뺄 카드(handoffCards 의 skip)다 - 못 넘긴 기록이 그 대상의 것일 때만. unfitText 는 그 카드 한 줄이다(대상을 적는다 -
+  // 다른 대화를 고르면 그 카드도 보낸다).
+  function unfitFor(unfit, pick) { return unfit && pick && unfit.to === pick ? unfit.cards : null; }
+  function unfitText(unfit, title, why) { return "못 넘김: " + title + " · 대상 " + unfit.label + " - " + why + " (그 대화를 고르면 이 카드는 빼고 보낸다)"; }
+  // handoffConflictText 는 넘기기 409 의 머리 글이다(거절 코드로 가른다): 대상이 /clear 됐다 · 끝났다 · 그 대상으로 못 넘기는 카드가 있다 · 그 밖은
+  // 카드가 그사이 바뀌었다.
+  var HANDOFF_CONFLICT = {
+    target_changed: "받을 대화가 그사이 /clear 됐다 - 후보를 다시 읽었다. 받을 대화를 다시 골라라: ",
+    target_gone: "받을 대화가 그사이 끝났다 - 후보를 다시 읽었다. 다른 대화를 골라라: ",
+    target_unfit: "그 대화로는 못 넘기는 카드가 있다 - 그 카드를 빼고 다시 그렸다. 확인 창을 다시 보고 눌러라: ",
+  };
+  function handoffConflictText(code) {
+    return HANDOFF_CONFLICT[code] || "그사이 바뀌어 넘기지 않았다 - 지금 값으로 다시 그렸다. 확인 창을 다시 보고 눌러라: ";
+  }
+  // frees 는 카드 c 를 대상 to 로 넘길 때 그 쥠을 함께 푸는가다: 쥔 대화가 받는 대화 자신(같은 기계 · 같은 cc)이 아니면 푼다(서버 HandoffHold.Releases
+  // 와 같은 판정 - 표지 · 세션 행 id 로 맞대지 않는다. 같은 세션 행의 /clear 전 대화가 쥐었어도 푼다).
+  function frees(c, to) { return !!c.hold && !sameConv(c.hold, to); }
+  // handoffPlan 은 확인 창과 본문이 함께 쓰는 한 목록이다: 보낼 카드마다 그 쥠을 푸는가(releases - frees)를 한 번 재 둔다. 확인 창의 「쥐고 있음 ·
+  // 선점 회수」 줄과 단추, 본문의 release 가 이 하나에서 나온다 - 창이 알리지 않은 회수는 보내지 않는다.
+  function handoffPlan(cards, to) {
+    return cards.map(function (c) {
+      return { project: c.project, item: c.item, title: c.title, turn: c.turn, mark: c.mark, receiver: c.receiver, hold: c.hold, releases: frees(c, to) };
+    });
+  }
+  // handoffBody 는 ui/handoff 의 본문이다: 받을 대상(세션 행 id · 그린 cc)과 카드마다 그린 차례 · 세대, 계획이 쥠을 푼다고 한 카드만 본 점유자 ·
+  // 선점 시각(release - 확인 창이 「선점 회수」로 보였다). 쥔 대화가 대상 자신이면 싣지 않는다(서버도 풀지 않는다).
+  function handoffBody(to, plan) {
+    return { to: { session: to.session, cc: to.cc }, cards: plan.map(function (c) {
       var x = { project: c.project, item: c.item, expected_turn: c.turn, expected_mark: c.mark };
-      if (c.hold) x.release = { holder: c.hold.holder, since: c.hold.since };
+      if (c.releases && c.hold) x.release = { holder: c.hold.holder, since: c.hold.since };
       return x;
     }) };
   }
   // handoffConfirm 은 확인 창의 글 {lines, ok} 다(소유자 결정 - 살아 있어도 넘기되 확인 뒤, 쥔 카드는 선점도 함께 푼다): 받는 대화 · 장 수 · 초인종 닿음,
-  // 지금 물은 대화마다 마지막 관측 · 살아 있음(유예 끝) · /clear 힌트, 쥠(넘기면 푼다), 살아 있는 물은 대화는 더 집거나 닫지 못한다는 줄. ok 는 단추
-  // 글이다 - 쥠을 풀면 「선점 회수하고 넘기기」(묶음이면 푸는 장수).
-  function handoffConfirm(cards, to, now) {
-    var lines = [], askers = {}, order = [], n = 0;
-    lines.push("받는 대화: " + (to.label || to.session) + " · " + nOf("N장", cards.length) + " · " +
-      (to.reachable ? "초인종이 닿는다" : "초인종이 안 닿는다 - 그 대화가 스스로 fd inbox 를 읽을 때까지 기다린다"));
-    cards.forEach(function (c) {
-      var r = c.receiver || {}, k = r.state === "none" ? "" : r.label || r.session || "";
+  // 계획(handoffPlan)이 푸는 쥠마다 점유자 · 선점 시각, 지금 물은 대화(기계 · cc 마다 한 번)의 마지막 관측 · 살아 있음(유예 끝) · /clear 힌트, 살아 있는
+  // 물은 대화는 더 집거나 닫지 못한다는 줄. 대화 이름은 창에 함께 보이는 대화와 칸에 보인 대화 seen(P.handoffPeers - 후보 목록과 같은 이름)과
+  // 가른다(convName). ok 는 단추 글이다 - 쥠을 풀면 「선점 회수하고
+  // 넘기기」(묶음이면 푸는 장수).
+  function handoffConfirm(plan, to, now, seen) {
+    var lines = [], askers = {}, order = [], n = 0, peers = [to].concat(seen || []);
+    plan.forEach(function (c) {
+      var r = c.receiver || {};
       if (r.state === "alive" || r.state === "quiet") {
-        if (!askers[k]) { askers[k] = r; order.push(k); }
+        var k = [r.machine, r.cc, r.session].join("\n");
+        if (!askers[k]) { askers[k] = r; order.push(k); peers.push(r); }
       }
-      if (frees(c, to)) {
-        n++;
-        lines.push("쥐고 있음: " + (c.hold.label || c.hold.holder) + " · 선점 " + (ago(c.hold.since, now) || UNKNOWN) + " · 카드 " + c.item + " - 넘기면 이 쥠도 푼다(선점 회수)");
-      }
+      if (c.hold) peers.push(c.hold);
+    });
+    lines.push("받는 대화: " + (to.label ? convName(to, peers) : to.session) + " · " + nOf("N장", plan.length) + " · " +
+      (to.reachable ? "초인종이 닿는다" : "초인종이 안 닿는다 - 그 대화가 스스로 fd inbox 를 읽을 때까지 기다린다"));
+    plan.forEach(function (c) {
+      if (!c.releases) return;
+      n++;
+      lines.push("쥐고 있음: " + (c.hold.label ? convName(c.hold, peers) : c.hold.holder) + " · 선점 " + (ago(c.hold.since, now) || UNKNOWN) + " · 카드 " + c.item +
+        " - 넘기면 이 쥠도 푼다(선점 회수)");
     });
     order.forEach(function (k) {
-      var r = askers[k];
-      lines.push("지금 물은 대화: " + (r.label || UNKNOWN) + " · 마지막 관측 " + (ago(r.last_seen, now) || UNKNOWN) +
+      var r = askers[k], who = convName(r, peers);
+      lines.push("지금 물은 대화: " + who + " · 마지막 관측 " + (ago(r.last_seen, now) || UNKNOWN) +
         (r.state === "alive" ? " · 살아 있음(유예 끝까지 " + (since(now, r.alive_until) || UNKNOWN) + ")" : " · 조용함"));
-      if (r.cleared) lines.push("/clear 힌트: " + (r.label || UNKNOWN) + " 는 /clear 됐다(같은 세션에 새 대화가 있다).");
-      if (r.state === "alive") lines.push((r.label || UNKNOWN) + " 는 넘긴 카드를 더 집거나 닫지 못한다(한 일은 판단으로 남기라는 409 를 받는다).");
+      if (r.cleared) lines.push("/clear 힌트: " + who + " 는 /clear 됐다(같은 세션에 새 대화가 있다).");
+      if (r.state === "alive") lines.push(who + " 는 넘긴 카드를 더 집거나 닫지 못한다(한 일은 판단으로 남기라는 409 를 받는다).");
     });
-    return { lines: lines, ok: !n ? "넘기기" : cards.length > 1 ? nOf("선점 회수하고 넘기기 (N장 풀기)", n) : "선점 회수하고 넘기기" };
+    return { lines: lines, ok: !n ? "넘기기" : plan.length > 1 ? nOf("선점 회수하고 넘기기 (N장 풀기)", n) : "선점 회수하고 넘기기" };
   }
   // handoffDoneText 는 넘기기 성공 응답(to · cards[].result - handed · released · unchanged)의 한 줄이다.
   function handoffDoneText(b) {
@@ -3672,6 +3751,8 @@ var FDPure = (function () {
            receiverQueued: receiverQueued, receiverChip: receiverChip, waitText: waitText, receiverHead: receiverHead, receiverLines: receiverLines,
            candidateText: candidateText, handoffPick: handoffPick, handoffKeep: handoffKeep, detailSource: detailSource, queueSource: queueSource, handoffCards: handoffCards,
            handoffAdopt: handoffAdopt, frees: frees, handoffBody: handoffBody, handoffConfirm: handoffConfirm, handoffDoneText: handoffDoneText,
+           sameConv: sameConv, candKey: candKey, convName: convName, handoffPeers: handoffPeers, pickedCand: pickedCand, HANDOFF_MAX: HANDOFF_MAX,
+           handoffLimit: handoffLimit, handoffUnfit: handoffUnfit, unfitFor: unfitFor, unfitText: unfitText, handoffConflictText: handoffConflictText, handoffPlan: handoffPlan,
            handoffFresh: handoffFresh, REASON_MIN: REASON_MIN, REASON_MAX: REASON_MAX, reasonCheck: reasonCheck,
            claimTarget: claimTarget, laneTarget: laneTarget, dropTarget: dropTarget, recoverBody: recoverBody, laneRows: laneRows,
            coordLines: coordLines, coordShared: coordShared, coordSummary: coordSummary, ladderText: ladderText, launchText: launchText, branchKey: branchKey,
@@ -5932,6 +6013,7 @@ var FDPure = (function () {
     S.focusJ = "";
     S.detail = null;
     S.confirm = null;
+    S.handoff = null; // 넘기기 칸은 그 상세의 것이다 - 같은 카드를 다시 열면 후보를 새로 읽는다
     S.seqI++;
     hideDetail();
     syncURL();
@@ -6510,7 +6592,7 @@ var FDPure = (function () {
     if (!r || !r.state) return null;
     var key = P.cardKey(v.project, v.card.id), box = el("div", "recv"), hf = S.handoff && S.handoff.key === key ? S.handoff : null;
     add(box, el("h3", "sec", "받는 대화"));
-    P.receiverLines(r, v.at).forEach(function (t, i) { add(box, el("div", i === 0 && P.receiverQueued(r) ? "bad-text" : "sub", t)); });
+    P.receiverLines(r, v.at, P.handoffPeers(hf && hf.rv)).forEach(function (t, i) { add(box, el("div", i === 0 && P.receiverQueued(r) ? "bad-text" : "sub", t)); });
     if (!w.handoff) return box;
     if (!hf && P.receiverQueued(r) && S.handoffShut !== key + "\n" + r.mark) hf = openHandoff("detail", key, v.project, v.card.id, v.card.title);
     if (!hf) {
@@ -6523,26 +6605,39 @@ var FDPure = (function () {
     add(box, handoffFormEl(hf));
     return box;
   }
-  // openHandoff 는 넘기기 칸 하나를 연다(where: detail · queue) - 그 카드(project, id)의 넘길 후보를 읽는다(loadHandoff).
+  // openHandoff 는 넘기기 칸 하나를 연다(where: detail · queue) - 그 카드(project, id)의 넘길 후보를 읽는다(loadHandoff). pick 은 고른 후보의
+  // P.candKey 다(null - 아직 첫 읽기 전, "" - 비웠다).
   function openHandoff(where, key, project, id, title) {
-    var hf = { where: where, key: key, seq: ++S.seqH, project: project, item: id, title: title, rv: null, loading: true, err: "", pick: "", on: {}, over: {}, all: false };
+    var hf = { where: where, key: key, seq: ++S.seqH, project: project, item: id, title: title, rv: null, loading: true, err: "", pick: null, on: {}, over: {},
+               all: false, unfit: null, busy: false };
     if (where === "detail") S.handoff = hf; else S.queue = hf;
     loadHandoff(hf);
     return hf;
   }
-  // loadHandoff 는 칸 hf 의 넘길 후보를 (다시) 읽는다 - 처음 열 때와 409 뒤(지금 물은 대화 · 후보가 바뀌었다). 다시 읽어도 고른 카드 · 덮개는 그대로고
-  // 고른 후보는 목록에 남아 있을 때만 지킨다(P.handoffKeep). 상세 칸은 그 카드를 처음에 고른다. 늦게 온 읽기(칸을 닫았거나 다시 열었다)는 버린다.
-  // 다 읽으면 그 칸을 다시 그린다(상세 · 칸반 머리).
-  function loadHandoff(hf) {
+  // loadHandoff 는 칸 hf 의 넘길 후보를 (다시) 읽는다 - 처음 열 때, 확인 창을 띄우기 직전(then - 창은 그 순간의 관측 · 살아 있음으로 그린다), 넘기기
+  // 거절 뒤. 다시 읽어도 고른 카드는 그대로고 고른 후보는 같은 (세션 행, cc)로 남아 있을 때만 지킨다(P.handoffKeep). 상세 칸은 그 카드를 처음에
+  // 고르고, 다시 읽으면 409 덮개를 비운다(후보 읽기가 차례 · 세대 · 쥠을 다 싣는다). 늦게 온 읽기(칸을 닫았거나 다시 열었다)는 버린다. 다 읽으면
+  // 그 칸을 다시 그린다(상세 · 칸반 머리). 확인 창 앞 읽기가 실패하면 옛 후보를 지우지 않고 창을 띄우지 않는다.
+  function loadHandoff(hf, then) {
     getJSON("ui/receivers.json?project=" + encodeURIComponent(hf.project) + "&item=" + encodeURIComponent(hf.item)).then(function (r) {
       if (!P.handoffFresh(hf, hf.where === "detail" ? S.handoff : S.queue)) return;
       hf.loading = false;
-      hf.err = "";
+      hf.busy = false;
       if (r.status === 200 && r.body.receiver) {
         var k = P.cardKey(r.body.project, r.body.item);
+        hf.err = "";
         hf.rv = r.body;
         hf.pick = P.handoffKeep(hf.pick, r.body);
-        if (hf.where === "detail" && !Object.prototype.hasOwnProperty.call(hf.on, k)) hf.on[k] = true;
+        if (hf.where === "detail") {
+          hf.over = {};
+          if (!Object.prototype.hasOwnProperty.call(hf.on, k)) hf.on[k] = true;
+        }
+        redrawHandoff(hf.where);
+        if (then) then();
+        return;
+      }
+      if (then && r.status !== 200) {
+        if (r.status !== 401) say("넘길 후보를 다시 못 읽어 확인 창을 띄우지 않았다: " + errText(r), true);
       } else if (r.status !== 401) {
         hf.err = r.status === 200 ? "이 카드는 지금 열린 물은 차례가 아니다(넘길 것이 없다)." : errText(r);
       }
@@ -6561,16 +6656,18 @@ var FDPure = (function () {
     if (where === "detail") S.handoff = null; else S.queue = null;
     redrawHandoff(where);
   }
-  // handoffSrc 는 칸의 카드 후보다: 상세는 후보 읽기의 그 카드와 같은 물은 대화 카드, 머리 대기열은 칸반의 받을 세션 없음 카드(P.queueSource).
+  // handoffSrc 는 칸의 카드 후보다(상한 HANDOFF_MAX 앞 장 src · 남은 장 수 rest - P.handoffLimit): 상세는 후보 읽기의 그 카드와 같은 물은 대화 카드,
+  // 머리 대기열은 칸반의 받을 세션 없음 카드(P.queueSource).
   function handoffSrc(hf) {
-    return hf.where === "detail" ? P.detailSource(hf.rv, hf.title) : P.queueSource(S.project, S.board ? S.board.cards : []);
+    return P.handoffLimit(hf.where === "detail" ? P.detailSource(hf.rv, hf.title) : P.queueSource(S.project, S.board ? S.board.cards : []));
   }
-  // handoffFormEl 은 넘기기 칸이다(상세 · 머리 대기열이 같이 쓴다): 넘길 카드(머리는 장마다 고르기, 상세는 「이 대화가 물은 n장 모두」), 후보 목록
-  // (추천 칩 · 닿음 · 마지막 관측), [넘기기] → 확인 창.
+  // handoffFormEl 은 넘기기 칸이다(상세 · 머리 대기열이 같이 쓴다): 넘길 카드(머리는 장마다 고르기, 상세는 「이 대화가 물은 n장 모두」 - 둘 다
+  // 한 번에 상한 장까지, 남은 장 수를 적는다), 고른 대상으로 못 넘긴 카드(409 target_unfit - 빼고 보낸다), 후보 목록(추천 칩 · 닿음 · 마지막 관측),
+  // [넘기기] → 후보를 다시 읽고 확인 창(읽는 동안 단추를 막는다).
   function handoffFormEl(hf) {
     if (hf.loading) return el("div", "sub", "넘길 후보를 읽는 중이다.");
     if (hf.err) return el("div", "bad-text", "넘길 후보를 못 읽었다: " + hf.err);
-    var rv = hf.rv, box = el("div", "handoff"), src = handoffSrc(hf);
+    var rv = hf.rv, box = el("div", "handoff"), lim = handoffSrc(hf), src = lim.src, unfit = hf.unfit, peers = P.handoffPeers(rv);
     if (hf.where === "queue") {
       var list = el("div", "cards-pick");
       src.forEach(function (c) {
@@ -6582,8 +6679,9 @@ var FDPure = (function () {
         add(list, el("div", "", el("label", "", [cb, " ", c.title, " · ", P.waitText(c.receiver.waiting, S.board.at)])));
       });
       add(box, [el("div", "sub", nOf("보이는 받을 세션 없음 카드 N장 - 넘길 대화는 첫 카드의 후보다(장마다 서버가 다시 잰다)", src.length)), list]);
-    } else if (rv.same_asker.length) {
+    } else if (src.length > 1) {
       var all = el("input");
+      if (hf.all) src.slice(1).forEach(function (c) { hf.on[P.cardKey(c.project, c.item)] = true; }); // 다시 읽어 늘어난 카드도 「모두」에 든다
       all.type = "checkbox";
       all.checked = hf.all;
       all.addEventListener("change", function () {
@@ -6592,33 +6690,54 @@ var FDPure = (function () {
       });
       add(box, el("div", "", el("label", "", [all, " ", nOf(rv.truncated ? "이 대화가 물은 카드 N장 모두 넘기기(보이는 것만)" : "이 대화가 물은 카드 N장 모두 넘기기", src.length)])));
     }
+    if (lim.rest) add(box, el("div", "sub", nOf("한 번에 넘기는 상한에 닿았다 - 남은 N장은 넘긴 뒤 다시 넘긴다", lim.rest)));
+    src.forEach(function (c) {
+      var why = unfit && unfit.cards[P.cardKey(c.project, c.item)];
+      if (why) add(box, el("div", "bad-text", P.unfitText(unfit, c.title, why)));
+    });
     if (!rv.candidates.length) add(box, el("div", "bad-text", "넘길 후보가 없다 - 이 카드의 알림을 받는 계정에 열린 조정 대화가 없다."));
     var name = "handoff-" + hf.seq;
     rv.candidates.forEach(function (c) {
-      var rb = el("input");
+      var rb = el("input"), ck = P.candKey(c);
       rb.type = "radio";
       rb.name = name;
-      rb.checked = hf.pick === c.session;
-      rb.addEventListener("change", function () { hf.pick = c.session; });
-      add(box, el("div", "", el("label", "", [rb, " ", P.candidateText(c, rv.at), c.recommended ? " " : null, c.recommended ? chip("추천", "rec") : null])));
+      rb.checked = hf.pick === ck;
+      rb.addEventListener("change", function () { hf.pick = ck; });
+      add(box, el("div", "", el("label", "", [rb, " ", P.candidateText(c, rv.at, peers), c.recommended ? " " : null, c.recommended ? chip("추천", "rec") : null])));
     });
     if (rv.candidates.length && !rv.candidates.some(function (c) { return c.reachable; })) {
       add(box, el("div", "sub", "초인종이 닿는 후보가 없다 - 넘겨도 그 대화가 스스로 fd inbox 를 읽을 때까지 기다린다."));
     }
     if (rv.truncated) add(box, el("div", "sub", "후보 · 카드 목록이 상한에 잘렸다 - 보이는 것만 넘긴다."));
-    add(box, el("div", "wbar", [rv.candidates.length ? wbtn("넘기기", function () { confirmHandoff(hf); }, "primary") : null,
-      btn("link", "닫기", function () { closeHandoff(hf.where); })]));
+    var go = rv.candidates.length ? wbtn("넘기기", function () { confirmHandoff(hf); }, "primary") : null;
+    if (go && hf.busy) go.disabled = true;
+    add(box, el("div", "wbar", [go, btn("link", "닫기", function () { closeHandoff(hf.where); })]));
     return box;
   }
-  // confirmHandoff 는 확인 창이다(dialog 하나를 다시 쓴다 - 라이트박스와 같은 꼴): 고른 후보 · 고른 카드로 P.handoffConfirm 의 글을 보이고, 단추를
-  // 누르면 그린 값 그대로 보낸다(확인 창을 연 뒤 칸을 다시 읽어도 사람이 본 값을 싣는다).
-  var hbox = null;
+  // handoffPicked 는 칸 hf 의 지금 고름으로 보낼 것 {to, cards} 다(못 고르면 사람에게 말하고 null): 받을 대상은 고른 (세션 행, cc) 후보, 카드는
+  // 고른 카드에서 그 대상으로 못 넘긴 것을 뺀 것.
+  function handoffPicked(hf) {
+    var to = P.pickedCand(hf.rv, hf.pick), cards = P.handoffCards(handoffSrc(hf).src, hf.on, hf.over, P.unfitFor(hf.unfit, hf.pick));
+    if (!to) { say("받을 대화를 먼저 골라라.", true); return null; }
+    if (!cards.length) { say("넘길 카드를 하나 이상 골라라.", true); return null; }
+    return { to: to, cards: cards };
+  }
+  // confirmHandoff 는 [넘기기]다: 고름을 재 본 뒤 후보를 다시 읽고(확인 창의 마지막 관측 · 살아 있음 · 쥠이 띄우는 순간의 값이다 - 칸을 오래
+  // 열어 둬도), 다시 읽은 값으로 확인 창을 띄운다(showHandoffConfirm). 읽는 동안 단추를 막는다.
   function confirmHandoff(hf) {
-    var to = hf.rv.candidates.filter(function (c) { return c.session === hf.pick; })[0];
-    var cards = P.handoffCards(handoffSrc(hf), hf.on, hf.over);
-    if (!to) { say("받을 대화를 먼저 골라라.", true); return; }
-    if (!cards.length) { say("넘길 카드를 하나 이상 골라라.", true); return; }
-    var cf = P.handoffConfirm(cards, to, hf.rv.at);
+    if (hf.busy || !handoffPicked(hf)) return;
+    hf.busy = true;
+    redrawHandoff(hf.where);
+    loadHandoff(hf, function () { showHandoffConfirm(hf); });
+  }
+  // showHandoffConfirm 은 확인 창이다(dialog 하나를 다시 쓴다 - 라이트박스와 같은 꼴): 고른 후보 · 고른 카드의 계획(P.handoffPlan - 장마다 쥠을
+  // 푸는가) 하나로 P.handoffConfirm 의 글과 보낼 본문을 함께 짓고, 단추를 누르면 그 계획 그대로 보낸다(창을 연 뒤 칸을 다시 읽어도 사람이 본 값을
+  // 싣는다). 시계는 방금 읽은 후보 읽기의 서버 시각이다.
+  var hbox = null;
+  function showHandoffConfirm(hf) {
+    var got = handoffPicked(hf);
+    if (!got) return;
+    var plan = P.handoffPlan(got.cards, got.to), cf = P.handoffConfirm(plan, got.to, hf.rv.at, P.handoffPeers(hf.rv));
     if (!hbox) {
       hbox = el("dialog", "lightbox");
       hbox.setAttribute("aria-label", "넘기기 확인");
@@ -6627,15 +6746,16 @@ var FDPure = (function () {
     }
     clear(hbox);
     add(hbox, [el("h3", "sec", "넘기기 확인")].concat(cf.lines.map(function (t) { return el("p", "", t); })).concat([el("div", "wbar", [
-      wbtn(cf.ok, function () { hbox.close(); sendHandoff(hf, to, cards); }, "primary"), btn("", "닫기", function () { hbox.close(); })])]));
+      wbtn(cf.ok, function () { hbox.close(); sendHandoff(hf, got.to, plan); }, "primary"), btn("", "닫기", function () { hbox.close(); })])]));
     hbox.showModal();
   }
   // sendHandoff 는 넘기기 한 번이다(write - 결과 모름은 머리 줄에 보관해 같은 키로 확인). 답을 그리기 직전에 그 칸이 아직 그 요청의 것인지 잰다
-  // (P.handoffFresh). 409 는 지금 값(current)을 칸의 덮개로 싣고 후보 · 카드 · 상세를 다시 읽는다(사람이 다시 본 뒤 누른다 - 자동 재시도 없음).
-  // 성공 · 거절도 다시 읽는다.
-  function sendHandoff(hf, to, cards) {
+  // (P.handoffFresh). 409 는 지금 값(current)을 칸의 덮개로 싣고(P.handoffAdopt), 그 대상으로 못 넘긴 카드를 적고(P.handoffUnfit - 대상이 끝났으면
+  // 고름을 비운다), 거절 코드로 가른 글(P.handoffConflictText)을 보인 뒤 후보 · 카드 · 상세를 다시 읽는다(사람이 다시 본 뒤 누른다 - 자동 재시도
+  // 없음). 성공 · 그 밖의 거절(404 · 400 · 403)도 다시 읽는다 - 그 칸이면 후보까지.
+  function sendHandoff(hf, to, plan) {
     var sent = { where: hf.where, key: hf.key, seq: hf.seq };
-    write("ui/handoff", P.handoffBody(to, cards), function (r) {
+    write("ui/handoff", P.handoffBody(to, plan), function (r) {
       var cur = sent.where === "detail" ? S.handoff : S.queue, fresh = P.handoffFresh(sent, cur);
       if (r.kind === "ok") {
         if (fresh) closeHandoff(sent.where);
@@ -6644,29 +6764,40 @@ var FDPure = (function () {
         return;
       }
       if (r.kind === "conflict" && fresh) {
-        cur.over = P.handoffAdopt(cards, r.body.error.current, cur.over);
-        say("그사이 바뀌어 넘기지 않았다 - 지금 값으로 다시 그렸다. 확인 창을 다시 보고 눌러라: " + refusalText(r), true);
+        var now = r.body.error.current;
+        cur.over = P.handoffAdopt(plan, now, cur.over);
+        cur.unfit = P.handoffUnfit(now, to, cur.unfit);
+        if (cur.unfit.gone && cur.pick === cur.unfit.to) cur.pick = "";
+        say(P.handoffConflictText(r.body.error.code) + refusalText(r), true);
         loadHandoff(cur);
         R.reload();
         return;
       }
       say("못 넘겼다: " + refusalText(r), true);
-      if (fresh) R.reload();
+      if (fresh) {
+        loadHandoff(cur);
+        R.reload();
+      }
     });
   }
   // paintQueue 는 머리의 「받을 세션 없음 n장 · 가장 오래 t」 줄(P.receiverHead - 원장 「전달 대기」와 따로)과, 누르면 펴는 묶어 넘기기 칸이다. 칸은
-  // 보이는 대기열 카드의 첫 장으로 후보를 읽는다.
+  // 보이는 대기열 카드의 첫 장으로 후보를 읽는다. 앞 카드에 대기가 없고 뒤를 안 셌으면(cards 0 · clipped) 누를 것 없는 글 한 줄이다.
   function paintQueue(v, sentEl) {
-    var line = P.receiverHead(v.receiver_waits, v.at), box = clear($("queue")), src = P.queueSource(S.project, v.cards);
+    var w = v.receiver_waits, line = P.receiverHead(w, v.at), box = clear($("queue")), src = P.queueSource(S.project, v.cards);
     box.hidden = !line;
     if (!line) { S.queue = null; return; }
-    add(box, btn("link", line, function () {
-      if (S.queue) { closeHandoff("queue"); return; }
-      if (!src.length) { showNotice("보이는 카드 가운데 받을 세션 없는 카드가 없다 - 거르기를 지우고 다시 봐라.", true, "write"); return; }
-      openHandoff("queue", "queue", S.project, src[0].item, src[0].title);
-      renderBoard();
-    }));
-    if (S.queue) add(box, el("div", "qpanel", handoffFormEl(S.queue)));
+    if (!w.cards) {
+      S.queue = null;
+      add(box, el("span", "", line));
+    } else {
+      add(box, btn("link", line, function () {
+        if (S.queue) { closeHandoff("queue"); return; }
+        if (!src.length) { showNotice("보이는 카드 가운데 받을 세션 없는 카드가 없다 - 거르기를 지우고 다시 봐라.", true, "write"); return; }
+        openHandoff("queue", "queue", S.project, src[0].item, src[0].title);
+        renderBoard();
+      }));
+      if (S.queue) add(box, el("div", "qpanel", handoffFormEl(S.queue)));
+    }
     sentEl.parentNode.insertBefore(box, sentEl.nextSibling);
   }
 

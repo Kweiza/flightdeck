@@ -3652,6 +3652,9 @@ test("받는 대화 글: 상태마다 한 줄 · /clear 힌트 · 넘겨받은 �
   assert.equal(P.receiverHead({ cards: 2, count: 5, oldest: "2026-12-11T07:00:00Z", clipped: false }, RNOW), "받을 세션 없음 2장 · 가장 오래 3시간 전");
   assert.equal(P.receiverHead({ cards: 1, count: 1, oldest: null, clipped: true }, RNOW), "받을 세션 없음 1장 (앞 카드만 셈)");
   assert.equal(P.receiverHead({ cards: 0, count: 0, oldest: null, clipped: false }, RNOW), "");
+  // 앞 카드에 대기가 없고 뒤를 안 셌으면(cards 0 · clipped) 실제 0장의 침묵과 다른 한 줄이다
+  assert.equal(P.receiverHead({ cards: 0, count: 0, oldest: null, clipped: true }, RNOW), "받을 세션 없음 카드: 앞 카드에 없음 · 뒤 카드는 안 셌다");
+  assert.equal(E.receiverHead({ cards: 0, count: 0, oldest: null, clipped: true }, RNOW), "Cards without a receiver: none in the first cards · later cards not counted");
   assert.equal(P.receiverHead(null, RNOW), "");
   assert.equal(E.receiverHead({ cards: 2, count: 5, oldest: "2026-12-11T07:00:00Z" }, RNOW), "Cards without a receiver: 2 · oldest 3h ago");
   for (const t of E.receiverLines(rcv({ state: "quiet", cleared: "x", handed: "board", waiting: { count: 1, since: RNOW } }), RNOW)) {
@@ -3667,17 +3670,24 @@ test("넘길 후보: 글은 표지 · 기계 · 닿음 · 마지막 관측 · /c
     "맥/cc-b · 맥 · 초인종 닿음 · 마지막 관측 2분 전 · /clear 뒤 새 대화 · 쥔 카드 1장");
   assert.equal(P.candidateText(cand({ machine_name: "", reachable: false, last_seen: null }), RNOW), "맥/cc-b · 초인종 안 닿음");
   const rv = (state) => ({ receiver: rcv({ state }), candidates: [cand({}), cand({ session: "s-c", recommended: true })] });
-  assert.equal(P.handoffPick(rv("none")), "s-c");
-  assert.equal(P.handoffPick(rv("quiet")), "s-c");
-  assert.equal(P.handoffPick(rv("legacy")), "s-c");
+  assert.equal(P.handoffPick(rv("none")), "s-c\ncc-b"); // 고름 열쇠는 (세션 행, cc) 다
+  assert.equal(P.handoffPick(rv("quiet")), "s-c\ncc-b");
+  assert.equal(P.handoffPick(rv("legacy")), "s-c\ncc-b");
   assert.equal(P.handoffPick(rv("alive")), "");
   assert.equal(P.handoffPick({ receiver: rcv({ state: "none" }), candidates: [cand({})] }), "");
   assert.equal(P.handoffPick(null), "");
-  // 다시 읽은 뒤: 고른 것이 없으면 처음 고름, 남아 있으면 그대로, 빠졌으면(받는 대화가 됐다) 비운다 - 다른 후보로 바꾸지 않는다
-  assert.equal(P.handoffKeep("", rv("none")), "s-c");
-  assert.equal(P.handoffKeep("s-b", rv("none")), "s-b");
-  assert.equal(P.handoffKeep("s-gone", rv("none")), "");
-  assert.equal(P.handoffKeep("s-gone", { receiver: rcv({}), candidates: [] }), "");
+  // 다시 읽은 뒤: 첫 읽기(null)면 처음 고름, 남아 있으면 그대로, 빠졌으면(받는 대화가 됐다) 비운다 - 다른 후보로 바꾸지 않는다
+  assert.equal(P.handoffKeep(null, rv("none")), "s-c\ncc-b");
+  assert.equal(P.handoffKeep("s-b\ncc-b", rv("none")), "s-b\ncc-b");
+  assert.equal(P.handoffKeep("s-gone\ncc-g", rv("none")), "");
+  assert.equal(P.handoffKeep("s-gone\ncc-g", { receiver: rcv({}), candidates: [] }), "");
+  // 한 번 비운 고름은 다시 읽어도 추천으로 다시 채우지 않는다
+  assert.equal(P.handoffKeep("", rv("none")), "");
+  // 같은 세션 행이 /clear 로 cc 가 바뀌면 비운다 - 그 행의 새 대화를 골라진 채 두지 않는다
+  assert.equal(P.handoffKeep("s-1\ncc-a", { receiver: rcv({ state: "none" }), candidates: [cand({ session: "s-1", cc: "cc-new" })] }), "");
+  assert.equal(P.handoffKeep("s-1\ncc-a", { receiver: rcv({ state: "none" }), candidates: [cand({ session: "s-1", cc: "cc-a" })] }), "s-1\ncc-a");
+  assert.equal(P.pickedCand({ candidates: [cand({ session: "s-1", cc: "cc-new" })] }, "s-1\ncc-a"), null);
+  assert.equal(P.pickedCand({ candidates: [cand({ session: "s-1", cc: "cc-a" })] }, "s-1\ncc-a").cc, "cc-a");
 });
 
 test("넘기기 본문: 카드마다 그린 receiver.turn · mark(view.turn 이 아니다)와 본 쥠을 싣고, 대상은 세션 행 id 와 그린 cc 다", () => {
@@ -3685,14 +3695,14 @@ test("넘기기 본문: 카드마다 그린 receiver.turn · mark(view.turn 이 
     same_asker: [{ project: "p", item: "j", title: "제이", turn: 11, mark: 12, hold: null }] };
   const src = P.detailSource(rv, "아이");
   assert.deepEqual(J(src.map((c) => [c.item, c.turn, c.mark, !!c.hold, c.receiver.session])), [["i", 7, 9, true, "s-a"], ["j", 11, 12, false, "s-a"]]);
-  const only = P.handoffCards(src, { "p\ni": true }, {});
+  const only = P.handoffPlan(P.handoffCards(src, { "p\ni": true }, {}), cand({}));
   assert.deepEqual(J(P.handoffBody(cand({}), only)), { to: { session: "s-b", cc: "cc-b" },
     cards: [{ project: "p", item: "i", expected_turn: 7, expected_mark: 9, release: { holder: "s-x", since: "2026-12-11T09:00:00Z" } }] });
-  const both = P.handoffCards(src, { "p\ni": true, "p\nj": true }, {});
+  const both = P.handoffPlan(P.handoffCards(src, { "p\ni": true, "p\nj": true }, {}), cand({}));
   assert.deepEqual(J(P.handoffBody(cand({}), both).cards[1]), { project: "p", item: "j", expected_turn: 11, expected_mark: 12 });
   // 이동 직후: 사람 동작의 view.turn(최근 진입 id)이 달라도 넘기기는 receiver.turn(처음 진입 id)만 싣는다
   const moved = { ...rv, receiver: rcv({ turn: 7, mark: 15 }), hold: null, same_asker: [] };
-  assert.deepEqual(J(P.handoffBody(cand({}), P.handoffCards(P.detailSource(moved, "아이"), { "p\ni": true }, {})).cards),
+  assert.deepEqual(J(P.handoffBody(cand({}), P.handoffPlan(P.handoffCards(P.detailSource(moved, "아이"), { "p\ni": true }, {}), cand({}))).cards),
     [{ project: "p", item: "i", expected_turn: 7, expected_mark: 15 }]);
 });
 
@@ -3707,19 +3717,26 @@ test("머리 대기열: 답 대기가 있는 받을 세션 없음 카드만, 고
   const cur = { cards: [{ project: "p", item: "a", result: "held_by_other", turn: 3, mark: 3, receiver: rcv({ state: "none", turn: 3, mark: 3 }),
     holder: "s-x", holder_label: "맥/cc-x", since: "2026-12-11T09:00:00Z" }, { project: "p", item: "b", result: "item_closed", turn: 0, mark: 0 }] };
   const over = P.handoffAdopt(src, cur, {});
-  assert.deepEqual(J(over["p\na"].hold), { holder: "s-x", since: "2026-12-11T09:00:00Z", label: "맥/cc-x" });
-  assert.equal(over["p\nb"], null);
+  assert.deepEqual(J(over["p\na"].hold), { holder: "s-x", since: "2026-12-11T09:00:00Z", label: "맥/cc-x", machine: "", cc: "" });
+  assert.deepEqual(J(over["p\nb"]), { turn: 4, mark: 6, gone: true }, "닫힌 카드는 보낸 그 차례 · 세대를 빠짐으로");
   const again = P.handoffCards(src, { "p\na": true, "p\nb": true }, over);
   assert.deepEqual(J(again.map((c) => c.item)), ["a"]);
-  assert.deepEqual(J(P.handoffBody(cand({}), again).cards[0].release), { holder: "s-x", since: "2026-12-11T09:00:00Z" });
+  assert.deepEqual(J(P.handoffBody(cand({}), P.handoffPlan(again, cand({}))).cards[0].release), { holder: "s-x", since: "2026-12-11T09:00:00Z" });
   // 앞 덮개는 남고, 지금 값이 새로 온 카드만 바뀐다
-  assert.equal(P.handoffAdopt(src, { cards: [] }, over)["p\nb"], null);
+  assert.equal(P.handoffAdopt(src, { cards: [] }, over)["p\nb"].gone, true);
+  // 다시 읽은 칸반이 더 새 차례 · 세대를 그리면 그 값이 덮개를 이긴다: 빠진 카드도 새 차례가 열리면 다시 든다, 쥠 덮개는 그 차례 · 세대일 때만
+  const later = src.map((c) => ({ ...c, turn: c.turn + 10 }));
+  assert.deepEqual(J(P.handoffCards(later, { "p\na": true, "p\nb": true }, over).map((c) => [c.item, c.hold])), [["a", null], ["b", null]]);
+  const remark = P.handoffAdopt(src, { cards: [{ project: "p", item: "a", result: "receiver_changed", turn: 3, mark: 8, holder: "s-x", since: RNOW }] }, {});
+  assert.equal(P.handoffCards(src, { "p\na": true }, remark)[0].hold, null, "칸반이 아직 옛 세대면 덮개를 안 쓴다");
+  assert.equal(P.handoffCards([{ ...src[0], mark: 8 }], { "p\na": true }, remark)[0].hold.holder, "s-x", "칸반이 그 세대를 그리면 쥠을 덧댄다");
 });
 
 test("확인 창: 받는 대화 · 장 수 · 닿음, 물은 대화의 마지막 관측 · 살아 있음 · /clear 힌트, 쥠을 풀면 「선점 회수하고 넘기기」(묶음은 푸는 장수)", () => {
   const card = (item, o) => ({ project: "p", item, title: item, turn: 7, mark: 9, receiver: rcv({ cleared: "cc-z" }), hold: null, ...o });
-  const hold = { holder: "s-x", since: "2026-12-11T09:40:00Z", label: "맥/cc-x" };
-  const one = P.handoffConfirm([card("i", { hold })], cand({}), RNOW);
+  const hold = { holder: "s-x", since: "2026-12-11T09:40:00Z", label: "맥/cc-x", machine: "m", cc: "cc-x" };
+  const conf = (cards, to, now) => P.handoffConfirm(P.handoffPlan(cards, to), to, now);
+  const one = conf([card("i", { hold })], cand({}), RNOW);
   assert.equal(one.ok, "선점 회수하고 넘기기");
   assert.deepEqual(J(one.lines), ["받는 대화: 맥/cc-b · 1장 · 초인종이 닿는다",
     "쥐고 있음: 맥/cc-x · 선점 20분 전 · 카드 i - 넘기면 이 쥠도 푼다(선점 회수)",
@@ -3727,17 +3744,91 @@ test("확인 창: 받는 대화 · 장 수 · 닿음, 물은 대화의 마지막
     "/clear 힌트: 맥/cc-a 는 /clear 됐다(같은 세션에 새 대화가 있다).",
     "맥/cc-a 는 넘긴 카드를 더 집거나 닫지 못한다(한 일은 판단으로 남기라는 409 를 받는다)."]);
   // 쥔 대화가 받는 대화 자신이면 풀지 않는다 - 단추는 그냥 넘기기
-  assert.equal(P.handoffConfirm([card("i", { hold: { ...hold, holder: "s-b", label: "맥/cc-b" } })], cand({}), RNOW).ok, "넘기기");
-  const many = P.handoffConfirm([card("i", { hold }), card("j", { hold }), card("k")], cand({ reachable: false }), RNOW);
+  assert.equal(conf([card("i", { hold: { ...hold, holder: "s-b", label: "맥/cc-b", cc: "cc-b" } })], cand({}), RNOW).ok, "넘기기");
+  const many = conf([card("i", { hold }), card("j", { hold }), card("k")], cand({ reachable: false }), RNOW);
   assert.equal(many.ok, "선점 회수하고 넘기기 (2장 풀기)");
   assert.equal(many.lines[0], "받는 대화: 맥/cc-b · 3장 · 초인종이 안 닿는다 - 그 대화가 스스로 fd inbox 를 읽을 때까지 기다린다");
   assert.equal(many.lines.filter((l) => l.startsWith("지금 물은 대화")).length, 1); // 같은 물은 대화는 한 번
-  const quiet = P.handoffConfirm([card("q", { receiver: rcv({ state: "quiet" }) }), card("n", { receiver: rcv({ state: "none", label: "" }) })], cand({}), RNOW);
+  const quiet = conf([card("q", { receiver: rcv({ state: "quiet" }) }), card("n", { receiver: rcv({ state: "none", label: "" }) })], cand({}), RNOW);
   assert.equal(quiet.ok, "넘기기");
   assert.ok(quiet.lines.some((l) => l === "지금 물은 대화: 맥/cc-a · 마지막 관측 3분 전 · 조용함"));
   assert.ok(!quiet.lines.some((l) => /더 집거나 닫지 못한다/.test(l)));
-  for (const l of E.handoffConfirm([card("i", { hold })], cand({}), RNOW).lines.concat([E.handoffConfirm([card("i", { hold })], cand({}), RNOW).ok])) {
+  const en = E.handoffConfirm(E.handoffPlan([card("i", { hold })], cand({})), cand({}), RNOW);
+  for (const l of en.lines.concat([en.ok])) {
     assert.doesNotMatch(l.replace(/맥\/cc-[a-z]/g, ""), /[가-힣]/, l);
+  }
+});
+
+test("대화의 정체는 (기계, cc) 전체다: 표지만 같은 두 대화에서 확인 창의 「선점 회수」와 본문의 release 가 한 계획에서 나오고, 표지는 cc 전체로 가른다", () => {
+  const card = (item, o) => ({ project: "p", item, title: item, turn: 7, mark: 9, receiver: rcv({ state: "quiet" }), hold: null, ...o });
+  const to = cand({ session: "s-b", machine: "m", cc: "cc-bbbbbbbb-1", label: "맥/cc-bbbbb" });
+  const twin = { holder: "s-t", since: "2026-12-11T09:40:00Z", label: "맥/cc-bbbbb", machine: "m", cc: "cc-bbbbbbbb-2" }; // 표지만 같은 다른 대화
+  const self = { holder: "s-b", since: "2026-12-11T09:40:00Z", label: "맥/cc-bbbbb", machine: "m", cc: "cc-bbbbbbbb-1" }; // 받는 대화 자신
+  const before = { ...self, cc: "cc-old" }; // 같은 세션 행의 /clear 전 대화(세션 행 id 는 받는 대화와 같다)
+  const unknown = { holder: "s-u", since: "2026-12-11T09:40:00Z", label: "" }; // 대화를 모르는 쥠 - 서버도 푼다
+  for (const [name, hold, frees] of [["표지만 같은 다른 대화", twin, true], ["받는 대화 자신", self, false], ["/clear 전 대화", before, true], ["모르는 대화", unknown, true]]) {
+    const plan = P.handoffPlan([card("i", { hold })], to);
+    const cf = P.handoffConfirm(plan, to, RNOW), body = P.handoffBody(to, plan);
+    assert.equal(cf.ok, frees ? "선점 회수하고 넘기기" : "넘기기", name);
+    assert.equal(cf.lines.some((l) => l.startsWith("쥐고 있음: ")), frees, name);
+    assert.equal(!!body.cards[0].release, frees, name + ": 확인 창이 「선점 회수」를 보였을 때만 release 를 싣는다");
+  }
+  assert.equal(P.sameConv(twin, to), false);
+  assert.equal(P.sameConv(self, to), true);
+  assert.equal(P.sameConv({ machine: "", cc: "" }, { machine: "", cc: "" }), false, "모르는 대화는 무엇과도 같지 않다");
+  // 표지가 같은 다른 대화가 함께 보이면 cc 전체를 덧붙인다(/clear 짝을 가른다) - 홀로면 표지 그대로
+  const lines = P.handoffConfirm(P.handoffPlan([card("i", { hold: twin })], to), to, RNOW).lines;
+  assert.equal(lines[0], "받는 대화: 맥/cc-bbbbb · cc cc-bbbbbbbb-1 · 1장 · 초인종이 닿는다");
+  assert.match(lines[1], /^쥐고 있음: 맥\/cc-bbbbb · cc cc-bbbbbbbb-2 · 선점 20분 전/);
+  // 칸에 보인 대화(seen - 후보 목록)도 가른다: 창에 둘째가 없어도 목록과 같은 이름이다
+  assert.equal(P.handoffConfirm(P.handoffPlan([card("i")], to), to, RNOW, [twin]).lines[0],
+    "받는 대화: 맥/cc-bbbbb · cc cc-bbbbbbbb-1 · 1장 · 초인종이 닿는다");
+  assert.equal(P.handoffConfirm(P.handoffPlan([card("i")], to), to, RNOW).lines[0], "받는 대화: 맥/cc-bbbbb · 1장 · 초인종이 닿는다");
+  assert.equal(P.convName(to, [to]), "맥/cc-bbbbb");
+  assert.equal(P.convName(to, [to, cand({ label: "맥/cc-zzzzz", cc: "cc-z" })]), "맥/cc-bbbbb");
+  assert.equal(P.convName({ label: "" }, []), "미확인");
+  // 같은 물은 대화(기계 · cc)는 창에 한 번, 표지만 같은 다른 물은 대화는 따로 선다
+  const asker2 = rcv({ state: "quiet", session: "s-a2", cc: "cc-a-2" }), asker1 = rcv({ state: "quiet", cc: "cc-a-1" });
+  const two = P.handoffConfirm(P.handoffPlan([card("i", { receiver: asker1 }), card("j", { receiver: asker2 }), card("k", { receiver: asker1 })], to), to, RNOW);
+  assert.deepEqual(J(two.lines.filter((l) => l.startsWith("지금 물은 대화"))), ["지금 물은 대화: 맥/cc-a · cc cc-a-1 · 마지막 관측 3분 전 · 조용함",
+    "지금 물은 대화: 맥/cc-a · cc cc-a-2 · 마지막 관측 3분 전 · 조용함"]);
+  // 후보 줄 · 받는 대화 칸도 함께 보이는 대화(handoffPeers - 물은 대화 · 쥔 대화 · 후보)와 가른다
+  const rv = { receiver: rcv({ cc: "cc-aaaaaaaa-1", label: "맥/cc-aaaaa" }), hold: null, same_asker: [],
+    candidates: [cand({ session: "s-a", machine: "m", cc: "cc-aaaaaaaa-2", label: "맥/cc-aaaaa", cleared_of_current: true })] };
+  assert.match(P.candidateText(rv.candidates[0], RNOW, P.handoffPeers(rv)), /^맥\/cc-aaaaa · cc cc-aaaaaaaa-2 · 맥 · /);
+  assert.match(P.receiverLines(rv.receiver, RNOW, P.handoffPeers(rv))[0], /^맥\/cc-aaaaa · cc cc-aaaaaaaa-1 가 받는다/);
+  assert.match(P.receiverLines(rv.receiver, RNOW)[0], /^맥\/cc-aaaaa 가 받는다/);
+});
+
+test("넘기기 상한 · 못 넘긴 카드 · 409 글: 한 번에 그 카드 포함 50장(남은 장 수), target_unfit 카드는 그 대상에서만 빼고, 409 글은 코드로 가른다", () => {
+  assert.equal(P.HANDOFF_MAX, 50);
+  const src = Array.from({ length: 51 }, (_, i) => ({ project: "p", item: "c" + i, turn: 1, mark: 1 }));
+  const lim = P.handoffLimit(src);
+  assert.equal(lim.src.length, 50);
+  assert.equal(lim.rest, 1);
+  assert.equal(lim.src[0].item, "c0", "상세의 그 카드(맨 앞)는 늘 든다");
+  assert.deepEqual(J(P.handoffLimit(src.slice(0, 3))), J({ src: src.slice(0, 3), rest: 0 }));
+  const to = cand({}), other = cand({ session: "s-c", cc: "cc-c" });
+  const cur = { cards: [{ project: "p", item: "c0", result: "ok" }, { project: "p", item: "c1", result: "target_unfit", why: "not_recipient" },
+    { project: "p", item: "c2", result: "target_unfit", why: "brand_new" }] };
+  const u = P.handoffUnfit(cur, to, null);
+  assert.deepEqual(J(u), { to: "s-b\ncc-b", label: "맥/cc-b", cards: { "p\nc1": "그 세션의 계정은 이 카드의 알림을 받지 않는다", "p\nc2": "brand_new" }, gone: false });
+  const on = { "p\nc0": true, "p\nc1": true, "p\nc2": true };
+  assert.deepEqual(J(P.handoffCards(src.slice(0, 3), on, {}, P.unfitFor(u, P.candKey(to))).map((c) => c.item)), ["c0"]);
+  assert.deepEqual(J(P.handoffCards(src.slice(0, 3), on, {}, P.unfitFor(u, P.candKey(other))).map((c) => c.item)), ["c0", "c1", "c2"], "다른 대상이면 다시 든다");
+  assert.equal(P.unfitText(u, "제목", u.cards["p\nc1"]), "못 넘김: 제목 · 대상 맥/cc-b - 그 세션의 계정은 이 카드의 알림을 받지 않는다 (그 대화를 고르면 이 카드는 빼고 보낸다)");
+  // 같은 대상의 거절은 쌓고, 다른 대상이면 새로 적는다, 대상이 끝났으면 gone
+  const more = P.handoffUnfit({ cards: [{ project: "p", item: "c3", result: "target_unfit", why: "out_of_scope" }] }, to, u);
+  assert.deepEqual(Object.keys(more.cards).sort(), ["p\nc1", "p\nc2", "p\nc3"]);
+  assert.deepEqual(Object.keys(P.handoffUnfit({ cards: [] }, other, u).cards), []);
+  assert.equal(P.handoffUnfit({ cards: [{ project: "p", item: "c0", result: "target_gone", why: "target_gone" }] }, to, null).gone, true);
+  assert.match(P.handoffConflictText("target_changed"), /^받을 대화가 그사이 \/clear 됐다/);
+  assert.match(P.handoffConflictText("target_gone"), /^받을 대화가 그사이 끝났다/);
+  assert.match(P.handoffConflictText("target_unfit"), /^그 대화로는 못 넘기는 카드가 있다/);
+  assert.match(P.handoffConflictText("turn_changed"), /^그사이 바뀌어 넘기지 않았다/);
+  for (const t of [E.handoffConflictText("target_changed"), E.handoffConflictText("target_gone"), E.handoffConflictText("target_unfit"),
+    E.unfitText(u, "x", "y"), E.handoffUnfit({ cards: [{ project: "p", item: "a", result: "target_unfit", why: "out_of_scope" }] }, to, null).cards["p\na"]]) {
+    assert.doesNotMatch(t.replace(/맥\/cc-[a-z]/g, ""), /[가-힣]/, t);
   }
 });
 

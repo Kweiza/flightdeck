@@ -1760,6 +1760,15 @@ func viewQueryFixture(t *testing.T) []byte {
 	return b
 }
 
+// TestBoardHandoffMaxMatchesTheServer 는 보드의 넘기기 상한(HANDOFF_MAX)이 서버의 요청 상한(service.HandoffCardsMax)과 같은지다 - 다르면
+// 「모두 넘기기」가 상한 넘는 요청을 보내 400 으로 전부 거절된다.
+func TestBoardHandoffMaxMatchesTheServer(t *testing.T) {
+	want := "var HANDOFF_MAX = " + strconv.Itoa(service.HandoffCardsMax) + ";"
+	if !strings.Contains(scriptOf(t, getBoard(t).Body.String()), want) {
+		t.Fatalf("보드 스크립트에 %q 가 없다", want)
+	}
+}
+
 // TestBoardPureJS 는 보드 스크립트의 순수 덩이(마크다운 · 거르기 · 사람 칸 · 갱신 물러남)를 node 로 돈다. node 가 없으면 건너뛴다.
 func TestBoardPureJS(t *testing.T) {
 	node, err := exec.LookPath("node")

@@ -1169,19 +1169,46 @@ test("받는 대화: 받을 세션 없음이면 칸이 저절로 펴져 후보�
   assert.equal(done.S.handoff, null);
 });
 
-test("넘기기 확인 창: 받는 대화 · 장 수 · 쥠(선점 회수) · 지금 물은 대화의 마지막 관측 · /clear 힌트, 단추는 「선점 회수하고 넘기기 (n장 풀기)」, 누르면 고른 카드만 보낸다", () => {
+// stubIO 는 넘기기 칸의 읽기 · 쓰기를 잡는다: getJSON 은 기록하고 후보 읽기(ui/receivers.json)만 globalThis.__rvNext(없으면 끝나지 않는 읽기)로
+// - 칸반 읽기 등 다른 읽기는 끝나지 않는다 -, postJSON 은 기록하고
+// globalThis.__post(없으면 끝나지 않는 쓰기)로 답한다. R.reload 는 센다. tick 은 그 답(약속)이 다 돌 때까지 기다린다.
+function stubIO(b) {
+  const g = b.D("globalThis");
+  Object.assign(g, { __posts: [], __gets: [], __reloads: 0, __rvNext: null, __post: null });
+  b.D("getJSON = function (path) { globalThis.__gets.push(path); var r = path.indexOf('ui/receivers.json') === 0 && globalThis.__rvNext; return r ? Promise.resolve(JSON.parse(JSON.stringify(r))) : new Promise(function () {}); }");
+  b.D("postJSON = function (path, body) { globalThis.__posts.push([path, JSON.parse(JSON.stringify(body))]); return globalThis.__post ? Promise.resolve(globalThis.__post) : new Promise(function () {}); }");
+  b.D("R.reload = function () { globalThis.__reloads++; }");
+  return g;
+}
+const tick = () => new Promise((r) => setImmediate(r));
+const rvGets = (g) => g.__gets.filter((x) => x.startsWith("ui/receivers.json"));
+const recvForm = (b) => one(b.$("detail"), '[data-write="receiver"] .handoff');
+const pickRadio = (form, i) => {
+  const r = all(form, 'input[type="radio"]')[i];
+  r.checked = true;
+  r.dispatchEvent(new Ev("change", { bubbles: true }));
+};
+const conflict = (code, current) => ({ kind: "conflict", status: 409, sig: "", key: "k", body: { error: { code, message: code, current } } });
+
+test("넘기기 확인 창: [넘기기]가 후보를 다시 읽고(읽는 동안 단추를 막는다) 그 값으로 받는 대화 · 장 수 · 쥠(선점 회수) · 지금 물은 대화 · /clear 힌트를 보이고, 누르면 그 계획대로 보낸다", async () => {
   const asked = rcvD({ state: "alive", session: "s-a", label: "맥/cc-a", last_seen: "2026-01-02T11:57:00Z", alive_until: "2026-01-02T12:12:00Z", cleared: "cc-new" });
   const b = handoffDetail(asked, RV(asked));
-  const form = one(b.$("detail"), '[data-write="receiver"] .handoff');
+  const g = stubIO(b);
+  g.__rvNext = { status: 200, body: RV(asked) };
+  let form = recvForm(b);
   assert.deepEqual(all(form, 'input[type="radio"]').map((r) => r.checked), [false, false], "살아 있는 물은 대화면 처음 고름을 비운다");
   one(form, ".wbar button.primary").click();
   assert.equal(b.doc.querySelector("dialog[open]"), null, "후보를 안 골랐으면 창을 안 띄운다");
-  all(form, 'input[type="radio"]')[1].checked = true;
-  all(form, 'input[type="radio"]')[1].dispatchEvent(new Ev("change", { bubbles: true }));
+  assert.deepEqual(rvGets(g), [], "고르지 않았으면 다시 읽지도 않는다");
+  pickRadio(form, 1);
   const every = one(form, 'input[type="checkbox"]');
   every.checked = true;
   every.dispatchEvent(new Ev("change", { bubbles: true }));
   one(form, ".wbar button.primary").click();
+  assert.equal(b.doc.querySelector("dialog[open]"), null, "다시 읽기 전에는 창을 안 띄운다");
+  assert.equal(one(recvForm(b), ".wbar button.primary").disabled, true, "읽는 동안 [넘기기]를 막는다");
+  await tick();
+  assert.deepEqual(rvGets(g), ["ui/receivers.json?project=p&item=k1"]);
   const dlg = one(b.doc, "dialog[open]");
   assert.equal(dlg.getAttribute("aria-label"), "넘기기 확인");
   assert.deepEqual(texts(dlg, "p"), [
@@ -1192,44 +1219,182 @@ test("넘기기 확인 창: 받는 대화 · 장 수 · 쥠(선점 회수) · �
     "맥/cc-a 는 넘긴 카드를 더 집거나 닫지 못한다(한 일은 판단으로 남기라는 409 를 받는다).",
   ]);
   assert.deepEqual(texts(dlg, ".wbar button"), ["선점 회수하고 넘기기 (1장 풀기)", "닫기"]);
-  // 보내는 본문은 그린 값이다(받을 대상 · 장마다 receiver.turn · mark · 본 쥠) - postJSON 을 잡아 본다
-  const sent = [];
-  b.D("postJSON = function (path, body) { globalThis.__sent.push([path, body]); return new Promise(function () {}); }");
-  b.D("globalThis").__sent = sent;
+  assert.equal(one(recvForm(b), ".wbar button.primary").disabled, false, "다 읽으면 단추를 푼다");
+  // 보내는 본문은 창의 계획이다(받을 대상 · 장마다 receiver.turn · mark · 창이 「선점 회수」로 보인 쥠)
   one(dlg, ".wbar button.primary").click();
   assert.equal(dlg.open, false);
-  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [["ui/handoff", { to: { session: "s-c", cc: "cc-b" }, cards: [
+  assert.deepEqual(JSON.parse(JSON.stringify(g.__posts)), [["ui/handoff", { to: { session: "s-c", cc: "cc-b" }, cards: [
     { project: "p", item: "k1", expected_turn: 7, expected_mark: 9, release: { holder: "s-x", since: "2026-01-02T11:00:00Z" } },
     { project: "p", item: "k2", expected_turn: 3, expected_mark: 4 }] }]]);
 });
 
-test("넘기기 409: 지금 값(current)을 칸의 덮개로 싣고 후보 · 상세를 다시 읽는다 - 같은 요청을 저절로 다시 보내지 않는다", async () => {
-  const b = handoffDetail(rcvD({}), RV(rcvD({}), { hold: null, same_asker: [] }));
-  const g = b.D("globalThis");
-  Object.assign(g, { __posts: [], __gets: [], __reloads: 0 });
-  g.__conflict = { kind: "conflict", status: 409, sig: "", key: "k", body: { error: { code: "receiver_changed", message: "받을 대화가 바뀌었다", current: { cards: [
-    { project: "p", item: "k1", result: "receiver_changed", turn: 7, mark: 12, receiver: rcvD({ state: "alive", label: "맥/cc-z", mark: 12 }) }] } } } };
-  b.D("postJSON = function (path, body) { globalThis.__posts.push([path, body]); return Promise.resolve(globalThis.__conflict); }");
-  b.D("getJSON = function (path) { globalThis.__gets.push(path); return new Promise(function () {}); }");
-  b.D("R.reload = function () { globalThis.__reloads++; }");
-  one(b.$("detail"), '[data-write="receiver"] .wbar button.primary').click();
+test("확인 창은 띄우는 순간의 값이다: 칸을 연 뒤 물은 대화가 살아났으면 다시 읽은 관측 · 시계로 그리고, 상세를 닫았다 다시 열면 칸을 새로 읽는다", async () => {
+  const quiet = rcvD({ state: "quiet", session: "s-a", label: "맥/cc-a", last_seen: "2026-01-02T11:00:00Z", alive_until: "2026-01-02T11:15:00Z" });
+  const b = handoffDetail(quiet, RV(quiet, { hold: null, same_asker: [] }));
+  const g = stubIO(b);
+  const alive = rcvD({ state: "alive", session: "s-a", label: "맥/cc-a", last_seen: "2026-01-02T12:29:00Z", alive_until: "2026-01-02T12:44:00Z" });
+  g.__rvNext = { status: 200, body: RV(alive, { at: "2026-01-02T12:30:00Z", hold: null, same_asker: [] }) };
+  one(recvForm(b), ".wbar button.primary").click();
+  await tick();
+  assert.deepEqual(texts(one(b.doc, "dialog[open]"), "p").filter((t) => t.startsWith("지금 물은 대화")),
+    ["지금 물은 대화: 맥/cc-a · 마지막 관측 1분 전 · 살아 있음(유예 끝까지 14분)"]);
+  all(one(b.doc, "dialog[open]"), ".wbar button")[1].click();
+  b.D("closeItem")();
+  assert.equal(b.S.handoff, null, "상세를 닫으면 넘기기 칸도 닫는다 - 다시 열면 후보를 새로 읽는다");
+});
+
+test("넘기기 409: 지금 값(current)을 칸의 덮개로 싣고 후보 · 상세를 다시 읽는다(다시 읽은 후보가 이긴다) - 같은 요청을 저절로 다시 보내지 않는다", async () => {
+  const rv0 = RV(rcvD({}), { hold: null, same_asker: [] });
+  const b = handoffDetail(rcvD({}), rv0);
+  const g = stubIO(b);
+  g.__rvNext = { status: 200, body: rv0 };
+  one(recvForm(b), ".wbar button.primary").click();
+  await tick();
+  g.__post = conflict("receiver_changed", { cards: [
+    { project: "p", item: "k1", result: "receiver_changed", turn: 7, mark: 12, receiver: rcvD({ state: "alive", label: "맥/cc-z", mark: 12 }) }] });
+  g.__rvNext = { status: 200, body: RV(rcvD({ state: "alive", session: "s-z", label: "맥/cc-z", mark: 12 }), { hold: null, same_asker: [] }) };
   one(b.doc, "dialog[open] .wbar button.primary").click();
-  await new Promise((r) => setImmediate(r));
+  await tick();
   assert.equal(g.__posts.length, 1, "409 뒤 저절로 다시 보내지 않는다");
   assert.equal(g.__posts[0][1].cards[0].expected_mark, 9);
-  assert.equal(b.S.handoff.over["p\nk1"].mark, 12, "지금 세대를 덮개로");
-  assert.deepEqual(g.__gets.filter((x) => x.startsWith("ui/receivers.json")), ["ui/receivers.json?project=p&item=k1"], "후보를 다시 읽는다");
+  assert.equal(rvGets(g).length, 2, "후보를 다시 읽는다");
+  assert.deepEqual(JSON.parse(JSON.stringify(b.S.handoff.over)), {}, "상세는 다시 읽은 후보가 차례 · 세대 · 쥠을 다 싣는다 - 덮개를 비운다");
   assert.equal(g.__reloads, 1, "카드 · 상세를 다시 읽는다");
   assert.match(b.$("detail-notice").textContent, /^그사이 바뀌어 넘기지 않았다 - 지금 값으로 다시 그렸다/);
-  // 다시 띄운 확인 창은 지금 값(살아 있는 물은 대화)을 보이고, 보내는 값은 덮개의 세대다
-  one(b.$("detail"), '[data-write="receiver"] .wbar button.primary').click();
+  // 다시 띄운 확인 창은 지금 값(살아 있는 물은 대화)을 보이고, 보내는 값은 지금 세대다
+  one(recvForm(b), ".wbar button.primary").click();
+  await tick();
   assert.ok(texts(one(b.doc, "dialog[open]"), "p").some((t) => t.startsWith("지금 물은 대화: 맥/cc-z")));
-  g.__conflict = { kind: "ok", status: 200, sig: "", key: "k2", body: { to: { label: "맥/cc-c" }, cards: [{ result: "handed" }] } };
+  g.__post = { kind: "ok", status: 200, sig: "", key: "k2", body: { to: { label: "맥/cc-c" }, cards: [{ result: "handed" }] } };
   one(b.doc, "dialog[open] .wbar button.primary").click();
-  await new Promise((r) => setImmediate(r));
+  await tick();
   assert.equal(g.__posts[1][1].cards[0].expected_mark, 12);
   assert.equal(b.S.handoff, null, "성공이면 칸을 닫는다");
   assert.equal(g.__reloads, 2);
+});
+
+test("넘기기 409 target_changed: 고른 대화의 세션 행이 그사이 /clear 됐으면 다시 읽은 새 대화를 골라진 채 두지 않는다 - [넘기기]는 「받을 대화를 먼저 골라라」", async () => {
+  const rv0 = RV(rcvD({}), { hold: null, same_asker: [] });
+  const b = handoffDetail(rcvD({}), rv0);
+  const g = stubIO(b);
+  g.__rvNext = { status: 200, body: rv0 };
+  one(recvForm(b), ".wbar button.primary").click();
+  await tick();
+  g.__post = conflict("target_changed", { to: { session: "s-c", cc: "cc-new", label: "맥/cc-new" } });
+  g.__rvNext = { status: 200, body: RV(rcvD({}), { hold: null, same_asker: [], candidates: [candD({}), candD({ session: "s-c", cc: "cc-new", label: "맥/cc-new" })] }) };
+  one(b.doc, "dialog[open] .wbar button.primary").click();
+  await tick();
+  assert.match(b.$("detail-notice").textContent, /^받을 대화가 그사이 \/clear 됐다 - 후보를 다시 읽었다/);
+  assert.deepEqual(all(recvForm(b), 'input[type="radio"]').map((r) => r.checked), [false, false], "같은 행 · 다른 cc 는 고름을 비운다");
+  const gets = rvGets(g).length;
+  one(recvForm(b), ".wbar button.primary").click();
+  await tick();
+  assert.equal(b.doc.querySelector("dialog[open]"), null);
+  assert.equal(b.$("detail-notice").textContent, "받을 대화를 먼저 골라라.");
+  assert.equal(rvGets(g).length, gets);
+  assert.equal(g.__posts.length, 1);
+  // 다시 읽어도 비운 고름을 추천으로 다시 채우지 않는다
+  g.__post = { kind: "refused", status: 404, sig: "", key: "k3", body: { error: { code: "not_found", message: "없다" } } };
+  pickRadio(recvForm(b), 0);
+  one(recvForm(b), ".wbar button.primary").click();
+  await tick();
+  one(b.doc, "dialog[open] .wbar button.primary").click();
+  await tick();
+  assert.match(b.$("detail-notice").textContent, /^못 넘겼다: /);
+  assert.equal(rvGets(g).length, gets + 2, "409 아닌 거절(404)도 후보를 다시 읽는다");
+  assert.equal(g.__reloads, 2);
+});
+
+test("넘기기 409 target_gone: 받을 대화가 그사이 끝났으면 다시 읽은 목록에 그 후보가 남아 있어도 고름을 비운다", async () => {
+  const rv0 = RV(rcvD({}), { hold: null, same_asker: [] });
+  const b = handoffDetail(rcvD({}), rv0);
+  const g = stubIO(b);
+  g.__rvNext = { status: 200, body: rv0 };
+  one(recvForm(b), ".wbar button.primary").click();
+  await tick();
+  g.__post = conflict("target_gone", { cards: [{ project: "p", item: "k1", result: "target_gone", why: "target_gone", turn: 7, mark: 9 }] });
+  one(b.doc, "dialog[open] .wbar button.primary").click();
+  await tick();
+  assert.match(b.$("detail-notice").textContent, /^받을 대화가 그사이 끝났다/);
+  assert.deepEqual(all(recvForm(b), 'input[type="radio"]').map((r) => r.checked), [false, false]);
+});
+
+test("표지만 같은 두 대화: 쥔 대화와 받는 대화의 표지가 같아도 다른 대화면 확인 창이 「선점 회수」를 보이고 그때만 release 를 싣는다, 이름은 cc 전체로 가른다", async () => {
+  const twinHold = { holder: "s-t", since: "2026-01-02T11:00:00Z", label: "맥/cc-bbbbb", machine: "m", cc: "cc-bbbbbbbb-2" };
+  const to = candD({ session: "s-b", machine: "m", cc: "cc-bbbbbbbb-1", label: "맥/cc-bbbbb", recommended: true });
+  for (const [hold, ok, release] of [[twinHold, "선점 회수하고 넘기기", true], [{ ...twinHold, holder: "s-b", cc: "cc-bbbbbbbb-1" }, "넘기기", false]]) {
+    // 쌍둥이 대화는 후보로도 보인다 - 목록과 창이 같은 이름(cc 전체)으로 가른다
+    const rv = RV(rcvD({}), { hold, same_asker: [], candidates: [to, candD({ session: "s-t", machine: "m", cc: "cc-bbbbbbbb-2", label: "맥/cc-bbbbb" })] });
+    const b = handoffDetail(rcvD({}), rv);
+    const g = stubIO(b);
+    g.__rvNext = { status: 200, body: rv };
+    assert.deepEqual(texts(recvForm(b), "label").map((t) => t.trim().split(" · 맥 · ")[0]), ["맥/cc-bbbbb · cc cc-bbbbbbbb-1", "맥/cc-bbbbb · cc cc-bbbbbbbb-2"]);
+    one(recvForm(b), ".wbar button.primary").click();
+    await tick();
+    const dlg = one(b.doc, "dialog[open]");
+    assert.equal(texts(dlg, "p")[0], "받는 대화: 맥/cc-bbbbb · cc cc-bbbbbbbb-1 · 1장 · 초인종이 닿는다");
+    assert.equal(texts(dlg, ".wbar button")[0], ok);
+    assert.equal(texts(dlg, "p").some((t) => t.startsWith("쥐고 있음: 맥/cc-bbbbb · cc cc-bbbbbbbb-2")), release);
+    one(dlg, ".wbar button.primary").click();
+    assert.equal(!!g.__posts[0][1].cards[0].release, release, "확인 창이 보인 회수만 보낸다");
+  }
+});
+
+test("넘기기 상한: 같은 대화가 물은 카드가 그 카드 포함 51장이면 「모두」는 앞 50장을 보내고 남은 1장을 적는다, 다시 읽어 늘어난 카드도 「모두」에 든다", async () => {
+  const many = Array.from({ length: 50 }, (_, i) => ({ project: "p", item: "s" + i, title: "같은 " + i, turn: 3, mark: 4, hold: null }));
+  const b = handoffDetail(rcvD({}), RV(rcvD({}), { hold: null, same_asker: many.slice(0, 2) }));
+  const g = stubIO(b);
+  const every = one(recvForm(b), 'input[type="checkbox"]');
+  assert.equal(every.parentNode.textContent.trim(), "이 대화가 물은 카드 3장 모두 넘기기");
+  every.checked = true;
+  every.dispatchEvent(new Ev("change", { bubbles: true }));
+  g.__rvNext = { status: 200, body: RV(rcvD({}), { hold: null, same_asker: many, truncated: true }) };
+  one(recvForm(b), ".wbar button.primary").click();
+  await tick();
+  assert.equal(one(recvForm(b), 'input[type="checkbox"]').parentNode.textContent.trim(), "이 대화가 물은 카드 50장 모두 넘기기(보이는 것만)");
+  assert.ok(texts(recvForm(b), ".sub").includes("한 번에 넘기는 상한에 닿았다 - 남은 1장은 넘긴 뒤 다시 넘긴다"));
+  const dlg = one(b.doc, "dialog[open]");
+  assert.equal(texts(dlg, "p")[0], "받는 대화: 맥/cc-c · 50장 · 초인종이 닿는다");
+  one(dlg, ".wbar button.primary").click();
+  const sent = g.__posts[0][1].cards.map((c) => c.item);
+  assert.equal(sent.length, 50, "요청은 상한 안이다");
+  assert.equal(sent[0], "k1", "그 카드가 맨 앞");
+  assert.equal(sent[49], "s48");
+});
+
+test("머리 대기열의 못 넘긴 카드 · 상한: 409 target_unfit 카드는 그 대상 줄에 「못 넘김」을 달고 다음 요청에서 뺀다, 51장이면 앞 50장만 고른다", async () => {
+  const b = boot(LANG);
+  b.S.project = "p";
+  Object.assign(b.S, { mine: false, page: "kanban", boardPage: "kanban" });
+  const qs = Array.from({ length: 51 }, (_, i) => card({ id: "q" + String(i).padStart(2, "0"), title: "대기 " + i, column: "waiting", receiver: rcvD({ turn: 7, mark: 9 }) }));
+  b.S.board = boardV(KCARDS.concat(qs), { receiver_waits: { cards: 51, count: 102, oldest: "2026-01-02T09:00:00Z", clipped: false } });
+  const g = stubIO(b);
+  b.D("renderBoard")();
+  one(b.$("queue"), "button").click();
+  const rv = RV(rcvD({}), { item: "q00", hold: null, same_asker: [] });
+  Object.assign(b.S.queue, { loading: false, rv, pick: b.P.handoffPick(rv) });
+  b.D("renderBoard")();
+  let panel = one(b.$("queue"), ".qpanel");
+  assert.equal(all(panel, '.cards-pick input[type="checkbox"]').length, 50);
+  assert.ok(texts(panel, ".sub").includes("한 번에 넘기는 상한에 닿았다 - 남은 1장은 넘긴 뒤 다시 넘긴다"));
+  g.__rvNext = { status: 200, body: rv };
+  one(panel, ".wbar button.primary").click();
+  await tick();
+  g.__post = conflict("target_unfit", { cards: [{ project: "p", item: "q00", result: "ok", turn: 7, mark: 9 },
+    { project: "p", item: "q01", result: "target_unfit", why: "not_recipient", turn: 7, mark: 9 }] });
+  one(b.doc, "dialog[open] .wbar button.primary").click();
+  await tick();
+  assert.equal(g.__posts[0][1].cards.length, 50);
+  assert.match(b.$("notice").textContent, /그 대화로는 못 넘기는 카드가 있다/);
+  panel = one(b.$("queue"), ".qpanel");
+  assert.deepEqual(texts(panel, ".bad-text"), ["못 넘김: 대기 1 · 대상 맥/cc-c - 그 세션의 계정은 이 카드의 알림을 받지 않는다 (그 대화를 고르면 이 카드는 빼고 보낸다)"]);
+  one(panel, ".wbar button.primary").click();
+  await tick();
+  g.__post = null;
+  one(b.doc, "dialog[open] .wbar button.primary").click();
+  const again = g.__posts[1][1].cards.map((c) => c.item);
+  assert.equal(again.length, 49);
+  assert.ok(!again.includes("q01"), "그 대상으로 못 넘긴 카드는 뺀다");
 });
 
 test("머리 답 대기열: 「받을 세션 없음 n장 · 가장 오래 t」 줄(보낸 알림 다음), 누르면 대기열 카드마다 고르는 칸이 펴지고 다시 누르면 접는다, 없으면 숨는다", () => {
@@ -1258,19 +1423,31 @@ test("머리 답 대기열: 「받을 세션 없음 n장 · 가장 오래 t」 �
   b.S.board = boardV(KCARDS, { receiver_waits: { cards: 0, count: 0, oldest: null, clipped: false } });
   b.D("renderBoard")();
   assert.equal(b.$("queue").hidden, true);
+  // 앞 카드에 대기가 없고 뒤를 안 셌으면 누를 것 없는 한 줄이다(실제 0장의 침묵과 가른다)
+  b.S.board = boardV(KCARDS, { receiver_waits: { cards: 0, count: 0, oldest: null, clipped: true } });
+  b.D("renderBoard")();
+  assert.equal(b.$("queue").hidden, false);
+  assert.equal(b.$("queue").querySelector("button"), null);
+  assert.equal(b.$("queue").textContent, "받을 세션 없음 카드: 앞 카드에 없음 · 뒤 카드는 안 셌다");
 });
 
-test("영어 화면: 받는 대화 칸 · 넘기기 칸 · 확인 창 · 머리 대기열에 한글이 남지 않는다", () => {
+test("영어 화면: 받는 대화 칸 · 넘기기 칸 · 확인 창 · 머리 대기열에 한글이 남지 않는다", async () => {
   const asked = rcvD({ state: "quiet", session: "s-a", label: "mac/cc-a", last_seen: "2026-01-02T11:00:00Z", alive_until: "2026-01-02T11:15:00Z", cleared: "x", handed: "board" });
-  const rv = RV(asked, { truncated: true, hold: { holder: "s-x", since: "2026-01-02T11:00:00Z", label: "mac/cc-x" },
-    same_asker: [{ project: "p", item: "k2", title: "two", turn: 3, mark: 4, hold: null }],
+  const many = Array.from({ length: 50 }, (_, i) => ({ project: "p", item: "k" + (i + 2), title: "t" + i, turn: 3, mark: 4, hold: null }));
+  const rv = RV(asked, { truncated: true, hold: { holder: "s-x", since: "2026-01-02T11:00:00Z", label: "mac/cc-x" }, same_asker: many,
     candidates: [candD({ label: "mac/cc-b", machine_name: "mac", reachable: false, claims: [{ project: "p", item: "z" }], cleared_of_current: true })] });
   const b = english(() => handoffDetail(asked, rv));
+  const g = stubIO(b);
+  b.S.handoff.unfit = b.P.handoffUnfit({ cards: [{ project: "p", item: "k2", result: "target_unfit", why: "not_recipient" }] }, rv.candidates[0], null);
+  b.D("renderDetail")(b.S.detail);
   const bad = leftHangul(b.$("detail"), [b.S.detail, rv]).map((t) => "detail: " + t);
   const form = one(b.$("detail"), '[data-write="receiver"] .handoff');
+  assert.ok(texts(form, ".bad-text").length && texts(form, ".sub").some((t) => /limit/.test(t)), "못 넘김 · 상한 줄도 잰다");
   all(form, 'input[type="radio"]')[0].checked = true;
   all(form, 'input[type="radio"]')[0].dispatchEvent(new Ev("change", { bubbles: true }));
+  g.__rvNext = { status: 200, body: rv };
   one(form, ".wbar button.primary").click();
+  await tick();
   const dlg = one(b.doc, "dialog[open]");
   leftHangul(dlg, [rv]).forEach((t) => bad.push("dialog: " + t));
   const k = english(() => {
@@ -1285,6 +1462,10 @@ test("영어 화면: 받는 대화 칸 · 넘기기 칸 · 확인 창 · 머리 
   });
   leftHangul(k.$("queue"), [k.S.board]).forEach((t) => bad.push("queue: " + t));
   leftHangul(k.$("board"), [k.S.board]).forEach((t) => bad.push("board: " + t));
+  k.S.board = boardV([], { receiver_waits: { cards: 0, count: 0, oldest: null, clipped: true } });
+  english(() => k.D("renderBoard")());
+  assert.notEqual(k.$("queue").textContent, "");
+  leftHangul(k.$("queue"), [k.S.board]).forEach((t) => bad.push("queue clipped: " + t));
   assert.deepEqual(bad, []);
 });
 

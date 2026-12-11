@@ -377,6 +377,9 @@ func TestReceiversOfAHeldCardMatchTheHandoffWrite(t *testing.T) {
 	if !slices.Contains(receiverNames(f, v.Candidates), "sub") {
 		t.Fatalf("소유자의 대화 sub 가 후보에 없다 %v", receiverNames(f, v.Candidates))
 	}
+	if v.Hold == nil || v.Hold.Machine != "m2" || v.Hold.CC != "cc-f" { // 쥔 대화 전체 - 화면이 표지 아닌 대화로 「풀기」를 잰다
+		t.Fatalf("쥠의 대화 %+v", v.Hold)
+	}
 	card := handCard(t, f.st, "held-x")
 	card.Release = &HandoffRelease{Holder: v.Hold.Holder, Since: v.Hold.Since}
 	if out, err := f.hand(ctx(), sub, "cc-s", "", card); err != nil || out.Result.Cards[0].Result != string(judge.HandoffHanded) ||

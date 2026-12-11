@@ -102,7 +102,10 @@ type handoffCardNow struct {
 	Receiver    board.Receiver `json:"receiver"`
 	Holder      string         `json:"holder,omitempty"`
 	HolderLabel string         `json:"holder_label,omitempty"`
-	Since       *time.Time     `json:"since,omitempty"`
+	// HolderMachine · HolderCC 는 점유 세션 행의 지금 대화다(ReceiverHold 의 machine · cc 와 같은 칸 - 화면의 쥠 풀기 판정 재료).
+	HolderMachine string     `json:"holder_machine,omitempty"`
+	HolderCC      string     `json:"holder_cc,omitempty"`
+	Since         *time.Time `json:"since,omitempty"`
 }
 
 // handoffNow 는 409 의 current 다(대상과 장마다의 지금 값).
@@ -233,7 +236,7 @@ func (s *Service) handoffOnce(ctx context.Context, in HandoffInput, signals map[
 		to := handoffTargetView(tgt, now)
 		if tgt.Target.Session.CC != in.To.CC {
 			return &RecoverConflictError{Code: CodeTargetChanged,
-				Reason:   fmt.Sprintf("받을 대상 세션의 대화가 바뀌었다(화면 %s, 지금 %s - 그 사이 /clear)", head8(in.To.CC), head8(to.CC)),
+				Reason:   fmt.Sprintf("받을 대상 세션의 대화가 바뀌었다(화면 %s, 지금 %s - 그 사이 /clear)", clip(in.To.CC, 64), clip(to.CC, 64)),
 				Guidance: "받을 후보를 다시 읽고 고른다.", Current: handoffNow{To: &to}}
 		}
 		target := tgt.Target.Session.CardSession
@@ -345,7 +348,7 @@ func handoffRefusal(t *store.Tx, plans []handoffPlan, to *HandoffTarget, now tim
 		}
 		if p.hold.Holder != "" {
 			since := p.hold.Since
-			n.Holder, n.Since = p.hold.Holder, &since
+			n.Holder, n.Since, n.HolderMachine, n.HolderCC = p.hold.Holder, &since, p.hold.HolderConv.Machine, p.hold.HolderConv.CC
 			if n.HolderLabel, err = conversationLabel(t, p.hold.HolderConv); err != nil {
 				return err
 			}

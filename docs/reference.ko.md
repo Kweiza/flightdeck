@@ -90,7 +90,8 @@ dropped) · 물은 차례를 건드리는 `label`(사람 상태를 바꾸거나 
   `truncated`. 알림 칸의 미확인 수(`notifications.unacked`)는 계정 전체 그대로이고, `scope.unacked` · `scope.hidden_notifications` 는 읽은
   범위의 미확인 알림 가운데 보이는 몫 · 숨긴 몫의 수다(표시 상한 밖의 보이는 몫 = `scope.unacked` - 실린 줄 수). 조회는 원장을 쓰지 않는다.
   `fd inbox` 는 하네스 세션 변수의 cc 를 그대로 for_cc 로 싣고(그 대화의 세션 행이 없으면 404), `FD_SESSION` 만 있으면 그 세션 행의 지금
-  cc 를 싣는다 - `FD_SESSION` 을 못 찾거나 하네스 cc 와 다른 대화이거나 그 세션에 대화가 없으면 읽지 않고 1 로 끝난다. 실을 때는
+  cc 를 싣는다 - `FD_SESSION` 을 못 찾거나 하네스 cc 와 다른 대화이거나 그 세션에 대화가 없으면 읽지 않고 1 로 끝난다(대화가 없으면
+  그 줄에 「사람 셸이면 FD_SESSION 을 비우고 부르면 계정 전체를 가르지 않고 읽는다」를 붙인다). 실을 때는
   `queue=hide` 도 싣고 대기열을 「대기열(받을 세션 없음) n장 · 미확인 m건 - 이 대화 몫이 아니다. 맡으려면 fd board 에서 보고 pick」 한
   줄로 센다. 단서가 없으면 안 싣고 「계정 전체 열람(가르지 않음)」 머리 줄을 단다(`--json` 이면 표준 오류).
 - `GET /healthz` 의 `asker_gate: true`: 관문을 켠 서버의 표지. 새 CLI 는 이것이 없는 서버에 차례 조건을 안 보내고 자동 재전송도 안 한다.
@@ -112,7 +113,9 @@ dropped) · 물은 차례를 건드리는 `label`(사람 상태를 바꾸거나 
   `fd board` 는 0 장이 아니면 「답 대기열 n장(받을 세션 없음) · 가장 오래 t」 한 줄을, 0 장인데 `clipped` 면 「앞 500장에 없음 · 뒤 카드는
   안 셌다」를 낸다(실제 0 장은 침묵).
 - `GET /api/v1/receivers?project=P&item=<id>`(서버 보드는 `/ui/receivers.json` - 같은 처리): `{project, item, at, receiver, hold{holder,
-  since, label}, candidates[], same_asker[], truncated}`. 후보는 물은 세션 제한을 푼 범위(카드 프로젝트 · 그 루트 · 카드 세션의 대화)의
+  since, label, machine, cc}, candidates[], same_asker[], truncated}`. `hold` 의 `machine` · `cc` 는 점유 세션 행의 지금 대화다 - 넘기면
+  그 쥠을 푸는가는 표지가 아니라 이 대화 전체로 가른다(표지는 cc 앞 8자라 다른 두 대화가 같을 수 있다). 넘기기 409 의 `current.cards[]` 도
+  쥔 카드면 `holder` · `holder_label` · `holder_machine` · `holder_cc` · `since` 를 싣는다. 후보는 물은 세션 제한을 푼 범위(카드 프로젝트 · 그 루트 · 카드 세션의 대화)의
   열린 대화 가운데 넘기기 쓰기와 같은 받을 대상 판정을 지난 것이고, 지금 물은 대화 자신은 빠진다. 받는 계정은 후보마다 그 대화로 넘긴
   뒤의 것이다(다른 대화가 쥔 카드는 넘기면 쥠이 풀린다) - 목록은 올바른 `release` 를 실은 넘기기가 받는 대상과 같다. 후보마다 `session,
   machine, machine_name, cc, label, rung, reachable, last_seen, alive_until, claims[], claims_out_of_scope, project, launch_rel,

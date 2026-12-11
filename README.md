@@ -381,7 +381,8 @@ send nothing. Codes and fields are in the
 variable's conversation as is (if the ledger has no session for it, the server answers 404), and with only `FD_SESSION` it sends that
 session's current conversation. If `FD_SESSION` cannot be found or points at a different conversation than the harness session
 variable, or that session has no conversation, it does not read and ends with 1 (handing a session that cannot be split the whole
-account would read someone else's answers as its own). A person's shell with no clue is not split and gets the head line "계정 전체
+account would read someone else's answers as its own - with no conversation the line also says a person's shell can unset
+`FD_SESSION` and call again). A person's shell with no clue is not split and gets the head line "계정 전체
 열람(가르지 않음)" (whole account, unsplit). Cards another live conversation
 asked (returned cards, that turn's answers, that card's human notes) are hidden and counted in one line, "이 대화의 몫만 보인다 - 살아 있는
 다른 대화가 물은 카드 N장은 숨겼다" (only this conversation's share is shown - N cards asked by another live conversation were hidden). Cards
@@ -405,8 +406,11 @@ the recommended candidate picked; cards the same conversation asked go together 
 from the kanban head line "Cards without a receiver: n · oldest t" (click it to pick queued cards one by one and hand them over together).
 It works even while the asking conversation is alive (candidates are judged by the receiving accounts after the handoff and by whether
 the doorbell reaches them after it - the same check as the handoff write); the confirmation dialog shows the receiving conversation and whether the doorbell
-reaches it, the current asking conversation's last sighting, whether it is alive and a /clear hint, and any held claim. For a held card
-the button is "Reclaim and hand off", and reclaiming the claim and handing over are one transaction. If the card changed meanwhile
+reaches it, the current asking conversation's last sighting, whether it is alive and a /clear hint, and any claim it releases - [Hand
+off] rereads the candidates first, so the dialog shows the values of that moment. Conversations are told apart by the whole device and
+conversation id (a /clear pair sharing a label gets the whole conversation id added to its name). For a held card the button is
+"Reclaim and hand off", and reclaiming the claim and handing over are one transaction - a release the dialog did not show is never sent.
+Up to 50 cards go in one handoff and the remaining count is shown. If the card changed meanwhile
 (409) the section is redrawn with the current values and the person presses again. After the handover that turn's answers ring only the
 new conversation, and the old conversation's handling of that card (a `pick` after the new conversation took it and the manual ack of
 those answers included) is 409 `handed_off`. Even when the card is handed to the new

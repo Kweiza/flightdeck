@@ -141,13 +141,17 @@ func (a *App) inboxConversation(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("세션 환경 둘이 다른 대화를 가리킨다(FD_SESSION %s 의 대화 %s · %s %s) - 어느 대화의 수신함인지 모른다",
 			clip(sess.ID, 40), clip(own, 40), a.sessionEnvName(), clip(cc, 40))
 	case own == "":
-		return "", fmt.Errorf("%s(FD_SESSION %s)", inboxNoConversation, clip(sess.ID, 40))
+		return "", fmt.Errorf("%s(FD_SESSION %s) - %s", inboxNoConversation, clip(sess.ID, 40), inboxNoConversationWayOut)
 	}
 	return own, nil
 }
 
-// inboxNoConversation 은 FD_SESSION 의 세션에 대화(cc)가 없어 몫을 가를 수 없을 때의 줄이다 - 목록을 내지 않는다.
-const inboxNoConversation = "이 대화를 정하지 못해 몫을 가를 수 없다 - 목록을 내지 않는다(그 세션에 대화가 없다)"
+// inboxNoConversation 은 FD_SESSION 의 세션에 대화(cc)가 없어 몫을 가를 수 없을 때의 줄이다 - 목록을 내지 않는다. 사람 셸이 남은 FD_SESSION
+// 때문에 막혔을 수 있어 빠져나갈 길(inboxNoConversationWayOut)을 함께 적는다.
+const (
+	inboxNoConversation       = "이 대화를 정하지 못해 몫을 가를 수 없다 - 목록을 내지 않는다(그 세션에 대화가 없다)"
+	inboxNoConversationWayOut = "사람 셸이면 FD_SESSION 을 비우고 부르면 계정 전체를 가르지 않고 읽는다"
+)
 
 // wholeInbox 는 세션 단서가 없는 사람 셸의 글 머리다 - 계정 전체를 대화별로 가르지 않고 읽는다.
 const wholeInbox = "계정 전체 열람(가르지 않음) - 세션 단서가 없어 다른 대화가 물은 카드의 답도 보인다"

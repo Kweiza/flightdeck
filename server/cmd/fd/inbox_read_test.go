@@ -377,7 +377,7 @@ func TestInboxCarriesTheCallingConversation(t *testing.T) {
 		var stdout, stderr strings.Builder
 		code = run(args, envOf(byID), strings.NewReader(""), &stdout, &stderr)
 		if qs, _ := spy.take(); code != 1 || len(qs) != 0 || !strings.Contains(stdout.String(), inboxNoConversation) ||
-			strings.Contains(stdout.String(), "미확인") {
+			!strings.Contains(stdout.String(), inboxNoConversationWayOut) || strings.Contains(stdout.String(), "미확인") {
 			t.Fatalf("대화 없는 세션(--json %v) rc=%d 질의 %q\nstdout %q", asJSON, code, qs, stdout.String())
 		}
 	}

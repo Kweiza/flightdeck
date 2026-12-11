@@ -156,7 +156,8 @@ func TestHandoffReleasesTheHeldClaimInOneTx(t *testing.T) {
 	print := handPrint(t, f.st)
 	_, err := f.hand(ctx(), far, "cc-f", "", handCard(t, f.st, "k-asker"))
 	ce := asConflict(t, "쥔 카드 · 풀기 없음", err, CodeHeldByOther)
-	if cur, ok := ce.Current.(handoffNow); !ok || len(cur.Cards) != 1 || cur.Cards[0].Holder != proj || cur.Cards[0].Since == nil {
+	if cur, ok := ce.Current.(handoffNow); !ok || len(cur.Cards) != 1 || cur.Cards[0].Holder != proj || cur.Cards[0].Since == nil ||
+		cur.Cards[0].HolderMachine != "m" || cur.Cards[0].HolderCC != "cc-p" { // 쥔 대화 전체 - 화면이 표지 아닌 대화로 「풀기」를 잰다
 		t.Fatalf("current %+v", ce.Current)
 	}
 	c := handCard(t, f.st, "k-asker")
@@ -255,8 +256,11 @@ func TestHandoffJudgesTheTarget(t *testing.T) {
 	if !errors.As(err, &nf) || nf.Kind != store.NFSession {
 		t.Fatalf("없는 대상 = %v, 404(세션)여야 한다", err)
 	}
-	_, err = f.hand(ctx(), far, "cc-old", "", c)
-	asConflict(t, "화면이 본 cc 와 지금 cc 가 다르다", err, CodeTargetChanged)
+	_, err = f.hand(ctx(), far, "cc-f-old-xyz", "", c)
+	// 글은 두 cc 를 다 적는다 - 앞 8자만이면 /clear 짝(앞이 같은 두 대화)이 같은 글로 보인다
+	if ce := asConflict(t, "화면이 본 cc 와 지금 cc 가 다르다", err, CodeTargetChanged); !strings.Contains(ce.Reason, "화면 cc-f-old-xyz, 지금 cc-f ") {
+		t.Fatalf("target_changed 글 %q", ce.Reason)
+	}
 	unfit := func(what, to, cc string, card HandoffCard, why judge.FitWhy) {
 		t.Helper()
 		_, err := f.hand(ctx(), to, cc, "", card)

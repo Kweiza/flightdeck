@@ -116,11 +116,15 @@ func receiversIn(ctx context.Context, r store.Reader, keys []model.ItemRef, now 
 	return out, nil
 }
 
-// ReceiverHold 는 카드의 살아 있는 쥠이다(넘기기 「쥠도 푼다」의 기대값 - release.holder · release.since).
+// ReceiverHold 는 카드의 살아 있는 쥠이다(넘기기 「쥠도 푼다」의 기대값 - release.holder · release.since). Machine · CC 는 점유 세션 행의 지금
+// 대화다(judge.HandoffHold.HolderConv) - 화면이 「그 대상으로 넘기면 이 쥠을 푸는가」(judge.HandoffHold.Releases)를 표지가 아니라 대화 전체로
+// 잰다(표지는 cc 앞 8자라 다른 두 대화가 같을 수 있다).
 type ReceiverHold struct {
-	Holder string    `json:"holder"`
-	Since  time.Time `json:"since"`
-	Label  string    `json:"label"`
+	Holder  string    `json:"holder"`
+	Since   time.Time `json:"since"`
+	Label   string    `json:"label"`
+	Machine string    `json:"machine"`
+	CC      string    `json:"cc"`
 }
 
 // ReceiverCandidate 는 넘길 후보 대화 하나다(받을 대상 판정 HandoffFit 을 지난 것만).
@@ -254,7 +258,7 @@ func holdView(t *store.Tx, h judge.HandoffHold) (*ReceiverHold, error) {
 			return nil, err
 		}
 	}
-	return &ReceiverHold{Holder: h.Holder, Since: h.Since, Label: label}, nil
+	return &ReceiverHold{Holder: h.Holder, Since: h.Since, Label: label, Machine: h.HolderConv.Machine, CC: h.HolderConv.CC}, nil
 }
 
 // ladderRungs 는 계정 사다리들(per - 제한 없는 범위)에 선 대화마다 가장 앞 칸이다(같은 칸이면 세션 id 가 작은 쪽 - 고르는 순서가 읽기 순서와

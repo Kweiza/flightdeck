@@ -102,7 +102,8 @@ shell, board actions), and a turn with no asking session or past its grace perio
   the unacknowledged notifications in the read range that are shown and hidden (the shown share past the display cap is `scope.unacked`
   minus the lines sent). The read writes nothing. `fd inbox` sends the harness session variable's cc as `for_cc` as is (404 if the ledger
   has no session for that conversation), and with only `FD_SESSION` it sends that session's current cc - if `FD_SESSION` cannot be found
-  or points at a different conversation than the harness cc, or that session has no conversation, it does not read and exits 1. When it
+  or points at a different conversation than the harness cc, or that session has no conversation, it does not read and exits 1 (with no conversation, the line adds that a person's
+  shell can unset `FD_SESSION` and call again to read the whole account unsplit). When it
   sends `for_cc` it also sends `queue=hide` and counts the queue in one line ("Queue (no session to receive) n cards · m unacknowledged - not
   this conversation's share. To take one, look in fd board and pick it"). No clue, no `for_cc`, and a head line "Whole account (unsplit)"
   (on standard error with `--json`).
@@ -131,7 +132,10 @@ These fields read the expected values and candidates for the write that hands a 
   cards (no session to receive) · oldest t" when it is not 0, and "none in the first 500 cards · later cards not counted" when it is 0 with
   `clipped` (a real 0 stays silent).
 - `GET /api/v1/receivers?project=P&item=<id>` (the server board's `/ui/receivers.json` - the same handler): `{project, item, at, receiver,
-  hold{holder, since, label}, candidates[], same_asker[], truncated}`. Candidates are the open conversations in the scope with the asker
+  hold{holder, since, label, machine, cc}, candidates[], same_asker[], truncated}`. The `machine` · `cc` of `hold` are the holding
+  session row's current conversation - whether a handoff releases that hold is told by this whole conversation, not by the label (the
+  label carries only the first 8 characters of the cc, so two different conversations can share it). A handoff 409's `current.cards[]`
+  also carries `holder` · `holder_label` · `holder_machine` · `holder_cc` · `since` for a held card. Candidates are the open conversations in the scope with the asker
   limit lifted (the card's project, its root, the conversations of the card's sessions) that pass the same target check as the handoff
   write; the current asking conversation itself is left out. The receiving accounts are, per candidate, the ones after handing to that
   conversation (a claim held by another conversation is released by the handoff) - the list equals the targets a handoff carrying the
