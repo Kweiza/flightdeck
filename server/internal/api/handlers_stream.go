@@ -24,7 +24,7 @@ import (
 //   - 계획 깨움(Hub.WakePlan - 이 기기에 새 시도 · 재임대)마다 `data: {"kind":"plan"}` - **id 줄이 없다**(알림 커서를 안 움직이는 「시도
 //     목록 다시 읽기」 힌트, 정본은 GET /api/v1/devices/self/attempts). notify 와 같은 인가 관문(emit)을 지난다.
 //   - `: ping` 20초(Options.Heartbeat), 끝은 `: bye <사유>`(보장하지 않는다).
-//   - 그 기기 토큰으로 인가를 지난 요청이 Options.DeviceUnheard(240초) 넘게 없으면 다음 재인가에서 `: bye unheard`(Hub.EndIfUnheard).
+//   - 그 기기 토큰으로 인가를 지난 요청이 Options.DeviceUnheard(240초) 넘게 없으면 다음 재인가에서 `: bye unheard`(Hub.endIfUnheard).
 //   - 커서는 계정 자기 번호 공간이고 **새 알림 전용**이다. 다른 계정의 대상 · 내용 · 전역 머리를 내지 않는다.
 
 // 기기 스트림의 상수.
@@ -61,7 +61,7 @@ const (
 	reasonExpired  = "expired"
 	reasonWrite    = "write"
 	reasonDB       = "db"
-	// reasonUnheard 는 그 기기가 Options.DeviceUnheard 넘게 안 들려 서버가 끊은 것이다(Hub.EndIfUnheard).
+	// reasonUnheard 는 그 기기가 Options.DeviceUnheard 넘게 안 들려 서버가 끊은 것이다(Hub.endIfUnheard).
 	reasonUnheard = "unheard"
 )
 
@@ -231,10 +231,11 @@ func (s *server) withStreamSlot(ctx context.Context, fn func(ctx context.Context
 }
 
 // slotAuth 는 게이트 재판정을 스트림 DB 자리 안에서 한다. 자리를 못 얻으면(예산 넘김 · 끝 · 드레인) 원장 장애 판정이다(503 - 401 로 접지 않는다).
-// started 는 판정을 부르기 직전 시각이다 - 「마지막 성공 인가」를 판정이 끝난 뒤로 적으면 판정 시간만큼 만기 상한이 늘어난다.
+// started 는 판정을 부르기 직전 시각이다 - 「마지막 성공 인가」를 판정이 끝난 뒤로 적으면 판정 시간만큼 만기 상한이 늘어난다. 허브의 단조
+// 시계(Hub.mono)로 뜬다 - 인가 낡음(deviceStream.fresh)과 안 들림 판정이 한 시계라 그 둘의 순서가 시험에서도 운영과 같다.
 func (s *server) slotAuth(ctx context.Context, req auth.Request, then func(ctx context.Context)) (d auth.Decision, started time.Time) {
 	err := s.withStreamSlot(ctx, func(ctx context.Context) error {
-		started = time.Now()
+		started = s.hub.mono()
 		d = s.gate.Authenticate(ctx, req)
 		if d.OK && then != nil {
 			then(ctx)
@@ -411,7 +412,8 @@ type deviceStream struct {
 	role    string // 인가받은 역할 - 박자 재인가가 달라진 것을 보면 bye reauth(역할 바꾸기 신호를 잃은 경우)
 	req     auth.Request
 	cursor  int64
-	// lastAuth 는 마지막 **성공** 인가를 시작한 때다. 그로부터 재인가 주기(Heartbeat)가 지나면 데이터 프레임을 내기 전에 먼저 다시 잰다.
+	// lastAuth 는 마지막 **성공** 인가를 시작한 때다(허브 단조 시계 - slotAuth). 그로부터 재인가 주기(Heartbeat)가 지나면 데이터 프레임을 내기
+	// 전에 먼저 다시 잰다.
 	lastAuth time.Time
 	missed   int    // 잇단 DB 실패 수(재인가 · 쪽 읽기) - 둘이면 bye db. 재인가 성공만 되돌린다
 	pending  bool   // 재인가 · 쪽 읽기를 못 해 미룬 전송이 있다 - 다음 박자에 커서부터 다시 읽는다
@@ -608,18 +610,18 @@ func (ds *deviceStream) plan(ctx context.Context) bool {
 	return alive
 }
 
-// fresh 는 마지막 성공 인가가 재인가 주기 안인가다.
-func (ds *deviceStream) fresh() bool { return time.Since(ds.lastAuth) < ds.s.opt.Heartbeat }
+// fresh 는 마지막 성공 인가가 재인가 주기 안인가다(허브의 단조 시계 - lastAuth 를 뜬 slotAuth 와 같은 시계).
+func (ds *deviceStream) fresh() bool { return ds.s.hub.mono().Sub(ds.lastAuth) < ds.s.opt.Heartbeat }
 
 // reauth 는 게이트로 다시 잰다(자리 안). 거절 · 역할이 달라졌으면 스트림을 닫고 거짓이다. 자리 · 원장을 못 얻으면 그 박자는 건너뛰되 잇단 DB
 // 실패가 둘이면 bye db.
 //
-// ★ 맨 앞에서 그 기기가 안 들리는지 먼저 잰다(Hub.EndIfUnheard) - 앞단 프록시 뒤에서는 서버 소켓의 상대가 로컬 전달기라 ping 쓰기가 늘
+// ★ 맨 앞에서 그 기기가 안 들리는지 먼저 잰다(Hub.endIfUnheard) - 앞단 프록시 뒤에서는 서버 소켓의 상대가 로컬 전달기라 ping 쓰기가 늘
 // 성공해, 잠든 · 망이 끊긴 · 얼어붙은 기기의 스트림이 쓰기 기한으로는 안 끝난다. 재인가는 쉬는 스트림에서는 박자마다, 데이터를 내는
 // 스트림(초기 재생 · 잇단 쪽 · plan)에서는 인가가 Heartbeat 넘게 낡은 뒤 첫 프레임 앞(emit)에서 도므로 바쁜 루프도 이 기한을 지난다. DB 재인가
 // 앞이라 끊을 스트림은 마지막 재인가에 DB 자리를 안 쓴다.
 func (ds *deviceStream) reauth(ctx context.Context) bool {
-	if e, cut := ds.s.hub.EndIfUnheard(ds.sub, ds.s.opt.DeviceUnheard); cut {
+	if e, cut := ds.s.hub.endIfUnheard(ds.sub, ds.s.opt.DeviceUnheard); cut {
 		ds.s.log.InfoContext(ctx, "기기 스트림을 끊는다 - 그 기기가 안 들린다", "machine", auth.Prefix(ds.sub.owner.Machine),
 			"silent_s", int64(e.Silent/time.Second), "floor", e.Floor, "lived_s", int64(e.Lived/time.Second))
 		ds.close(ds.sub.gate.ended()) // 끝 표시는 허브가 했다 - 첫 사유를 그대로 작별로 쓴다

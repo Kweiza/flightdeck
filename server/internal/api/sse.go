@@ -301,7 +301,8 @@ type Sub struct {
 	cand    bool   // 후보 자리를 센다
 	slot    bool   // 기기 스트림 자리를 쥐었다(승격 ~ Unsubscribe)
 	// promoted 는 승격한 때의 단조 시각이다(허브 mono) - 안 들리는 기기 판정의 바닥이다(그 기기의 맥박이 이보다 앞이거나 없으면 이것부터 센다).
-	// 허브 잠금 안에서만 쓰고 읽는다.
+	// 허브 잠금 안에서만 쓰고 읽는다. Promote 가 subDevice 로 올리는 같은 대입에서 찍으므로 기기 구독이면 비지 않는다(비면 판정하지 않는다 -
+	// unheardFor).
 	promoted time.Time
 	gate     *frameGate
 }
@@ -368,23 +369,25 @@ type Hub struct {
 	born       time.Time
 	attachedAt map[string]time.Time
 	clock      *stampClock
-	// heard 는 (계정, 기기)마다 그 기기 토큰으로 인가를 지난 마지막 요청의 단조 시각이다(Heard - 큰 값으로만 오른다). 안 들리는 기기의 스트림을
-	// 끊는 재료다(EndIfUnheard). 지우지 않는다 - 크기는 기동 뒤 기기 토큰으로 인가를 지난 서로 다른 (계정, 기기) 수이고 재시작에 빈다. heardMu 는
-	// 그 잎 잠금이다: 잠금 순서는 Hub.mu → heardMu → frameGate.mu, Heard 는 heardMu 만 잡는다(요청 길이 커밋 길의 Hub.mu 를 안 기다린다).
+	// heard 는 (계정, 기기)마다 그 기기 토큰으로 인가를 지난 마지막 요청의 단조 시각이다(noteHeard - 큰 값으로만 오른다). 안 들리는 기기의
+	// 스트림을 끊는 재료다(endIfUnheard). 지우지 않는다 - 크기는 기동 뒤 기기 토큰으로 인가를 지난 서로 다른 (계정, 기기) 수이고 재시작에 빈다.
+	// heardMu 는 그 잎 잠금이다: 잡는 자리는 noteHeard · lastHeard 둘이고 둘 다 쥔 채 다른 잠금을 잡지 않는다. Hub.mu 아래에서도 잡힌다
+	// (endIfUnheard 의 맥박 읽기 - 잠금 순서 Hub.mu → heardMu). noteHeard 는 heardMu 만 잡는다(요청 길이 커밋 길의 Hub.mu 를 안 기다린다).
 	heardMu sync.Mutex
 	heard   map[heardKey]time.Time
-	// mono 는 맥박 · 승격의 단조 시계다(기본 time.Now 그대로 - 단조 읽기를 벗기는 .UTC() · Round(0) 를 걸지 않는다). 찍기 시계(clock - 서비스
-	// 시계)와 섞지 않는다: 벽시계 걸음이 살아 있는 스트림을 한꺼번에 끊거나 끊기를 늦추지 않게. 시험이 끼운다.
+	// mono 는 기기 스트림의 단조 시계다 - 맥박 · 승격 시각과 인가 낡음(slotAuth 의 시작 시각 · deviceStream.fresh)을 이것 하나로 잰다(기본
+	// time.Now 그대로 - 단조 읽기를 벗기는 .UTC() · Round(0) 를 걸지 않는다). 찍기 시계(clock - 서비스 시계)와 섞지 않는다: 벽시계 걸음이 살아
+	// 있는 스트림을 한꺼번에 끊거나 끊기를 늦추지 않게. 시험이 끼운다 - 하나라서 단조를 밀면 맥박 · 인가가 함께 낡는다(운영과 같은 순서).
 	mono func() time.Time
-	// unheardGap 은 시험의 끼움 자리다: EndIfUnheard 가 허브 잠금을 쥔 뒤 · heardMu 앞에서 불린다(운영은 nil). 그 안에서 허브 잠금을 잡는
-	// 것(End · Drain · Promote)을 부르면 교착이다 - heardMu 만 잡는 Heard 만 부른다.
+	// unheardGap 은 시험의 끼움 자리다: endIfUnheard 가 허브 잠금을 쥔 뒤 · 맥박 읽기 앞에서 불린다(운영은 nil). 그 안에서 허브 잠금을 잡는
+	// 것(End · Drain · Promote)을 부르면 교착이다 - heardMu 만 잡는 noteHeard 만 부른다.
 	unheardGap func()
 }
 
 // heardKey 는 맥박의 열쇠다 - 같은 기기 상한 밀기(Promote)의 열쇠와 같은 (계정, 기기)다.
 type heardKey struct{ account, machine string }
 
-// heardOf 는 스트림 주체의 맥박 열쇠다 - 적는 쪽(Heard - 요청 주체)과 읽는 쪽(EndIfUnheard - 스트림 주인)이 이 하나로 짓는다.
+// heardOf 는 스트림 주체의 맥박 열쇠다 - 적는 쪽(noteHeard - 요청 주체)과 읽는 쪽(endIfUnheard - 스트림 주인)이 이 하나로 짓는다.
 func heardOf(o StreamOwner) heardKey { return heardKey{account: o.Account, machine: o.Machine} }
 
 // stampClock 은 허브의 붙은 시각과 관측의 받은 시각을 한 줄로 찍는 시계다. 두 시각의 선후로 「관측 뒤 새로 붙음」을 가르므로, 찍기를 한
@@ -523,11 +526,11 @@ func (h *Hub) Promote(c *Sub) (int, error) {
 	return evicted, nil
 }
 
-// Heard 는 기기 하나가 서버에 닿았다는 것(맥박)을 적는다 - 부르는 자리는 요청 입구(withAuth)의 게이트 통과 하나다. 계정 기기 토큰 주체만
-// 센다(화면 세션 · 공용 토큰 · 무인증은 아니다 - 남의 기기 id 로 그 기기의 스트림을 붙들 수 없게). 스트림 자신의 재인가(slotAuth)는 서버의
-// 행동이라 맥박이 아니다 - 세면 안 들리는 기기의 스트림이 스스로를 살린다. 시각은 잠금 밖에서 뜨고 잠금 안에서 **큰 값만** 적는다(늦게 잠금을
-// 얻은 요청이 앞 시각으로 되돌리지 않게).
-func (h *Hub) Heard(p auth.Principal) {
+// noteHeard 는 기기 하나가 서버에 닿았다는 것(맥박)을 적는다 - 부르는 자리는 요청 입구(withAuth)의 게이트 통과 하나다(소문자라 꾸러미 밖에서는
+// 못 부른다 - 꾸러미 안의 자리는 TestUnheardCallSites 가 센다). 계정 기기 토큰 주체만 센다(화면 세션 · 공용 토큰 · 무인증은 아니다 - 남의 기기 id
+// 로 그 기기의 스트림을 붙들 수 없게). 스트림 자신의 재인가(slotAuth)는 서버의 행동이라 맥박이 아니다 - 세면 안 들리는 기기의 스트림이 스스로를
+// 살린다. 시각은 잠금 밖에서 뜨고 잠금 안에서 **큰 값만** 적는다(늦게 잠금을 얻은 요청이 앞 시각으로 되돌리지 않게).
+func (h *Hub) noteHeard(p auth.Principal) {
 	if p.Kind != auth.KindDevice || p.AccountID == "" || p.MachineID == "" || p.DeviceToken == "" {
 		return
 	}
@@ -537,6 +540,13 @@ func (h *Hub) Heard(p auth.Principal) {
 	if now.After(h.heard[k]) {
 		h.heard[k] = now
 	}
+}
+
+// lastHeard 는 열쇠 k 의 마지막 맥박이다(없으면 0). heardMu 를 쥔 채 아무 잠금도 잡지 않는다(잎).
+func (h *Hub) lastHeard(k heardKey) time.Time {
+	h.heardMu.Lock()
+	defer h.heardMu.Unlock()
+	return h.heard[k]
 }
 
 // unheardEnd 는 안 들리는 기기 끊기 하나의 로그 재료다(잠금 밖에서 쓴다).
@@ -552,8 +562,12 @@ const (
 )
 
 // unheardFor 는 안 들리는 기기 판정이다. 순수 함수다. 기준은 마지막 맥박과 승격 중 늦은 것이다 - 맥박이 없거나(재시작 뒤 빈 맵 · 안 보임 ≠
-// 안 들림) 승격보다 앞이면 승격이다(같은 열쇠의 옛 맥박이 새 스트림의 나이를 정하지 않는다). 지금 − 기준이 limit 을 **넘으면** 끊는다.
+// 안 들림) 승격보다 앞이면 승격이다(같은 열쇠의 옛 맥박이 새 스트림의 나이를 정하지 않는다). 지금 − 기준이 limit 을 **넘으면** 끊는다. 승격
+// 시각이 없으면(0) 이 스트림의 바닥을 모르므로 판정하지 않는다(끊지 않는다) - 0 을 바닥으로 읽으면 곧장 끊는다.
 func unheardFor(heard, promoted, now time.Time, limit time.Duration) (silent time.Duration, floor string, cut bool) {
+	if promoted.IsZero() {
+		return 0, "", false
+	}
 	base, floor := promoted, floorPromoted
 	if heard.After(promoted) {
 		base, floor = heard, floorHeard
@@ -562,11 +576,12 @@ func unheardFor(heard, promoted, now time.Time, limit time.Duration) (silent tim
 	return silent, floor, silent > limit
 }
 
-// EndIfUnheard 는 기기 스트림 s 의 기기가 limit 넘게 안 들렸으면 끝(unheard)을 표시하고 참이다 - 부르는 자리는 그 스트림의 재인가 맨 앞
-// (deviceStream.reauth) 하나다. 「지금」 표본만 잠금 밖에서 뜨고, 허브 잠금 → heardMu 를 쥔 채 집합 확인 · 맥박 읽기 · 판정 · 끝 표시까지 한다:
-// 그래서 이 임계 구역의 heardMu 읽기가 기준점이다 - 그 앞에 적힌 맥박은 스트림을 살리고, 뒤에 온 맥박은 이미 집합 밖인 스트림을 되살리지
-// 않는다. 이미 끝났거나(철회 · 밀기 · 드레인 - 첫 사유가 이긴다) 기기 스트림이 아니면 아무것도 안 하고 거짓이다.
-func (h *Hub) EndIfUnheard(s *Sub, limit time.Duration) (unheardEnd, bool) {
+// endIfUnheard 는 기기 스트림 s 의 기기가 limit 넘게 안 들렸으면 끝(unheard)을 표시하고 참이다 - 부르는 자리는 그 스트림의 재인가 맨 앞
+// (deviceStream.reauth) 하나다. 「지금」 표본만 잠금 밖에서 뜨고, 허브 잠금을 쥔 채 집합 확인 · 맥박 읽기(lastHeard - 잎) · 판정 · 끝 표시까지
+// 한다: 그래서 이 임계 구역의 맥박 읽기가 기준점이다 - 그 앞에 적힌 맥박은 스트림을 살리고, 뒤에 온 맥박은 이미 끊기로 판정된 · 집합 밖인
+// 스트림을 되살리지 않는다(되살림을 막는 것은 Hub.mu 아래의 집합 소속이다 - 맥박 기록은 집합을 안 본다). 이미 끝났거나(철회 · 밀기 · 드레인 -
+// 첫 사유가 이긴다) 기기 스트림이 아니면 아무것도 안 하고 거짓이다.
+func (h *Hub) endIfUnheard(s *Sub, limit time.Duration) (unheardEnd, bool) {
 	now := h.mono()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -576,9 +591,7 @@ func (h *Hub) EndIfUnheard(s *Sub, limit time.Duration) (unheardEnd, bool) {
 	if _, ok := h.subs[s]; !ok || s.kind != subDevice {
 		return unheardEnd{}, false
 	}
-	h.heardMu.Lock()
-	defer h.heardMu.Unlock()
-	silent, floor, cut := unheardFor(h.heard[heardOf(s.owner)], s.promoted, now, limit)
+	silent, floor, cut := unheardFor(h.lastHeard(heardOf(s.owner)), s.promoted, now, limit)
 	if !cut {
 		return unheardEnd{}, false
 	}

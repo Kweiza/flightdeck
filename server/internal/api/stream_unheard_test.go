@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -22,7 +23,7 @@ import (
 )
 
 // 안 들리는 기기 끊기 시험: 앞단 프록시 뒤에서는 ping 쓰기가 늘 성공해 서버가 잠든 · 망이 끊긴 기기의 스트림을 쓰기 기한으로 못 끊는다. 서버는
-// 그 기기 토큰으로 입구(withAuth)를 지난 마지막 요청을 단조 시각으로 적고(Hub.Heard), 스트림의 재인가 맨 앞(Hub.EndIfUnheard)에서
+// 그 기기 토큰으로 입구(withAuth)를 지난 마지막 요청을 단조 시각으로 적고(Hub.noteHeard), 스트림의 재인가 맨 앞(Hub.endIfUnheard)에서
 // max(마지막 맥박, 승격) 뒤 DeviceUnheard 를 넘었으면 `bye unheard` 로 끊는다. 단조 시계는 허브 칸을 끼워 밀고, 박자는 beats 로 하나씩 일으킨다 -
 // 실시간 대기가 없다.
 
@@ -225,13 +226,13 @@ func TestHubHeardOnlyAccountDeviceTokens(t *testing.T) {
 		h := NewHub(4, nil)
 		p := full
 		spoil(&p)
-		h.Heard(p)
+		h.noteHeard(p)
 		if len(h.heard) != 0 {
 			t.Fatalf("%s: 맥박이 적혔다 %v", name, h.heard)
 		}
 	}
 	h := NewHub(4, nil)
-	h.Heard(full)
+	h.noteHeard(full)
 	if _, ok := h.heard[heardKey{account: "kim", machine: "m-kim"}]; !ok || len(h.heard) != 1 {
 		t.Fatalf("계정 기기 토큰의 맥박이 (계정, 기기) 열쇠로 안 적혔다: %v", h.heard)
 	}
@@ -272,9 +273,10 @@ func TestDeviceStreamUnheardCutUsesNoDBSlot(t *testing.T) {
 }
 
 // U11: 바쁜 루프도 기한을 집행한다 - 초기 재생 · 깨움 하나의 잇단 쪽은 박자 select 로 안 돌아오지만, 인가가 Heartbeat 넘게 낡은 뒤 첫 프레임 앞의
-// 재인가(emit)가 판정을 지난다. 박자 채널은 한 번도 안 울린다. k 번째 notify 를 쓰는 끼움에서 단조를 T 넘기고 인가를 낡게 한다.
+// 재인가(emit)가 판정을 지난다. 박자 채널은 한 번도 안 울린다. 인가 낡음과 안 들림이 한 단조 시계(허브 mono)라 k 번째 notify 를 쓰는 끼움에서
+// 단조를 T 넘기면 인가도 함께 낡는다(Heartbeat 는 운영 기본 20초 < T) - 실시간 대기가 없고, 그 전에는 인가가 낡지 않아 DB 재인가도 안 돈다.
+// 그래서 k 번째까지 나가고 k+1 번째 앞에서 끊긴다.
 func TestDeviceStreamUnheardCutsBusyLoops(t *testing.T) {
-	const heartbeat = 100 * time.Millisecond
 	for _, tc := range []struct {
 		name     string
 		rows, k  int
@@ -286,11 +288,10 @@ func TestDeviceStreamUnheardCutsBusyLoops(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var writes, cutAt atomic.Int32
 			var u *unheardFix
-			u = newUnheardFix(t, func(o *Options) { o.Heartbeat = heartbeat }, func(e *env) {
+			u = newUnheardFix(t, func(o *Options) { o.Heartbeat = 20 * time.Second }, func(e *env) {
 				e.srv.hub.gap = func() {
 					if writes.Add(1) == cutAt.Load() {
-						u.mono.step(unheardT + time.Second)
-						time.Sleep(heartbeat + 50*time.Millisecond) // 다음 데이터 프레임 앞에서 인가가 낡았다
+						u.mono.step(unheardT + time.Second) // 안 들림 · 인가 낡음이 함께 - 이 프레임은 나가고 다음 데이터 프레임 앞에서 잰다
 					}
 				}
 			})
@@ -317,9 +318,9 @@ func TestDeviceStreamUnheardCutsBusyLoops(t *testing.T) {
 					pings++
 				}
 			}
-			if byeOf(rest) != "unheard" || end.err != io.EOF || pings != 0 || notify > tc.k+1 || notify >= tc.rows {
-				t.Fatalf("%s: 작별 %q 끝 %v ping %d notify %d - unheard · EOF · ping 0 · notify ≤ %d(전체 %d 전)", tc.name, byeOf(rest),
-					end.err, pings, notify, tc.k+1, tc.rows)
+			if byeOf(rest) != "unheard" || end.err != io.EOF || pings != 0 || notify != tc.k {
+				t.Fatalf("%s: 작별 %q 끝 %v ping %d notify %d - unheard · EOF · ping 0 · notify %d(전체 %d)", tc.name, byeOf(rest),
+					end.err, pings, notify, tc.k, tc.rows)
 			}
 			if l := metricLine(u.metrics(t), `flightdeck_device_stream_closes_total{reason="unheard"}`); !strings.HasSuffix(l, " 1") {
 				t.Fatalf("%s: 닫힘 지표 %q - unheard 1 이어야 한다", tc.name, l)
@@ -352,31 +353,34 @@ var (
 	kimHeard = auth.Principal{Kind: auth.KindDevice, AccountID: "kim", MachineID: "m-kim", DeviceToken: "fp-kim"}
 )
 
-// U1: 판정은 순수 함수 하나 - 지금 − max(맥박, 승격) 이 문턱을 **넘어야** 끊고, 맥박이 없거나 승격보다 앞이면 바닥은 승격이다.
+// U1: 판정은 순수 함수 하나 - 지금 − max(맥박, 승격) 이 문턱을 **넘어야** 끊고, 맥박이 없거나 승격보다 앞이면 바닥은 승격이다. 승격 시각이
+// 없으면(0) 바닥을 모르므로 판정하지 않는다(안 보임 ≠ 없음 - 0 을 바닥으로 읽으면 곧장 끊는다).
 func TestUnheardFor(t *testing.T) {
 	p := monoBase
 	for _, c := range []struct {
-		name       string
-		heard, now time.Time
-		silent     time.Duration
-		floor      string
-		cut        bool
+		name                 string
+		heard, promoted, now time.Time
+		silent               time.Duration
+		floor                string
+		cut                  bool
 	}{
-		{"맥박 없음 · 정확히 T", time.Time{}, p.Add(unheardT), unheardT, floorPromoted, false},
-		{"맥박 없음 · T + 1ns", time.Time{}, p.Add(unheardT + 1), unheardT + 1, floorPromoted, true},
-		{"맥박이 승격 앞", p.Add(-time.Second), p.Add(unheardT + 1), unheardT + 1, floorPromoted, true},
-		{"맥박이 승격과 같음", p, p.Add(unheardT + 1), unheardT + 1, floorPromoted, true},
-		{"맥박이 승격 뒤 · 맥박에서 T 안", p.Add(10 * time.Second), p.Add(unheardT + 1), unheardT - 10*time.Second + 1, floorHeard, false},
-		{"맥박이 승격 뒤 · 맥박에서 T + 1ns", p.Add(10 * time.Second), p.Add(10*time.Second + unheardT + 1), unheardT + 1, floorHeard, true},
+		{"맥박 없음 · 정확히 T", time.Time{}, p, p.Add(unheardT), unheardT, floorPromoted, false},
+		{"맥박 없음 · T + 1ns", time.Time{}, p, p.Add(unheardT + 1), unheardT + 1, floorPromoted, true},
+		{"맥박이 승격 앞", p.Add(-time.Second), p, p.Add(unheardT + 1), unheardT + 1, floorPromoted, true},
+		{"맥박이 승격과 같음", p, p, p.Add(unheardT + 1), unheardT + 1, floorPromoted, true},
+		{"맥박이 승격 뒤 · 맥박에서 T 안", p.Add(10 * time.Second), p, p.Add(unheardT + 1), unheardT - 10*time.Second + 1, floorHeard, false},
+		{"맥박이 승격 뒤 · 맥박에서 T + 1ns", p.Add(10 * time.Second), p, p.Add(10*time.Second + unheardT + 1), unheardT + 1, floorHeard, true},
+		{"승격 시각 없음 · 맥박 없음", time.Time{}, time.Time{}, p.Add(unheardT + 1), 0, "", false},
+		{"승격 시각 없음 · 맥박은 T 넘게 앞", p, time.Time{}, p.Add(unheardT + 1), 0, "", false},
 	} {
-		silent, floor, cut := unheardFor(c.heard, p, c.now, unheardT)
+		silent, floor, cut := unheardFor(c.heard, c.promoted, c.now, unheardT)
 		if silent != c.silent || floor != c.floor || cut != c.cut {
 			t.Errorf("%s: (%v, %s, %v) - (%v, %s, %v) 여야 한다", c.name, silent, floor, cut, c.silent, c.floor, c.cut)
 		}
 	}
 }
 
-// U7: 첫 사유가 이긴다(허브 단위, 차례대로) - 철회 · 드레인 · 밀기로 이미 끝난 구독에는 EndIfUnheard 가 아무것도 안 하고 거짓이다. 같은 단조에서
+// U7: 첫 사유가 이긴다(허브 단위, 차례대로) - 철회 · 드레인 · 밀기로 이미 끝난 구독에는 endIfUnheard 가 아무것도 안 하고 거짓이다. 같은 단조에서
 // 안 끝난 구독은 참이다(대조).
 func TestHubEndIfUnheardFirstReasonWins(t *testing.T) {
 	h, mono, promote := unheardHub(t)
@@ -386,41 +390,87 @@ func TestHubEndIfUnheardFirstReasonWins(t *testing.T) {
 	mono.step(unheardT + time.Second)
 	h.End(store.CredentialEnd{Kind: store.EndMachine, ID: "m-kim", Reason: store.EndRevoked})
 	for s, want := range map[*Sub]string{revoked: store.EndRevoked, evicted: reasonEvicted} {
-		if _, cut := h.EndIfUnheard(s, unheardT); cut || s.gate.ended() != want {
+		if _, cut := h.endIfUnheard(s, unheardT); cut || s.gate.ended() != want {
 			t.Fatalf("이미 %s 로 끝난 구독: 끊음 %v 사유 %q", want, cut, s.gate.ended())
 		}
 	}
-	if e, cut := h.EndIfUnheard(live, unheardT); !cut || live.gate.ended() != reasonUnheard || e.Floor != floorPromoted || e.Silent != unheardT+time.Second {
+	if e, cut := h.endIfUnheard(live, unheardT); !cut || live.gate.ended() != reasonUnheard || e.Floor != floorPromoted || e.Silent != unheardT+time.Second {
 		t.Fatalf("대조 - 안 끝난 구독: 끊음 %v 사유 %q %+v", cut, live.gate.ended(), e)
 	}
 	drained := promote(StreamOwner{Account: "lee", Machine: "m-lee2"})
 	mono.step(unheardT + time.Second)
 	h.Drain()
-	if _, cut := h.EndIfUnheard(drained, unheardT); cut || drained.gate.ended() != reasonDraining {
+	if _, cut := h.endIfUnheard(drained, unheardT); cut || drained.gate.ended() != reasonDraining {
 		t.Fatalf("드레인 뒤: 끊음 %v 사유 %q", cut, drained.gate.ended())
 	}
 }
 
-// U13: 기록 순서 - 기준점은 EndIfUnheard 의 허브 잠금 → heardMu 임계 구역이다.
-// (가) 맥박 먼저: 허브 잠금을 쥔 뒤 · heardMu 앞(끼움)에 온 맥박은 스트림을 살린다.
+// U7(종류): 후보(승격 전)와 화면 구독은 안 들림 판정의 대상이 아니다 - 거짓 · 끝 표시 없음. 두 구독에 승격 시각을 억지로 찍어 둔다: 0 바닥
+// 겹(unheardFor 의 「승격 시각 없음」)과 따로 종류 겹(subDevice)만 잰다.
+func TestHubEndIfUnheardOnlyDeviceStreams(t *testing.T) {
+	h, mono, _ := unheardHub(t)
+	cand, err := h.Candidate(kimOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	screen := h.Subscribe("", StreamOwner{Account: "kim", WebSession: "web-kim"})
+	h.mu.Lock()
+	cand.promoted, screen.promoted = mono.now(), mono.now()
+	h.mu.Unlock()
+	mono.step(unheardT + time.Second)
+	for name, s := range map[string]*Sub{"후보": cand, "화면": screen} {
+		if _, cut := h.endIfUnheard(s, unheardT); cut || s.gate.ended() != "" {
+			t.Fatalf("%s 구독: 끊음 %v 사유 %q - 거짓 · 끝 표시 없음이어야 한다", name, cut, s.gate.ended())
+		}
+	}
+}
+
+// U7(재인가 단위): 이미 철회로 끝난 스트림의 재인가는 단조가 T 를 넘었어도 첫 사유(revoked)로 닫고 안 들림 INFO 줄을 안 남긴다. 판정이 집합 밖
+// 구독도 끊었다고 답하면(집합 확인 없이 참) 작별 · 지표는 첫 사유 그대로라 못 보고, 이 줄만 드러낸다.
+func TestDeviceStreamReauthAfterEndLeavesNoUnheardLine(t *testing.T) {
+	u := newUnheardFix(t, nil, nil)
+	h := u.e.srv.hub
+	c, err := h.Candidate(kimOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Unsubscribe(c)
+	if _, err := h.Promote(c); err != nil {
+		t.Fatal(err)
+	}
+	u.mono.step(unheardT + time.Second)
+	h.End(store.CredentialEnd{Kind: store.EndMachine, ID: kimOwner.Machine, Reason: store.EndRevoked})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // 끝난 스트림의 문맥(끝 표시가 취소한다) - DB 재인가가 자리를 못 얻어도 끝 사유가 먼저다
+	ds := &deviceStream{s: u.e.srv, w: io.Discard, sub: c, account: kimOwner.Account}
+	if alive := ds.reauth(ctx); alive || ds.why != store.EndRevoked {
+		t.Fatalf("철회로 끝난 스트림의 재인가: 산다 %v · 사유 %q - 거짓 · revoked 여야 한다", alive, ds.why)
+	}
+	if raw, _ := u.unheardLogs(t); len(raw) != 0 {
+		t.Fatalf("이미 끝난 스트림에 안 들림 INFO 줄: %v", raw)
+	}
+}
+
+// U13: 기록 순서 - 기준점은 endIfUnheard 의 허브 잠금 임계 구역 안의 맥박 읽기다.
+// (가) 맥박 먼저: 허브 잠금을 쥔 뒤 · 맥박 읽기 앞(끼움)에 온 맥박은 스트림을 살린다.
 // (나) 종료 먼저: 끊긴 뒤 온 맥박은 그 구독을 되살리지 않는다(다시 재도 거짓, 그림자의 「지금 붙어 있음」도 거짓).
 // (다) 큰 값: 늦게 잠금을 얻은 앞 시각의 맥박이 뒤 시각을 덮지 않는다.
 func TestHubUnheardRecordOrder(t *testing.T) {
 	h, mono, promote := unheardHub(t)
 	s := promote(kimOwner)
 	mono.step(unheardT + time.Second)
-	h.unheardGap = func() { h.Heard(kimHeard) }
-	if _, cut := h.EndIfUnheard(s, unheardT); cut {
-		t.Fatal("(가) 허브 잠금 뒤 · heardMu 앞에 온 맥박이 스트림을 못 살렸다")
+	h.unheardGap = func() { h.noteHeard(kimHeard) }
+	if _, cut := h.endIfUnheard(s, unheardT); cut {
+		t.Fatal("(가) 허브 잠금 뒤 · 맥박 읽기 앞에 온 맥박이 스트림을 못 살렸다")
 	}
 	h.unheardGap = nil
 
 	mono.step(unheardT + time.Second)
-	if _, cut := h.EndIfUnheard(s, unheardT); !cut {
+	if _, cut := h.endIfUnheard(s, unheardT); !cut {
 		t.Fatal("(나) 전제: 맥박 뒤 T 넘게 안 들렸는데 안 끊겼다")
 	}
-	h.Heard(kimHeard)
-	if _, cut := h.EndIfUnheard(s, unheardT); cut || s.gate.ended() != reasonUnheard {
+	h.noteHeard(kimHeard)
+	if _, cut := h.endIfUnheard(s, unheardT); cut || s.gate.ended() != reasonUnheard {
 		t.Fatalf("(나) 끊긴 뒤 맥박: 다시 끊음 %v 사유 %q", cut, s.gate.ended())
 	}
 	if h.StreamSnapshot().Live["m-kim"] {
@@ -429,16 +479,17 @@ func TestHubUnheardRecordOrder(t *testing.T) {
 
 	lee := auth.Principal{Kind: auth.KindDevice, AccountID: "lee", MachineID: "m-lee", DeviceToken: "fp-lee"}
 	t2 := mono.now()
-	h.Heard(lee)
+	h.noteHeard(lee)
 	mono.step(-10 * time.Second)
-	h.Heard(lee) // 앞 시각을 늦게 적는 요청
+	h.noteHeard(lee) // 앞 시각을 늦게 적는 요청
 	if got := h.heard[heardKey{account: "lee", machine: "m-lee"}]; !got.Equal(t2) {
 		t.Fatalf("(다) 맥박 %v - 큰 값 %v 여야 한다", got, t2)
 	}
 }
 
-// U8: 감사(소스) - Hub.Heard 를 부르는 자리는 요청 입구(withAuth) 하나, EndIfUnheard 를 부르는 자리는 스트림의 재인가(deviceStream.reauth) 하나다.
-// 맥박을 다른 자리(스트림 재인가 · 멱등 재생)에서 세거나 판정을 박자 갈래에만 두면 여기서 빨갛다.
+// U8: 감사(소스) - Hub.noteHeard 를 부르는 자리는 요청 입구(withAuth) 하나, endIfUnheard 를 부르는 자리는 스트림의 재인가(deviceStream.reauth)
+// 하나다. 맥박을 다른 자리(스트림 재인가 · 멱등 재생)에서 세거나 판정을 박자 갈래에만 두면 여기서 빨갛다. 둘 다 소문자라 꾸러미 밖에서는 컴파일러가
+// 막고, 꾸러미 안은 호출만이 아니라 선택자 참조 전부(메서드 값 `f := h.noteHeard` · 메서드 식 · 꾸러미 범위 선언)를 센다.
 func TestUnheardCallSites(t *testing.T) {
 	dir := apiSourceDir(t)
 	entries, err := os.ReadDir(dir)
@@ -458,23 +509,20 @@ func TestUnheardCallSites(t *testing.T) {
 		}
 		files++
 		for _, d := range f.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			name := fn.Name.Name
-			if fn.Recv != nil && len(fn.Recv.List) == 1 {
-				if star, ok := fn.Recv.List[0].Type.(*ast.StarExpr); ok {
-					if id, ok := star.X.(*ast.Ident); ok {
-						name = "(*" + id.Name + ")." + name
+			name := "<꾸러미 범위>"
+			if fn, ok := d.(*ast.FuncDecl); ok {
+				name = fn.Name.Name
+				if fn.Recv != nil && len(fn.Recv.List) == 1 {
+					if star, ok := fn.Recv.List[0].Type.(*ast.StarExpr); ok {
+						if id, ok := star.X.(*ast.Ident); ok {
+							name = "(*" + id.Name + ")." + name
+						}
 					}
 				}
 			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if call, ok := n.(*ast.CallExpr); ok {
-					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Heard" || sel.Sel.Name == "EndIfUnheard") {
-						sites[sel.Sel.Name] = append(sites[sel.Sel.Name], name)
-					}
+			ast.Inspect(d, func(n ast.Node) bool {
+				if sel, ok := n.(*ast.SelectorExpr); ok && (sel.Sel.Name == "noteHeard" || sel.Sel.Name == "endIfUnheard") {
+					sites[sel.Sel.Name] = append(sites[sel.Sel.Name], name)
 				}
 				return true
 			})
@@ -483,7 +531,7 @@ func TestUnheardCallSites(t *testing.T) {
 	if files < 10 {
 		t.Fatalf("훑은 소스 %d 개 - 훑기가 무너졌다", files)
 	}
-	if !slices.Equal(sites["Heard"], []string{"(*server).withAuth"}) || !slices.Equal(sites["EndIfUnheard"], []string{"(*deviceStream).reauth"}) {
-		t.Fatalf("부르는 자리 %v - Heard 는 withAuth 하나, EndIfUnheard 는 deviceStream.reauth 하나여야 한다", sites)
+	if !slices.Equal(sites["noteHeard"], []string{"(*server).withAuth"}) || !slices.Equal(sites["endIfUnheard"], []string{"(*deviceStream).reauth"}) {
+		t.Fatalf("참조 자리 %v - noteHeard 는 withAuth 하나, endIfUnheard 는 deviceStream.reauth 하나여야 한다", sites)
 	}
 }
