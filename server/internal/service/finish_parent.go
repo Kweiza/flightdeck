@@ -202,17 +202,18 @@ func finishLeavesNoTrace(err error) bool {
 // 조회 실패는 여기서 막지 않고 트랜잭션에 맡긴다(없음은 종료가 NFItem 을, 못 읽음은 같은 표를 잠금 안에서 다시 읽는 쪽이 낸다). 조회
 // 실패를 「열림」으로 접어도 닫힌 항목을 다시 닫지 못한다 - 술어가 막고, 그 갈래도 자국 0 이다(finishLeavesNoTrace).
 //
-// ★ 차례 조건(ExpectTurn)을 실은 마무리는 닫힌 카드에서 409 turn_changed 다 - 닫힌 카드에는 열린 물은 차례가 없다(지금 차례 0). 잠금
-// 안에서는 관문이 같은 판정(judge.TurnGone(expect, 0))을 종료 술어보다 먼저 내므로, 남이 잠금 전에 닫았든 이 읽기 전에 닫았든 다시 태우기는
-// 같은 인계(「차례가 바뀌었다」)를 받는다. 세대 조건(ExpectMark)만 실은 마무리도 같다(judge.MarkGone(expect, 0) - 409 receiver_changed).
+// ★ 차례 조건(ExpectTurn)을 실은 마무리는 닫힌 카드에서 409 turn_changed 다 - 닫힌 카드에는 열린 물은 차례가 없다(빈 물은 차례). 잠금
+// 안에서는 관문이 같은 판정(judge.GateWant.Miss - wantRefusal 하나)을 종료 술어보다 먼저 내므로, 남이 잠금 전에 닫았든 이 읽기 전에 닫았든
+// 다시 태우기는 같은 인계(「차례가 바뀌었다」)를 받는다. 세대 조건(ExpectMark)만 실은 마무리도 같다(409 receiver_changed).
 func (s *Service) refuseClosedFinish(ctx context.Context, in FinishInput) error {
 	err := s.st.ClosedItemRefusal(ctx, in.Project, in.ItemID, in.Outcome)
 	var closed *store.ItemClosedError
+	if errors.As(err, &closed) {
+		if werr := wantRefusal(in.Project, in.ItemID, judge.GateWant{Turn: in.ExpectTurn, Mark: in.ExpectMark}, judge.AskedOpen{}); werr != nil {
+			return werr
+		}
+	}
 	switch {
-	case errors.As(err, &closed) && judge.TurnGone(in.ExpectTurn, 0):
-		return &TurnChangedError{Project: in.Project, Item: in.ItemID, Expect: in.ExpectTurn}
-	case errors.As(err, &closed) && judge.MarkGone(in.ExpectMark, 0):
-		return &ReceiverChangedError{Project: in.Project, Item: in.ItemID, Expect: in.ExpectMark}
 	case errors.As(err, &closed):
 		return err
 	case err != nil && !errors.Is(err, store.ErrNotFound):

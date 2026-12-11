@@ -527,6 +527,14 @@ func TestDelivery(t *testing.T) {
 			ended(1, 1, 1, model.OutcomeFailed, model.WhyNotLocal, planAt(time.Minute)),
 			ended(2, 1, 2, model.OutcomeExpired, model.WhyLease, planAt(2*time.Minute))}, planAt(time.Hour),
 			&model.Delivery{State: model.DeliveryWaiting, Rounds: 1}, nil, 0},
+		// 넘기기가 다른 대화로 옮겨 끝낸 시도(expired · reassigned)는 「넘겨짐」 표지다 - 상태 줄과 따로 잰다(S5).
+		{"넘겨짐 표지", model.RingLedger, open, []PlanAttempt{
+			ended(1, 1, 1, model.OutcomeExpired, model.WhyReassigned, planAt(time.Minute))}, planAt(time.Hour),
+			&model.Delivery{State: model.DeliveryWaiting, Rounds: 1, Reassigned: true}, nil, 0},
+		{"넘겨진 뒤 새 대화에 전달", model.RingLedger, open, []PlanAttempt{
+			ended(1, 1, 1, model.OutcomeExpired, model.WhyReassigned, planAt(time.Minute)),
+			ended(2, 1, 1, model.OutcomeDelivered, "", planAt(2*time.Minute))}, planAt(3 * time.Minute),
+			&model.Delivery{State: model.DeliveryDelivered, Rounds: 1, Reassigned: true}, ptr(planAt(2 * time.Minute)), 1},
 	}
 	for _, c := range cases {
 		got := Delivery(c.ringBy, c.target, c.atts, c.now)

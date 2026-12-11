@@ -50,9 +50,12 @@ type KanbanCard struct {
 	Project string `json:"project"`
 	// Mark 는 칸반(board.json)에서 늘 있다. 카드 상세(item.json)는 표지 스냅숏(ShowItem 의 View)을 못 읽었으면 null 이다 - 다른 시점의
 	// 선점과 rev 0 으로 지어 내지 않는다(안 보임 ≠ 없음).
-	Mark   *board.Mark  `json:"mark"`
-	People board.People `json:"people"`
-	MyTurn string       `json:"my_turn"` // board.MyTurn: todo · back · 빈 글
+	Mark *board.Mark `json:"mark"`
+	// Receiver 는 열린 물은 차례 카드의 받을 세션 칸이다(그 밖이거나 못 읽었으면 null - 못 읽은 것은 receiver 축의 파생 실패 한 줄).
+	// 표지(Mark) 밖에 두는 것은 표지가 끌어 옮기기의 기대값이라서다 - 표시 전용 칸을 섞지 않는다(ShowResult.Receiver 와 같은 칸).
+	Receiver *board.Receiver `json:"receiver,omitempty"`
+	People   board.People    `json:"people"`
+	MyTurn   string          `json:"my_turn"` // board.MyTurn: todo · back · 빈 글
 	// CloseDeclared 는 열린 · 선점 카드의 종료 선언(닫으려다 롤백된 finish - closeDeclarations 와 같은 규칙)이다. 선점이 아니라 항목에 붙는다
 	// - 사람이 그 선점을 회수해도 카드에 남아, 같은 일을 다시 하거나 끝난 일을 폐기할 근거가 된다. 닫힌 카드는 null, 못 읽었으면 null 이고
 	// 그 축이 Failures 한 줄(close_declared)이다. 읽었고 0건이면 0 값이다.
@@ -208,6 +211,9 @@ type KanbanView struct {
 	SubprojectHealth *KanbanHealth `json:"subproject_health"`
 	// Sent 는 보는 계정이 보낸 원장 알림의 전달 집계다(카드 칩 · 머리 한 줄 - kanban_sent.go). 계정 없는 주체 · 못 읽음이면 null 이다.
 	Sent *KanbanSent `json:"sent"`
+	// ReceiverWaits 는 받을 세션 없는 카드의 답 대기 집계다(머리 「받을 세션 없음 n장 · 가장 오래 t」 - receivers.go). 못 읽으면 null 이고 실패
+	// 한 줄(receiver)이다. 원장 「전달 대기」(Sent)와 따로 센다.
+	ReceiverWaits *ReceiverWaits `json:"receiver_waits"`
 }
 
 // Kanban 은 프로젝트 하나의 거르지 않은 칸반 한 장을 낸다. done 은 끝남 열에 실을 장 수다(KanbanDone 으로 접는다).
@@ -223,7 +229,7 @@ func (s *Service) KanbanQuery(ctx context.Context, in BoardQueryInput) (KanbanVi
 		return KanbanView{}, err
 	}
 	project := q.view.Project
-	view := KanbanView{BoardQueryView: q.view, Glance: q.glance}
+	view := KanbanView{BoardQueryView: q.view, Glance: q.glance, ReceiverWaits: q.waits}
 	view.SubprojectHealth = s.kanbanHealth(ctx, project, q.snap, q.axes.HealthBy, q.d)
 	s.branchCoordinators(ctx, project, q.branchView, q.snap.Sessions, q.accounts, q.d)
 	s.setUnfilled(project, q.owed)
@@ -321,7 +327,8 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 	}
 	facts := peopleFacts(it, c.Column, ppl.CreatedBy, workerFacts(it, c.Column, ppl.Claim, ppl.Sessions, branches), accounts)
 	out := KanbanItemView{Project: project, At: now, Item: it, View: res.View, Viewer: viewer, Family: res.Family,
-		Card: KanbanCard{Card: c, Project: project, Mark: mark, People: board.PeopleOf(facts), MyTurn: board.MyTurn(facts, viewerID),
+		Card: KanbanCard{Card: c, Project: project, Mark: mark, Receiver: res.Receiver, People: board.PeopleOf(facts),
+			MyTurn: board.MyTurn(facts, viewerID),
 			Family: kanbanFamilyFrom(it.State, res.Family), After: kanbanAfters(project, it.After, nil)},
 		Judgments: make([]KanbanJudgment, 0, len(res.Judgments)), Revisions: make([]KanbanRevision, 0, len(res.Revisions)),
 		BodyRest: rest}

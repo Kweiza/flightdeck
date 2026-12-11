@@ -24,7 +24,7 @@ const (
 	// (AskerGate 의 미리 보기 - Candidate.Asker). 물은 대화가 조용해지면(유예 뒤) 풀린다.
 	RejectAskerOnly = "asker-only"
 	// RejectAskerUnfit 은 받을 세션이 없거나 조용한 차례의 답을 이 세션이 맡을 수 없다는 것이다 - pick 대기열이 받을 대화를 정하지 못해
-	// 409 asker_unfit 으로 막았다(묶음 구성원의 탈락 - 추천 축은 아직 이것으로 거르지 않는다).
+	// 409 asker_unfit 으로 막는다(묶음 구성원의 탈락, 추천은 그 미리 보기 Candidate.QueueUnfit 로 거른다 - ④d).
 	RejectAskerUnfit = "asker-unfit"
 
 	// RejectNotTop 은 **거르는 축이 아니다.** 적격이었으나 추천 1건에 못 든 항목이다.
@@ -61,6 +61,11 @@ type Candidate struct {
 	// ★ 꼬리표로 차례를 재는 유일한 배제다(위 Needs 의 「labels 는 어떤 배제 판정에도 안 쓴다」의 예외): 꼬리표는 「차례가 열렸나」만
 	// 말하고, 누구 몫인지는 진입 기록(물은 세션)이 정한다.
 	Asker GateVerdict
+
+	// QueueUnfit 은 이 세션이 지금 이 카드를 집는다면의 pick 대기열 판정이다(관문이 받을 세션 없음 · 조용함으로 열 때만 잰다 - service 의
+	// 대기열 판정과 같은 함수의 미리 보기). 빈 글은 「맞다 · 재지 않았다」, 아니면 그 사유(FitWhy - 받을 대화 없음은 FitNoCoordinator)이고
+	// 탈락 사유 asker-unfit 이다. 순위 · 기아 가중에는 안 쓴다.
+	QueueUnfit FitWhy
 
 	// Overlaps 는 **탈락 사유가 아니다.** 이 항목의 경로가 살아 있는 다른 세션과 겹친다는
 	// 사실을 알리기만 한다(설계 §5: "거르지 않고 알린다").
@@ -229,6 +234,12 @@ func rejectionsFor(c Candidate, in EligibleInput) []model.Rejection {
 	if c.Asker.Refused() {
 		out = append(out, model.Rejection{Item: id, Reason: RejectAskerOnly,
 			Detail: fmt.Sprintf("살아 있는 다른 대화가 물은 차례다 - %s 뒤 풀린다", c.Asker.AliveUntil.UTC().Format(time.RFC3339))})
+	}
+
+	// ④d pick 대기열. 명시 선점(service.pickQueue)은 잠금 안에서 같은 판정을 다시 잰다 - 이것은 그 미리 보기다.
+	if c.QueueUnfit != "" {
+		out = append(out, model.Rejection{Item: id, Reason: RejectAskerUnfit,
+			Detail: fmt.Sprintf("받을 세션이 없는 답이다 - 이 세션이 맡을 수 없다(%s)", c.QueueUnfit)})
 	}
 
 	// ⑤ 자원. Needs 순서대로 본다 — 맵을 순회하면 같은 입력에 사유 순서가 흔들린다.

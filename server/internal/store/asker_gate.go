@@ -209,60 +209,39 @@ type CardGate struct {
 	Verdict judge.GateVerdict
 }
 
-// askerGatesChunk 는 AskerGatesIn 이 카드 행을 한 질의로 읽는 id 수다.
-const askerGatesChunk = 200
-
 // AskerGatesIn 은 읽는 면 q(한 읽기 스냅숏)에서 카드 keys 마다 관문 미리 보기를 낸다: 부른 대화 writer(nil 이면 세션 없는 부름)가 op 를
 // 한다면 judge.AskerGate 가 무엇을 낼까. 수신함 가르기(judge.InboxShare)와 추천의 asker-only 가 쓴다 - 판정은 쓰기 관문과 같은 함수 ·
 // 같은 재료 규칙(cardAsked · fillGate)이고, 쓰기 Tx 밖의 미리 보기라 실제 쓰기는 그 Tx 안에서 다시 잰다.
 //
-// ★ 카드 동일성은 (project, item) 이다 - 같은 id 의 두 프로젝트 카드는 따로 판정하고, 물은 차례의 경계는 카드마다 같은 규칙(askedTurnFrom -
-// 이동 경계 · 생성 시각)으로 짓는다. 질의는 카드 수에 비례하지 않는다: 카드 행과 물은 차례 경계는 프로젝트마다 묶음 하나씩(askedTurnsIn),
-// 물은 대화의 관측은 대화마다 한 번이다(선점 행은 finish 미리 보기만 카드마다 읽는다 - 수신함 · 추천은 pick 이라 안 읽는다). 없는 카드는
-// 차례 밖이다. 읽기 오류는 오류다(못 읽은 것을 「차례 밖」으로 접어 보이지 않는다).
+// ★ 카드의 물은 차례는 받을 세션 읽기(ReceiversIn)와 같은 일괄 읽기(askedOpensIn) 하나다. 물은 대화의 관측은 대화마다 한 번이다(선점 행은
+// finish 미리 보기만 카드마다 읽는다 - 수신함 · 추천은 pick 이라 안 읽는다). 없는 카드 · 차례 밖 카드는 OpenNoTurn 이다. 읽기 오류는
+// 오류다(못 읽은 것을 「차례 밖」으로 접어 보이지 않는다).
 func AskerGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.ItemRef, writer *judge.CardSession, authMachine string,
 	now time.Time) (map[model.ItemRef]CardGate, error) {
+	opens, err := askedOpensIn(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
 	out := make(map[model.ItemRef]CardGate, len(keys))
-	byProject := map[string][]string{}
-	var projects []string
 	for _, k := range keys {
-		if _, dup := out[k]; dup {
-			continue
-		}
 		out[k] = CardGate{Verdict: judge.GateVerdict{Kind: judge.OpenNoTurn}}
-		if _, ok := byProject[k.Project]; !ok {
-			projects = append(projects, k.Project)
-		}
-		byProject[k.Project] = append(byProject[k.Project], k.Item)
 	}
-	type row struct{ labels, state, born string }
-	rows := map[model.ItemRef]row{}
-	for _, p := range projects {
-		ids := byProject[p]
-		for len(ids) > 0 {
-			n := min(len(ids), askerGatesChunk)
-			args := []any{p}
-			for _, id := range ids[:n] {
-				args = append(args, id)
-			}
-			err := eachRow(ctx, q, `SELECT id, labels, state, created_at FROM item WHERE project = ? AND id IN (`+qmarks(n)+`)`, args,
-				"관문 미리 보기 카드", func(rs *rowSet) error {
-					var id string
-					var r row
-					if err := rs.Scan(&id, &r.labels, &r.state, &r.born); err != nil {
-						return err
-					}
-					rows[model.ItemRef{Project: p, Item: id}] = r
-					return nil
-				})
-			if err != nil {
-				return nil, err
-			}
-			ids = ids[n:]
+	seenOf := seenCache(ctx, q)
+	for k, open := range opens {
+		in := open.Gate(op, writer, authMachine, now)
+		if in, err = fillGate(ctx, q, k.Project, k.Item, in, seenOf); err != nil {
+			return nil, err
 		}
+		v, _ := judge.AskerGateStep(in)
+		out[k] = CardGate{Open: open, Verdict: v}
 	}
+	return out, nil
+}
+
+// seenCache 는 읽는 면 q 의 대화 관측 읽기(conversationSeenIn)를 대화마다 한 번으로 묶는다(한 일괄 읽기 안에서만 쓴다).
+func seenCache(ctx context.Context, q Reader) func(machine, cc string) (*judge.ConversationSeen, error) {
 	seen := map[[2]string]*judge.ConversationSeen{}
-	seenOf := func(machine, cc string) (*judge.ConversationSeen, error) {
+	return func(machine, cc string) (*judge.ConversationSeen, error) {
 		k := [2]string{machine, cc}
 		if v, ok := seen[k]; ok {
 			return v, nil
@@ -274,21 +253,67 @@ func AskerGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.I
 		seen[k] = v
 		return v, nil
 	}
-	// 열린 물은 차례 카드만 경계를 읽는다(cardAsked 의 앞 거름과 같은 판정) - 프로젝트마다 묶음 하나다.
-	turnBorn := map[string]map[string]time.Time{}
-	for k, r := range rows {
-		if !cardTurnOpen(r.labels, r.state) {
+}
+
+// askedOpensChunk 는 askedOpensIn 이 카드 행을 한 질의로 읽는 id 수다.
+const askedOpensChunk = 200
+
+// askedOpensIn 은 읽는 면 q 에서 카드 keys 가운데 열린 물은 차례 카드마다 그 물은 차례(judge.AskedOpen - 차례 · 물은 세션 · 세대 · 넘기기
+// 갈래)를 낸다. 관문 미리 보기(AskerGatesIn)와 받을 세션 읽기(ReceiversIn)가 이것 하나로 읽는다. 없는 카드 · 차례 밖 카드는 결과에 없다.
+//
+// ★ 카드 동일성은 (project, item) 이다 - 같은 id 의 두 프로젝트 카드는 따로 읽고, 물은 차례의 경계는 카드마다 같은 규칙(askedTurnFrom - 이동
+// 경계 · 생성 시각 · 넘기기)으로 짓는다. 질의는 카드 수에 비례하지 않는다: 카드 행과 물은 차례 기록은 프로젝트마다 묶음 하나씩(askedTurnsIn)
+// 이다. 읽기 오류는 오류다.
+func askedOpensIn(ctx context.Context, q Reader, keys []model.ItemRef) (map[model.ItemRef]judge.AskedOpen, error) {
+	byProject := map[string][]string{}
+	var projects []string
+	dup := map[model.ItemRef]bool{}
+	for _, k := range keys {
+		if dup[k] {
 			continue
 		}
-		born, err := parseTime(r.born)
-		if err != nil {
-			return nil, fmt.Errorf("물은 차례 카드 생성 시각 해석 실패(project=%q item=%q): %w", clip(k.Project, 64), clip(k.Item, 64), err)
+		dup[k] = true
+		if _, ok := byProject[k.Project]; !ok {
+			projects = append(projects, k.Project)
 		}
-		if turnBorn[k.Project] == nil {
-			turnBorn[k.Project] = map[string]time.Time{}
-		}
-		turnBorn[k.Project][k.Item] = born
+		byProject[k.Project] = append(byProject[k.Project], k.Item)
 	}
+	// 열린 물은 차례 카드만 경계를 읽는다(cardAsked 의 앞 거름과 같은 판정) - 프로젝트마다 묶음 하나다.
+	turnBorn := map[string]map[string]time.Time{}
+	for _, p := range projects {
+		ids := byProject[p]
+		for len(ids) > 0 {
+			n := min(len(ids), askedOpensChunk)
+			args := []any{p}
+			for _, id := range ids[:n] {
+				args = append(args, id)
+			}
+			err := eachRow(ctx, q, `SELECT id, labels, state, created_at FROM item WHERE project = ? AND id IN (`+qmarks(n)+`)`, args,
+				"물은 차례 카드", func(rs *rowSet) error {
+					var id, labels, state, born string
+					if err := rs.Scan(&id, &labels, &state, &born); err != nil {
+						return err
+					}
+					if !cardTurnOpen(labels, state) {
+						return nil
+					}
+					at, err := parseTime(born)
+					if err != nil {
+						return fmt.Errorf("물은 차례 카드 생성 시각 해석 실패(project=%q item=%q): %w", clip(p, 64), clip(id, 64), err)
+					}
+					if turnBorn[p] == nil {
+						turnBorn[p] = map[string]time.Time{}
+					}
+					turnBorn[p][id] = at
+					return nil
+				})
+			if err != nil {
+				return nil, err
+			}
+			ids = ids[n:]
+		}
+	}
+	out := map[model.ItemRef]judge.AskedOpen{}
 	for _, p := range projects {
 		if len(turnBorn[p]) == 0 {
 			continue
@@ -298,14 +323,9 @@ func AskerGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.I
 			return nil, err
 		}
 		for item := range turnBorn[p] {
-			k := model.ItemRef{Project: p, Item: item}
-			open := turns[item].open()
-			in := open.Gate(op, writer, authMachine, now)
-			if in, err = fillGate(ctx, q, k.Project, k.Item, in, seenOf); err != nil {
-				return nil, err
+			if open := turns[item].open(); open.Turn > 0 {
+				out[model.ItemRef{Project: p, Item: item}] = open
 			}
-			v, _ := judge.AskerGateStep(in)
-			out[k] = CardGate{Open: open, Verdict: v}
 		}
 	}
 	return out, nil

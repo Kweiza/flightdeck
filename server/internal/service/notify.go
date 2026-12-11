@@ -283,7 +283,7 @@ func (s *Service) AckNotification(ctx context.Context, in NotifyAckInput) (Notif
 				return err
 			}
 			if judge.TurnBoundAck(ref.Turn, asked) {
-				if _, _, err := s.askerGate(ctx, t, judge.GateAck, ref.Project, ref.Item, in.SessionID, gateWant{}); err != nil {
+				if _, _, err := s.askerGate(ctx, t, judge.GateAck, ref.Project, ref.Item, in.SessionID, judge.GateWant{}); err != nil {
 					return err
 				}
 			}
@@ -360,6 +360,9 @@ type InboxReturned struct {
 	HumanState string           `json:"human_state"`
 	Notes      []InboxHumanNote `json:"notes"`
 	Share      judge.Share      `json:"share,omitempty"`
+	// Handed 는 그 카드의 열린 물은 차례가 넘기기로 정해졌다는 표지다(갈래 judge.HandedBoard · HandedPick - 빈 글이면 진입 기록의 물은 세션).
+	// 넘겨받은 대화에는 그 차례의 앞 맥락이 없다 - 클라이언트가 「카드 본문 · 판단부터 읽어라」를 붙인다. 가르지 않는 열람은 비어 있다.
+	Handed string `json:"handed,omitempty"`
 }
 
 // InboxHumanNote 는 사람 노트 하나다(보드가 세션 없이 남긴 고르기 · 했어 · 옮기기 · 댓글).
@@ -506,6 +509,9 @@ func (s *Service) InboxNotify(ctx context.Context, q InboxQuery) (InboxNotificat
 				return err
 			}
 			card.Share = sh
+			if split != nil {
+				card.Handed = split.gates[k].Open.Handed
+			}
 			out.Returned = append(out.Returned, card)
 		}
 		for _, n := range notes {

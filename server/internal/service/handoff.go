@@ -62,32 +62,18 @@ type HandoffInput struct {
 	Idem  TxIdem
 }
 
-// HandoffReceiver 는 카드 하나의 받을 세션이다(judge.ReceiverView 의 응답 꼴). State 가 빈 글이면 열린 물은 차례가 아니다.
-type HandoffReceiver struct {
-	State      string     `json:"state,omitempty"`
-	Session    string     `json:"session,omitempty"`
-	Machine    string     `json:"machine,omitempty"`
-	CC         string     `json:"cc,omitempty"`
-	Label      string     `json:"label,omitempty"`
-	Turn       int64      `json:"turn"`
-	Mark       int64      `json:"mark"`
-	Handed     string     `json:"handed,omitempty"`
-	LastSeen   *time.Time `json:"last_seen,omitempty"`
-	AliveUntil *time.Time `json:"alive_until,omitempty"`
-}
-
 // HandoffCardResult 는 카드 한 장의 결과다. Result 는 handed · unchanged, Note 는 넘김 노트 id, Released 는 풀은 쥠의 회수 판단 id,
 // ReleasedHolder 는 풀은 쥠의 점유 세션이다(같은 키 재생 때 그 회수의 인가를 지금 주체로 다시 잰다). Receiver 는 같은 Tx 에서 다시 읽은 값이다.
 type HandoffCardResult struct {
-	Project        string          `json:"project"`
-	Item           string          `json:"item"`
-	Result         string          `json:"result"`
-	Turn           int64           `json:"turn"`
-	Mark           int64           `json:"mark"`
-	Note           *string         `json:"note"`
-	Released       *string         `json:"released"`
-	ReleasedHolder string          `json:"released_holder,omitempty"`
-	Receiver       HandoffReceiver `json:"receiver"`
+	Project        string         `json:"project"`
+	Item           string         `json:"item"`
+	Result         string         `json:"result"`
+	Turn           int64          `json:"turn"`
+	Mark           int64          `json:"mark"`
+	Note           *string        `json:"note"`
+	Released       *string        `json:"released"`
+	ReleasedHolder string         `json:"released_holder,omitempty"`
+	Receiver       board.Receiver `json:"receiver"`
 }
 
 // HandoffTarget 은 응답의 받을 대상이다(지금 값 - cc 는 대조를 지난 값).
@@ -107,16 +93,16 @@ type HandoffResult struct {
 
 // handoffCardNow 는 409 의 current 에 싣는 카드 한 장의 지금 값이다. Result 는 그 카드의 판정(거절 코드 · 받을 대상 사유 · ok)이다.
 type handoffCardNow struct {
-	Project     string          `json:"project"`
-	Item        string          `json:"item"`
-	Result      string          `json:"result"`
-	Why         judge.FitWhy    `json:"why,omitempty"`
-	Turn        int64           `json:"turn"`
-	Mark        int64           `json:"mark"`
-	Receiver    HandoffReceiver `json:"receiver"`
-	Holder      string          `json:"holder,omitempty"`
-	HolderLabel string          `json:"holder_label,omitempty"`
-	Since       *time.Time      `json:"since,omitempty"`
+	Project     string         `json:"project"`
+	Item        string         `json:"item"`
+	Result      string         `json:"result"`
+	Why         judge.FitWhy   `json:"why,omitempty"`
+	Turn        int64          `json:"turn"`
+	Mark        int64          `json:"mark"`
+	Receiver    board.Receiver `json:"receiver"`
+	Holder      string         `json:"holder,omitempty"`
+	HolderLabel string         `json:"holder_label,omitempty"`
+	Since       *time.Time     `json:"since,omitempty"`
 }
 
 // handoffNow 는 409 의 current 다(대상과 장마다의 지금 값).
@@ -129,7 +115,7 @@ type handoffNow struct {
 func (in HandoffInput) normalized() (HandoffInput, error) {
 	bad := func(reason string) (HandoffInput, error) {
 		return in, &RecoverBadRequestError{Code: "bad_request", Reason: reason,
-			Guidance: "상세(GET /api/v1/items/{id})의 receiver 로 turn · mark 를 싣고, 받을 대상은 세션 행 id 와 그 cc 를 싣는다."}
+			Guidance: "넘길 후보 읽기(GET /api/v1/receivers)의 receiver 로 turn · mark 를 싣고, 받을 대상은 그 후보의 세션 행 id 와 cc 를 싣는다."}
 	}
 	in.To.Session, in.To.CC = strings.TrimSpace(in.To.Session), strings.TrimSpace(in.To.CC)
 	switch {
@@ -271,7 +257,7 @@ func (s *Service) handoffOnce(ctx context.Context, in HandoffInput, signals map[
 		res := HandoffResult{To: to, Cards: make([]HandoffCardResult, len(plans))}
 		for i, p := range plans {
 			r := HandoffCardResult{Project: p.card.Project, Item: p.card.Item, Result: string(p.step.Kind)}
-			if p.step.Kind == judge.HandoffHanded {
+			if p.step.Kind == judge.HandoffHanded || p.step.Release {
 				if err := s.writeHandoff(t, p, target, to.Label, who, signals, now, &r); err != nil {
 					return err
 				}
@@ -281,7 +267,7 @@ func (s *Service) handoffOnce(ctx context.Context, in HandoffInput, signals map[
 				return err
 			}
 			r.Turn, r.Mark = open.Turn, open.Mark
-			r.Receiver = receiverOf(judge.Receiver(open, tgt.Target.Seen, now), to.Label)
+			r.Receiver = board.ReceiverOf(judge.Receiver(open, tgt.Target.Seen, now), to.Label, "", board.Waiting{})
 			res.Cards[i] = r
 		}
 		return sealTxIdem(s, t, in.Idem, attempt, http.StatusOK, res, &out)
@@ -416,12 +402,15 @@ func fitWhyText(why judge.FitWhy) string {
 		return "그 세션은 이 카드의 프로젝트를 집을 수 없다"
 	case judge.FitTargetGone:
 		return "그 대화가 살아 있지 않다"
+	case judge.FitNoCoordinator:
+		return "이 대화도 띄운 대화도 조정 세션이 아니다"
 	}
 	return string(why)
 }
 
-// writeHandoff 는 카드 한 장의 넘기기 쓰기다: 풀 쥠이 있으면 회수와 같은 함수(reserveReclaim · reclaimTx), 넘기기 기록(HandAsker - 옛 임대
-// 끝내기 · 계획 신호), 넘김 노트(addNoteTx - 받는 계정의 댓글 알림).
+// writeHandoff 는 카드 한 장의 넘기기 쓰기다: 풀 쥠이 있으면 회수와 같은 함수(reserveReclaim · reclaimTx), 넘기면(handed) 넘기기 기록
+// (HandAsker - 옛 임대 끝내기 · 계획 신호)과 넘김 노트(addNoteTx - 받는 계정의 댓글 알림). 쥠만 푸는 판정(released - 받을 대화가 이미 대상)은
+// 회수만 쓴다 - 넘기기 기록이 없어 세대가 그대로다.
 func (s *Service) writeHandoff(t *store.Tx, p handoffPlan, target judge.CardSession, label string, who auth.Principal,
 	signals map[string]string, now time.Time, r *HandoffCardResult) error {
 	var released string
@@ -439,6 +428,9 @@ func (s *Service) writeHandoff(t *store.Tx, p handoffPlan, target judge.CardSess
 		}
 		r.Released, r.ReleasedHolder = &j.ID, p.hold.Holder
 		released = fmt.Sprintf("\n풀은 쥠: %s (%s)", holderLabel, p.hold.Since.UTC().Format(time.RFC3339))
+	}
+	if p.step.Kind != judge.HandoffHanded {
+		return nil
 	}
 	if _, err := t.HandAsker(store.HandoffWrite{Project: p.card.Project, Item: p.card.Item, From: p.open, To: target,
 		Via: judge.HandedBoard, By: who.AccountID, At: now}); err != nil {
@@ -492,34 +484,21 @@ func handoffTargetView(tgt store.HandoffTargetRow, now time.Time) HandoffTarget 
 	return out
 }
 
-// receiverOf 는 받을 세션 판정의 응답 꼴이다(label 은 받을 대화의 표지).
-func receiverOf(v judge.ReceiverView, label string) HandoffReceiver {
-	out := HandoffReceiver{State: string(v.State), Turn: v.Turn, Mark: v.Mark, Handed: v.Handed, LastSeen: v.LastSeen}
-	if a := v.Asker; a != nil {
-		out.Session, out.Machine, out.CC, out.Label = a.ID, a.Machine, a.CC, label
-	}
-	if !v.AliveUntil.IsZero() {
-		until := v.AliveUntil
-		out.AliveUntil = &until
-	}
-	return out
-}
-
 // receiverNow 는 카드의 지금 물은 차례 open 의 받을 세션이다(물은 대화의 관측 · 표지를 이 Tx 에서 읽는다 - 409 current).
-func receiverNow(t *store.Tx, open judge.AskedOpen, now time.Time) (HandoffReceiver, error) {
+func receiverNow(t *store.Tx, open judge.AskedOpen, now time.Time) (board.Receiver, error) {
 	a := open.Asked.Asker
 	if a == nil {
-		return receiverOf(judge.Receiver(open, nil, now), ""), nil
+		return board.ReceiverOf(judge.Receiver(open, nil, now), "", "", board.Waiting{}), nil
 	}
 	seen, err := t.ConversationSeen(a.Machine, a.CC)
 	if err != nil {
-		return HandoffReceiver{}, err
+		return board.Receiver{}, err
 	}
 	label, err := conversationLabel(t, *a)
 	if err != nil {
-		return HandoffReceiver{}, err
+		return board.Receiver{}, err
 	}
-	return receiverOf(judge.Receiver(open, seen, now), label), nil
+	return board.ReceiverOf(judge.Receiver(open, seen, now), label, "", board.Waiting{}), nil
 }
 
 // reauthorizeHandoff 는 같은 키 재생 앞의 재인가다(B1): 첫 응답의 카드마다 지금 주체로 사람 동작 인가(지금 담당자)를, 쥠을 풀었던 카드면
@@ -547,18 +526,14 @@ func (s *Service) reauthorizeHandoff(ctx context.Context, t *store.Tx, who auth.
 // 시도 이벤트 앞이다 - 원장 변화는 pick 의 실패 계측 하나뿐이다.
 type AskerUnfitError struct {
 	Project, Item string
-	Why           judge.FitWhy // 빈 글이면 받을 대화를 정하지 못했다(조정 대화 없음)
+	Why           judge.FitWhy // judge.FitNoCoordinator 면 받을 대화를 정하지 못했다(조정 대화 없음)
 }
 
 func (e *AskerUnfitError) Error() string { return e.Message() }
 
 // Message 는 409 의 message 다.
 func (e *AskerUnfitError) Message() string {
-	why := "이 대화도 띄운 대화도 조정 세션이 아니다"
-	if e.Why != "" {
-		why = fitWhyText(e.Why)
-	}
-	return fmt.Sprintf("카드 %s 는 받을 세션이 없는 답이다 - 이 대화가 맡을 수 없다(%s)", clip(e.Item, 200), why)
+	return fmt.Sprintf("카드 %s 는 받을 세션이 없는 답이다 - 이 대화가 맡을 수 없다(%s)", clip(e.Item, 200), fitWhyText(e.Why))
 }
 
 // Guidance 는 409 의 처방이다.
@@ -567,40 +542,67 @@ func (e *AskerUnfitError) Guidance() string {
 }
 
 // Current 는 409 의 current 다.
-func (e *AskerUnfitError) Current() any {
-	if e.Why == "" {
-		return map[string]any{"why": "no_coordinator"}
-	}
-	return map[string]any{"why": string(e.Why)}
+func (e *AskerUnfitError) Current() any { return map[string]any{"why": string(e.Why)} }
+
+// queueVerdict 는 pick 대기열의 받을 대화 판정이다: 받을 대화 재료(row - 조정 대화가 없으면 nil), 거절 사유(why - 빈 글이면 맞다, 받을
+// 대화 없음은 judge.FitNoCoordinator), 계정 없는 대화의 받는 계정 층 거절(keep - judge.QueueAccountless, 기록 없이 집는다).
+type queueVerdict struct {
+	row  *store.HandoffTargetRow
+	why  judge.FitWhy
+	keep bool
 }
 
-// pickQueue 는 pick 관문 판정이 대기열(OpenNoAsker · OpenAskerGone)이면 받을 대화를 정해 넘기기 쓰기 재료를 낸다 - 판정만 하고 쓰지
-// 않는다(ClaimItem **앞**에서 부르고, 쓰기는 ClaimItem 뒤 같은 Tx 의 HandAsker). 대기열이 아니면 nil 이다. 받을 대화는 진입 기록과 같은
-// 규칙(judge.AskerSessionOf - 무인 작업자는 카드를 띄운 조정 대화로 접는다)이고, 받을 대상 판정(HandoffFit)을 지나야 한다(쓴 대화 자신이면
-// 생존 · 경계는 재지 않는다). 못 정하거나 못 지나면 AskerUnfitError 다.
-func (s *Service) pickQueue(ctx context.Context, t *store.Tx, project, item, session string, in judge.GateInput,
-	v judge.GateVerdict) (*store.HandoffWrite, error) {
-	if v.Kind != judge.OpenNoAsker && v.Kind != judge.OpenAskerGone {
-		return nil, nil
-	}
+// judgeQueue 는 세션 session 이 카드 (project, item)을 지금 now 에 집는다면의 pick 대기열 판정이다(쓰지 않는다). 받을 대화는 진입 기록과
+// 같은 규칙(judge.AskerSessionOf - 무인 작업자는 카드를 띄운 조정 대화로 접는다)이고 받을 대상 판정(HandoffFit)을 지나야 한다(쓴 대화
+// 자신이면 생존 · 경계는 재지 않는다). 명시 선점(pickQueue - 쓰기 Tx)과 추천의 미리 보기(askerPreview - 읽기 스냅숏의 Tx 면)가 이 하나로
+// 잰다.
+func (s *Service) judgeQueue(ctx context.Context, t *store.Tx, project, item, session string, now time.Time) (queueVerdict, error) {
 	row, err := t.QueueTarget(project, item, session)
-	if err != nil {
-		return nil, err
-	}
-	if row == nil {
-		return nil, &AskerUnfitError{Project: project, Item: item}
+	if err != nil || row == nil {
+		return queueVerdict{why: judge.FitNoCoordinator}, err
 	}
 	recipients, err := t.RecipientsAfter(project, item, session)
 	if err != nil {
-		return nil, err
+		return queueVerdict{}, err
 	}
 	inScope, err := pickInScope(ctx, t.Scope(), row.Project, project)
 	if err != nil {
+		return queueVerdict{}, err
+	}
+	why := judge.HandoffFit(row.Target, judge.HandoffCard{Recipients: recipients, InScope: inScope}, now)
+	if judge.QueueAccountless(row.Target, why) {
+		return queueVerdict{row: row, keep: true, why: why}, nil
+	}
+	return queueVerdict{row: row, why: why}, nil
+}
+
+// unfit 은 판정이 대기열을 막는 사유다(빈 글이면 집는다 - 맞거나 계정 없는 대화의 기록 없는 집기).
+func (v queueVerdict) unfit() judge.FitWhy {
+	if v.keep {
+		return ""
+	}
+	return v.why
+}
+
+// pickQueue 는 pick 관문 판정이 대기열(OpenNoAsker · OpenAskerGone)이면 받을 대화를 정해 넘기기 쓰기 재료를 낸다 - 판정만 하고 쓰지
+// 않는다(ClaimItem **앞**에서 부르고, 쓰기는 ClaimItem 뒤 같은 Tx 의 HandAsker). 대기열이 아니면 nil 이다. 판정은 judgeQueue 하나다 - 막히면
+// AskerUnfitError, 계정 없는 대화의 받는 계정 층 거절(judge.QueueAccountless)은 nil(기록 없이 집는다)이다.
+func (s *Service) pickQueue(ctx context.Context, t *store.Tx, project, item, session string, in judge.GateInput,
+	v judge.GateVerdict) (*store.HandoffWrite, error) {
+	if !v.Queued() {
+		return nil, nil
+	}
+	qv, err := s.judgeQueue(ctx, t, project, item, session, in.Now)
+	switch {
+	case err != nil:
 		return nil, err
+	case qv.unfit() != "":
+		return nil, &AskerUnfitError{Project: project, Item: item, Why: qv.unfit()}
+	case qv.keep:
+		s.log.InfoContext(ctx, "pick 대기열: 계정 없는 대화라 받을 대화를 기록하지 않고 집는다", "project", clip(project, 64),
+			"item", clip(item, 64), "session", clip(session, 64), "why", string(qv.why))
+		return nil, nil
 	}
-	if why := judge.HandoffFit(row.Target, judge.HandoffCard{Recipients: recipients, InScope: inScope}, in.Now); why != "" {
-		return nil, &AskerUnfitError{Project: project, Item: item, Why: why}
-	}
-	return &store.HandoffWrite{Project: project, Item: item, From: in.Open(), To: row.Target.Session.CardSession, Via: judge.HandedPick,
+	return &store.HandoffWrite{Project: project, Item: item, From: in.Open(), To: qv.row.Target.Session.CardSession, Via: judge.HandedPick,
 		By: principalOf(ctx).AccountID, Session: session, At: in.Now}, nil
 }

@@ -401,7 +401,7 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		//   · 세대 조건(ExpectTurn · ExpectMark - 다시 태우기만 싣는다)도 여기서 잰다. 그 판정이 닫기 흔적이 확인하지 않을 차례(heldTurn)를 정한다 - 닫은 뒤에는
 		//   카드의 열린 차례를 다시 읽을 수 없다.
 		gateIn, gateV, err := s.askerGate(ctx, t, judge.GateFinish, in.Project, in.ItemID, in.SessionID,
-			gateWant{Turn: in.ExpectTurn, Mark: in.ExpectMark})
+			judge.GateWant{Turn: in.ExpectTurn, Mark: in.ExpectMark})
 		if err != nil {
 			return err
 		}

@@ -402,7 +402,8 @@ type DeliveryResult struct {
 //   - 마지막 회차에 skipped: none(행동한 세션뿐이라 울리지 않았다).
 //   - 그 밖(시도 없음 · 실패 · 기한 만료 · 첫 회차 소진의 쉼): waiting(전달 대기).
 //
-// Rounds 는 지금까지 연 회차 수(시도의 가장 큰 회차)다.
+// Rounds 는 지금까지 연 회차 수(시도의 가장 큰 회차)다. Reassigned 는 넘기기가 다른 대화로 옮겨 끝낸 시도(expired · reassigned)가 있는가다
+// (글 「넘겨짐」 - 상태 줄과 따로 잰다).
 func Delivery(ringBy string, target PlanTarget, attempts []PlanAttempt, now time.Time) DeliveryResult {
 	if ringBy != model.RingLedger {
 		return DeliveryResult{}
@@ -417,7 +418,8 @@ func Delivery(ringBy string, target PlanTarget, attempts []PlanAttempt, now time
 	}
 	last := lastRound(atts)
 	has := func(f func(PlanAttempt) bool) bool { return slices.ContainsFunc(atts, f) }
-	d := model.Delivery{Rounds: last}
+	d := model.Delivery{Rounds: last,
+		Reassigned: has(func(a PlanAttempt) bool { return a.Outcome == model.OutcomeExpired && a.Why == model.WhyReassigned })}
 	switch {
 	case target.Acked:
 		d.State = model.DeliveryAcked

@@ -1105,13 +1105,44 @@ func boardBriefFoot(v service.BoardView) []string {
 	} else {
 		out = append(out, "큐 열림 0건")
 	}
+	if line := receiverWaitsLine(v); line != "" {
+		out = append(out, line)
+	}
 	out = append(out, "자원 점유: "+heldOrNoneLineFor(v.Held, v.Project.ID))
 	return out
+}
+
+// receiverWaitsLine 은 보드의 답 대기열 줄이다(받을 세션 없는 카드에 묶인 열린 답 - service.ReceiverWaits). 0 장 · 칸 없음(옛 서버 · 안 물음)은
+// 빈 글이고, 못 읽었으면(파생 실패 receiver) 「못 읽음」이다 - 칸 없음을 「대기열 없음」으로 접지 않는다.
+func receiverWaitsLine(v service.BoardView) string {
+	w := v.ReceiverWaits
+	if w == nil {
+		for _, f := range v.Failures {
+			if f.Axis == service.AxisReceiver {
+				return "답 대기열(받을 세션 없음) 못 읽음 - fd board 를 다시 읽거나 보드에서 본다"
+			}
+		}
+		return ""
+	}
+	if w.Cards == 0 {
+		return ""
+	}
+	line := fmt.Sprintf("답 대기열 %d장(받을 세션 없음)", w.Cards)
+	if w.Oldest != nil {
+		line += " · 가장 오래 " + FormatAge(v.At.Sub(*w.Oldest))
+	}
+	if w.Clipped {
+		line += " · 상한을 넘어 뒤 카드는 안 셌다"
+	}
+	return line + " - fd-pickup 으로 맡는다"
 }
 
 func boardDetailFoot(v service.BoardView) []string {
 	var out []string
 	out = append(out, fmt.Sprintf("큐 열림 %d건%s", len(v.OpenItems), queueAgeClause(v)))
+	if line := receiverWaitsLine(v); line != "" {
+		out = append(out, line)
+	}
 	for _, it := range v.OpenItems {
 		line := fmt.Sprintf("  · %s · %s — %s", queueItemAge(v.At, it), it.ID, clip(it.Title, 90))
 		if len(it.Paths) > 0 {
@@ -1512,6 +1543,9 @@ func RenderPick(r service.PickResult, now time.Time) string {
 		// 묶음 절 뒤로 밀면 집기 전에 읽는 세션에게 사실상 안 보인다(종료 선언 축이
 		// 같은 이유로 이 자리를 잡았다).
 		b.WriteString(renderTicklerLine(now, it.Labels, ""))
+		if q := r.QueuedAnswer; q.Count > 0 {
+			fmt.Fprintf(&b, "답 옴 · 받을 세션 없음 %s - 집으면 이 세션이 그 답을 맡는다\n", FormatAge(now.Sub(q.Since)))
+		}
 		if len(it.Paths) > 0 {
 			fmt.Fprintf(&b, "경로: %s\n", strings.Join(it.Paths, ", "))
 		}

@@ -230,6 +230,15 @@
    "preview_missing": [],
    "previews": [],
    "project": "cp",
+   "receiver": {
+    "mark": 4,
+    "state": "none",
+    "turn": 4,
+    "waiting": {
+     "count": 1,
+     "since": "<time>"
+    }
+   },
    "state": "open",
    "status_labels": [
     "status:human"
@@ -857,6 +866,12 @@
   ]
  },
  "project": "cp",
+ "receiver_waits": {
+  "cards": 1,
+  "clipped": false,
+  "count": 1,
+  "oldest": "<time>"
+ },
  "sent": {
   "cards": {
    "h2": "waiting",

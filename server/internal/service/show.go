@@ -68,6 +68,11 @@ type ShowResult struct {
 	//   채워 넣지 않는다 - 사람이 본 적 없는 표지가 기대값이 된다).
 	View *board.View `json:"view,omitempty"`
 
+	// Receiver 는 열린 물은 차례 카드의 받을 세션 칸이다(그 밖이거나 못 읽었으면 nil - 못 읽은 것은 receiver 축의 파생 실패 한 줄). View
+	// 와 다른 읽기(표시 전용)다. View 안에 두지 않는 것은 View 가 사람 동작(/act)의 기대값이라 통째로 맞대는 표지이기 때문이다 - 표시
+	// 전용 칸이 섞이면 같은 표지가 읽을 때마다 달라진다. 넘기기는 이 칸의 turn · mark 를 기대값으로 싣는다(잠금 아래에서 다시 잰다).
+	Receiver *board.Receiver `json:"receiver,omitempty"`
+
 	// Claim 은 View 와 같은 스냅숏의 살아 있는 선점 행이다(없으면 nil, View 가 없으면 늘 nil). 카드 상세의 폐기가 본 선점(세션 · 시각)으로
 	// 그대로 싣는다 - 다른 읽기(store.ItemPeople - 표시 전용)의 선점과 섞으면 사람이 본 적 없는 조합이 기대값이 된다. REST · MCP 의 show
 	// 응답 꼴은 그대로 둔다(싣지 않는다).
@@ -149,6 +154,9 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 		fam.Err = s.scopeSafe(ctx, "show 가족", fam.Err) // 범위 판정 실패의 원문(확인 못 한 프로젝트 이름)은 로그에만
 		res = ShowResult{Item: snap.Item, Revisions: snap.Revisions, Judgments: snap.Judgments, View: &v, Claim: snap.Claim,
 			Subproject: branchOfItem(snap.Item, snap.Branch), Family: familyOf(fam, d)}
+		// 받을 세션 칸은 다른 읽기다. 못 읽으면 칸이 없고 receiver 축의 실패 한 줄이다(receivers 가 nil 이면 맵 읽기도 nil 이다).
+		receivers, _ := s.openReceivers(ctx, in.Project, []model.Item{snap.Item}, now, d)
+		res.Receiver = receivers[snap.Item.ID]
 		if snap.Branch.Err != nil {
 			d.fail(store.AxisSubproject, snap.Branch.Err)
 		}

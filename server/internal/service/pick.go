@@ -198,6 +198,11 @@ type PickResult struct {
 	// 방사형으로 붙일 이웃도 애초에 없다(관측할 대상이 없다).
 	Bundle *BundleInfo `json:"bundle,omitempty"`
 
+	// QueuedAnswer 는 추천 선두가 받을 세션 없는 카드(대기열 - 받을 세션 none · quiet)이고 그 차례에 열린 답이 묶여 있다는 표지다(추천 갈래만).
+	// 순위 · 기아 가중 · 탈락에는 안 쓴다(표시 전용). 집으면 이 세션이 그 답을 맡는다(pick 대기열). 표지라 포인터 축(nil = 안 읽음)이 아니라
+	// 값이다: 0 값(칸 생략)은 「표지 없음」이고, 못 읽은 것은 실패 한 줄(receiver)이 따로 말한다 - 다른 갈래는 이 표지를 낼 일이 없다.
+	QueuedAnswer board.Waiting `json:"queued_answer,omitzero"`
+
 	Derived
 }
 
@@ -543,7 +548,7 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 				if _, err := s.requireWriterAs(ctx, t, writeProbe{sessionID: in.SessionID}, "pick"); err != nil {
 					return err
 				}
-				gateIn, gateV, err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID, gateWant{})
+				gateIn, gateV, err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID, judge.GateWant{})
 				if err != nil {
 					return err
 				}
@@ -1125,8 +1130,9 @@ func (s *Service) ackResumedTurn(ctx context.Context, t *store.Tx, project strin
 }
 
 // askerPreview 는 열린 물은 차례 후보(judge.AskedTurnOpen)마다 「이 세션이 지금 집으면」의 물은 차례 관문 판정을 Candidate.Asker 에
-// 싣는다(거절이면 탈락 사유 asker-only - judge 의 ④c). 쓰기 관문과 같은 판정 · 재료 규칙(store.AskerGatesIn)이고 한 읽기 스냅숏이다 - 실제
-// 선점은 pickExplicit 이 잠금 안에서 다시 잰다. 순위 · 기아 가중에는 안 쓴다. 못 읽으면 pick 실패다(안 보임은 없음이 아니다).
+// 싣고(거절이면 탈락 사유 asker-only - judge 의 ④c), 관문이 대기열(받을 세션 없음 · 조용함)로 열면 pick 대기열 판정(judgeQueue)을
+// Candidate.QueueUnfit 에 싣는다(막히면 asker-unfit - ④d). 쓰기 관문 · 대기열과 같은 판정 · 재료 규칙이고 한 읽기 스냅숏이다 - 실제 선점은
+// pickExplicit 이 잠금 안에서 다시 잰다. 순위 · 기아 가중에는 안 쓴다. 못 읽으면 pick 실패다(안 보임은 없음이 아니다).
 func (s *Service) askerPreview(ctx context.Context, sessionID string, cands []judge.Candidate) error {
 	var keys []model.ItemRef
 	for _, c := range cands {
@@ -1137,7 +1143,9 @@ func (s *Service) askerPreview(ctx context.Context, sessionID string, cands []ju
 	if len(keys) == 0 {
 		return nil
 	}
-	return s.st.ReadTx(ctx, func(r store.Reader) error {
+	now := s.now()
+	return s.st.ReadSnapTx(ctx, func(t *store.Tx) error {
+		r := t.Reader()
 		var writer *judge.CardSession
 		if sessionID != "" {
 			w, ok, err := store.SessionConversationIn(ctx, r, sessionID)
@@ -1148,14 +1156,24 @@ func (s *Service) askerPreview(ctx context.Context, sessionID string, cands []ju
 				writer = &w
 			}
 		}
-		gates, err := store.AskerGatesIn(ctx, r, judge.GatePick, keys, writer, store.AuthMachineOf(principalOf(ctx)), s.now())
+		gates, err := store.AskerGatesIn(ctx, r, judge.GatePick, keys, writer, store.AuthMachineOf(principalOf(ctx)), now)
 		if err != nil {
 			return err
 		}
 		for i := range cands {
-			if g, ok := gates[model.ItemRef{Project: cands[i].Item.Project, Item: cands[i].Item.ID}]; ok {
-				cands[i].Asker = g.Verdict
+			g, ok := gates[model.ItemRef{Project: cands[i].Item.Project, Item: cands[i].Item.ID}]
+			if !ok {
+				continue
 			}
+			cands[i].Asker = g.Verdict
+			if !g.Verdict.Queued() || sessionID == "" {
+				continue
+			}
+			qv, err := s.judgeQueue(ctx, t, cands[i].Item.Project, cands[i].Item.ID, sessionID, now)
+			if err != nil {
+				return err
+			}
+			cands[i].QueueUnfit = qv.unfit()
 		}
 		return nil
 	})
@@ -1394,6 +1412,11 @@ func (s *Service) pickRecommend(ctx context.Context, proj model.Project, in Pick
 	// ★ 선두에도 싣는다. renderBundle 은 Members(선두 제외)만 받아 선두를 모르므로,
 	// 구성원 자리에만 심으면 이 사고를 낳은 그 항목에 대해 응답이 통째로 침묵한다.
 	res.CloseDeclared = closeDeclaredOf(closed, item.ID, closeRead)
+	// 대기열 표지는 선두를 고른 **뒤에** 붙인다 - 순위 · 기아 가중 · 탈락에 안 든다(QueuedAnswer 의 머리말).
+	receivers, _ := s.openReceivers(ctx, proj.ID, []model.Item{item}, now, d)
+	if rc := receivers[item.ID]; rc != nil && rc.Waiting != nil {
+		res.QueuedAnswer = *rc.Waiting
+	}
 	if res.Setup == nil {
 		d.note("setup:"+clip(item.ID, 64),
 			"항목 id 가 브랜치·디렉토리 이름으로 안전하지 않아 워크트리 준비 명령을 만들지 않았다")

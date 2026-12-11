@@ -1,6 +1,7 @@
 package judge
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -63,10 +64,9 @@ func TestReceiverTableAndGateInvariant(t *testing.T) {
 		if c.state == "" && v != (ReceiverView{}) {
 			t.Errorf("%s: 차례 밖은 빈 값이어야 한다 %+v", c.name, v)
 		}
-		gate := AskerGate(withSeen(c.open.Gate(GatePick, other, "", handoffNow), c.seen)).Kind
-		queued := gate == OpenNoAsker || gate == OpenAskerGone
-		if waiting := v.State == ReceiverNone || v.State == ReceiverQuiet; waiting != queued {
-			t.Errorf("%s: 불변 깨짐 - Receiver %q, 남의 pick 관문 %q", c.name, v.State, gate)
+		gate := AskerGate(withSeen(c.open.Gate(GatePick, other, "", handoffNow), c.seen))
+		if v.State.Queued() != gate.Queued() {
+			t.Errorf("%s: 불변 깨짐 - Receiver %q, 남의 pick 관문 %q", c.name, v.State, gate.Kind)
 		}
 	}
 }
@@ -178,7 +178,8 @@ func TestHandoffStepLayers(t *testing.T) {
 		{"대상이 쥠 · 본 값 다름", open, false, byB, rel("s-c", since), HandoffClaimChanged, false},
 		{"쥠 없음 · 본 값 실음", open, false, HandoffHold{}, rel("s-c", since), HandoffClaimChanged, false},
 		{"이미 대상 · 세대 달라도 unchanged", selfOpen, false, HandoffHold{}, withMark(want, 12), HandoffUnchanged, false},
-		{"이미 대상 · 남의 쥠을 풀면 넘긴다", selfOpen, false, byC, rel("s-c", since), HandoffHanded, true},
+		{"이미 대상 · 남의 쥠만 푼다(세대 그대로)", selfOpen, false, byC, rel("s-c", since), HandoffReleased, true},
+		{"이미 대상 · 남의 쥠만 풀 때 세대는 안 잰다", selfOpen, false, byC, withMark(rel("s-c", since), 12), HandoffReleased, true},
 		{"세대 다름", open, false, HandoffHold{}, withMark(want, 12), HandoffReceiverChanged, false},
 		{"넘김", open, false, HandoffHold{}, want, HandoffHanded, false},
 		{"옛 기록 차례도 넘긴다", AskedOpen{Turn: 7, Mark: 11}, false, HandoffHold{}, want, HandoffHanded, false},
@@ -188,7 +189,7 @@ func TestHandoffStepLayers(t *testing.T) {
 		if got.Kind != c.kind || got.Release != c.release {
 			t.Errorf("%s: %+v, want %s release %v", c.name, got, c.kind, c.release)
 		}
-		if got.Kind.Refused() == (c.kind == HandoffHanded || c.kind == HandoffUnchanged) {
+		if got.Kind.Refused() == (c.kind == HandoffHanded || c.kind == HandoffUnchanged || c.kind == HandoffReleased) {
 			t.Errorf("%s: Refused 가 판정과 어긋난다", c.name)
 		}
 	}
@@ -271,6 +272,111 @@ func TestMarkGone(t *testing.T) {
 	}{{0, 9, false}, {0, 0, false}, {5, 5, false}, {5, 6, true}, {5, 0, true}} {
 		if got := MarkGone(c.expect, c.mark); got != c.want {
 			t.Errorf("MarkGone(%d, %d) = %v, want %v", c.expect, c.mark, got, c.want)
+		}
+	}
+}
+
+// 관문 조건(I1): 차례가 끝났으면 turn_gone, 본 세대가 지금과 다르면 mark_gone, 세대 조건 없이(0.103 묶음) 넘겨진 차례면 unmarked - 세대를
+// 실었거나 넘기기가 없는 차례 · 차례 조건이 없는 부름은 맞다.
+func TestGateWantMiss(t *testing.T) {
+	handed := AskedOpen{Turn: 7, Mark: 11, Handed: HandedBoard}
+	plain := AskedOpen{Turn: 7, Mark: 3}
+	for _, c := range []struct {
+		name string
+		want GateWant
+		open AskedOpen
+		miss WantMiss
+	}{
+		{"조건 없음", GateWant{}, handed, ""},
+		{"차례 끝남", GateWant{Turn: 6}, handed, WantTurnGone},
+		{"차례 끝남이 세대보다 먼저", GateWant{Turn: 6, Mark: 2}, handed, WantTurnGone},
+		{"세대 다름", GateWant{Turn: 7, Mark: 10}, handed, WantMarkGone},
+		{"세대 맞음", GateWant{Turn: 7, Mark: 11}, handed, ""},
+		{"0.103 묶음 · 넘겨진 차례", GateWant{Turn: 7}, handed, WantUnmarked},
+		{"0.103 묶음 · pick 대기열 차례", GateWant{Turn: 7}, AskedOpen{Turn: 7, Mark: 4, Handed: HandedPick}, WantUnmarked},
+		{"0.103 묶음 · 넘기기 없는 차례", GateWant{Turn: 7}, plain, ""},
+		{"세대만 실음 · 넘겨진 차례", GateWant{Mark: 11}, handed, ""},
+	} {
+		if got := c.want.Miss(c.open); got != c.miss {
+			t.Errorf("%s: Miss = %q, want %q", c.name, got, c.miss)
+		}
+	}
+}
+
+// 계정 없는 대화의 받는 계정 층 거절만 0.103 처럼 기록 없이 집는다(S1) - 계정이 있거나 다른 층의 거절은 아니다.
+func TestQueueAccountless(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		account string
+		why     FitWhy
+		want    bool
+	}{
+		{"계정 없음 · 받는 계정 없음", "", FitNoRecipient, true},
+		{"계정 없음 · 받는 계정 밖", "", FitNotRecipient, true},
+		{"계정 없음 · 맞음", "", "", false},
+		{"계정 없음 · 범위 밖", "", FitOutOfScope, false},
+		{"계정 없음 · 경계 밖", "", FitOutOfBounds, false},
+		{"계정 있음 · 받는 계정 밖", "acc", FitNotRecipient, false},
+	} {
+		if got := QueueAccountless(HandoffTarget{Account: c.account}, c.why); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// 넘길 후보 순서 · 추천: 닿는 후보(칸 순 · 세션 id) → 닿지 않는 후보(마지막 관측 늦은 순 · 관측 없음 끝). 추천은 닿는 첫째, /clear 관계 후보가
+// 닿으면 그것, 닿는 후보가 없거나 물은 대화가 살아 있으면 없다.
+func TestOrderReceiverCandidates(t *testing.T) {
+	at := func(m int) *time.Time { v := handoffNow.Add(-time.Duration(m) * time.Minute); return &v }
+	base := func() []ReceiverCandidate {
+		return []ReceiverCandidate{
+			{Session: "s-old", LastSeen: at(30)},
+			{Session: "s-r3", Rung: 3, LastSeen: at(1)},
+			{Session: "s-none"},
+			{Session: "s-r1b", Rung: 1},
+			{Session: "s-new", LastSeen: at(2)},
+			{Session: "s-r1a", Rung: 1},
+		}
+	}
+	order := func(cs []ReceiverCandidate) []string {
+		var out []string
+		for _, c := range cs {
+			out = append(out, c.Session)
+		}
+		return out
+	}
+	cs := base()
+	rec := OrderReceiverCandidates(cs, ReceiverQuiet)
+	if got, want := order(cs), []string{"s-r1a", "s-r1b", "s-r3", "s-new", "s-old", "s-none"}; !slices.Equal(got, want) {
+		t.Fatalf("순서 %v, want %v", got, want)
+	}
+	if rec != 0 {
+		t.Fatalf("추천 %d, want 0(닿는 첫째)", rec)
+	}
+	cs = base()
+	cs[1].Cleared = true // s-r3
+	if rec := OrderReceiverCandidates(cs, ReceiverNone); rec != 2 || cs[rec].Session != "s-r3" {
+		t.Fatalf("/clear 관계 후보가 닿으면 추천 = %d", rec)
+	}
+	cs = base()
+	cs[0].Cleared = true // s-old - 닿지 않으면 추천하지 않는다
+	if rec := OrderReceiverCandidates(cs, ReceiverQuiet); rec != 0 || cs[rec].Session != "s-r1a" {
+		t.Fatalf("닿지 않는 /clear 후보 = %d", rec)
+	}
+	if rec := OrderReceiverCandidates(base(), ReceiverAlive); rec != -1 {
+		t.Fatalf("물은 대화가 살아 있으면 추천 없음, got %d", rec)
+	}
+	far := []ReceiverCandidate{{Session: "s-b", LastSeen: at(5)}, {Session: "s-a", LastSeen: at(5)}}
+	if rec := OrderReceiverCandidates(far, ReceiverQuiet); rec != -1 || far[0].Session != "s-a" {
+		t.Fatalf("닿는 후보 없음: 추천 %d · 같은 관측은 세션 id 순 %v", rec, order(far))
+	}
+}
+
+// 대기열 상태는 none · quiet 둘이다(관문의 OpenNoAsker · OpenAskerGone 과 같은 집합 - TestReceiverTableAndGateInvariant).
+func TestReceiverStateQueued(t *testing.T) {
+	for st, want := range map[ReceiverState]bool{ReceiverNone: true, ReceiverQuiet: true, ReceiverAlive: false, ReceiverLegacy: false, "": false} {
+		if st.Queued() != want {
+			t.Errorf("%q.Queued() = %v, want %v", st, !want, want)
 		}
 	}
 }

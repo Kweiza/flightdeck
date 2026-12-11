@@ -346,6 +346,18 @@ type ladderScope struct {
 	Keys     []judge.CardSession
 }
 
+// pairs 는 범위의 보조 키 가운데 cc 가 있는 (기계, cc) 쌍이다 - 기기 후보 읽기(store.DeviceCandidateQuery)와 넘길 후보 읽기
+// (store.ReceiverSessionQuery)가 같은 쌍으로 읽는다. 순수 함수다.
+func (sc ladderScope) pairs() []store.MachineCC {
+	var out []store.MachineCC
+	for _, k := range sc.Keys {
+		if k.CC != "" {
+			out = append(out, store.MachineCC{Machine: k.Machine, CC: k.CC})
+		}
+	}
+	return out
+}
+
 // ladderScopeOf 는 카드의 후보 범위다. 계정 사다리 한 벌(accountLadders - 계획기 · 카드 상세 · 조정 세션 줄)이 이것 하나로 범위를 정한다.
 //   - 물은 세션 제한(card.Asked.Only): 물은 대화의 (기계, cc) 하나뿐이다(「없음」이면 빈 범위). 프로젝트 · 루트 · 카드 세션 후보는 그 차례의
 //     사다리에 서지 않으므로 읽지 않는다 - 무관한 후보가 상한(store.DoorbellCandidateMax)을 채워 받을 대화가 살아 있는데 읽기가 실패하지 않게.

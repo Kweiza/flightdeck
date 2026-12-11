@@ -804,6 +804,12 @@ func (s *Store) ReadTx(ctx context.Context, fn func(Reader) error) error {
 	return s.readTx(ctx, func(tx *txConn) error { return fn(tx) })
 }
 
+// ReadSnapTx 는 fn 을 ReadTx 와 같은 읽기 스냅숏(읽기 전용) 위의 Tx 면으로 돌린다 - 쓰기 Tx 의 재료 읽기 메서드(받을 대상 · 받는 계정 ·
+// 물은 차례 · 쥠)를 미리 보기 · 조회가 같은 함수로 부르게. 쓰기 메서드를 부르면 원장이 거절한다(READ ONLY) - 조회는 원장을 쓰지 않는다.
+func (s *Store) ReadSnapTx(ctx context.Context, fn func(*Tx) error) error {
+	return s.readTx(ctx, func(tx *txConn) error { return fn(&Tx{tx: tx, ctx: ctx, s: s}) })
+}
+
 // readTx 는 ReadTx 의 안쪽이다 - 같은 스냅숏에서 판(readMigrationState)까지 읽어야 하는 패키지 안 쪽(대조)이 트랜잭션을 그대로 받는다.
 func (s *Store) readTx(ctx context.Context, fn func(*txConn) error) error {
 	tx, err := s.begin(ctx, txSpec{kind: txRead})

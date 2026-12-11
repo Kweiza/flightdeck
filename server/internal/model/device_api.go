@@ -243,6 +243,9 @@ type Delivery struct {
 	State   string `json:"state"`
 	Minutes int64  `json:"minutes,omitempty"`
 	Rounds  int    `json:"rounds"`
+	// Reassigned 는 그 쌍의 시도 가운데 넘기기가 다른 대화로 옮겨 끝낸 것(expired · reassigned)이 있다는 것이다 - 화면 글 「넘겨짐」. 상태는
+	// 그대로 재고(옮긴 뒤의 시도가 정한다) 이 표지가 「못 받음」과 「넘겨짐」을 가른다.
+	Reassigned bool `json:"reassigned,omitempty"`
 }
 
 // OptString 은 세 갈래 칸이다: 생략(Set 거짓) · null(Set 참 · Null 참) · 값(Set 참 · V). `omitzero` 와 함께 쓴다.

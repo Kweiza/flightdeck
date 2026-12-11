@@ -51,12 +51,7 @@ func (s *Service) accountLadders(ctx context.Context, r store.Reader, project st
 	accounts []string, now time.Time) (ladderBase, []accountLadder, error) {
 	base := ladderBase{In: ladderInputOf(project, card, keys)}
 	sc := ladderScopeOf(project, card, keys)
-	q := store.DeviceCandidateQuery{Project: sc.Project, Sessions: sc.Sessions, Now: now}
-	for _, k := range sc.Keys {
-		if k.CC != "" {
-			q.Pairs = append(q.Pairs, store.MachineCC{Machine: k.Machine, CC: k.CC})
-		}
-	}
+	q := store.DeviceCandidateQuery{Project: sc.Project, Sessions: sc.Sessions, Pairs: sc.pairs(), Now: now}
 	per := make([]accountLadder, 0, len(accounts))
 	for _, a := range accounts {
 		q.Account = a

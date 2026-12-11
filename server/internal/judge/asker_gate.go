@@ -153,6 +153,10 @@ type GateVerdict struct {
 // Refused 는 거절(409 asker_only)인가다.
 func (v GateVerdict) Refused() bool { return v.Kind == Refuse }
 
+// Queued 는 관문이 대기열(받을 세션 없음 · 조용함 - OpenNoAsker · OpenAskerGone)로 열었나다. Receiver 의 불변대로 받을 세션 상태의
+// ReceiverState.Queued 와 같은 집합이다 - pick 대기열 기록(pickQueue)과 추천의 미리 보기가 이 하나로 가른다.
+func (v GateVerdict) Queued() bool { return v.Kind == OpenNoAsker || v.Kind == OpenAskerGone }
+
 // GateNeed 는 판정을 마치려면 더 읽어야 할 재료다.
 type GateNeed int
 
@@ -260,6 +264,37 @@ func MarkGone(expect, mark int64) bool { return expect > 0 && mark != expect }
 // 다시 물어 새 차례다. 참이면 그 조건을 실은 finish 는 409 turn_changed(확정 거절)다: 물은 차례 관문에 막혔던 옛 보고로 새 차례를 닫지
 // 않는다. 순수 함수다.
 func TurnGone(expect, turn int64) bool { return expect > 0 && turn != expect }
+
+// GateWant 는 finish 의 관문 조건이다: 차례(처음 진입 id)와 세대(물은 세션을 정한 기록 id). 0 은 그 조건 없음이다(다른 쓰기는 빈 값).
+type GateWant struct{ Turn, Mark int64 }
+
+// WantMiss 는 관문 조건이 카드의 지금 물은 차례와 어긋난 꼴이다(GateWant.Miss). 빈 글이면 맞다.
+type WantMiss string
+
+const (
+	WantTurnGone WantMiss = "turn_gone" // 차례 조건이 어긋났다(차례가 끝났거나 다시 물었다) - 409 turn_changed
+	WantMarkGone WantMiss = "mark_gone" // 세대 조건이 어긋났다(넘겨졌거나 옮겨졌다) - 409 receiver_changed
+	// WantUnmarked 는 차례 조건만 있고 세대 조건이 없는데 그 차례의 물은 세션이 넘기기로 정해졌다는 것이다 - 넘기기를 모르는 판(0.103)의
+	// 다시 태우기 꼴이다. 넘기기 앞에 막힌 보고인지 증명하지 못하므로 그 판이 인계로 알아듣는 409 turn_changed 로 거절한다(확정).
+	WantUnmarked WantMiss = "unmarked"
+)
+
+// Miss 는 관문 조건 w 가 카드의 지금 물은 차례 open(닫힌 · 없는 카드는 빈 값)과 어긋났나다. 순수 함수다. 관문(service.askerGate)과 닫힌 카드의
+// 앞 관문(service.refuseClosedFinish)이 이것 하나로 잰다. 순서: 차례 → 세대 → 넘겨진 차례의 세대 없는 조건.
+//
+// ★ 세대 없는 조건(WantUnmarked)은 넘기기 갈래(open.Handed)가 있을 때만 거절이다 - 넘기기가 없던 차례(이동 경계만 있어도)의 옛 묶음은
+// 0.103 처럼 차례 조건만으로 선다.
+func (w GateWant) Miss(open AskedOpen) WantMiss {
+	switch {
+	case TurnGone(w.Turn, open.Turn):
+		return WantTurnGone
+	case MarkGone(w.Mark, open.Mark):
+		return WantMarkGone
+	case w.Turn > 0 && w.Mark <= 0 && open.Handed != "":
+		return WantUnmarked
+	}
+	return ""
+}
 
 // TurnBoundAck 는 알림(그 알림이 난 순간의 차례 묶음 notifTurn - nil 은 이 판 앞, 0 은 차례 밖, 양수는 처음 진입 id)이 지금 열린 물은
 // 차례에 묶였나다. 참이면 일반 활동(판단 · 개정 · 놓기)이 그 알림을 확인하지 않는다 - 그 답은 물은 대화가 pick · finish · 손 확인으로

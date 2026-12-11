@@ -115,15 +115,22 @@ func askerOnly(project, item string, in judge.GateInput, v judge.GateVerdict) *A
 
 // TurnChangedError 는 차례 조건(expect_turn)을 실은 finish 가 그 사이 끝났거나 새로 물은 차례를 만난 거절이다(409 turn_changed). 확정
 // 거절이다 - 같은 요청은 다시 서지 않는다(물은 차례 관문에 막혔던 옛 보고로 새 차례를 닫지 않는다). 아무것도 쓰기 전에 난다.
+//
+// Unmarked 면 차례는 같지만 세대 조건(expect_mark) 없이 넘겨진 차례를 닫으려 했다(judge.WantUnmarked - 넘기기를 모르는 판의 다시 태우기).
+// 그 판이 인계로 알아듣는 같은 코드로 거절한다.
 type TurnChangedError struct {
 	Project, Item string
 	Expect, Turn  int64 // 요청이 맡은 차례 · 지금 열린 차례(0 이면 없음)의 처음 진입 id
+	Unmarked      bool
 }
 
 func (e *TurnChangedError) Error() string { return e.Message() }
 
 // Message 는 409 의 message 다.
 func (e *TurnChangedError) Message() string {
+	if e.Unmarked {
+		return fmt.Sprintf("카드 %s 의 물은 차례 %d 는 받을 대화가 넘겨졌다 - 세대 조건(expect_mark) 없는 보고로는 닫지 않는다", clip(e.Item, 200), e.Turn)
+	}
 	now := "지금 열린 물은 차례 없음"
 	if e.Turn > 0 {
 		now = fmt.Sprintf("지금 차례 %d", e.Turn)
@@ -133,7 +140,25 @@ func (e *TurnChangedError) Message() string {
 
 // Guidance 는 409 의 처방이다.
 func (e *TurnChangedError) Guidance() string {
+	if e.Unmarked {
+		return "이 보고는 받을 대화가 넘겨지기 전의 것인지 알 수 없어 카드를 닫지 않는다. 보고를 인계해 지금 받을 대화가 정한다. 손으로 닫으려면 " +
+			"상세(GET /api/v1/items/{id})의 receiver.mark 를 expect_mark 로 함께 싣는다."
+	}
 	return "이 보고는 끝난 차례의 것이라 지금 차례를 닫지 않는다. 보고를 물은 세션에 넘겨(인계) 그 세션이 지금 차례에서 정한다."
+}
+
+// wantRefusal 은 관문 조건 want 가 카드의 지금 물은 차례 open 과 어긋났으면(judge.GateWant.Miss) 그 확정 거절이다(맞으면 nil). 관문과 닫힌
+// 카드의 앞 관문이 이것 하나로 거절을 짓는다.
+func wantRefusal(project, item string, want judge.GateWant, open judge.AskedOpen) error {
+	switch want.Miss(open) {
+	case judge.WantTurnGone:
+		return &TurnChangedError{Project: project, Item: item, Expect: want.Turn, Turn: open.Turn}
+	case judge.WantUnmarked:
+		return &TurnChangedError{Project: project, Item: item, Expect: want.Turn, Turn: open.Turn, Unmarked: true}
+	case judge.WantMarkGone:
+		return &ReceiverChangedError{Project: project, Item: item, Expect: want.Mark, Mark: open.Mark, Turn: open.Turn}
+	}
+	return nil
 }
 
 // ReceiverChangedError 는 세대 조건(expect_mark)을 실은 finish 가 그 사이 넘겨졌거나(보드 · 대기열) 옮겨진 물은 세션을 만난 거절이다
@@ -164,21 +189,18 @@ func (e *ReceiverChangedError) Current() any { return map[string]any{"turn": e.T
 // 여기서(잠금 뒤) 읽는다 - 잠금을 기다리는 사이 유예가 지났으면 열린 쪽이 맞다. writerSession 은 그 쓰기의 세션 id 다(원장에 없으면 세션
 // 없는 쓰기로 잰다). want 는 finish 의 차례 · 세대 조건이다(빈 값이면 없음 - 다른 쓰기는 빈 값).
 //
-// 거절은 셋이다: 차례 조건이 어긋나면 TurnChangedError, 세대 조건이 어긋나면 ReceiverChangedError(둘 다 관문보다 먼저 - 확정 거절이 「아직
-// 준비 안 됨」보다 앞선다), 판정이 Refuse 면 AskerOnlyError(넘겨받은 물은 세션이면 handed_off 꼴). 재료 읽기 실패도 오류다(쓰기 전체가
-// 되감긴다 - 「없음」으로 접지 않는다). 입력과 판정을 돌려준다 - finish 는 그것으로 닫기 흔적이 남길 차례를 정하고(judge.CloseHeldTurn),
-// pick 은 대기열(OpenNoAsker · OpenAskerGone)을 가른다.
+// 거절은 넷이다: 조건(judge.GateWant.Miss)이 어긋나면 차례 다름 · 넘겨진 차례의 세대 없는 조건은 TurnChangedError, 세대 다름은
+// ReceiverChangedError(모두 관문보다 먼저 - 확정 거절이 「아직 준비 안 됨」보다 앞선다), 판정이 Refuse 면 AskerOnlyError(넘겨받은 물은
+// 세션이면 handed_off 꼴). 재료 읽기 실패도 오류다(쓰기 전체가 되감긴다 - 「없음」으로 접지 않는다). 입력과 판정을 돌려준다 - finish 는
+// 그것으로 닫기 흔적이 남길 차례를 정하고(judge.CloseHeldTurn), pick 은 대기열(OpenNoAsker · OpenAskerGone)을 가른다.
 func (s *Service) askerGate(ctx context.Context, t *store.Tx, op judge.GateOp, project, item, writerSession string,
-	want gateWant) (judge.GateInput, judge.GateVerdict, error) {
+	want judge.GateWant) (judge.GateInput, judge.GateVerdict, error) {
 	in, err := t.AskerGateInput(op, project, item, writerSession, principalOf(ctx), s.now())
 	if err != nil {
 		return judge.GateInput{}, judge.GateVerdict{}, err
 	}
-	if judge.TurnGone(want.Turn, in.Turn) {
-		return in, judge.GateVerdict{}, &TurnChangedError{Project: project, Item: item, Expect: want.Turn, Turn: in.Turn}
-	}
-	if judge.MarkGone(want.Mark, in.Mark) {
-		return in, judge.GateVerdict{}, &ReceiverChangedError{Project: project, Item: item, Expect: want.Mark, Mark: in.Mark, Turn: in.Turn}
+	if err := wantRefusal(project, item, want, in.Open()); err != nil {
+		return in, judge.GateVerdict{}, err
 	}
 	v := judge.AskerGate(in)
 	if s.gateSeen != nil {
@@ -193,6 +215,3 @@ func (s *Service) askerGate(ctx context.Context, t *store.Tx, op judge.GateOp, p
 	}
 	return in, v, nil
 }
-
-// gateWant 는 finish 의 관문 조건이다: 차례(처음 진입 id)와 세대(물은 세션을 정한 기록 id). 0 은 그 조건 없음이다.
-type gateWant struct{ Turn, Mark int64 }

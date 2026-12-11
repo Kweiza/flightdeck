@@ -151,7 +151,7 @@ func (s *Service) SetLabels(ctx context.Context, in LabelInput) (LabelResult, er
 		// ★ 물은 차례 관문 - 정규화한 뒤의 꼬리표(lw.Labels)로 사람 상태가 바뀌거나 차례가 끝나는 쓰기만 잰다(asker_gate.go). 쓴 세션은
 		//   잠금 안에서 다시 잰 세션이다(원장에 없으면 세션 없는 쓰기).
 		if judge.TouchesAskedTurn(cur.Labels, lw.Labels) {
-			if _, _, err := s.askerGate(ctx, t, judge.GateLabel, in.Project, in.ItemID, w.session, gateWant{}); err != nil {
+			if _, _, err := s.askerGate(ctx, t, judge.GateLabel, in.Project, in.ItemID, w.session, judge.GateWant{}); err != nil {
 				return err
 			}
 		}

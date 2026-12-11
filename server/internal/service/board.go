@@ -189,6 +189,13 @@ type BoardView struct {
 	// OpenMarks 는 OpenItems 의 표지다(항목 id → 개정 번호 · 열, 같은 스냅숏). 칸반 목록의 끌어 옮기기가 사람 동작(/act)의 기대값으로
 	// 그대로 보낸다 - 클릭 뒤 새로 읽은 표지로 대신 채우지 않는다(그러면 사람이 본 것과 다른 카드를 옮긴다).
 	OpenMarks map[string]board.Mark `json:"open_marks,omitempty"`
+	// OpenReceivers 는 OpenItems 가운데 열린 물은 차례 카드의 받을 세션 칸이다(항목 id → board.Receiver, 그 밖의 카드는 키가 없다). 표지
+	// (OpenMarks)와 다른 읽기(표시 전용)라 따로 둔다 - 표지는 끌어 옮기기의 기대값이다. 칸째 없으면 안 물었거나 못 읽었다(Failures 의
+	// receiver).
+	OpenReceivers map[string]*board.Receiver `json:"open_receivers,omitempty"`
+	// ReceiverWaits 는 OpenItems 가운데 받을 세션 없는 카드의 답 대기 집계다(IncludeQueue 일 때만 - 칸반 머리와 같은 칸 · 같은 함수). 칸이
+	// 없으면 안 물었거나 못 읽었다(Failures 의 receiver) - 「답 대기 0」이라는 뜻이 아니다.
+	ReceiverWaits *ReceiverWaits `json:"receiver_waits,omitempty"`
 	// OpenFamilies 는 OpenItems 중 자식이 있는 카드의 자식 셈이다(항목 id → 열린 수 · 전체, 같은 스냅숏). 보드가 「닫을 차례」 칩(열린
 	// 부모 && 전체 > 0 && 열린 0)을 그린다. 자식 없는 카드는 없다 - 칸째 없으면 옛 서버거나 셈을 못 읽었다(Failures 의 family).
 	OpenFamilies map[string]model.ChildCount `json:"open_families,omitempty"`
@@ -393,6 +400,7 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 		for _, it := range snap.Items {
 			view.OpenMarks[it.ID] = board.MarkOf(it, snap.Claimed[it.ID], snap.Revs[it.ID])
 		}
+		view.OpenReceivers, view.ReceiverWaits = s.openReceivers(ctx, project, snap.Items, now, d)
 		// ★ 정의 · 명부를 못 읽은 것은 이 축만의 실패다 - 보드 전체를 500 으로 만들지 않는다.
 		if snap.Branch.Err != nil {
 			d.fail("subproject", snap.Branch.Err)

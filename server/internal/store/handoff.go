@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -229,14 +228,7 @@ func (t *Tx) ConversationSeen(machine, cc string) (*judge.ConversationSeen, erro
 }
 
 // MachineName 은 기기 machine 의 이름이다(기기 로그인 때 정한 것 - 없거나 옛 기기면 빈 글). 대화 표지(board.ConversationLabel)의 재료다.
-func (t *Tx) MachineName(machine string) (string, error) {
-	var name sql.NullString
-	err := t.tx.QueryRowContext(t.ctx, `SELECT name FROM machine WHERE id = ?`, machine).Scan(&name)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("기기 이름 조회 실패(machine=%q): %w", clip(machine, 64), err)
-	}
-	return str(name), nil
-}
+func (t *Tx) MachineName(machine string) (string, error) { return machineNameIn(t.ctx, t.tx, machine) }
 
 // Scope 는 이 Tx(쓰기 잠금 안)의 읽기 범위 재료 면이다 - 워크스페이스 관문(service)이 잠금 안에서 다시 잰다(넘기기의 pick 범위).
 func (t *Tx) Scope() ScopeReader { return snapScope{t.tx} }

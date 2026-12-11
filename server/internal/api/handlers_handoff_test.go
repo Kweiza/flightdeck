@@ -58,3 +58,49 @@ func TestHandoffRecordLivesInTheBoardNamespace(t *testing.T) {
 		t.Errorf("키 충돌이 바꾼 표 %v", ch)
 	}
 }
+
+// TestReceiversRoutesShareOneServe - 넘길 후보 읽기의 두 경로(REST · 화면)는 같은 처리다: 열린 물은 차례 카드는 receiver 칸과 후보 목록을
+// 낸다. 질의 원문을 먼저 해석해 깨진 쌍 · 되풀이 · 빈 값은 400, 없는 카드는 404, 화면 경로의 무인증은 401 이다. 조회는 원장에 안 쓴다.
+func TestReceiversRoutesShareOneServe(t *testing.T) {
+	u := newUIEnv(t)
+	u.handoffReady(t, "rcv")
+	q := "?project=" + testProject + "&item=rcv"
+	print := u.ledgerPrint()
+	for _, c := range []struct {
+		name string
+		path string
+		opts []reqOpt
+	}{
+		{"REST", receiversPath + q, []reqOpt{u.adm}},
+		{"화면", uiReceiversPath + q, []reqOpt{u.aliceWeb}},
+	} {
+		w := u.do(http.MethodGet, c.path, nil, c.opts...)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"receiver":{"state":`) ||
+			!strings.Contains(w.Body.String(), `"candidates":[`) || !strings.Contains(w.Body.String(), `"same_asker":[`) {
+			t.Fatalf("%s = %d %s", c.name, w.Code, w.Body.String())
+		}
+	}
+	if ch := businessChange(print, u.ledgerPrint()); len(ch) != 0 {
+		t.Errorf("조회가 바꾼 표 %v", ch)
+	}
+	for _, c := range []struct {
+		name, query, code string
+		status            int
+	}{
+		{"깨진 퍼센트 인코딩", "?project=" + testProject + "&item=%zz", "bad_query", http.StatusBadRequest},
+		{"되풀이", q + "&item=rcv", "bad_query", http.StatusBadRequest},
+		{"카드 없음", "?project=" + testProject, "missing_item", http.StatusBadRequest},
+		{"빈 프로젝트", "?project=&item=rcv", "missing_project", http.StatusBadRequest},
+		{"없는 카드", "?project=" + testProject + "&item=nope", "", http.StatusNotFound},
+	} {
+		for path, who := range map[string]reqOpt{receiversPath: u.adm, uiReceiversPath: u.aliceWeb} {
+			w := u.do(http.MethodGet, path+c.query, nil, who)
+			if w.Code != c.status || (c.code != "" && !strings.Contains(w.Body.String(), `"`+c.code+`"`)) {
+				t.Errorf("%s %s = %d %s, 바라는 것 %d %s", path, c.name, w.Code, w.Body.String(), c.status, c.code)
+			}
+		}
+	}
+	if w := u.do(http.MethodGet, uiReceiversPath+q, nil); w.Code != http.StatusUnauthorized {
+		t.Errorf("무인증 화면 읽기 = %d", w.Code)
+	}
+}

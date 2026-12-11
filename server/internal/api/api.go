@@ -485,6 +485,7 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/v1/items/{id}/finish", s.handleFinishItem)
 	// 물은 세션 넘기기(handlers_handoff.go) - 사람 표면이다(세션 칸이 없다). 서버 보드의 /ui/handoff 와 같은 처리다.
 	mux.HandleFunc("POST /api/v1/handoffs", s.serveHandoff)
+	mux.HandleFunc("GET /api/v1/receivers", s.serveReceivers) // 넘길 후보 읽기 - 서버 보드의 /ui/receivers.json 과 같은 처리다
 	mux.HandleFunc("POST /api/v1/items/{id}/move", s.handleMoveItem)
 	// 꼬리표. 고칠 수 있는 축은 이 하나뿐이다 — move·after/cut 과 같은 전용 동사다.
 	mux.HandleFunc("POST /api/v1/items/{id}/label", s.handleLabelItem)
@@ -542,6 +543,7 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /ui/projects.json", s.handleUIProjects)
 	mux.HandleFunc("GET /ui/board.json", s.handleUIBoard)
 	mux.HandleFunc("GET /ui/item.json", s.handleUIItem)
+	mux.HandleFunc("GET /ui/receivers.json", s.serveReceivers)
 	mux.HandleFunc("GET /ui/progress.json", s.handleUIProgress)
 	mux.HandleFunc("GET /ui/judgments.json", s.handleUIJudgments)
 	mux.HandleFunc("GET /ui/decisions.json", s.handleUIDecisions)

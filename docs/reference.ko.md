@@ -61,7 +61,7 @@ dropped) · 물은 차례를 건드리는 `label`(사람 상태를 바꾸거나 
 | 코드 | HTTP | 언제 | 처방 |
 |---|---|---|---|
 | `asker_only` | 409 | 살아 있는 다른 대화가 물은 차례 카드를 처리하려 했다. 아무것도 안 쓴다(`pick` 만 실패 계측 `item.claim.fail` 하나). 「아직 준비 안 됨」이라 멱등 기록에 안 남는다 | 건너뛴다. 쥔 선점은 `fd pick --leave`, 쥔 랜딩 레인은 `fd land --leave`(이 거절은 자원을 풀지 않는다). 유예 뒤 같은 요청이 선다. 사람은 보드에서 카드를 옮겨 차례를 끝낼 수 있다 |
-| `turn_changed` | 409 | `finish` 의 `expect_turn` 이 지금 열린 물은 차례와 다르거나 차례가 끝났거나 카드가 이미 닫혔다. 관문보다 먼저 잰다. 확정 거절 · 쓰기 0 · `current` 없음. 같은 코드가 보드 사람 동작(`/act`)에서도 나지만 그쪽은 `current` 를 싣는 다른 라우트의 거절이다(board/README 「사람 동작」) | 그 보고를 물은 세션에 넘긴다(인계) |
+| `turn_changed` | 409 | `finish` 의 `expect_turn` 이 지금 열린 물은 차례와 다르거나 차례가 끝났거나 카드가 이미 닫혔다. `expect_mark` 없이 `expect_turn` 만 실었는데 그 차례가 넘겨졌어도 같은 코드다(세대를 모르는 옛 묶음 - 닫지 않는다). 관문보다 먼저 잰다. 확정 거절 · 쓰기 0 · `current` 없음. 같은 코드가 보드 사람 동작(`/act`)에서도 나지만 그쪽은 `current` 를 싣는 다른 라우트의 거절이다(board/README 「사람 동작」) | 그 보고를 물은 세션에 넘긴다(인계) |
 | `bad_expect_turn` | 400 | `expect_turn` 이 음수다 | 칸을 빼거나 처음 진입 id(양수)를 싣는다 |
 | `bad_query` | 400 | 수신함의 `for_cc` 가 두 번 · 빈 값 · 앞뒤 공백이다 | 원값 하나를 싣는다. 가르지 않으려면 뺀다 |
 | `not_found` | 404 | `for_cc` 의 대화가 이 기계(토큰의 기계)의 원장에 없다 | 부른 대화의 cc 를 확인한다 |
@@ -85,6 +85,39 @@ dropped) · 물은 차례를 건드리는 `label`(사람 상태를 바꾸거나 
   cc 를 싣는다 - `FD_SESSION` 을 못 찾거나 하네스 cc 와 다른 대화면 읽지 않고 1 로 끝나고, 그 세션에 대화가 없으면 안 싣고 한 줄로 알린다.
   단서가 없으면 안 싣는다.
 - `GET /healthz` 의 `asker_gate: true`: 관문을 켠 서버의 표지. 새 CLI 는 이것이 없는 서버에 차례 조건을 안 보내고 자동 재전송도 안 한다.
+
+### 받을 세션 읽기
+
+카드의 열린 물은 차례를 다른 대화로 넘기는 쓰기(`POST /api/v1/handoffs`)의 기대값과 후보를 읽는 칸이다. 모두 조회만 한다.
+
+- 받을 세션 칸 `receiver{state, session, machine, cc, label, turn, mark, handed, last_seen, alive_until, cleared, waiting{count, since}}`:
+  열린 물은 차례 카드에만 있다. `state` 는 `none`(그 차례를 연 쓰기에 조정 세션이 없었다) · `quiet`(물은 대화가 조용하다) · `alive` ·
+  `legacy`(물은 세션 기록 앞의 차례)다. `none` · `quiet` 이 대기열(받을 세션 없음)이고 남의 `pick` 이 그 답을 맡는다. `turn` 은 그 차례의
+  처음 진입 id, `mark` 는 물은 세션의 세대(넘기기 · `finish` 의 `expect_mark` 가 이 값)다 - `view.turn`(사람 동작의 기대값)과 다른 칸이다.
+  `cleared` 는 물은 세션 행이 `/clear` 로 연 새 대화의 cc(힌트), `waiting` 은 대기열 차례에 묶인 열린 답(확인 · 처리됨 아님)의 수와
+  가장 이른 시각이다. 실리는 곳: `GET /api/v1/items/{id}` 의 `receiver`, `GET /api/v1/dashboard.json` 의 `open_receivers.<id>`,
+  서버 보드의 `/ui/item.json` · `/ui/board.json` 카드의 `receiver`. 표지(`view` · `mark` · `open_marks`) 안이 아니라 그 옆 칸이다 - 표지는
+  사람 동작 · 옮기기의 기대값이라 읽을 때마다 바뀌는 표시 칸을 섞지 않는다. 못 읽으면 칸이 없고 `failures` 에 `receiver` 한 줄이다.
+- 답 대기 집계 `receiver_waits{cards, count, oldest, clipped}`: `GET /api/v1/dashboard.json`(열린 큐를 물을 때)과 `/ui/board.json` 이 같은
+  칸으로 싣는다. 원장 전달 대기(받을 세션은 있는데 초인종이 안 닿는다)와 따로 센다. `fd board` 는 0 장이 아니면 「답 대기열 n장(받을 세션
+  없음) · 가장 오래 t」 한 줄을 낸다.
+- `GET /api/v1/receivers?project=P&item=<id>`(서버 보드는 `/ui/receivers.json` - 같은 처리): `{project, item, at, receiver, hold{holder,
+  since, label}, candidates[], same_asker[], truncated}`. 후보는 물은 세션 제한을 푼 범위(카드 프로젝트 · 그 루트 · 카드 세션의 대화)의
+  열린 대화 가운데 넘기기 쓰기와 같은 받을 대상 판정을 지난 것이고, 지금 물은 대화 자신은 빠진다. 후보마다 `session, machine,
+  machine_name, cc, label, rung, reachable, last_seen, alive_until, claims[], project, launch_rel, cleared_of_current, recommended`.
+  `reachable` 은 원장 초인종이 실제로 닿는가(받는 계정 기기의 세션 관측)이고 `rung` 은 그 사다리 칸 ①~⑤(닿지 않으면 0)다. 닿는 후보가
+  칸 순으로 먼저, 닿지 않는 후보가 마지막 관측 늦은 순으로 뒤에 선다. `recommended` 는 닿는 첫째(/clear 관계 후보가 닿으면 그것)이고,
+  물은 대화가 살아 있거나 닿는 후보가 없으면 없다. `same_asker` 는 같은 물은 대화가 받을 세션인 다른 카드(넘기기 기대값 `turn` · `mark` ·
+  쥠)다. 상한: 후보 32 · 같은 물은 대화 카드 50. 질의가 깨졌거나 되풀이 · 빈 값이면 400 `bad_query` · `missing_project` ·
+  `missing_item`, 없는 카드는 404 다.
+- 추천(`pick` 인자 없음): 선두가 대기열 카드이고 답이 묶였으면 `queued_answer{count, since}` 표지(「답 옴 · 받을 세션 없음 t」)를 싣는다 -
+  순위에는 안 든다. 이 세션이 받을 대화가 될 수 없는 대기열 카드(조정 대화 없는 작업자 등)는 탈락 사유 `asker-unfit` 이다. 계정 없는
+  대화가 받는 계정 밖이라 어긋나면 넘기기 기록 없이 집는다(넘기기 앞 판과 같다).
+- 넘기기 응답의 카드 결과 `released`: 받을 대화가 이미 그 대화인데 남의 쥠만 풀었다(세대 그대로). 409 `asker_unfit` 의 `current.why` 는
+  받을 대상 사유이고, 받을 대화를 정하지 못했으면 `no_coordinator` 다.
+- 알림 전달 상태 `delivery.reassigned`: 넘기기가 다른 대화로 옮겨 끝낸 시도가 있다(「넘겨짐」).
+- 수신함 돌아온 카드 `handed`: 가른 수신함에서 그 카드의 차례가 넘기기로 정해졌으면 그 갈래(`board` · `pick`)다. 넘겨받은 대화에는 앞
+  맥락이 없다 - 카드 본문 · 판단부터 읽는다.
 
 ## 스킬 4개 — 순서를 외우지 않으려고 있다
 

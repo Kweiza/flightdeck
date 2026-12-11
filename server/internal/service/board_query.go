@@ -212,6 +212,10 @@ func (sh boardShape) axes(base store.BoardAxes) store.BoardAxes {
 	return base
 }
 
+// receivers 는 모양이 열린 물은 차례 카드의 받을 세션 칸(KanbanCard.Receiver)과 머리 답 대기 집계(KanbanView.ReceiverWaits)를 읽는가다 - 칸반 한
+// 장만(카드 칩 · 머리 줄을 그리는 화면).
+func (sh boardShape) receivers() bool { return sh == shapeKanban }
+
 // glance 는 모양이 한눈(KanbanView.Glance · counts.blocked)을 짓는가다 - 칸반 한 장만(내 차례 화면의 상태 띠 · 아래 판이 쓴다).
 func (sh boardShape) glance() bool { return sh == shapeKanban }
 
@@ -227,6 +231,7 @@ type boardQuery struct {
 	accounts   map[string]board.Person
 	owed       map[string]int // 거르기 전 카드의 못 채운 사람 축 수(게이지)
 	glance     *BoardGlance   // 칸반 한 장만(boardShape.glance) - 그 밖의 모양은 nil
+	waits      *ReceiverWaits // 칸반 한 장만(boardShape.receivers) - 그 밖의 모양 · 못 읽음은 nil
 	d          *derive
 }
 
@@ -278,6 +283,11 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 		links, turns = st.BoardLinks, st.HumanTurns
 	}
 	attach, branchView := kanbanBranches(project, snap, d)
+	var receivers map[string]*board.Receiver
+	var waits *ReceiverWaits
+	if shape.receivers() {
+		receivers, waits = s.openReceivers(ctx, project, snap.Items, now, d)
+	}
 	accounts := boardPersons(snap.Accounts)
 	viewerID, viewer := kanbanViewer(ctx, accounts)
 	var branches map[string]string
@@ -311,7 +321,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 		}
 		facts := peopleFacts(it, c.Column, snap.CreatedBy[it.ID], workerFacts(it, c.Column, held, snap.Sessions, branches), accounts)
 		mark := board.MarkOf(it, claimed, snap.Revs[it.ID])
-		kc := KanbanCard{Card: c, Project: project, Mark: &mark, People: board.PeopleOf(facts),
+		kc := KanbanCard{Card: c, Project: project, Mark: &mark, Receiver: receivers[it.ID], People: board.PeopleOf(facts),
 			MyTurn: board.MyTurn(facts, viewerID), CloseDeclared: decl, Family: kanbanFamilyOf(it, snap.Structure)}
 		if links.After != nil { // 좌표를 못 읽었거나 안 읽었으면 null 이다(「선행 없음」 빈 목록으로 지어 내지 않는다)
 			kc.After = kanbanAfters(project, links.After[it.ID], links.Briefs)
@@ -370,7 +380,8 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 		view.Labels = append(view.Labels, l)
 	}
 	sort.Strings(view.Labels)
-	return &boardQuery{view: view, snap: snap, axes: axes, branchView: branchView, accounts: accounts, owed: owed, glance: g, d: d}, nil
+	return &boardQuery{view: view, snap: snap, axes: axes, branchView: branchView, accounts: accounts, owed: owed, glance: g, waits: waits,
+		d: d}, nil
 }
 
 // columnZero 는 네 열이 모두 0 인 수 표다(JSON 이 늘 네 키다).

@@ -2,6 +2,7 @@ package judge
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -20,6 +21,10 @@ const (
 	ReceiverAlive  ReceiverState = "alive"  // 물은 대화가 살아 있다
 	ReceiverLegacy ReceiverState = "legacy" // 물은 세션 기록 앞의 차례(예전 사다리로 울린다)
 )
+
+// Queued 는 그 차례가 대기열(받을 세션 없음)인가다 - none · quiet. Receiver 의 불변대로 남의 pick 관문이 OpenNoAsker · OpenAskerGone 으로
+// 여는 상태와 같다. 답 대기 · 대기열 집계 · 추천 표지가 이 하나로 가른다.
+func (s ReceiverState) Queued() bool { return s == ReceiverNone || s == ReceiverQuiet }
 
 // ReceiverView 는 카드 하나의 받을 세션이다. State 가 빈 글이면 열린 물은 차례가 아니다(칸을 안 싣는다). Asker 는 none · legacy 면 nil 이다.
 // LastSeen · AliveUntil 은 관측을 잰 갈래(quiet · alive)에서만 찬다.
@@ -69,6 +74,9 @@ const (
 	FitNotRecipient   FitWhy = "not_recipient"   // 대상 세션의 계정이 그 카드의 받는 계정 밖이다
 	FitOutOfScope     FitWhy = "out_of_scope"    // 대상 세션이 그 카드 프로젝트를 pick 할 수 없다(워크스페이스 관문)
 	FitTargetGone     FitWhy = "target_gone"     // 대상 대화가 살아 있지 않다
+	// FitNoCoordinator 는 pick 대기열이 받을 대화를 정하지 못했다는 것이다(쓴 대화도 띄운 대화도 조정 세션이 아니다 - AskerSessionOf 가 nil).
+	// HandoffFit 의 층이 아니라 그 앞의 「대상 없음」이다.
+	FitNoCoordinator FitWhy = "no_coordinator"
 )
 
 // HandoffTarget 은 받을 대상 하나의 재료다(같은 Tx 에서 한 번 읽는다).
@@ -123,6 +131,14 @@ func HandoffFit(t HandoffTarget, c HandoffCard, now time.Time) FitWhy {
 	return ""
 }
 
+// QueueAccountless 는 pick 대기열의 받을 대상 판정 why 가 계정 없는 대화의 받는 계정 층 거절(no_recipient · not_recipient)인가다. 순수
+// 함수다. 참이면 pick 은 대기열 기록 없이 집는다(넘기기 앞 판의 동작 - 물은 세션은 그대로 없음 · 조용함이고 관문은 열린 채다): 전환 단계의
+// 공용 토큰 · 무인증 기기 세션은 계정이 없어 받는 계정과 맞댈 수 없는데, 그 대화의 pick 을 막으면 넘기기 앞보다 나빠진다. 계정이 있는
+// 대화 · 다른 층(조정 대화 아님 · 경계 밖 · 범위 밖 · 조용함)의 거절은 그대로다.
+func QueueAccountless(t HandoffTarget, why FitWhy) bool {
+	return t.Account == "" && (why == FitNoRecipient || why == FitNotRecipient)
+}
+
 // HandoffHold 는 카드의 살아 있는 선점이다(없으면 Holder 가 빈 글). HolderConv 는 점유 세션 행의 지금 대화다.
 type HandoffHold struct {
 	Holder     string
@@ -148,6 +164,7 @@ type HandoffKind string
 const (
 	HandoffHanded          HandoffKind = "handed"           // 넘긴다
 	HandoffUnchanged       HandoffKind = "unchanged"        // 이미 그 대화가 물은 세션이다(쓰지 않는다)
+	HandoffReleased        HandoffKind = "released"         // 이미 그 대화가 물은 세션이다 - 남의 쥠만 푼다(넘기기 기록 · 세대 그대로)
 	HandoffItemClosed      HandoffKind = "item_closed"      // 닫힌 카드
 	HandoffNotAskedTurn    HandoffKind = "not_asked_turn"   // 열린 물은 차례가 아니다
 	HandoffTurnChanged     HandoffKind = "turn_changed"     // 그 사이 차례가 바뀌었다
@@ -157,7 +174,9 @@ const (
 )
 
 // Refused 는 거절(409)인가다.
-func (k HandoffKind) Refused() bool { return k != HandoffHanded && k != HandoffUnchanged }
+func (k HandoffKind) Refused() bool {
+	return k != HandoffHanded && k != HandoffUnchanged && k != HandoffReleased
+}
 
 // HandoffResult 는 카드 한 장의 판정이다. Release 면 쓰기가 그 쥠을 같은 Tx 에서 회수와 같은 함수로 푼다.
 type HandoffResult struct {
@@ -172,7 +191,8 @@ type HandoffResult struct {
 //  3. 차례가 화면이 그린 것과 다르다.
 //  4. 쥠: 다른 대화(대상 아님)가 쥐었으면 풀기를 실었을 때만 넘긴다 - 안 실었으면 held_by_other, 실은 본 값이 지금과 다르면 claim_changed.
 //     쥔 대화가 대상이거나 쥠이 없는데 본 값을 실었고 그것이 지금과 다르면 claim_changed(그 사이 쥠이 바뀌었다).
-//  5. 지금 물은 세션이 대상과 같은 대화이고 풀 쥠이 없으면 unchanged(쓰지 않는다 - 남의 값을 되돌릴 일이 없다).
+//  5. 지금 물은 세션이 대상과 같은 대화면 풀 쥠이 없을 때 unchanged(쓰지 않는다 - 남의 값을 되돌릴 일이 없다), 있을 때 released(쥠만
+//     푼다 - 받을 대화가 그대로라 넘기기 기록을 새로 쓰지 않아 세대가 그대로다. 그 대화가 가진 옛 묶음이 인계되지 않는다).
 //  6. 세대가 화면이 그린 것과 다르다.
 //  7. 넘긴다.
 //
@@ -199,7 +219,10 @@ func HandoffStep(open AskedOpen, closed bool, hold HandoffHold, want HandoffWant
 	} else if sawOther {
 		return HandoffResult{Kind: HandoffClaimChanged}
 	}
-	if !release && open.Asked.Asker != nil && open.Asked.Asker.SameLedgerConversation(target) {
+	if open.Asked.Asker != nil && open.Asked.Asker.SameLedgerConversation(target) {
+		if release {
+			return HandoffResult{Kind: HandoffReleased, Release: true}
+		}
 		return HandoffResult{Kind: HandoffUnchanged}
 	}
 	if open.Mark != want.ExpectMark {
@@ -215,4 +238,71 @@ func HandoffStep(open AskedOpen, closed bool, hold HandoffHold, want HandoffWant
 // ★ 세션 id 로 맞대지 않는다 - /clear 전후 같은 세션 행 · 다른 cc 로 넘기면 세션 id 는 새 사다리에도 있다.
 func PinnedElsewhere(att PlanAttempt, asker *CardSession) bool {
 	return asker == nil || !asker.SameLedgerConversation(CardSession{Machine: att.Machine, CC: att.CC})
+}
+
+// ReceiverCandidate 는 넘길 후보 대화 하나의 순위 재료다(받을 대상 판정 HandoffFit 을 지난 것만).
+//   - Session: 그 대화의 대표 세션 행 id(넘기기 본문의 to.session - 순서의 동률 깨기).
+//   - Rung: 닿는 후보의 사다리 칸(제한 없는 DoorbellLadder 의 ①~⑤ - 원장 초인종이 실제로 쓰는 기기 관측). 닿지 않으면 0 이다.
+//   - LastSeen: 그 대화의 마지막 관측(표시 · 닿지 않는 후보의 순서). Cleared: 지금 물은 세션 행의 /clear 뒤 새 대화다(힌트).
+type ReceiverCandidate struct {
+	Session  string
+	Rung     int
+	LastSeen *time.Time
+	Cleared  bool
+}
+
+// Reachable 은 원장 초인종이 그 대화에 닿는가다(사다리 칸이 섰다).
+func (c ReceiverCandidate) Reachable() bool { return c.Rung > 0 }
+
+// OrderReceiverCandidates 는 넘길 후보 cs 를 제자리에서 순서대로 놓고 추천 후보의 자리(없으면 -1)를 낸다. 순수 함수다.
+//   - 순서: 닿는 후보가 먼저 - 사다리 칸 순 · 같은 칸은 세션 id 순. 닿지 않는 후보는 그 뒤 - 마지막 관측 늦은 순(관측 없음은 끝) · 세션 id 순.
+//     생존은 거르기(HandoffFit)에만 쓰고 순위에 안 쓴다.
+//   - 추천: 닿는 후보의 첫째(/clear 관계 후보가 닿으면 그것). 닿는 후보가 없으면 없다(넘겨도 초인종이 안 닿는다 - 그 대화가 스스로 수신함을
+//     읽을 때까지 기다린다). 지금 물은 대화가 살아 있으면(state alive) 추천하지 않는다 - 사람이 골라야 한다.
+func OrderReceiverCandidates(cs []ReceiverCandidate, state ReceiverState) int {
+	slices.SortStableFunc(cs, func(a, b ReceiverCandidate) int {
+		switch {
+		case a.Reachable() != b.Reachable():
+			if a.Reachable() {
+				return -1
+			}
+			return 1
+		case a.Reachable() && a.Rung != b.Rung:
+			return a.Rung - b.Rung
+		case !a.Reachable():
+			if c := laterFirst(a.LastSeen, b.LastSeen); c != 0 {
+				return c
+			}
+		}
+		return strings.Compare(a.Session, b.Session)
+	})
+	if state == ReceiverAlive {
+		return -1
+	}
+	rec := -1
+	for i, c := range cs {
+		if !c.Reachable() {
+			break
+		}
+		if c.Cleared {
+			return i
+		}
+		if rec < 0 {
+			rec = i
+		}
+	}
+	return rec
+}
+
+// laterFirst 는 늦은 관측이 앞에 오는 비교다(nil 은 끝, 둘 다 nil 이면 같다).
+func laterFirst(a, b *time.Time) int {
+	switch {
+	case a == nil && b == nil:
+		return 0
+	case a == nil:
+		return 1
+	case b == nil:
+		return -1
+	}
+	return b.Compare(*a)
 }

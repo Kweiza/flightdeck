@@ -597,3 +597,23 @@ func TestEligibleDoesNotMutateInput(t *testing.T) {
 		t.Errorf("입력 후보가 수정됐다: %+v", cands[0].Overlaps)
 	}
 }
+
+// ④d pick 대기열의 미리 보기: 이 세션이 받을 대화가 될 수 없는 대기열 카드는 asker-unfit 으로 탈락하고 사유가 Detail 에 실린다. 맞은 카드는
+// 그대로 후보다(S2).
+func TestQueueUnfitIsRejectedAsAskerUnfit(t *testing.T) {
+	best, rejected := EligibleBundle(EligibleInput{
+		Self:       "S1",
+		Candidates: []Candidate{{Item: openItem("queue", 30), QueueUnfit: FitNoCoordinator}, {Item: openItem("fine", 0)}},
+	}, solo())
+	if best == nil || best.Lead.Item.ID != "fine" {
+		t.Fatalf("맞은 카드가 추천이어야 한다: %+v", best)
+	}
+	if got := codesFor(rejected, "queue"); len(got) != 1 || got[0] != RejectAskerUnfit {
+		t.Fatalf("대기열 카드 사유 %v, 기대 [%s]", got, RejectAskerUnfit)
+	}
+	for _, r := range rejected {
+		if r.Item == "queue" && !strings.Contains(r.Detail, string(FitNoCoordinator)) {
+			t.Errorf("사유가 Detail 에 없다: %q", r.Detail)
+		}
+	}
+}

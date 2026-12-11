@@ -402,22 +402,8 @@ func DeviceCandidatesIn(ctx context.Context, r Reader, q DeviceCandidateQuery) (
 	if q.Now.IsZero() {
 		return nil, errors.New("받는 세션 후보는 서버 지금(생존 창의 기준)과 함께 읽는다")
 	}
-	var scope []string
-	var args []any
-	if q.Project != "" {
-		scope = append(scope, sessionProjectScope)
-		args = append(args, q.Project, q.Project)
-	}
-	if len(q.Sessions) > 0 {
-		in, a := inList(q.Sessions)
-		scope = append(scope, `s.id IN `+in)
-		args = append(args, a...)
-	}
-	for _, p := range q.Pairs {
-		scope = append(scope, `(s.machine_id = ? AND s.cc_session_id = ?)`)
-		args = append(args, p.Machine, p.CC)
-	}
-	if len(scope) == 0 {
+	scope, args := sessionScopeSQL(q.Project, q.Sessions, q.Pairs)
+	if scope == "" {
 		return out, nil
 	}
 	since := fmtTime(atStamp(q.Now).Add(-model.DeviceAliveSeconds * time.Second))
@@ -425,7 +411,7 @@ func DeviceCandidatesIn(ctx context.Context, r Reader, q DeviceCandidateQuery) (
 	args = append(args, DoorbellCandidateMax+1)
 	err := eachRow(ctx, r, `SELECT coalesce(`+sessionAccountSQL+`, ''), `+deviceSessionStateCols+`, `+sessionColsOf("s")+`
 		FROM `+deviceSessionFrom+`
-		WHERE `+candidateBoundsSQL+` AND ds.observed_at >= ? AND (`+strings.Join(scope, ` OR `)+`)
+		WHERE `+candidateBoundsSQL+` AND ds.observed_at >= ? AND (`+scope+`)
 		ORDER BY s.id LIMIT ?`, args, "받는 세션 후보(기기 세션)", func(rs *rowSet) error {
 		var c DeviceCandidate
 		var d deviceStateScan
@@ -447,6 +433,28 @@ func DeviceCandidatesIn(ctx context.Context, r Reader, q DeviceCandidateQuery) (
 		return nil, &DoorbellCandidatesOverflowError{Max: DoorbellCandidateMax}
 	}
 	return out, nil
+}
+
+// sessionScopeSQL 은 받는 세션 후보 범위의 SQL 조건(별칭 s, OR 로 이은 것 - 비면 빈 글)과 그 인자다: 카드 프로젝트 · 그 루트(project 가
+// 비면 안 건다), 카드 직접 세션 id, 그 열쇠의 (기계, cc). 기기 관측 후보(DeviceCandidatesIn)와 넘길 후보 대화(ReceiverSessionsIn)가 이 한
+// 범위를 쓴다.
+func sessionScopeSQL(project string, sessions []string, pairs []MachineCC) (string, []any) {
+	var scope []string
+	var args []any
+	if project != "" {
+		scope = append(scope, sessionProjectScope)
+		args = append(args, project, project)
+	}
+	if len(sessions) > 0 {
+		in, a := inList(sessions)
+		scope = append(scope, `s.id IN `+in)
+		args = append(args, a...)
+	}
+	for _, p := range pairs {
+		scope = append(scope, `(s.machine_id = ? AND s.cc_session_id = ?)`)
+		args = append(args, p.Machine, p.CC)
+	}
+	return strings.Join(scope, ` OR `), args
 }
 
 // PlanSessionsIn 은 세션 ids 가운데 세션 목록(device_session 행)에 있는 것의 생존 재료다(judge.PlanSession): 그 기기 · 관측이 오른 때 ·

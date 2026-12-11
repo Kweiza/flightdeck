@@ -437,7 +437,7 @@ func TestPickQueueRecordsTheNewReceiver(t *testing.T) {
 
 	_, err := f.s.Pick(ctx(), PickInput{Project: "p", SessionID: worker, ItemID: "q-unfit"})
 	var unfit *AskerUnfitError
-	if !errors.As(err, &unfit) || unfit.Why != "" {
+	if !errors.As(err, &unfit) || unfit.Why != judge.FitNoCoordinator {
 		t.Fatalf("조정 대화 없는 pick = %v, 409 asker_unfit 이어야 한다", err)
 	}
 	if got := f.ledgerOf(t, "q-unfit"); got.claims != 0 || got.claimEv != 0 || handoffEvents(t, f.st, "q-unfit") != 0 ||
@@ -728,4 +728,113 @@ func TestHandoffReplaysAcrossRestartAndTheKeyRace(t *testing.T) {
 		got[5] != print[5] {
 		t.Fatalf("되감긴 넘기기가 원장을 바꿨다: %v → %v", print, got)
 	}
+}
+
+// 섞인 판(I1): 0.103 CLI 의 다시 태우기는 세대(expect_mark) 없이 차례(expect_turn)만 싣는다. 그 차례가 넘겨졌으면 받는 대화가 살아 있든
+// 조용해져 관문이 열렸든 409 turn_changed(Unmarked - 0.103 이 인계로 다루는 코드)이고 카드는 열린 채다. 넘기기가 없는 차례의 같은 묶음은
+// 그대로 지난다(0.103 동작).
+func TestFinishTurnOnlyBundleIsHandedOverAfterAHandoff(t *testing.T) {
+	f := newAckFixture(t)
+	proj, far, sub := f.id["proj"], f.id["far"], f.id["sub"]
+	f.card(t, "i1", proj, true)
+	f.card(t, "i1-plain", proj, true)
+	for _, s := range []string{proj, far, sub} {
+		f.beat(t, s)
+	}
+	m0 := openTurnOf(t, f.st, "i1")
+	if _, err := f.hand(ctx(), sub, "cc-s", "", handCard(t, f.st, "i1")); err != nil {
+		t.Fatal(err)
+	}
+	bundle := func(sess, item string, turn int64) error {
+		_, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: sess, ItemID: item, Outcome: model.ItemDone, Title: "t", Body: "끝",
+			ExpectTurn: turn})
+		return err
+	}
+	refused := func(what string, err error) {
+		t.Helper()
+		var tc *TurnChangedError
+		if !errors.As(err, &tc) || !tc.Unmarked || tc.Expect != m0.Turn {
+			t.Fatalf("%s: %v - 409 turn_changed(세대 없는 묶음)여야 한다", what, err)
+		}
+		if !strings.Contains(tc.Guidance(), "의 receiver.mark 를 expect_mark") {
+			t.Fatalf("%s: 처방 %q", what, tc.Guidance())
+		}
+		if st := f.itemOf(t, "i1").State; st.Closed() {
+			t.Fatalf("%s: 옛 묶음이 넘겨진 카드를 닫았다(%s)", what, st)
+		}
+	}
+	unchanged := func(what string, print [9]int) {
+		t.Helper()
+		if got := handPrint(t, f.st); got != print {
+			t.Fatalf("%s: 거절이 썼다: %v → %v", what, print, got)
+		}
+	}
+	print := handPrint(t, f.st)
+	refused("받는 대화가 살아 있을 때 0.103 묶음", bundle(far, "i1", m0.Turn))
+	refused("옛 물은 대화의 0.103 묶음", bundle(proj, "i1", m0.Turn))
+	unchanged("살아 있을 때", print)
+	f.clk.add(judge.AskerGrace) // 받는 대화가 조용해져 관문은 열린다(대기열)
+	f.beat(t, far)
+	print = handPrint(t, f.st)
+	refused("받는 대화가 조용해진 뒤 0.103 묶음", bundle(far, "i1", m0.Turn))
+	unchanged("조용해진 뒤", print)
+	f.beat(t, proj)
+	if err := bundle(proj, "i1-plain", openTurnOf(t, f.st, "i1-plain").Turn); err != nil {
+		t.Fatalf("넘기기 없는 차례의 0.103 묶음 = %v, 지나야 한다", err)
+	}
+}
+
+// 계정 없는 대화(S1): 계정 있는 사람이 만든 「물은 세션 없음」 카드를 계정 없는 조정 대화가 pick 하면 받는 계정 층만 어긋난다 - 0.103 처럼
+// 넘기기 기록 없이 집는다(asker_unfit 이 아니다). 물은 차례는 그대로 「없음」이다.
+func TestAccountlessPickTakesTheQueueLikeBefore(t *testing.T) {
+	f := newGateFixture(t)
+	far := f.id["far"]
+	f.card(t, "s1", "", true)
+	rawExec(t, f.st, `UPDATE item SET created_by = 'owner' WHERE project = 'p' AND id = 's1'`) // 계정 있는 사람이 만든 카드(보드)
+	f.beat(t, far)
+	f.pick(t, far, "s1")
+	if n := handoffEvents(t, f.st, "s1"); n != 0 {
+		t.Fatalf("계정 없는 대화의 pick 이 넘기기 기록 %d 건을 남겼다", n)
+	}
+	if open := openTurnOf(t, f.st, "s1"); open.Handed != "" || open.Asked.Asker != nil {
+		t.Fatalf("물은 차례가 바뀌었다 %+v", open)
+	}
+}
+
+// 이미 받을 대화인 곳으로 남의 쥠만 풀며 넘기기(S7): 회수만 하고 넘기기 기록을 쓰지 않는다 - 세대(mark)가 그대로라 그 대화의 막힌 묶음이
+// receiver_changed 로 인계되지 않는다. 결과는 released, 노트 없음, 회수 판단 하나.
+func TestHandoffReleaseOnlyKeepsTheMark(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	no := false
+	worker := f.launchWorker(t, "wk7", "p", "cc-wk7", model.HarnessClaude, &no)
+	f.card(t, "s7", "", true)
+	rawExec(t, f.st, `UPDATE item SET dispatched_by = '`+proj+`', created_by = 'owner' WHERE project = 'p' AND id = 's7'`)
+	f.beat(t, proj)
+	f.beat(t, worker)
+	f.pick(t, worker, "s7") // 대기열: 받을 대화는 띄운 조정 대화(proj)로 접히고 쥠은 작업자 대화다
+	if open := openTurnOf(t, f.st, "s7"); open.Asked.Asker == nil || open.Asked.Asker.CC != "cc-p" {
+		t.Fatalf("전제: 받을 대화 %+v", open)
+	}
+	before, records := openTurnOf(t, f.st, "s7"), handoffEvents(t, f.st, "s7")
+	c := handCard(t, f.st, "s7")
+	c.Release = &HandoffRelease{Holder: worker, Since: liveClaimAt(t, f.st, "p", "s7").At}
+	out, err := f.hand(ctx(), proj, "cc-p", "", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := out.Result.Cards[0]
+	if r.Result != string(judge.HandoffReleased) || r.Note != nil || r.Released == nil || r.Mark != before.Mark {
+		t.Fatalf("쥠만 푼 응답 %+v (앞 세대 %d)", r, before.Mark)
+	}
+	if after := openTurnOf(t, f.st, "s7"); after.Mark != before.Mark || after.Handed != before.Handed {
+		t.Fatalf("세대가 바뀌었다 %+v → %+v", before, after)
+	}
+	if n := handoffEvents(t, f.st, "s7"); n != records {
+		t.Fatalf("넘기기 기록 %d → %d - 쥠만 풀면 기록하지 않는다", records, n)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM claim WHERE item_id = 's7' AND released_at IS NULL`); n != 0 {
+		t.Fatalf("살아 있는 선점 %d", n)
+	}
+	f.pick(t, proj, "s7")
 }

@@ -63,7 +63,7 @@ shell, board actions), and a turn with no asking session or past its grace perio
 | Code | HTTP | When | What to do |
 |---|---|---|---|
 | `asker_only` | 409 | Another live conversation asked this card's turn. Nothing is written (`pick` alone leaves one failure metric, `item.claim.fail`). A "not ready yet" code, so it is not kept in the idempotency record | Skip it. Drop a claim you hold with `fd pick --leave` and a landing lane with `fd land --leave` (the refusal releases nothing). The same request goes through after the grace period. A person can end the turn by moving the card on the board |
-| `turn_changed` | 409 | `finish`'s `expect_turn` differs from the card's open asked turn, the turn ended, or the card is already closed. Checked before the gate. A definite refusal - nothing written, no `current`. The same code also comes from the board's human actions (`/act`), but that is a different route's refusal and carries `current` (board/README "Human actions") | Hand the report to the asking session |
+| `turn_changed` | 409 | `finish`'s `expect_turn` differs from the card's open asked turn, the turn ended, or the card is already closed. The same code when only `expect_turn` was sent without `expect_mark` and that turn was handed off (an old bundle that cannot prove its generation - the card stays open). Checked before the gate. A definite refusal - nothing written, no `current`. The same code also comes from the board's human actions (`/act`), but that is a different route's refusal and carries `current` (board/README "Human actions") | Hand the report to the asking session |
 | `bad_expect_turn` | 400 | `expect_turn` is negative | Drop the field or send the first entry id (positive) |
 | `bad_query` | 400 | The inbox `for_cc` appears twice, is empty or has surrounding spaces | Send one raw value; drop it to read unsplit |
 | `not_found` | 404 | The `for_cc` conversation is not in the ledger for this machine (the token's machine) | Check the calling conversation's cc |
@@ -95,6 +95,47 @@ shell, board actions), and a turn with no asking session or past its grace perio
   no `for_cc` and says so in one line. No clue, no `for_cc`.
 - `asker_gate: true` in `GET /healthz`: the marker of a server with the gate on. A new CLI sends no turn condition and no automatic replay
   to a server without it.
+
+### Reading the receiving session
+
+These fields read the expected values and candidates for the write that hands a card's open asked turn to another conversation
+(`POST /api/v1/handoffs`). All of them only read.
+
+- The receiver field `receiver{state, session, machine, cc, label, turn, mark, handed, last_seen, alive_until, cleared, waiting{count,
+  since}}` exists only on cards with an open asked turn. `state` is `none` (the write that opened the turn had no coordinating session) ·
+  `quiet` (the asking conversation went quiet) · `alive` · `legacy` (a turn from before asker records). `none` and `quiet` are the queue
+  (no session to receive), and another session's `pick` takes that answer. `turn` is the turn's first entry id and `mark` the asking
+  session's generation (the value a handoff and `finish`'s `expect_mark` send) - a different field from `view.turn` (the human actions'
+  expected value). `cleared` is the cc of the new conversation the asking session row opened with `/clear` (a hint); `waiting` is the count
+  and earliest time of the open answers (not acked, not handled) bound to a queued turn. It appears in `receiver` of
+  `GET /api/v1/items/{id}`, `open_receivers.<id>` of `GET /api/v1/dashboard.json`, and the cards' `receiver` in the server board's
+  `/ui/item.json` and `/ui/board.json`. It sits next to the marks (`view`, `mark`, `open_marks`), not inside them - a mark is the
+  expected value of human actions and moves, so a display field that changes on every read stays out of it. If it cannot be read the
+  field is absent and `failures` carries a `receiver` line.
+- The waiting tally `receiver_waits{cards, count, oldest, clipped}`: `GET /api/v1/dashboard.json` (when the open queue is asked for) and
+  `/ui/board.json` carry the same field. It is counted apart from the ledger's delivery waiting (a session can receive, but the doorbell
+  does not reach it). `fd board` prints "answer queue n cards (no session to receive) · oldest t" when it is not 0.
+- `GET /api/v1/receivers?project=P&item=<id>` (the server board's `/ui/receivers.json` - the same handler): `{project, item, at, receiver,
+  hold{holder, since, label}, candidates[], same_asker[], truncated}`. Candidates are the open conversations in the scope with the asker
+  limit lifted (the card's project, its root, the conversations of the card's sessions) that pass the same target check as the handoff
+  write; the current asking conversation itself is left out. Each candidate has `session, machine, machine_name, cc, label, rung,
+  reachable, last_seen, alive_until, claims[], project, launch_rel, cleared_of_current, recommended`. `reachable` says whether the ledger
+  doorbell actually reaches it (session observations from the receiving account's devices) and `rung` is that ladder rung 1-5 (0 when not
+  reachable). Reachable candidates come first in rung order, unreachable ones after, latest observation first. `recommended` is the first
+  reachable one (a `/clear`-related candidate if it is reachable), and there is none while the asking conversation is alive or nothing is
+  reachable. `same_asker` lists the other cards whose receiver is the same conversation (with the handoff's expected `turn` · `mark` ·
+  hold). Caps: 32 candidates, 50 same-asker cards. A broken, repeated or empty query is 400 `bad_query` · `missing_project` ·
+  `missing_item`; an unknown card is 404.
+- Recommendation (`pick` with no item): when the lead is a queued card with a bound answer it carries the marker
+  `queued_answer{count, since}` ("answer waiting · no session to receive t") - it plays no part in ranking. A queued card this session cannot
+  receive (a worker without a coordinating conversation, for example) is rejected as `asker-unfit`. When an account-less conversation
+  fails only the receiving-account check, it picks without a handoff record (as before handoffs existed).
+- The card result `released` in a handoff reply: the receiver already was that conversation, and only another conversation's claim was
+  released (the generation stays). The 409 `asker_unfit` `current.why` is the target reason, `no_coordinator` when no receiving
+  conversation could be decided.
+- Notification delivery `delivery.reassigned`: an attempt was ended because a handoff moved it to another conversation ("handed off").
+- Returned cards in the inbox carry `handed`: in a split inbox, the branch (`board` · `pick`) when that card's turn was set by a handoff.
+  The receiving conversation has none of the earlier context - read the card body and judgments first.
 
 ## 4 skills — they exist so you do not memorize the order
 
