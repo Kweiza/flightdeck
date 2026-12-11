@@ -330,6 +330,15 @@ func (s *server) handler() http.Handler {
 	return s.chain(s.mux)
 }
 
+// hubClock 은 허브의 시계다: 서비스가 있으면 서비스 시계다 - 허브의 탄생 · 붙은 시각을 관측의 받은 시각(handlePutObservation 이
+// svc.Now 로 찍는다)과 견주므로 두 시각이 한 시계에서 나와야 한다. 서비스 없는 조립은 api 시계다.
+func hubClock(svc *service.Service, clock func() time.Time) func() time.Time {
+	if svc != nil {
+		return svc.Now
+	}
+	return clock
+}
+
 // newServer 는 상태만 만든다. 라우팅과 분리한 이유는 시험이 **같은 게이트 사슬**에
 // 다른 핸들러를 끼워 넣을 수 있어야 하기 때문이다 — 패닉 복구처럼 정상 라우트로는
 // 만들 수 없는 축이 있고, 그 축을 시험용 사슬로 따로 조립하면 시험이 사본을 단정하게 된다.
@@ -345,7 +354,7 @@ func newServer(svc *service.Service, opt Options) *server {
 		opt:      opt,
 		draining: make(chan struct{}),
 
-		hub:  NewHub(opt.SSEBuffer),
+		hub:  NewHub(opt.SSEBuffer, hubClock(svc, opt.Clock)),
 		met:  newMetrics(),
 		idem: newIdemStore(opt.IdempotencyTTL, opt.IdempotencyMax, opt.Clock),
 		lim:  newLimiter(opt.RatePerMinute, opt.Burst, opt.Clock),

@@ -14,6 +14,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 관측 그림자 읽기(GET /api/v1/observations/shadow)의 인가를 **실제 게이트**로 잰다(설계 T-B1): 두 인증 단계 × 주체. 계정에 묶인 관리자만
@@ -173,41 +174,58 @@ func TestObsShadowReadGuardIsTheFirstStatement(t *testing.T) {
 }
 
 // TestHubStreamSeen 은 관측 그림자의 「조용함」 확인 재료(Hub.StreamSeen)를 잰다: 허브가 since 뒤에 섰으면 모름(known 거짓), 기기 스트림이
-// since 뒤에 붙었거나 · 떨어졌거나 · 지금 붙어 있으면 seen, 화면 구독 · 승격 전 후보는 기기 스트림이 아니다.
+// since 뒤에 새로 붙었거나 지금 붙어 있으면 seen, since 때 붙어 있다 그 뒤 떨어진 것은 seen 이 아니다(그것이 조용함이다). 화면 구독 · 승격 전
+// 후보는 기기 스트림이 아니다. 시각은 허브에 넣은 시계로 찍는다(관측의 받은 시각과 같은 시계).
 func TestHubStreamSeen(t *testing.T) {
-	tick := func() time.Time { time.Sleep(2 * time.Millisecond); return time.Now() }
-	beforeHub := tick()
-	h := NewHub(4)
+	clk := &obsClock{}
+	clk.set(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	tick := func() time.Time { clk.step(time.Second); return clk.now() }
+	beforeHub := clk.now().Add(-time.Second)
+	h := NewHub(4, clk.now)
 	h.lim = hubLimits{devices: 3, candidates: 2, perDevice: 2}
 	kim := StreamOwner{Account: "kim", Machine: "m-kim"}
-	if seen, known := h.StreamSeen("m-kim", beforeHub); seen || known {
-		t.Fatalf("허브 앞 시각: seen %v known %v - 모름이어야 한다", seen, known)
+	want := func(what string, since time.Time, seen, known bool) {
+		t.Helper()
+		if s, k := h.StreamSeen("m-kim", since); s != seen || k != known {
+			t.Fatalf("%s: seen %v known %v - seen %v known %v 여야 한다", what, s, k, seen, known)
+		}
 	}
+	want("허브 앞 시각", beforeHub, false, false)
 	t0 := tick()
 	h.Subscribe("", kim)
 	cand, err := h.Candidate(kim)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seen, known := h.StreamSeen("m-kim", t0); seen || !known {
-		t.Fatalf("화면 구독 · 후보만: seen %v known %v - 기기 스트림이 아니다", seen, known)
-	}
+	want("화면 구독 · 후보만", t0, false, true)
+	tick()
 	if _, err := h.Promote(cand); err != nil {
 		t.Fatal(err)
 	}
-	t1 := tick()
-	if seen, _ := h.StreamSeen("m-kim", t1); !seen {
-		t.Fatal("지금 붙어 있는 기기 스트림이 seen 이 아니다")
-	}
+	want("since 뒤에 붙음", t0, true, true)
+	r := tick() // 마지막 관측의 받은 시각 - 스트림은 이때 붙어 있다
+	want("지금 붙어 있음", r, true, true)
 	if seen, _ := h.StreamSeen("m-other", t0); seen {
 		t.Fatal("다른 기기가 seen 이다")
 	}
+	tick()
 	h.Unsubscribe(cand)
-	t2 := tick()
-	if seen, _ := h.StreamSeen("m-kim", t1); !seen {
-		t.Fatal("since 뒤에 떨어진 스트림이 seen 이 아니다")
+	want("since 때 붙어 있다 그 뒤 떨어짐", r, false, true)
+
+	// since 뒤에 다시 붙으면 seen 이고, 다시 떨어져도 그 붙음이 남는다. 끝 표시(밀기 · 끊기)로 집합에서 빠진 스트림은 지금 붙어 있지 않다.
+	tick()
+	again, err := h.Candidate(kim)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if seen, known := h.StreamSeen("m-kim", t2); seen || !known {
-		t.Fatalf("떨어진 뒤 since: seen %v known %v - 조용함이어야 한다", seen, known)
+	if _, err := h.Promote(again); err != nil {
+		t.Fatal(err)
 	}
+	r2 := tick()
+	h.End(store.CredentialEnd{Kind: store.EndMachine, ID: "m-kim", Reason: store.EndRevoked})
+	want("since 뒤 다시 붙음 → 끝 표시", r, true, true)
+	want("붙어 있다 끝 표시(처리기 반환 전)", r2, false, true)
+	h.Unsubscribe(again)
+	want("since 뒤 다시 붙음 → 떨어짐", r, true, true)
+	want("붙어 있다 떨어짐", r2, false, true)
 }

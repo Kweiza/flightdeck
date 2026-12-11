@@ -49,8 +49,8 @@ type ShadowReader interface {
 // ShadowReaderFactory 는 저장소 경로 하나의 그림자 리더를 만든다.
 type ShadowReaderFactory func(repoPath string) ShadowReader
 
-// ShadowStreamSeen 은 기기 machine 의 스트림이 since 뒤에 붙었거나 지금 붙어 있는가(seen)와, 허브가 since 뒤를 아는가(known - 서버가 그 뒤에
-// 떴으면 모른다)다(api 허브).
+// ShadowStreamSeen 은 기기 machine 의 스트림이 since 뒤에 새로 붙었거나 지금 붙어 있는가(seen - since 뒤에 떨어진 것은 아니다)와, 허브가
+// since 뒤를 아는가(known - 서버가 그 뒤에 떴으면 모른다)다(api 허브). since 는 관측의 받은 시각이고 허브도 같은 서비스 시계로 찍는다.
 type ShadowStreamSeen func(machine string, since time.Time) (seen, known bool)
 
 // WithObsShadow 는 관측 그림자를 켠다. machine 은 마운트와 같은 저장소를 보는 기기(인증된 fd whoami 의 기기 id)다 - 비거나 꼴이 틀리면 끈다

@@ -798,7 +798,7 @@ func TestDeviceStreamServerCapAndDrain(t *testing.T) {
 // 허브의 종류 가르기와 상한(순수): Publish 는 화면에만, Wake 는 기기에만, 후보는 끊기만 받는다. 후보 상한 · 전체 자리는 집합 크기가 아니라
 // 따로 센 수다. 기기 상한은 같은 계정 · 같은 기기만 밀고, 자리가 차면 아무도 안 민다.
 func TestHubKindsAndLimits(t *testing.T) {
-	h := NewHub(4)
+	h := NewHub(4, nil)
 	h.lim = hubLimits{devices: 3, candidates: 2, perDevice: 2}
 	kim := StreamOwner{Account: "kim", Machine: "m-kim"}
 	scr := h.Subscribe("", kim)

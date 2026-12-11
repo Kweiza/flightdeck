@@ -22,8 +22,9 @@ import (
 const (
 	// ShadowVersion 은 obs.shadow.tally · obs.disagree 의 shadow_v 다. 3: pick 버전 고르기가 시계 창이 아니라 커밋 번호다(ambiguous ·
 	// no_version 칸이 없다), 순수 축 예정이 추출 때 선다, S4 분모가 git 몫이 있어야 양성인 쌍이다(발자국만 양성은 footprint_positive),
-	// 서버 줄 batches 가 차분이다. 판이 다른 줄은 합산 · 덮음에서 빠진다.
-	ShadowVersion = 3
+	// 서버 줄 batches 가 차분이다. 4: 기기 몫 quiet 의 허브 재료(HubSeen)가 「마지막 관측 뒤 새로 붙음 · 지금 붙어 있음」만 본다 - 3 은
+	// 관측 뒤 떨어진 스트림도 봤음으로 세어 quiet 가 늘 0 이었다(정지 구간이 unknown 으로 갔다). 판이 다른 줄은 합산 · 덮음에서 빠진다.
+	ShadowVersion = 4
 
 	ShadowSlot          = 120 * time.Second // 추출 칸: 열쇠마다 이 칸의 첫 커밋 관측이 예정이다
 	ShadowJobDeadline   = 20 * time.Second  // 관측 쌍 · pick 작업 하나의 기한
@@ -428,15 +429,16 @@ type ShadowDeviceIn struct {
 	LastSeen   time.Time     // machine.last_seen
 	ReceivedAt time.Time     // 그 관측의 받은 시각
 	HubKnown   bool          // 허브가 received_at 뒤를 아는가(서버가 그 뒤에 떴으면 모른다)
-	HubSeen    bool          // 허브가 received_at 뒤 그 기기 스트림이 붙었거나 붙어 있음을 봤다
+	HubSeen    bool          // 허브가 received_at 뒤 그 기기 스트림이 새로 붙었거나 지금 붙어 있음을 봤다(그 뒤 떨어진 것은 아니다)
 	Active     bool          // 그 기기 카드 세션의 마지막 신호가 ShadowActiveSignal 안
 	Truncated  bool          // 쓰는 축이 잘렸다
 	AxisError  bool          // 쓰는 축이 errors 다
 }
 
 // ObsDeviceState 는 기기 몫 하나의 상태다(T-A10): 행 없음 → unknown/none. 나이 ≤ 120초 → fresh(쓰는 축이 잘렸거나 errors 면 unknown/truncated ·
-// axis_error). 넘으면: 기기가 그 뒤 말이 없고(last_seen ≤ received_at) 허브가 그 뒤 스트림 연결 없음을 **확인**하면 quiet, 허브가 모르면
-// unknown/unseen. 기기가 말했으면(또는 허브가 연결을 봤으면) 활동 중이면 stale, 아니면 slow_cadence.
+// axis_error). 넘으면: 기기가 그 뒤 말이 없고(last_seen ≤ received_at) 허브가 그 뒤 새로 붙은 스트림도 지금 붙은 스트림도 없음을 **확인**하면
+// quiet(관측 때 붙어 있다 그 뒤 떨어진 스트림은 조용함의 근거다), 허브가 모르면 unknown/unseen. 기기가 말했으면(또는 허브가 연결을
+// 봤으면) 활동 중이면 stale, 아니면 slow_cadence.
 func ObsDeviceState(in ShadowDeviceIn) (state, why string) {
 	switch {
 	case !in.HasRow:
