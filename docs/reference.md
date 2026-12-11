@@ -65,6 +65,7 @@ shell, board actions), and a turn with no asking session or past its grace perio
 | `asker_only` | 409 | Another live conversation asked this card's turn. Nothing is written (`pick` alone leaves one failure metric, `item.claim.fail`). A "not ready yet" code, so it is not kept in the idempotency record | Skip it. Drop a claim you hold with `fd pick --leave` and a landing lane with `fd land --leave` (the refusal releases nothing). The same request goes through after the grace period. A person can end the turn by moving the card on the board |
 | `turn_changed` | 409 | `finish`'s `expect_turn` differs from the card's open asked turn, the turn ended, or the card is already closed. The same code when only `expect_turn` was sent without `expect_mark` and that turn was handed off (an old bundle that cannot prove its generation - the card stays open). Checked before the gate. A definite refusal - nothing written, no `current`. The same code also comes from the board's human actions (`/act`), but that is a different route's refusal and carries `current` (board/README "Human actions") | Hand the report to the asking session |
 | `bad_expect_turn` | 400 | `expect_turn` is negative | Drop the field or send the first entry id (positive) |
+| `bad_session_cc` | 400 | `session_cc` has surrounding spaces, or comes without `session_id` | Send the raw cc of the session row as seen when the request was made, together with `session_id`, or drop the field |
 | `bad_query` | 400 | The inbox `for_cc` appears twice, is empty or has surrounding spaces; or `queue` is not the single value `hide`, or comes without `for_cc` | Send one raw value; drop both to read unsplit |
 | `not_found` | 404 | The `for_cc` conversation is not in the ledger for this machine (the token's machine) | Check the calling conversation's cc |
 
@@ -79,6 +80,13 @@ shell, board actions), and a turn with no asking session or past its grace perio
   `asker_only` bundle without a turn number is not sent; it is handed off.
 - `POST /api/v1/notifications/{id}/ack` body `session_id` (optional): when sent, the ack is that session's, and an unacknowledged answer
   bound to the open turn goes through the gate.
+- Conversation proof `session_cc` (optional - in the `pick` (`POST /items/{id}/claim`), `finish`, label and ack bodies, and as a query
+  parameter on the recommendation `GET /items/next`): the cc of the `session_id` session row as seen when the request was made. A session
+  row keeps its id across /clear, so the gate judges the writer by this value - when it differs from the row's current cc the request is a
+  late one from the conversation before /clear: it passes only if that conversation is the asker, and never through the claim-holder
+  exception. Without it (an old client) the row's current cc is used, except that an open turn a person handed on the board within that same
+  session row (from the conversation before /clear to the current one) is a 409 `handed_off` (`current.unproven: true`, guidance "update fd"). `fd` and MCP read the session row fresh from the
+  server for every write and send it.
 - `GET /api/v1/inbox?project=P&view=notifications&for_cc=<cc>[&queue=hide]`: only the calling conversation's share (the token's machine, cc). Without
   it the inbox is not split. The reply adds the optional field `scope{for_cc (first 8 characters), split, hidden, no_receiver, truncated, unacked,
   hidden_notifications, queued, queued_notifications}`

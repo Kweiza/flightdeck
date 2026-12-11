@@ -41,6 +41,9 @@ type AskerOnlyError struct {
 	Asker         judge.CardSession
 	LastSeen      *time.Time
 	AliveUntil    time.Time
+	// Unproven 이면 요청이 대화를 밝히지 않아(session_cc 없음 - 옛 클라이언트) 사람이 보드에서 그 쓴 세션 행으로 넘긴 차례를 처리하지
+	// 못했다(judge.RefuseUnproven). 코드는 handed_off 그대로다 - 옛 다시 태우기가 인계로 알아듣는다.
+	Unproven bool
 }
 
 func (e *AskerOnlyError) Error() string { return e.Message() }
@@ -56,6 +59,10 @@ func (e *AskerOnlyError) Code() string {
 // Message 는 409 의 message 다.
 func (e *AskerOnlyError) Message() string {
 	who := fmt.Sprintf("%s/%s", head8(e.Asker.Machine), head8(e.Asker.CC))
+	if e.Unproven {
+		return fmt.Sprintf("카드 %s 는 소유자가 보드에서 이 세션의 대화 %s 로 넘겼는데, 이 요청은 어느 대화의 것인지 밝히지 않았다 - /clear 전 대화의 "+
+			"늦은 요청과 가를 수 없어 집거나 닫지 못한다", clip(e.Item, 200), who)
+	}
 	switch e.Handed {
 	case judge.HandedBoard:
 		return fmt.Sprintf("카드 %s 는 소유자가 보드에서 대화 %s 로 넘겼다 - 이 대화는 이 카드를 집거나 닫지 못한다(그 대화가 %s 까지 살아 있다고 본다)",
@@ -70,6 +77,10 @@ func (e *AskerOnlyError) Message() string {
 
 // Guidance 는 409 의 처방이다. 이 거절은 선점 · 레인을 풀지 않는다 - 쥔 자원은 스스로 놓아야 뒤 세션이 선다(보드 넘기기는 쥠을 함께 푼다).
 func (e *AskerOnlyError) Guidance() string {
+	if e.Unproven {
+		return "fd 를 올려라(fd update) - 새 fd 는 요청마다 그 요청을 만든 대화(session_cc)를 싣는다. 그 사이 한 일은 판단(note)으로 남긴다. " +
+			"이 보고를 자동으로 다시 보내지 않는다."
+	}
 	if e.Handed != "" {
 		return "한 일은 판단(note)으로 남겨라 - 넘겨받은 대화가 읽는다. 쥐고 있었다면 보드 넘기기가 선점도 풀었다. 랜딩 레인을 쥐었으면 " +
 			"fd land --leave 로 놓는다. 이 보고를 자동으로 다시 보내지 않는다."
@@ -83,11 +94,16 @@ func (e *AskerOnlyError) Guidance() string {
 func (e *AskerOnlyError) Current() any {
 	c := map[string]any{
 		"turn": e.Turn, "mark": e.Mark, "op": string(e.Op),
-		"asker":       map[string]string{"session": head8(e.Asker.ID), "machine": head8(e.Asker.Machine), "cc": head8(e.Asker.CC)},
-		"alive_until": e.AliveUntil.UTC().Format(model.StampLayout),
+		"asker": map[string]string{"session": head8(e.Asker.ID), "machine": head8(e.Asker.Machine), "cc": head8(e.Asker.CC)},
+	}
+	if !e.Unproven { // 대화를 밝히지 않은 거절은 관측을 안 잰다(judge.RefuseUnproven)
+		c["alive_until"] = e.AliveUntil.UTC().Format(model.StampLayout)
 	}
 	if e.Handed != "" {
 		c["handed"] = e.Handed
+	}
+	if e.Unproven {
+		c["unproven"] = true
 	}
 	if e.LastSeen != nil {
 		c["last_seen"] = e.LastSeen.UTC().Format(model.StampLayout)
@@ -106,7 +122,7 @@ func head8(s string) string {
 // askerOnly 는 관문 입력 in 의 거절 판정 v 를 거절 오류로 옮긴다.
 func askerOnly(project, item string, in judge.GateInput, v judge.GateVerdict) *AskerOnlyError {
 	e := &AskerOnlyError{Project: project, Item: item, Op: in.Op, Turn: in.Turn, Mark: in.Mark, Handed: in.Handed, LastSeen: v.LastSeen,
-		AliveUntil: v.AliveUntil}
+		AliveUntil: v.AliveUntil, Unproven: v.Kind == judge.RefuseUnproven}
 	if in.Asked.Asker != nil {
 		e.Asker = *in.Asked.Asker
 	}
@@ -187,15 +203,15 @@ func (e *ReceiverChangedError) Current() any { return map[string]any{"turn": e.T
 // askerGate 는 쓰기 op 의 물은 차례 관문을 이 Tx 안에서 잰다. 반드시 쓰기 잠금을 쥔 Tx 함수 안에서, 그 쓰기의 주체 · 세션 재인가 **뒤** ·
 // 이벤트 예약 · 첫 쓰기 **앞**에서 부른다(DESIGN 「처리 자격 관문」의 순서 - 철회된 주체가 물은 세션의 current 를 보지 않게). 시계는
 // 여기서(잠금 뒤) 읽는다 - 잠금을 기다리는 사이 유예가 지났으면 열린 쪽이 맞다. writerSession 은 그 쓰기의 세션 id 다(원장에 없으면 세션
-// 없는 쓰기로 잰다). want 는 finish 의 차례 · 세대 조건이다(빈 값이면 없음 - 다른 쓰기는 빈 값).
+// 없는 쓰기로 잰다), writerCC 는 그 요청이 밝힌 대화다(session_cc - 비면 밝히지 않음, judge.WriterOf). want 는 finish 의 차례 · 세대 조건이다(빈 값이면 없음 - 다른 쓰기는 빈 값).
 //
 // 거절은 넷이다: 조건(judge.GateWant.Miss)이 어긋나면 차례 다름 · 넘겨진 차례의 세대 없는 조건은 TurnChangedError, 세대 다름은
 // ReceiverChangedError(모두 관문보다 먼저 - 확정 거절이 「아직 준비 안 됨」보다 앞선다), 판정이 Refuse 면 AskerOnlyError(넘겨받은 물은
 // 세션이면 handed_off 꼴). 재료 읽기 실패도 오류다(쓰기 전체가 되감긴다 - 「없음」으로 접지 않는다). 입력과 판정을 돌려준다 - finish 는
 // 그것으로 닫기 흔적이 남길 차례를 정하고(judge.CloseHeldTurn), pick 은 대기열(OpenNoAsker · OpenAskerGone)을 가른다.
-func (s *Service) askerGate(ctx context.Context, t *store.Tx, op judge.GateOp, project, item, writerSession string,
+func (s *Service) askerGate(ctx context.Context, t *store.Tx, op judge.GateOp, project, item, writerSession, writerCC string,
 	want judge.GateWant) (judge.GateInput, judge.GateVerdict, error) {
-	in, err := t.AskerGateInput(op, project, item, writerSession, principalOf(ctx), s.now())
+	in, err := t.AskerGateInput(op, project, item, writerSession, writerCC, principalOf(ctx), s.now())
 	if err != nil {
 		return judge.GateInput{}, judge.GateVerdict{}, err
 	}

@@ -144,11 +144,12 @@ func (s *server) handleAckNotification(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		SessionID string `json:"session_id"`
+		SessionCC string `json:"session_cc"`
 	}
-	if !s.decodeOptional(w, r, &body) {
+	if !s.decodeOptional(w, r, &body) || !s.checkSessionCC(w, r, body.SessionID, body.SessionCC) {
 		return
 	}
-	out, err := s.svc.AckNotification(r.Context(), service.NotifyAckInput{ID: id, SessionID: body.SessionID})
+	out, err := s.svc.AckNotification(r.Context(), service.NotifyAckInput{ID: id, SessionID: body.SessionID, SessionCC: body.SessionCC})
 	if err != nil {
 		s.fail(w, r, err)
 		return

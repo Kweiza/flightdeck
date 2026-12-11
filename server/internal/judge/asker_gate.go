@@ -114,11 +114,18 @@ const (
 	PassHolder      GateKind = "pass_holder"      // finish 를 쓴 세션이 그 카드의 살아 있는 선점 행 자신이다
 	OpenAskerGone   GateKind = "open_asker_gone"  // 물은 대화의 관측이 없거나 마지막 관측 + 유예가 지났다
 	Refuse          GateKind = "refuse"           // 물은 대화가 살아 있다 - 409 asker_only
+	// RefuseUnproven 은 대화를 밝히지 않은 쓰기(옛 클라이언트)가 사람이 보드에서 같은 세션 행의 다른 대화로 넘긴(/clear 전 대화에서
+	// 그 뒤 대화로) 차례를 그 행으로 처리하려 했다 - 409 handed_off. 그 행의 /clear 전 대화가 보낸 늦은 요청과 가를 수 없다(관측을 안
+	// 본다 - 받는 대화의 생존과 무관하다).
+	RefuseUnproven GateKind = "refuse_unproven"
 )
 
 // GateInput 은 관문 판정의 재료다. 모두 쓰기 Tx 안(전역 쓰기 잠금 뒤)에서 읽은 값이다.
 //   - Asked · Turn: 카드의 지금 물은 차례 제한과 그 차례의 처음 진입 id(store 의 cardAsked). Only 가 거짓이면 차례 밖이다.
-//   - Writer: 쓴 세션 행의 (id, 지금 기계, 지금 cc). 세션 없는 쓰기 · 원장에 없는 세션 id 는 nil 이다.
+//   - Writer: 쓴 대화 - 쓴 세션 행의 id · 지금 기계와, 요청이 밝힌 cc(밝히지 않았으면 그 행의 지금 cc). 세션 없는 쓰기 · 원장에 없는
+//     세션 id 는 nil 이다(GateWriter).
+//   - WriterPast: 요청이 밝힌 cc 가 쓴 세션 행의 지금 cc 가 아니다(/clear 전 대화의 늦은 요청).
+//   - WriterUnproven: 세션은 있으나 요청이 대화를 밝히지 않았다(session_cc 를 모르는 옛 클라이언트).
 //   - AuthMachine: 기기 토큰의 기계(그 밖 주체는 빈 글).
 //   - HolderSession · HolderRead: 카드의 살아 있는 선점 행의 세션 id(없으면 빈 글)와, 그것을 읽었나.
 //   - Seen · SeenRead: 물은 대화의 관측 행(없으면 nil)과, 그것을 읽었나.
@@ -141,6 +148,38 @@ type GateInput struct {
 	Now           time.Time
 	Mark          int64
 	Handed        string
+	WriterPast    bool
+	// WriterUnproven 은 GateWriter.Unproven 이다.
+	WriterUnproven bool
+	// HandedFrom · HandedFromRead: 지금 물은 세션을 정한 기록(Mark)이 보드 넘기기면 그 앞 물은 세션(넘기기 payload 의 from - 세션이
+	// 아니거나 다른 기록이면 nil)과, 그것을 읽었나. 밝히지 않은 쓰기가 받는 대화의 행으로 올 때만 읽는다(RefuseUnproven 의 재료).
+	HandedFrom     *CardSession
+	HandedFromRead bool
+}
+
+// GateWriter 는 쓰기를 한 대화다(관문 입력의 Writer · WriterPast · WriterUnproven). WriterOf 하나가 짓는다.
+type GateWriter struct {
+	Conv     *CardSession
+	Past     bool
+	Unproven bool
+}
+
+// WriterOf 는 쓴 세션 행 row(ok 가 거짓이면 원장에 없다)와 요청이 밝힌 대화 proof(session_cc - 그 요청을 만들 때 본 그 행의 cc, 비면
+// 밝히지 않음)로 쓴 대화를 짓는다. 순수 함수다.
+//
+// ★ 세션 행은 /clear 를 지나도 같은 id 로 이어진다(rekey 가 cc 만 바꾼다). 그래서 행의 **지금** cc 만으로는 요청을 만든 대화를 모른다 - /clear
+// 전 대화 A 가 보낸 늦은 요청이 그 사이 같은 행으로 넘겨받은 새 대화 B 의 쓰기로 읽힌다. 밝힌 cc 가 있으면 그것이 쓴 대화이고(지금 cc 와
+// 다르면 Past), 없으면 지금 cc 로 읽되 밝히지 않았음(Unproven)을 남긴다.
+func WriterOf(row CardSession, ok bool, proof string) GateWriter {
+	if !ok {
+		return GateWriter{}
+	}
+	if proof == "" {
+		return GateWriter{Conv: &row, Unproven: true}
+	}
+	past := proof != row.CC
+	row.CC = proof
+	return GateWriter{Conv: &row, Past: past}
 }
 
 // GateVerdict 는 관문 판정이다. LastSeen · AliveUntil 은 관측을 잰 갈래(OpenAskerGone · Refuse)에서만 찬다.
@@ -151,7 +190,7 @@ type GateVerdict struct {
 }
 
 // Refused 는 거절(409 asker_only)인가다.
-func (v GateVerdict) Refused() bool { return v.Kind == Refuse }
+func (v GateVerdict) Refused() bool { return v.Kind == Refuse || v.Kind == RefuseUnproven }
 
 // Queued 는 관문이 대기열(받을 세션 없음 · 조용함 - OpenNoAsker · OpenAskerGone)로 열었나다. Receiver 의 불변대로 받을 세션 상태의
 // ReceiverState.Queued 와 같은 집합이다 - pick 대기열 기록(pickQueue)과 추천의 미리 보기가 이 하나로 가른다.
@@ -161,10 +200,25 @@ func (v GateVerdict) Queued() bool { return v.Kind == OpenNoAsker || v.Kind == O
 type GateNeed int
 
 const (
-	NeedNothing GateNeed = iota // 판정이 났다
-	NeedHolder                  // 카드의 살아 있는 선점 행(HolderSession)
-	NeedSeen                    // 물은 대화의 관측 행(Seen)
+	NeedNothing    GateNeed = iota // 판정이 났다
+	NeedHolder                     // 카드의 살아 있는 선점 행(HolderSession)
+	NeedSeen                       // 물은 대화의 관측 행(Seen)
+	NeedHandedFrom                 // 물은 세션을 정한 보드 넘기기의 앞 물은 세션(HandedFrom)
 )
+
+// unprovenToHandedRow 는 대화를 밝히지 않은 쓰기가 사람이 보드에서 넘긴 받는 대화의 세션 행으로 왔나다 - 그때만 그 넘기기가 같은 행
+// 안에서였는지(HandedFrom)를 읽는다. 대기열(pick 넘기기)은 넣지 않는다 - 그 넘기기는 쓴 행 자신이 pick 으로 적은 것이라 옛 클라이언트의
+// 대기열 일(pick → finish)을 막는다.
+func unprovenToHandedRow(in GateInput) bool {
+	return in.WriterUnproven && in.Handed == HandedBoard && in.Asked.Asker.ID != "" && in.Asked.Asker.ID == in.Writer.ID
+}
+
+// sameRowHandoff 는 그 보드 넘기기가 같은 세션 행의 다른 대화(/clear 전)에서 지금 대화로였나다 - 그 행의 /clear 전 대화가 보낸 늦은
+// 요청이 받는 대화의 쓰기로 읽힐 수 있는 꼴이다(RefuseUnproven). 다른 행에서 넘겨받은 대화의 옛 클라이언트는 지금처럼 잰다.
+func sameRowHandoff(in GateInput) bool {
+	f, a := in.HandedFrom, in.Asked.Asker
+	return f != nil && f.ID == a.ID && f.CC != a.CC
+}
 
 // AskerGateStep 은 관문을 층 순서대로 재다가, 다음 층의 재료를 아직 안 읽었으면 그 재료를 낸다(판정은 빈 값). 순수 함수다. 층(위에서
 // 처음 맞는 것):
@@ -172,11 +226,14 @@ const (
 //  1. OpenNoTurn: 열린 물은 차례가 아니다(Asked.Only 거짓).
 //  2. OpenSessionless: 세션 없는 쓰기(Writer nil).
 //  3. OpenNoAsker: 물은 세션 기록이 「없음」.
-//  4. PassAsker: 같은 대화(CardSession.SameLedgerConversation)이고, 기기 토큰이면 쓴 세션이 그 토큰의 기계 세션이다.
-//  5. PassHolder: finish 이고 쓴 세션이 살아 있는 선점 **행** 자신이다(같은 cc 의 다른 행은 아니다 - 실제 finish 가 선점 행 id 로
-//     거절한다). 선점을 쥔 쪽까지 막으면 아무도 그 카드를 못 끝낸다.
-//  6. OpenAskerGone: 물은 대화의 관측이 없거나 Now ≥ AskerAliveUntil(AliveAt).
-//  7. Refuse.
+//  4. RefuseUnproven: 대화를 밝히지 않은 쓰기가 받는 대화의 세션 행으로 왔고, 그 보드 넘기기가 같은 행의 /clear 전 대화에서였다
+//     (unprovenToHandedRow · sameRowHandoff).
+//  5. PassAsker: 같은 대화(CardSession.SameLedgerConversation)이고, 기기 토큰이면 쓴 세션이 그 토큰의 기계 세션이다. 쓴 대화는 요청이
+//     밝힌 cc 다(WriterOf).
+//  6. PassHolder: finish 이고 쓴 세션이 살아 있는 선점 **행** 자신이며 요청이 그 행의 지금 대화의 것이다(같은 cc 의 다른 행 · 같은 행의
+//     /clear 전 대화는 아니다 - 선점은 행에 남아 지금 대화가 이어 쥔다). 선점을 쥔 쪽까지 막으면 아무도 그 카드를 못 끝낸다.
+//  7. OpenAskerGone: 물은 대화의 관측이 없거나 Now ≥ AskerAliveUntil(AliveAt).
+//  8. Refuse.
 //
 // ★ 대변(4)을 살아 있음(6)보다 먼저 잰다 - 물은 대화 자신의 쓰기(흔한 길)는 관측 질의를 안 탄다.
 func AskerGateStep(in GateInput) (GateVerdict, GateNeed) {
@@ -187,6 +244,10 @@ func AskerGateStep(in GateInput) (GateVerdict, GateNeed) {
 		return GateVerdict{Kind: OpenSessionless}, NeedNothing
 	case in.Asked.Asker == nil:
 		return GateVerdict{Kind: OpenNoAsker}, NeedNothing
+	case unprovenToHandedRow(in) && !in.HandedFromRead:
+		return GateVerdict{}, NeedHandedFrom
+	case unprovenToHandedRow(in) && sameRowHandoff(in):
+		return GateVerdict{Kind: RefuseUnproven}, NeedNothing
 	case in.Writer.SameLedgerConversation(*in.Asked.Asker) && (in.AuthMachine == "" || in.Writer.Machine == in.AuthMachine):
 		return GateVerdict{Kind: PassAsker}, NeedNothing
 	}
@@ -194,7 +255,7 @@ func AskerGateStep(in GateInput) (GateVerdict, GateNeed) {
 		if !in.HolderRead {
 			return GateVerdict{}, NeedHolder
 		}
-		if in.HolderSession != "" && in.HolderSession == in.Writer.ID {
+		if in.HolderSession != "" && in.HolderSession == in.Writer.ID && !in.WriterPast {
 			return GateVerdict{Kind: PassHolder}, NeedNothing
 		}
 	}
@@ -210,7 +271,7 @@ func AskerGateStep(in GateInput) (GateVerdict, GateNeed) {
 }
 
 // AliveAt 은 대화 관측 seen(없으면 nil)으로 그 대화가 지금 now 에 살아 있나다: 살아 있다고 보는 끝(AskerAliveUntil - 관측이 없으면 영 시각),
-// 마지막 관측(표시용 - 없으면 nil), 살아 있음(now < 끝). 순수 함수다. 관문 6층(AskerGateStep) · 받을 세션 상태(Receiver) · 넘기기 대상
+// 마지막 관측(표시용 - 없으면 nil), 살아 있음(now < 끝). 순수 함수다. 관문 7층(AskerGateStep) · 받을 세션 상태(Receiver) · 넘기기 대상
 // 판정(HandoffFit)이 이 하나로 잰다 - 셋이 같은 재료 · 같은 now 면 같은 답이다.
 func AliveAt(seen *ConversationSeen, now time.Time) (until time.Time, lastSeen *time.Time, alive bool) {
 	if seen == nil {
@@ -241,7 +302,14 @@ type AskedOpen struct {
 // 비어 있다 - AskerGateStep 이 필요하다고 낼 때 읽는다. 쓰기 Tx 의 관문(store.AskerGateInput)과 미리 보기(store.AskerGatesIn)가 이
 // 하나로 짓는다.
 func (o AskedOpen) Gate(op GateOp, writer *CardSession, authMachine string, now time.Time) GateInput {
-	return GateInput{Op: op, Asked: o.Asked, Turn: o.Turn, Mark: o.Mark, Handed: o.Handed, Writer: writer, AuthMachine: authMachine, Now: now}
+	return o.GateBy(op, GateWriter{Conv: writer}, authMachine, now)
+}
+
+// GateBy 는 Gate 에 쓴 대화의 증명(GateWriter - 밝힌 cc 가 행의 지금 cc 가 아님 · 밝히지 않음)까지 싣는다. Gate 는 대화를 밝힌 읽기(for_cc)의
+// 꼴이다.
+func (o AskedOpen) GateBy(op GateOp, w GateWriter, authMachine string, now time.Time) GateInput {
+	return GateInput{Op: op, Asked: o.Asked, Turn: o.Turn, Mark: o.Mark, Handed: o.Handed, Writer: w.Conv, WriterPast: w.Past,
+		WriterUnproven: w.Unproven, AuthMachine: authMachine, Now: now}
 }
 
 // Open 은 관문 입력이 실은 물은 차례다(Gate 의 거꾸로 - pick 대기열이 관문 판정과 같은 재료로 넘기기를 적는다).

@@ -77,8 +77,12 @@ func (s *server) handleNextItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	infoFrom(r.Context()).setSession(sessionID)
+	sessionCC := r.URL.Query().Get("session_cc")
+	if !s.checkSessionCC(w, r, sessionID, sessionCC) {
+		return
+	}
 	res, err := s.svc.Pick(r.Context(), service.PickInput{
-		Project: project, SessionID: sessionID, Workspace: workspace,
+		Project: project, SessionID: sessionID, SessionCC: sessionCC, Workspace: workspace,
 	})
 	if err != nil {
 		s.fail(w, r, err)
@@ -254,6 +258,8 @@ func (s *server) publishAdd(r *http.Request, it model.Item, sessionID string) {
 type claimRequest struct {
 	Project   string `json:"project"`
 	SessionID string `json:"session_id"`
+	// SessionCC 는 이 요청을 만든 대화다(요청을 만들 때 본 session_id 행의 cc). 생략은 밝히지 않음이다(옛 클라이언트) - checkSessionCC.
+	SessionCC string `json:"session_cc"`
 	// ItemIDs 는 묶음 선점이다. **선두를 포함한 순서대로**이고, 비면 경로 id 단독 선점이다.
 	//
 	// ★ 라우트를 안 늘린 이유: 새 라우트는 "어느 것을 써야 하나"를 새 개념으로 만든다(설계 §1②).
@@ -300,9 +306,12 @@ func (s *server) handleClaimItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	in := service.PickInput{Project: req.Project, SessionID: req.SessionID, ItemID: pathID}
+	if !s.checkSessionCC(w, r, req.SessionID, req.SessionCC) {
+		return
+	}
+	in := service.PickInput{Project: req.Project, SessionID: req.SessionID, SessionCC: req.SessionCC, ItemID: pathID}
 	if len(req.ItemIDs) > 0 {
-		in = service.PickInput{Project: req.Project, SessionID: req.SessionID, ItemIDs: req.ItemIDs}
+		in = service.PickInput{Project: req.Project, SessionID: req.SessionID, SessionCC: req.SessionCC, ItemIDs: req.ItemIDs}
 	}
 	// 거절 구성원이 있는 묶음의 200 은 서비스가 이 키 · 지문으로 영속 공통 표에 남긴다(service.sealPartialClaim) - 미들웨어는 이 라우트를
 	// 메모리 표에만 남기므로(JudgePersistIdempotency), 재기동 뒤 같은 키는 그 기록을 영속 조회로 찾아 재생한다.
@@ -418,8 +427,10 @@ type followupRequest struct {
 }
 
 type finishRequest struct {
-	Project     string            `json:"project"`
-	SessionID   string            `json:"session_id"`
+	Project   string `json:"project"`
+	SessionID string `json:"session_id"`
+	// SessionCC 는 이 요청을 만든 대화다(요청을 만들 때 본 session_id 행의 cc). 생략은 밝히지 않음이다(옛 클라이언트) - checkSessionCC.
+	SessionCC   string            `json:"session_cc"`
 	Outcome     string            `json:"outcome"`
 	Title       string            `json:"title" nul:"text"`
 	Body        string            `json:"body" nul:"text"`
@@ -473,8 +484,11 @@ func (s *server) finishItemOn(w http.ResponseWriter, r *http.Request, req finish
 			"세대 조건은 물은 세션을 정한 기록 id(양수)다. 조건 없이 닫으려면 칸을 빼라."))
 		return
 	}
+	if !s.checkSessionCC(w, r, req.SessionID, req.SessionCC) {
+		return
+	}
 	in := service.FinishInput{
-		Project: req.Project, SessionID: req.SessionID, ItemID: r.PathValue("id"),
+		Project: req.Project, SessionID: req.SessionID, SessionCC: req.SessionCC, ItemID: r.PathValue("id"),
 		Outcome: model.ItemState(req.Outcome), Title: req.Title, Body: req.Body,
 		CloseReason: req.CloseReason, Links: toLinks(req.Links), ExpectTurn: req.ExpectTurn, ExpectMark: req.ExpectMark,
 	}
@@ -579,8 +593,10 @@ func (s *server) handleCutAfter(w http.ResponseWriter, r *http.Request) {
 // add·rm 이 둘 다 빈 채 닿으면 "하나는 줘라"로 거절되는데, 사람은 자기가 방금 친
 // `--add` 를 다시 들여다본다. 이음매 시험이 잠근다.
 type labelRequest struct {
-	Project   string   `json:"project"`
-	SessionID string   `json:"session_id"`
+	Project   string `json:"project"`
+	SessionID string `json:"session_id"`
+	// SessionCC 는 이 요청을 만든 대화다(요청을 만들 때 본 session_id 행의 cc). 생략은 밝히지 않음이다(옛 클라이언트) - checkSessionCC.
+	SessionCC string   `json:"session_cc"`
 	Add       []string `json:"add" nul:"text"`
 	Rm        []string `json:"rm" nul:"text"`
 }
@@ -591,8 +607,11 @@ func (s *server) handleLabelItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	infoFrom(r.Context()).setSession(req.SessionID)
+	if !s.checkSessionCC(w, r, req.SessionID, req.SessionCC) {
+		return
+	}
 	res, err := s.svc.SetLabels(r.Context(), service.LabelInput{
-		Project: req.Project, SessionID: req.SessionID,
+		Project: req.Project, SessionID: req.SessionID, SessionCC: req.SessionCC,
 		ItemID: r.PathValue("id"), Add: req.Add, Rm: req.Rm,
 	})
 	if err != nil {

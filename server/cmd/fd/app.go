@@ -518,7 +518,9 @@ func (a *App) readSession(ctx context.Context, q url.Values) (model.Session, boo
 //
 // ★ 단서가 있는데 빈 세션으로 떨어지면 그 세션의 쓰기가 사람의 쓰기로 남는다 - 서버의 물은 차례 관문은 세션 없는 쓰기를 사람의 쓰기로
 // 보고 연다(DESIGN 「처리 자격 관문」). 그래서 탐지 실패는 빈 세션이 아니라 쓰지 않음이다.
-func (a *App) writeSession(ctx context.Context, flag, cmd string, open bool, fail func(error) string) (string, error) {
+//
+// 돌려주는 CC 는 그 세션 행을 방금 읽은 순간의 cc 다 - 요청이 대화 증명(session_cc)으로 싣는다(writerRef).
+func (a *App) writeSession(ctx context.Context, flag, cmd string, open bool, fail func(error) string) (writerRef, error) {
 	if fail == nil {
 		fail = func(err error) string { return err.Error() }
 	}
@@ -531,16 +533,16 @@ func (a *App) writeSession(ctx context.Context, flag, cmd string, open bool, fai
 	}
 	cc, why := a.sessionAxis(flag, cmd)
 	if why != "" {
-		return "", errors.New(why)
+		return writerRef{}, errors.New(why)
 	}
 	if fdSess == "" && cc == "" {
-		return "", nil
+		return writerRef{}, nil
 	}
 	var byID, byCC model.Session
 	var err error
 	if fdSess != "" {
 		if byID, err = a.freshSession(ctx, url.Values{"id": {fdSess}}, "FD_SESSION", fail); err != nil {
-			return "", err
+			return writerRef{}, err
 		}
 	}
 	switch {
@@ -549,24 +551,34 @@ func (a *App) writeSession(ctx context.Context, flag, cmd string, open bool, fai
 		res, stale, oerr := a.OpenSession(ctx, cc, "")
 		switch {
 		case oerr != nil && !Unreachable(oerr, 0):
-			return "", fmt.Errorf("세션 환경(%s)의 세션을 열지 못했다: %s", a.sessionEnvName(), fail(oerr))
+			return writerRef{}, fmt.Errorf("세션 환경(%s)의 세션을 열지 못했다: %s", a.sessionEnvName(), fail(oerr))
 		case oerr != nil || stale:
-			return "", sessionUnreached(a.sessionEnvName())
+			return writerRef{}, sessionUnreached(a.sessionEnvName())
 		}
 		byCC = res.Session
 	default:
 		if byCC, err = a.freshSession(ctx, a.sessionCoord(cc), a.sessionEnvName(), fail); err != nil {
-			return "", err
+			return writerRef{}, err
 		}
 	}
 	if byID.ID != "" && byCC.ID != "" && byID.ID != byCC.ID {
-		return "", fmt.Errorf("세션 환경 둘이 다른 세션을 가리킨다(FD_SESSION %s · %s %s) - 어느 세션의 쓰기인지 모른다",
+		return writerRef{}, fmt.Errorf("세션 환경 둘이 다른 세션을 가리킨다(FD_SESSION %s · %s %s) - 어느 세션의 쓰기인지 모른다",
 			clip(byID.ID, 40), a.sessionEnvName(), clip(byCC.ID, 40))
 	}
 	if byID.ID != "" {
-		return byID.ID, nil
+		return writerOf(byID), nil
 	}
-	return byCC.ID, nil
+	return writerOf(byCC), nil
+}
+
+// writerRef 는 쓰기 요청이 실을 세션 몫이다: 세션 행 id 와, 그 행을 방금 읽은 순간의 cc(요청의 대화 증명 session_cc - 비면 싣지 않는다).
+// 세션 행은 /clear 를 지나도 같은 id 로 이어지므로 id 만으로는 요청을 만든 대화를 모른다 - 서버의 물은 차례 관문이 이 cc 로 /clear 전
+// 대화의 늦은 요청을 가른다(judge.WriterOf).
+type writerRef struct{ ID, CC string }
+
+// writerOf 는 방금 읽은 세션 행의 쓰기 몫이다.
+func writerOf(s model.Session) writerRef {
+	return writerRef{ID: s.ID, CC: strings.TrimSpace(s.CCSessionID)}
 }
 
 // requiredSession 은 세션이 꼭 있어야 하는 쓰기(fd pick · fd finish - verb)의 세션이다. writeSession 과 같은 단서 대조를 지난다(에이전트
@@ -574,12 +586,12 @@ func (a *App) writeSession(ctx context.Context, flag, cmd string, open bool, fai
 // 그 단서를 FD_SESSION 하나로 접으면 다른 대화의 쓰기가 서버에는 그 세션의 쓰기로 보여 물은 차례 관문을 지난다. 단서가 하나도 없으면
 // 오류다(세션 없는 pick · finish 는 없다). 서버에 못 닿아 세션을 못 정했으면 그 동사의 열화 처방(JudgeOffline)으로 말한다 - 어차피 그
 // 쓰기도 미도달이면 거절이다.
-func (a *App) requiredSession(ctx context.Context, flag, verb string) (string, error) {
+func (a *App) requiredSession(ctx context.Context, flag, verb string) (writerRef, error) {
 	sess, err := a.writeSession(ctx, flag, "fd "+verb, true, nil)
 	switch {
 	case err != nil && Unreachable(err, 0):
-		return "", fmt.Errorf("%w · %s: %s", ErrUnreachable, verb, JudgeOffline(verb).Reason)
-	case err == nil && sess == "":
+		return writerRef{}, fmt.Errorf("%w · %s: %s", ErrUnreachable, verb, JudgeOffline(verb).Reason)
+	case err == nil && sess.ID == "":
 		err = fmt.Errorf("%s 를 못 읽었다 — 그 탐지가 깨진 것이다(fd doctor 가 그 축을 잰다)", a.sessionEnvName())
 	}
 	return sess, err

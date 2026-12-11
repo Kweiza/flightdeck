@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/api"
@@ -222,6 +223,34 @@ func (b *mcpBackend) OpenSession(ctx context.Context, in service.OpenSessionInpu
 	return res, nil
 }
 
+// conversation 은 MCP 쓰기가 실을 대화 증명(session_cc)이다: 세션 행 sessionID 를 서버에서 **방금** 읽은 그 행의 cc. 이 프로세스의 세션
+// 환경은 띄운 뒤 안 바뀌어(/clear 뒤에도 옛 cc) 증명이 못 된다 - 훅의 rekey 가 바꾼 행을 읽어야 「요청을 만들 때의 대화」다. 못 읽었으면
+// (미도달 · 캐시뿐 · 행 없음) 빈 글이다 - 밝히지 않은 요청이 되고, 서버는 행의 지금 대화로 읽는다(사람이 그 행으로 넘긴 차례만 거절).
+func (b *mcpBackend) conversation(ctx context.Context, sessionID string) string {
+	if strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	sess, err := b.app.freshSession(ctx, url.Values{"id": {sessionID}}, "MCP 세션", nil)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(sess.CCSessionID)
+}
+
+// previewConversation 은 추천(읽기 - 관문의 미리 보기)이 실을 대화다. 쓰기와 달리 캐시된 세션 행도 쓴다 - 미도달이면 추천 자체가 캐시된
+// 응답으로 열화하는데, 그 캐시의 열쇠(경로)가 서버에 닿았을 때와 같아야 열화가 선다. 틀려도 미리 보기일 뿐이고 실제 선점은 쓰기의
+// 증명(conversation)으로 다시 잰다.
+func (b *mcpBackend) previewConversation(ctx context.Context, sessionID string) string {
+	if strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	sess, _, err := b.app.readSession(ctx, url.Values{"id": {sessionID}})
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(sess.CCSessionID)
+}
+
 func (b *mcpBackend) Beat(ctx context.Context, sessionID string, kind model.SignalKind, paths []string) error {
 	_, err := b.write(ctx, "beat", "/api/v1/sessions/"+urlPath(sessionID)+"/signals",
 		beatReq{Kind: string(kind), Paths: paths})
@@ -263,7 +292,7 @@ func (b *mcpBackend) Pick(ctx context.Context, in service.PickInput) (service.Pi
 		// ★ 공유 상태를 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절을 보라.
 		b.app.cli.Session = in.SessionID
 		raw, err := b.write(ctx, "pick", "/api/v1/items/"+urlPath(in.ItemIDs[0])+"/claim",
-			claimReq{Project: in.Project, SessionID: in.SessionID, ItemIDs: in.ItemIDs})
+			claimReq{Project: in.Project, SessionID: in.SessionID, SessionCC: b.conversation(ctx, in.SessionID), ItemIDs: in.ItemIDs})
 		if err != nil {
 			return r, err
 		}
@@ -278,6 +307,9 @@ func (b *mcpBackend) Pick(ctx context.Context, in service.PickInput) (service.Pi
 	if strings.TrimSpace(in.ItemID) == "" {
 		path := fmt.Sprintf("/api/v1/items/next?project=%s&session_id=%s&workspace=%t",
 			urlValue(in.Project), urlValue(in.SessionID), in.Workspace)
+		if cc := b.previewConversation(ctx, in.SessionID); cc != "" {
+			path += "&session_cc=" + urlValue(cc)
+		}
 		raw, deg, err := b.read(ctx, "pick", "next", path)
 		if err != nil {
 			return r, err
@@ -293,7 +325,7 @@ func (b *mcpBackend) Pick(ctx context.Context, in service.PickInput) (service.Pi
 	// ★ 공유 상태를 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절을 보라.
 	b.app.cli.Session = in.SessionID
 	raw, err := b.write(ctx, "pick", "/api/v1/items/"+urlPath(in.ItemID)+"/claim",
-		claimReq{Project: in.Project, SessionID: in.SessionID})
+		claimReq{Project: in.Project, SessionID: in.SessionID, SessionCC: b.conversation(ctx, in.SessionID)})
 	if err != nil {
 		return r, err
 	}
@@ -360,7 +392,7 @@ func (b *mcpBackend) Finish(ctx context.Context, in service.FinishInput) (servic
 	// ★ 공유 상태를 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절을 보라.
 	b.app.cli.Session = in.SessionID
 	raw, err := b.write(ctx, "finish", "/api/v1/items/"+urlPath(in.ItemID)+"/finish", finishReq{
-		Project: in.Project, SessionID: in.SessionID, Outcome: string(in.Outcome),
+		Project: in.Project, SessionID: in.SessionID, SessionCC: b.conversation(ctx, in.SessionID), Outcome: string(in.Outcome),
 		Title: in.Title, Body: in.Body, CloseReason: in.CloseReason,
 		Followups: fs, Links: toLinkWire(in.Links),
 	})
@@ -505,7 +537,7 @@ func (b *mcpBackend) SetLabels(ctx context.Context, in service.LabelInput) (serv
 	b.app.cli.Session = in.SessionID
 	var res service.LabelResult
 	raw, err := b.write(ctx, CmdLabel, labelPath(in.ItemID), labelReq{
-		Project: in.Project, SessionID: in.SessionID, Add: in.Add, Rm: in.Rm,
+		Project: in.Project, SessionID: in.SessionID, SessionCC: b.conversation(ctx, in.SessionID), Add: in.Add, Rm: in.Rm,
 	})
 	if err != nil {
 		return res, err

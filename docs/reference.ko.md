@@ -63,6 +63,7 @@ dropped) · 물은 차례를 건드리는 `label`(사람 상태를 바꾸거나 
 | `asker_only` | 409 | 살아 있는 다른 대화가 물은 차례 카드를 처리하려 했다. 아무것도 안 쓴다(`pick` 만 실패 계측 `item.claim.fail` 하나). 「아직 준비 안 됨」이라 멱등 기록에 안 남는다 | 건너뛴다. 쥔 선점은 `fd pick --leave`, 쥔 랜딩 레인은 `fd land --leave`(이 거절은 자원을 풀지 않는다). 유예 뒤 같은 요청이 선다. 사람은 보드에서 카드를 옮겨 차례를 끝낼 수 있다 |
 | `turn_changed` | 409 | `finish` 의 `expect_turn` 이 지금 열린 물은 차례와 다르거나 차례가 끝났거나 카드가 이미 닫혔다. `expect_mark` 없이 `expect_turn` 만 실었는데 그 차례가 넘겨졌어도 같은 코드다(세대를 모르는 옛 묶음 - 닫지 않는다). 관문보다 먼저 잰다. 확정 거절 · 쓰기 0 · `current` 없음. 같은 코드가 보드 사람 동작(`/act`)에서도 나지만 그쪽은 `current` 를 싣는 다른 라우트의 거절이다(board/README 「사람 동작」) | 그 보고를 물은 세션에 넘긴다(인계) |
 | `bad_expect_turn` | 400 | `expect_turn` 이 음수다 | 칸을 빼거나 처음 진입 id(양수)를 싣는다 |
+| `bad_session_cc` | 400 | `session_cc` 에 앞뒤 공백이 있거나 `session_id` 없이 실렸다 | 요청을 만들 때 본 그 세션 행의 cc 원값을 `session_id` 와 함께 싣거나 칸을 뺀다 |
 | `bad_query` | 400 | 수신함의 `for_cc` 가 두 번 · 빈 값 · 앞뒤 공백이다. 또는 `queue` 가 `hide` 하나가 아니거나 `for_cc` 없이 실렸다 | 원값 하나를 싣는다. 가르지 않으려면 둘 다 뺀다 |
 | `not_found` | 404 | `for_cc` 의 대화가 이 기계(토큰의 기계)의 원장에 없다 | 부른 대화의 cc 를 확인한다 |
 
@@ -74,6 +75,11 @@ dropped) · 물은 차례를 건드리는 `label`(사람 상태를 바꾸거나 
   작업자 닫기 훅의 다시 태우기가 싣는다(`fd finish --expect-turn N` - 관문 표지가 없는 서버면 보내지 않는다, 쓰기 0). 다시 태우기는 이
   `finish` 하나만 보낸다(선점 · 꼬리표 떼기를 먼저 보내면 끝난 차례를 되살린다). 차례 번호가 없는 `asker_only` 묶음은 보내지 않고 인계한다.
 - `POST /api/v1/notifications/{id}/ack` 본문 `session_id`(선택): 실으면 그 세션의 확인이고, 지금 열린 차례에 묶인 미확인 답이면 관문을 탄다.
+- 대화 증명 `session_cc`(선택 - `pick`(`POST /items/{id}/claim`) · `finish` · 꼬리표 · 손 확인 본문, 추천 `GET /items/next` 의 질의 인자):
+  그 요청을 만들 때 본 `session_id` 세션 행의 cc 다. 세션 행은 /clear 를 지나도 같은 id 라, 관문은 이 값을 쓴 대화로 잰다 - 지금 cc 와
+  다르면 /clear 전 대화의 늦은 요청이라 물은 대화일 때만 지나고 선점 행 예외도 못 탄다. 안 실으면(옛 클라이언트) 그 행의 지금 cc 로
+  읽되, 사람이 보드에서 같은 세션 행 안(/clear 전 대화 → 지금 대화)으로 넘긴 열린 차례는 409 `handed_off`(`current.unproven: true`, 안내 「fd 를 올려라」)다. `fd` 와
+  MCP 는 쓰기마다 세션 행을 서버에서 방금 읽어 싣는다.
 - `GET /api/v1/inbox?project=P&view=notifications&for_cc=<cc>[&queue=hide]`: 부른 대화(토큰의 기계, cc)의 몫만 낸다. 빼면 가르지 않는다. 응답에 선택
   칸 `scope{for_cc(앞 8자), split, hidden, no_receiver, truncated, unacked, hidden_notifications, queued, queued_notifications}`, 돌아온 카드에 `share`(`mine` 물은 대화 · `open` 열린 물은 차례 아님 ·
   `no_receiver` 받을 세션 없음 - pick 하면 맡는다). 몫은 (프로젝트, 카드)마다 「그 대화가 지금 pick 하면」의 관문 판정이고 돌아온 카드 ·

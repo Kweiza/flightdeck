@@ -413,8 +413,8 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintln(out, FailureLine("선점하지 못했다", err, nil))
 		return 1
 	}
-	a.cli.Session = sess
-	req := claimReq{Project: a.TargetProject(*project), SessionID: sess}
+	a.cli.Session = sess.ID
+	req := claimReq{Project: a.TargetProject(*project), SessionID: sess.ID, SessionCC: sess.CC}
 	if len(itemIDs) > 1 {
 		req.ItemIDs = itemIDs // 선두 포함 전체 순서 — 경로는 선두(itemIDs[0])로 보낸다
 	}
@@ -637,9 +637,9 @@ func (a *App) runFinish(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintln(out, FailureLine("마무리하지 못했다", err, nil))
 		return 1
 	}
-	a.cli.Session = sess
+	a.cli.Session = sess.ID
 	res, err := a.cli.Write(ctx, "finish", "/api/v1/items/"+urlPath(itemID)+"/finish", finishReq{
-		Project: a.TargetProject(*project), SessionID: sess, Outcome: *outcome,
+		Project: a.TargetProject(*project), SessionID: sess.ID, SessionCC: sess.CC, Outcome: *outcome,
 		Title: *title, Body: text, CloseReason: *closeReason, Followups: ups, ExpectTurn: *expectTurn, ExpectMark: *expectMark,
 	})
 	if err != nil {
@@ -658,7 +658,7 @@ func (a *App) runFinish(ctx context.Context, args []string, out io.Writer) int {
 	// 상태를 그대로 낸다** — 둘 다 성공한 척하면 다음 사람이 보드에서 이 카드를 보고
 	// "아직 일하는 중"으로 읽는다.
 	if *closeSession {
-		if _, cerr := a.CloseSession(ctx, sess, "finish --close"); cerr != nil {
+		if _, cerr := a.CloseSession(ctx, sess.ID, "finish --close"); cerr != nil {
 			fmt.Fprintf(out, "\n항목은 끝났으나 세션을 못 닫았다: %v\n", cerr)
 			fmt.Fprintln(out, "선점은 반납됐으니 보드 ①에서는 이미 안 보인다 — 다만 겹침 판정에는 아직 잡힌다. 다시 닫으려면: fd close")
 			return 1
@@ -2321,9 +2321,9 @@ func (a *App) runLabel(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintf(out, "꼬리표를 고치지 않았다(쓰기 0): %v\n", err)
 		return 1
 	}
-	a.cli.Session = sess
+	a.cli.Session = sess.ID
 	res, err := a.cli.Write(ctx, CmdLabel, labelPath(itemID), labelReq{
-		Project: a.TargetProject(*project), SessionID: sess, Add: add, Rm: rm,
+		Project: a.TargetProject(*project), SessionID: sess.ID, SessionCC: sess.CC, Add: add, Rm: rm,
 	})
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("꼬리표를 못 고쳤다", err, nil))

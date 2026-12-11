@@ -187,3 +187,23 @@ func (s *server) publish(r *http.Request, kind, project, sessionID string, detai
 			"mode", clip(kind, 64), "error", err.Error())
 	}
 }
+
+// checkSessionCC 는 물은 차례 관문을 타는 쓰기(pick · finish · 꼬리표 · 손 확인)가 실은 대화 증명(session_cc)의 꼴을 잰다. 꼴이 틀리면 400 까지
+// 내고 false 다. 비면 밝히지 않음이다(옛 클라이언트 - 서버는 지금 cc 로 읽는다, judge.WriterOf).
+//
+// ★ 원값 그대로 맞댄다 - 앞뒤 공백 · 세션 없이 대화만 실은 요청은 400 이다(다듬거나 버리면 다른 대화의 쓰기 · 밝히지 않은 쓰기로 바뀐다).
+func (s *server) checkSessionCC(w http.ResponseWriter, r *http.Request, sessionID, cc string) bool {
+	switch {
+	case cc == "":
+		return true
+	case strings.TrimSpace(cc) != cc || strings.TrimSpace(cc) == "":
+		s.writeError(w, r, badRequest("bad_session_cc", "session_cc 는 앞뒤 공백 없는 값이다",
+			"요청을 만들 때 본 세션 행의 cc 를 그대로 싣는다. 밝히지 않으려면 칸을 빼라."))
+	case sessionID == "":
+		s.writeError(w, r, badRequest("bad_session_cc", "session_cc 는 session_id 와 함께만 싣는다",
+			"대화는 세션 행의 것이다 - session_id 를 함께 싣거나 session_cc 를 빼라."))
+	default:
+		return true
+	}
+	return false
+}

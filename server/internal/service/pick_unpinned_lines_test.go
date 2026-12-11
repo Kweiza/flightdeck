@@ -267,7 +267,7 @@ func TestCandidateOrderDoesNotDependOnWhichSourceSuppliedTheItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("프로젝트 조회 실패: %v", err)
 	}
-	cands, _, _, err := s.candidates(ctx(), proj, other.Session.ID, []judge.LiveSession{{ID: other.Session.ID}})
+	cands, _, _, err := s.candidates(ctx(), proj, other.Session.ID, "", []judge.LiveSession{{ID: other.Session.ID}})
 	if err != nil {
 		t.Fatalf("후보 수집 실패: %v", err)
 	}

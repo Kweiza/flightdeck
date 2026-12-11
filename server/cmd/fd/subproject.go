@@ -252,9 +252,9 @@ func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, 
 		return 1
 	}
 	a.cli.Flush(ctx)
-	req.SessionID = sess
-	if sess != "" {
-		a.cli.Session = sess
+	req.SessionID = sess.ID
+	if sess.ID != "" {
+		a.cli.Session = sess.ID
 	}
 	res, err := a.cli.Write(ctx, CmdProjectSub, subprojectsPath(target), req)
 	if err != nil {
@@ -349,9 +349,9 @@ func (a *App) runProjectSubPin(ctx context.Context, args []string, out io.Writer
 		fmt.Fprintf(out, "고치지 않았다(쓰기 0): %v\n", err)
 		return 1
 	}
-	req.SessionID = sess
-	if sess != "" {
-		a.cli.Session = sess
+	req.SessionID = sess.ID
+	if sess.ID != "" {
+		a.cli.Session = sess.ID
 	}
 	res, err := a.cli.Write(ctx, CmdProjectSubPin, subprojectPinPath(item), req)
 	if err != nil {

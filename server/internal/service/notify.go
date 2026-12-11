@@ -235,6 +235,8 @@ type NotifyAckResult struct {
 type NotifyAckInput struct {
 	ID        int64
 	SessionID string
+	// SessionCC 는 이 요청을 만든 대화다(요청을 만들 때 본 그 세션 행의 cc - 비면 밝히지 않음, judge.WriterOf). 물은 차례 관문이 쓴 대화로 잰다.
+	SessionCC string
 }
 
 // AckNotification 은 주체 계정 몫의 알림 id 를 손으로 확인한다(어느 기기에서든 - 계정의 것이다). 상태가 단조라 같은 요청의 재시도는
@@ -283,7 +285,7 @@ func (s *Service) AckNotification(ctx context.Context, in NotifyAckInput) (Notif
 				return err
 			}
 			if judge.TurnBoundAck(ref.Turn, asked) {
-				if _, _, err := s.askerGate(ctx, t, judge.GateAck, ref.Project, ref.Item, in.SessionID, judge.GateWant{}); err != nil {
+				if _, _, err := s.askerGate(ctx, t, judge.GateAck, ref.Project, ref.Item, in.SessionID, in.SessionCC, judge.GateWant{}); err != nil {
 					return err
 				}
 			}
@@ -605,7 +607,7 @@ func (s *Service) splitInbox(ctx context.Context, r store.Reader, writer *judge.
 	for _, n := range notes {
 		keys = append(keys, model.ItemRef{Project: n.Project, Item: n.Item})
 	}
-	gates, err := store.AskerGatesIn(ctx, r, judge.GatePick, keys, writer, writer.Machine, s.now())
+	gates, err := store.AskerGatesIn(ctx, r, judge.GatePick, keys, judge.GateWriter{Conv: writer}, writer.Machine, s.now())
 	if err != nil {
 		return nil, err
 	}

@@ -162,6 +162,11 @@ func TestAskerGateLayers(t *testing.T) {
 	}
 }
 
+func fromRow(in GateInput, f *CardSession) GateInput {
+	in.HandedFrom, in.HandedFromRead = f, true
+	return in
+}
+
 func withSeen(in GateInput, s *ConversationSeen) GateInput {
 	in.Seen, in.SeenRead = s, true
 	return in
@@ -170,6 +175,101 @@ func withSeen(in GateInput, s *ConversationSeen) GateInput {
 func withHolder(in GateInput, h string) GateInput {
 	in.HolderSession, in.HolderRead = h, true
 	return in
+}
+
+// 쓴 대화의 증명(WriterOf): 요청이 밝힌 cc 가 쓴 대화다 - 행의 지금 cc 와 다르면 Past, 밝히지 않았으면 지금 cc 로 읽고 Unproven, 원장에 없는
+// 행은 세션 없는 쓰기다.
+func TestWriterOfReadsTheProvenConversation(t *testing.T) {
+	row := CardSession{ID: "s", Machine: "m", CC: "cc-b"}
+	for _, c := range []struct {
+		name           string
+		ok             bool
+		proof          string
+		cc             string
+		past, unproven bool
+		none           bool
+	}{
+		{"지금 대화가 밝힘", true, "cc-b", "cc-b", false, false, false},
+		{"/clear 전 대화가 밝힘", true, "cc-a", "cc-a", true, false, false},
+		{"밝히지 않음(옛 클라이언트)", true, "", "cc-b", false, true, false},
+		{"원장에 없는 행", false, "cc-a", "", false, false, true},
+	} {
+		w := WriterOf(row, c.ok, c.proof)
+		if c.none {
+			if w.Conv != nil || w.Past || w.Unproven {
+				t.Errorf("%s: %+v, want 빈 값", c.name, w)
+			}
+			continue
+		}
+		if w.Conv == nil || w.Conv.ID != "s" || w.Conv.Machine != "m" || w.Conv.CC != c.cc || w.Past != c.past || w.Unproven != c.unproven {
+			t.Errorf("%s: %+v (conv %+v)", c.name, w, w.Conv)
+		}
+	}
+	if row.CC != "cc-b" {
+		t.Fatalf("WriterOf 가 인자 행을 고쳤다: %+v", row)
+	}
+}
+
+// 같은 행의 /clear 전 대화 · 대화를 밝히지 않은 쓰기(B1): 사람이 보드에서 쓴 세션 행의 새 대화로 넘긴 차례에서 /clear 전 대화의 요청은
+// 대변도 선점 행 예외도 못 타고(받는 대화가 살아 있으면 Refuse), 밝히지 않은 요청은 그 넘기기가 같은 행 안(/clear 전 대화에서)이었으면 관측을
+// 안 읽고 RefuseUnproven 이다. 밝히지 않은 요청이라도 넘기기가 아니거나(진입 기록 · 대기열) 다른 행에서 넘겨받았거나 다른 행으로 넘겨졌으면
+// 지금처럼 잰다. 물은 대화 자신이 밝힌 요청은 /clear 뒤에 닿아도 대변이다.
+func TestAskerGateProvesTheWriterConversation(t *testing.T) {
+	now := *gateAt("2026-12-11T10:10:00Z")
+	alive := &ConversationSeen{SignalAt: gateAt("2026-12-11T10:00:00Z")}
+	b := CardSession{ID: "s", Machine: "m", CC: "cc-b"} // 행 s 의 지금 대화(넘겨받음)
+	handed := func(op GateOp, w GateWriter, via string) GateInput {
+		in := AskedOpen{Turn: 7, Mark: 9, Handed: via, Asked: AskedLimit{Only: true, Asker: &b}}.GateBy(op, w, "", now)
+		return in
+	}
+	sameRow := &CardSession{ID: "s", Machine: "m", CC: "cc-a"}    // 넘기기의 앞 물은 세션 - 같은 행의 /clear 전 대화
+	otherRow := &CardSession{ID: "s-o", Machine: "m", CC: "cc-o"} // 다른 행에서 넘겨받음
+	past := WriterOf(b, true, "cc-a")
+	unproven := WriterOf(b, true, "")
+	current := WriterOf(b, true, "cc-b")
+	for _, c := range []struct {
+		name string
+		in   GateInput
+		want GateKind
+		need GateNeed
+	}{
+		{"/clear 전 대화의 finish - 선점 행이어도", withHolder(withSeen(handed(GateFinish, past, HandedBoard), alive), "s"), Refuse, NeedHolder},
+		{"/clear 전 대화의 pick", withSeen(handed(GatePick, past, HandedBoard), alive), Refuse, NeedSeen},
+		{"/clear 전 대화 - 받는 대화가 조용함", withHolder(withSeen(handed(GateFinish, past, HandedBoard), nil), "s"), OpenAskerGone, NeedHolder},
+		{"밝히지 않은 finish · 같은 행 안 넘기기 - 관측을 안 읽음", fromRow(handed(GateFinish, unproven, HandedBoard), sameRow), RefuseUnproven, NeedHandedFrom},
+		{"밝히지 않은 ack · 같은 행 안 넘기기", fromRow(handed(GateAck, unproven, HandedBoard), sameRow), RefuseUnproven, NeedHandedFrom},
+		{"밝히지 않음 · 다른 행에서 넘겨받음", fromRow(handed(GateFinish, unproven, HandedBoard), otherRow), PassAsker, NeedHandedFrom},
+		{"밝히지 않음 · 앞 물은 세션 없음(이동 경계)", fromRow(handed(GateFinish, unproven, HandedBoard), nil), PassAsker, NeedHandedFrom},
+		{"밝히지 않음 · 대기열 넘기기", handed(GateFinish, unproven, HandedPick), PassAsker, NeedNothing},
+		{"밝히지 않음 · 넘기기 아님", handed(GateFinish, unproven, ""), PassAsker, NeedNothing},
+		{"지금 대화가 밝힘", handed(GateFinish, current, HandedBoard), PassAsker, NeedNothing},
+		{"선점 행 · 지금 대화가 밝힘", withHolder(withSeen(func() GateInput {
+			in := handed(GateFinish, current, HandedBoard)
+			in.Asked.Asker = &CardSession{ID: "s-x", Machine: "m", CC: "cc-x"}
+			return in
+		}(), alive), "s"), PassHolder, NeedHolder},
+		{"밝히지 않음 · 다른 행으로 넘겨짐", withSeen(func() GateInput {
+			in := handed(GatePick, unproven, HandedBoard)
+			in.Asked.Asker = &CardSession{ID: "s-x", Machine: "m", CC: "cc-x"}
+			return in
+		}(), alive), Refuse, NeedSeen},
+	} {
+		if got := AskerGate(c.in); got.Kind != c.want || got.Refused() != (c.want == Refuse || c.want == RefuseUnproven) {
+			t.Errorf("%s: AskerGate = %s, want %s", c.name, got.Kind, c.want)
+		}
+		bare := c.in
+		bare.HolderRead, bare.SeenRead, bare.HolderSession, bare.Seen = false, false, "", nil
+		bare.HandedFrom, bare.HandedFromRead = nil, false
+		if _, need := AskerGateStep(bare); need != c.need {
+			t.Errorf("%s: 재료 없이 처음 낸 need = %d, want %d", c.name, need, c.need)
+		}
+	}
+	// /clear 전 대화가 물은 대화 자신이면(넘기기 전) 그 늦은 요청은 대변이다 - 밝힌 cc 로 잰다.
+	a := CardSession{ID: "s", Machine: "m", CC: "cc-a"}
+	own := AskedOpen{Turn: 7, Mark: 7, Asked: AskedLimit{Only: true, Asker: &a}}.GateBy(GateFinish, past, "", now)
+	if got := AskerGate(own).Kind; got != PassAsker {
+		t.Fatalf("물은 대화 자신의 늦은 요청 %s, want %s", got, PassAsker)
+	}
 }
 
 // 기기 토큰이면 쓴 세션이 그 토큰의 기계 세션일 때만 대변이 선다(다른 기계의 토큰이 남의 세션 id 를 대면 대변이 아니다).

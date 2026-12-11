@@ -38,6 +38,8 @@ const (
 type PickInput struct {
 	Project   string
 	SessionID string
+	// SessionCC 는 이 요청을 만든 대화다(요청을 만들 때 본 그 세션 행의 cc - 비면 밝히지 않음, judge.WriterOf). 물은 차례 관문이 쓴 대화로 잰다.
+	SessionCC string
 	ItemID    string   // 비면 추천, 있으면 단독 선점
 	ItemIDs   []string // 묶음 선점. **첫째가 선두**이고 그 id 가 브랜치가 된다
 	// Workspace 는 **형제 프로젝트의 큐를 함께** 본다(추천 경로에서만 뜻이 있다).
@@ -508,7 +510,7 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 		overlaps = judge.OverlapsWithLive(fresh.Paths, live, in.SessionID, selfCC, []model.Item{fresh})
 		if v.Resume {
 			resumed = &cur
-			return s.ackResumedTurn(ctx, t, proj.ID, fresh, in.SessionID)
+			return s.ackResumedTurn(ctx, t, proj.ID, fresh, in.SessionID, in.SessionCC)
 		}
 		// ★ 포함 축 — 항목의 Paths 는 상류(AddItem·AddFollowup)의 좌표계 관문만 지나왔다.
 		// 그 관문이 쓰는 judge.JudgePathCoordinate 는 자기 주석에 "포함 축은 여기 없다"고
@@ -548,7 +550,7 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 				if _, err := s.requireWriterAs(ctx, t, writeProbe{sessionID: in.SessionID}, "pick"); err != nil {
 					return err
 				}
-				gateIn, gateV, err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID, judge.GateWant{})
+				gateIn, gateV, err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID, in.SessionCC, judge.GateWant{})
 				if err != nil {
 					return err
 				}
@@ -1112,14 +1114,14 @@ func rejectionOf(id string, err error) *model.Rejection {
 // ★ 열린 물은 차례 카드에서만, 이 잠금 안에서 주체 · 세션을 다시 잰 **뒤** 관문 판정(judge.AskerGate - 쓰기 관문과 같은 재료 · 같은
 // 판정)이 PassAsker 일 때만 확인한다. 선점 행 예외(다른 대화가 쥔 선점의 재개)는 답의 수신권이 아니라 확인하지 않는다 - 그 답은 물은
 // 대화의 몫이다. 재개는 거절하지 않는다(관문 밖) - 판정은 확인 여부만 가른다.
-func (s *Service) ackResumedTurn(ctx context.Context, t *store.Tx, project string, it model.Item, sessionID string) error {
+func (s *Service) ackResumedTurn(ctx context.Context, t *store.Tx, project string, it model.Item, sessionID, sessionCC string) error {
 	if it.State.Closed() || !judge.AskedTurnOpen(it.Labels) {
 		return nil
 	}
 	if _, err := s.requireWriterAs(ctx, t, writeProbe{sessionID: sessionID}, "pick"); err != nil {
 		return err
 	}
-	in, err := t.AskerGateInput(judge.GatePick, project, it.ID, sessionID, principalOf(ctx), s.now())
+	in, err := t.AskerGateInput(judge.GatePick, project, it.ID, sessionID, sessionCC, principalOf(ctx), s.now())
 	if err != nil {
 		return err
 	}
@@ -1133,7 +1135,7 @@ func (s *Service) ackResumedTurn(ctx context.Context, t *store.Tx, project strin
 // 싣고(거절이면 탈락 사유 asker-only - judge 의 ④c), 관문이 대기열(받을 세션 없음 · 조용함)로 열면 pick 대기열 판정(judgeQueue)을
 // Candidate.QueueUnfit 에 싣는다(막히면 asker-unfit - ④d). 쓰기 관문 · 대기열과 같은 판정 · 재료 규칙이고 한 읽기 스냅숏이다 - 실제 선점은
 // pickExplicit 이 잠금 안에서 다시 잰다. 순위 · 기아 가중에는 안 쓴다. 못 읽으면 pick 실패다(안 보임은 없음이 아니다).
-func (s *Service) askerPreview(ctx context.Context, sessionID string, cands []judge.Candidate) error {
+func (s *Service) askerPreview(ctx context.Context, sessionID, sessionCC string, cands []judge.Candidate) error {
 	var keys []model.ItemRef
 	for _, c := range cands {
 		if !c.Item.State.Closed() && judge.AskedTurnOpen(c.Item.Labels) {
@@ -1146,15 +1148,13 @@ func (s *Service) askerPreview(ctx context.Context, sessionID string, cands []ju
 	now := s.now()
 	return s.st.ReadSnapTx(ctx, func(t *store.Tx) error {
 		r := t.Reader()
-		var writer *judge.CardSession
+		var writer judge.GateWriter
 		if sessionID != "" {
-			w, ok, err := store.SessionConversationIn(ctx, r, sessionID)
+			row, ok, err := store.SessionConversationIn(ctx, r, sessionID)
 			if err != nil {
 				return err
 			}
-			if ok {
-				writer = &w
-			}
+			writer = judge.WriterOf(row, ok, sessionCC)
 		}
 		gates, err := store.AskerGatesIn(ctx, r, judge.GatePick, keys, writer, store.AuthMachineOf(principalOf(ctx)), now)
 		if err != nil {
@@ -1329,7 +1329,7 @@ func bundleScope(total int, sibRead, closeRead bool) string {
 func (s *Service) pickRecommend(ctx context.Context, proj model.Project, in PickInput,
 	live []judge.LiveSession, selfCC string, d *derive, now time.Time) (PickResult, error) {
 
-	cands, scope, openCount, err := s.candidates(ctx, proj, in.SessionID, live)
+	cands, scope, openCount, err := s.candidates(ctx, proj, in.SessionID, in.SessionCC, live)
 	if err != nil {
 		return PickResult{}, err
 	}
@@ -1498,7 +1498,7 @@ func (s *Service) pickRecommend(ctx context.Context, proj model.Project, in Pick
 //
 // ★ 열린 자식(judge.Candidate.OpenChildren)도 여기서 읽는다 - 좌표는 요청 세션의 열람 범위(readScope) 안만, 범위 밖은 수로만. 못 읽으면
 // pick 실패다(Dependents 와 같은 결말 - 안 보임은 없음이 아니다).
-func (s *Service) candidates(ctx context.Context, proj model.Project, sessionID string, live []judge.LiveSession) ([]judge.Candidate, string, int, error) {
+func (s *Service) candidates(ctx context.Context, proj model.Project, sessionID, sessionCC string, live []judge.LiveSession) ([]judge.Candidate, string, int, error) {
 	open, err := s.st.ListOpen(ctx, proj.ID)
 	if err != nil {
 		return nil, "", 0, err
@@ -1566,7 +1566,7 @@ func (s *Service) candidates(ctx context.Context, proj model.Project, sessionID 
 		// 코드가 없으므로 **비어 있다** — 지어내지 않는다. 자원 축은 그때 살아난다.
 		cands = append(cands, c)
 	}
-	if err := s.askerPreview(ctx, sessionID, cands); err != nil {
+	if err := s.askerPreview(ctx, sessionID, sessionCC, cands); err != nil {
 		return nil, "", 0, err
 	}
 	scope := fmt.Sprintf("후보 = 열린 항목 %d건 + 살아 있는 세션이 쥔 항목 %d건. "+

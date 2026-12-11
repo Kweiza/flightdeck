@@ -838,3 +838,49 @@ func TestHandoffReleaseOnlyKeepsTheMark(t *testing.T) {
 	}
 	f.pick(t, proj, "s7")
 }
+
+// 같은 세션 행의 /clear 뒤 넘기기(대화 증명): 대화 A 가 선점을 쥔 채 물은 카드를, 행이 /clear 로 대화 B 가 된 뒤 사람이 B 로 넘겼다. 그
+// 뒤 닿은 A 의 늦은 finish(밝힌 대화 A)는 409 handed_off 이고 선점 행 예외도 못 탄다 - 선점은 행에 남아 지금 대화 B 가 이어 쥔다. 대화를
+// 밝히지 않은 finish(옛 클라이언트)도 A 의 것과 가를 수 없어 409 handed_off(unproven)다. 둘 다 쓰기 0 · 카드 열림이고, B 가 밝힌 finish 만
+// 닫는다.
+func TestHandoffToTheSameRowAfterClearRefusesTheOldConversation(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.card(t, "c1", proj, true)
+	f.beat(t, proj)
+	f.pick(t, proj, "c1")
+	if _, err := f.st.Rekey(ctx(), proj, "cc-p2"); err != nil {
+		t.Fatal(err)
+	}
+	f.beat(t, proj)
+	out, err := f.hand(ctx(), proj, "cc-p2", "", handCard(t, f.st, "c1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := out.Result.Cards[0]; r.Result != string(judge.HandoffHanded) || r.Released != nil {
+		t.Fatalf("같은 행의 새 대화로 넘기기 %+v", r)
+	}
+	finish := func(cc string) error {
+		_, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: proj, SessionCC: cc, ItemID: "c1", Outcome: model.ItemDone,
+			Title: "t", Body: "끝"})
+		return err
+	}
+	print := handPrint(t, f.st)
+	if ao := handedOff(t, "/clear 전 대화의 늦은 finish", finish("cc-p")); ao.Unproven || ao.Asker.CC != "cc-p2" {
+		t.Fatalf("거절 %+v", ao)
+	}
+	if ao := handedOff(t, "대화를 밝히지 않은 finish", finish("")); !ao.Unproven {
+		t.Fatalf("거절 %+v", ao)
+	}
+	_, err = f.s.SetLabels(ctx(), LabelInput{Project: "p", SessionID: proj, SessionCC: "cc-p", ItemID: "c1", Add: []string{judge.StatusHumanDone}})
+	handedOff(t, "/clear 전 대화의 늦은 꼬리표", err)
+	if got := handPrint(t, f.st); got != print {
+		t.Fatalf("거절이 썼다: %v → %v", print, got)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM item WHERE id = 'c1' AND state = 'claimed'`); n != 1 {
+		t.Fatalf("거절 뒤 카드가 쥔 채 열려 있지 않다(%d)", n)
+	}
+	if err := finish("cc-p2"); err != nil {
+		t.Fatalf("넘겨받은 대화 B 의 finish: %v", err)
+	}
+}

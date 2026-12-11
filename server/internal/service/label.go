@@ -20,6 +20,8 @@ import (
 type LabelInput struct {
 	Project   string
 	SessionID string // 누가 고쳤는지. 원장에 남는다
+	// SessionCC 는 이 요청을 만든 대화다(요청을 만들 때 본 그 세션 행의 cc - 비면 밝히지 않음, judge.WriterOf). 물은 차례 관문이 쓴 대화로 잰다.
+	SessionCC string
 	ItemID    string
 	Add       []string
 	Rm        []string
@@ -151,7 +153,7 @@ func (s *Service) SetLabels(ctx context.Context, in LabelInput) (LabelResult, er
 		// ★ 물은 차례 관문 - 정규화한 뒤의 꼬리표(lw.Labels)로 사람 상태가 바뀌거나 차례가 끝나는 쓰기만 잰다(asker_gate.go). 쓴 세션은
 		//   잠금 안에서 다시 잰 세션이다(원장에 없으면 세션 없는 쓰기).
 		if judge.TouchesAskedTurn(cur.Labels, lw.Labels) {
-			if _, _, err := s.askerGate(ctx, t, judge.GateLabel, in.Project, in.ItemID, w.session, judge.GateWant{}); err != nil {
+			if _, _, err := s.askerGate(ctx, t, judge.GateLabel, in.Project, in.ItemID, w.session, in.SessionCC, judge.GateWant{}); err != nil {
 				return err
 			}
 		}

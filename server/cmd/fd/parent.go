@@ -66,9 +66,9 @@ func (a *App) runParent(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintf(out, "바꾸지 않았다(쓰기 0): %v\n", err)
 		return 1
 	}
-	req.SessionID = sess
-	if sess != "" {
-		a.cli.Session = sess
+	req.SessionID = sess.ID
+	if sess.ID != "" {
+		a.cli.Session = sess.ID
 	}
 	res, err := a.cli.Write(ctx, CmdParent, itemParentPath(item), req)
 	if err != nil {

@@ -113,7 +113,7 @@ func TestAskedTurnsInAgreesWithOneCardReadAcrossHandoffs(t *testing.T) {
 
 	var gates map[model.ItemRef]CardGate
 	if err := s.ReadTx(ctx, func(r Reader) (err error) {
-		gates, err = AskerGatesIn(ctx, r, judge.GatePick, keys, nil, "", time.Now())
+		gates, err = AskerGatesIn(ctx, r, judge.GatePick, keys, judge.GateWriter{}, "", time.Now())
 		return err
 	}); err != nil {
 		t.Fatal(err)

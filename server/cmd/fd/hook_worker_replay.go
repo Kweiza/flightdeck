@@ -548,7 +548,7 @@ func (a *App) runWorkerReplay(ctx context.Context, args []string, out io.Writer)
 		if err != nil {
 			return refuse("지금 fd 세션을 못 정해 훅의 세션과 견주지 못했다: %v", err)
 		}
-		if got != b.FDSession {
+		if got.ID != b.FDSession {
 			return refuse("지금 fd 세션이 훅의 세션과 다르다 - FD_SESSION 을 비우고 불러라")
 		}
 	}
@@ -556,21 +556,27 @@ func (a *App) runWorkerReplay(ctx context.Context, args []string, out io.Writer)
 	//   서버(관문 표지)에만 보낸다 - 옛 서버는 모르는 조건을 버리고 닫아, 그 사이 새로 물은 차례를 옛 보고로 닫는다. fd finish --expect-turn
 	//   도 같은 확인을 하지만 여기서 먼저 재 인계 글(보고 자리)을 낸다.
 	// ★ 세대(Mark)는 넘기기 표지가 있는 서버에서만 싣는다(expect_mark). 그 서버에서 세대 없는 asker_only 묶음(넘기기 앞 서버가 남긴 것)은
-	//   인계한다 - 그 사이 넘겨졌는지 증명하지 못한다. 표지 없는 서버에는 넘기기가 없어 차례 조건만으로 보낸다.
+	//   인계한다 - 그 사이 넘겨졌는지 증명하지 못한다. 세대 없는 묶음을 표지 없는 서버에 보내면 차례 조건만 싣는다(그 서버에는 넘기기가 없다).
+	// ★ 세대가 실린 묶음(넘기기 표지가 있는 서버가 남긴 것)을 표지 없는 서버(같은 주소가 넘기기 앞 판으로 내려갔다)에 보낼 때는 조건을
+	//   낮추지 않는다 - 차례 조건만으로 보내면 그 사이 넘겨졌다 되돌아온 차례를 세대를 잰 판이라면 거절했을 옛 보고로 닫는다. 인계한다.
 	expect := workerExpect{Turn: b.Turn}
 	if b.Turn > 0 {
 		h, err := a.requireAskerGate(ctx)
 		if err != nil {
 			return refuse("%v - 인계: 보고는 %s", err, report)
 		}
-		if h.AskerHandoff {
-			if b.Mark <= 0 {
-				fmt.Fprintln(out, b.Result)
-				fmt.Fprintln(out, "넘기기 앞에 남긴 묶음이라 받을 대화가 그 사이 바뀌었는지 증명하지 못한다 - 자동으로 다시 보내지 않는다. 인계: 보고는 "+report)
-				return 1
-			}
-			expect.Mark = b.Mark
+		switch {
+		case h.AskerHandoff && b.Mark <= 0:
+			fmt.Fprintln(out, b.Result)
+			fmt.Fprintln(out, "넘기기 앞에 남긴 묶음이라 받을 대화가 그 사이 바뀌었는지 증명하지 못한다 - 자동으로 다시 보내지 않는다. 인계: 보고는 "+report)
+			return 1
+		case !h.AskerHandoff && b.Mark > 0:
+			fmt.Fprintln(out, b.Result)
+			fmt.Fprintln(out, "세대 조건(expect_mark)을 실어야 하는 묶음인데 지금 서버가 넘기기를 모른다(넘기기 표지 없음 - 내려간 판) - 조건을 낮춰 "+
+				"보내지 않는다. 인계: 보고는 "+report)
+			return 1
 		}
+		expect.Mark = b.Mark
 	}
 	r := a.runWorkerFinish(ctx, b.Item, b.Project, w, sess, expect)
 	fmt.Fprintln(out, r.Out)

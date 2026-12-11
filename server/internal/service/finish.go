@@ -58,8 +58,10 @@ type FollowupInput struct {
 
 // FinishInput 은 마무리 한 번의 인자다.
 type FinishInput struct {
-	Project     string
-	SessionID   string
+	Project   string
+	SessionID string
+	// SessionCC 는 이 요청을 만든 대화다(요청을 만들 때 본 그 세션 행의 cc - 비면 밝히지 않음, judge.WriterOf). 물은 차례 관문이 쓴 대화로 잰다.
+	SessionCC   string
 	ItemID      string
 	Outcome     model.ItemState // done | dropped
 	Title       string
@@ -400,7 +402,7 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		// ★ 물은 차례 관문 - 재인가 뒤 · 예약 이벤트 앞이다(asker_gate.go). 열린 물은 차례가 아닌 카드는 카드 한 줄 읽고 지난다. 차례
 		//   · 세대 조건(ExpectTurn · ExpectMark - 다시 태우기만 싣는다)도 여기서 잰다. 그 판정이 닫기 흔적이 확인하지 않을 차례(heldTurn)를 정한다 - 닫은 뒤에는
 		//   카드의 열린 차례를 다시 읽을 수 없다.
-		gateIn, gateV, err := s.askerGate(ctx, t, judge.GateFinish, in.Project, in.ItemID, in.SessionID,
+		gateIn, gateV, err := s.askerGate(ctx, t, judge.GateFinish, in.Project, in.ItemID, in.SessionID, in.SessionCC,
 			judge.GateWant{Turn: in.ExpectTurn, Mark: in.ExpectMark})
 		if err != nil {
 			return err

@@ -407,7 +407,9 @@ It works even while the asking conversation is alive; the confirmation dialog sh
 reaches it, the current asking conversation's last sighting, whether it is alive and a /clear hint, and any held claim. For a held card
 the button is "Reclaim and hand off", and reclaiming the claim and handing over are one transaction. If the card changed meanwhile
 (409) the section is redrawn with the current values and the person presses again. After the handover that turn's answers ring only the
-new conversation, and the old conversation's handling of that card is 409 `handed_off`. When another session `pick`s a card with no
+new conversation, and the old conversation's handling of that card is 409 `handed_off`. Even when the card is handed to the new
+conversation of the same session after /clear, a late request sent by the conversation before /clear cannot close it - `fd` and MCP send
+the conversation that made each write. When another session `pick`s a card with no
 session to receive, that conversation becomes the receiver. Over REST it is `POST /api/v1/handoffs` · `GET /api/v1/receivers`
 ([Tool reference](docs/reference.md), "Reading the receiving session").
 

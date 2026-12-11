@@ -12,7 +12,7 @@ import (
 // 넘기기 뒤의 다시 태우기(Fable): 넘겨받은 물은 세션의 거절(handed_off) 묶음은 보내지 않고 인계한다 - 「아직 준비 안 됨」 재전송보다 먼저다.
 // 세대(mark)가 실린 asker_only 묶음은 넘기기 표지가 있는 서버에 expect_turn · expect_mark 를 함께 싣고, 서버가 receiver_changed 면 인계한다.
 // 세대 없는 asker_only 묶음(넘기기 앞 서버가 남긴 것)은 넘기기 표지가 있는 서버에서 인계하고(그 사이 넘겨졌는지 증명하지 못한다), 표지 없는
-// 서버에는 차례 조건만으로 보낸다.
+// 서버에는 차례 조건만으로 보낸다. 세대가 실린 묶음은 표지 없는 서버(내려간 판)에 보내지 않고 인계한다(조건을 낮추지 않는다).
 func TestWorkerReplayCarriesTheMarkAndHandsOverAHandedCard(t *testing.T) {
 	h := newHarness(t)
 	spy := &replaySpy{}
@@ -84,6 +84,15 @@ func TestWorkerReplayCarriesTheMarkAndHandsOverAHandedCard(t *testing.T) {
 	h.run("", "hook", "worker-replay", replay)
 	if turns, marks := spy.takeBoth(); !slices.Equal(turns, []int64{6}) || !slices.Equal(marks, []int64{0}) {
 		t.Fatalf("넘기기 표지 없는 서버의 finish 조건 차례 %v 세대 %v(want [6] · [0])", turns, marks)
+	}
+
+	// 세대가 실린 묶음(넘기기 표지가 있던 서버가 남긴 것)을 표지 없는 서버(같은 주소가 넘기기 앞 판으로 내려갔다)에 다시 태우면 조건을 낮춰
+	// 차례 조건만으로 보내지 않는다 - 쓰기 0, 인계.
+	rewriteBind(t, replay, func(b *workerBind) { b.Mark = 11 })
+	spy.take()
+	code, o = h.run("", "hook", "worker-replay", replay)
+	if posts := spy.posts(); code != 1 || posts != 0 || !strings.Contains(o, "조건을 낮춰 보내지 않는다. 인계: 보고는 "+report) {
+		t.Fatalf("세대가 실린 묶음을 넘기기 표지 없는 서버에 보냈다 rc=%d 쓰기 POST %d:\n%s", code, posts, o)
 	}
 }
 

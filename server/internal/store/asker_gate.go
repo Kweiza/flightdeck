@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -140,12 +141,13 @@ func askedOpenOf(ctx context.Context, q Reader, project, item, labels, state, bo
 	return cardAsked(ctx, q, project, item, labels, state, bornAt)
 }
 
-// AskerGateInput 은 쓰기 op 의 관문 재료다: 카드의 물은 차례, 쓴 세션 행(writerSession - 빈 글 · 원장에 없는 id 는 세션 없는 쓰기)의 지금
-// (기계, cc), 주체 p 의 토큰 기계, 그리고 판정에 필요할 때만(judge.AskerGateStep 의 need) 카드의 살아 있는 선점 행과 물은 대화의 관측
+// AskerGateInput 은 쓰기 op 의 관문 재료다: 카드의 물은 차례, 쓴 대화(쓴 세션 행 writerSession - 빈 글 · 원장에 없는 id 는 세션 없는
+// 쓰기 - 의 지금 기계와, 요청이 밝힌 cc writerCC - judge.WriterOf), 주체 p 의 토큰 기계, 그리고 판정에 필요할 때만(judge.AskerGateStep 의 need) 카드의 살아 있는 선점 행과 물은 대화의 관측
 // 행이다. now 는 부른 쪽이 쓰기 잠금 뒤에 읽은 서버 시계다(store 는 time.Now 를 부르지 않는다).
 //
 // ★ 이 Tx(전역 쓰기 잠금) 안에서 다시 읽은 값만 쓴다. 읽기 오류는 「없음」이 아니라 오류다 - 부른 쓰기 전체가 되감긴다(닫힌 쪽 실패).
-func (t *Tx) AskerGateInput(op judge.GateOp, project, item, writerSession string, p auth.Principal, now time.Time) (judge.GateInput, error) {
+func (t *Tx) AskerGateInput(op judge.GateOp, project, item, writerSession, writerCC string, p auth.Principal,
+	now time.Time) (judge.GateInput, error) {
 	open, err := t.AskedTurn(project, item)
 	if err != nil {
 		return judge.GateInput{Op: op, Now: now, AuthMachine: AuthMachineOf(p)}, err
@@ -155,13 +157,11 @@ func (t *Tx) AskerGateInput(op judge.GateOp, project, item, writerSession string
 		return in, nil
 	}
 	if writerSession != "" {
-		w, ok, err := t.sessionConversation(writerSession)
+		row, ok, err := t.sessionConversation(writerSession)
 		if err != nil {
 			return in, err
 		}
-		if ok {
-			in.Writer = &w
-		}
+		in = open.GateBy(op, judge.WriterOf(row, ok, writerCC), AuthMachineOf(p), now)
 	}
 	return fillGate(t.ctx, t.tx, project, item, in, func(machine, cc string) (*judge.ConversationSeen, error) {
 		return conversationSeenIn(t.ctx, t.tx, machine, cc)
@@ -190,6 +190,12 @@ func fillGate(ctx context.Context, q Reader, project, item string, in judge.Gate
 				return in, fmt.Errorf("관문의 선점 행 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(item, 64), err)
 			}
 			in.HolderSession, in.HolderRead = str(holder), true
+		case judge.NeedHandedFrom:
+			from, err := handedFromIn(ctx, q, in.Mark)
+			if err != nil {
+				return in, err
+			}
+			in.HandedFrom, in.HandedFromRead = from, true
 		case judge.NeedSeen:
 			a := in.Asked.Asker
 			seen, err := seenOf(a.Machine, a.CC)
@@ -203,20 +209,41 @@ func fillGate(ctx context.Context, q Reader, project, item string, in judge.Gate
 	}
 }
 
+// handedFromIn 은 물은 세션을 정한 기록 mark 가 넘기기 기록이면 그 앞 물은 세션(payload 의 from - 세션이 아니면 nil)이다. 이동 경계 ·
+// 진입 기록이면 nil 이다. 열쇠(id) 한 번이다.
+func handedFromIn(ctx context.Context, q Reader, mark int64) (*judge.CardSession, error) {
+	var payload string
+	switch err := q.QueryRowContext(ctx, `SELECT payload FROM event WHERE id = ? AND kind = '`+EventItemAskerHandoff+`'`, mark).Scan(&payload); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("넘기기 기록 조회 실패(id=%d): %w", mark, err)
+	}
+	raw, ok, err := payloadTopRaw(payload, handoffFromKey)
+	if err != nil || !ok || string(raw) == "null" {
+		return nil, nil
+	}
+	var a model.TurnAsker
+	if json.Unmarshal(raw, &a) != nil || a.Session == "" || a.Machine == "" || a.CC == "" {
+		return nil, nil
+	}
+	return &judge.CardSession{ID: a.Session, Machine: a.Machine, CC: a.CC}, nil
+}
+
 // CardGate 는 카드 하나의 관문 미리 보기다(AskerGatesIn): 그 카드의 지금 물은 차례와, 부른 대화가 op 를 한다면의 판정이다.
 type CardGate struct {
 	Open    judge.AskedOpen
 	Verdict judge.GateVerdict
 }
 
-// AskerGatesIn 은 읽는 면 q(한 읽기 스냅숏)에서 카드 keys 마다 관문 미리 보기를 낸다: 부른 대화 writer(nil 이면 세션 없는 부름)가 op 를
+// AskerGatesIn 은 읽는 면 q(한 읽기 스냅숏)에서 카드 keys 마다 관문 미리 보기를 낸다: 부른 대화 writer(Conv 가 nil 이면 세션 없는 부름 - 쓰기 관문과 같은 증명 칸)가 op 를
 // 한다면 judge.AskerGate 가 무엇을 낼까. 수신함 가르기(judge.InboxShare)와 추천의 asker-only 가 쓴다 - 판정은 쓰기 관문과 같은 함수 ·
 // 같은 재료 규칙(cardAsked · fillGate)이고, 쓰기 Tx 밖의 미리 보기라 실제 쓰기는 그 Tx 안에서 다시 잰다.
 //
 // ★ 카드의 물은 차례는 받을 세션 읽기(ReceiversIn)와 같은 일괄 읽기(askedOpensIn) 하나다. 물은 대화의 관측은 대화마다 한 번이다(선점 행은
 // finish 미리 보기만 카드마다 읽는다 - 수신함 · 추천은 pick 이라 안 읽는다). 없는 카드 · 차례 밖 카드는 OpenNoTurn 이다. 읽기 오류는
 // 오류다(못 읽은 것을 「차례 밖」으로 접어 보이지 않는다).
-func AskerGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.ItemRef, writer *judge.CardSession, authMachine string,
+func AskerGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.ItemRef, writer judge.GateWriter, authMachine string,
 	now time.Time) (map[model.ItemRef]CardGate, error) {
 	opens, err := askedOpensIn(ctx, q, keys)
 	if err != nil {
@@ -228,7 +255,7 @@ func AskerGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.I
 	}
 	seenOf := seenCache(ctx, q)
 	for k, open := range opens {
-		in := open.Gate(op, writer, authMachine, now)
+		in := open.GateBy(op, writer, authMachine, now)
 		if in, err = fillGate(ctx, q, k.Project, k.Item, in, seenOf); err != nil {
 			return nil, err
 		}

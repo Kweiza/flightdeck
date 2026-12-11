@@ -54,7 +54,7 @@ func TestAskerGatesInQueriesDoNotGrowWithCards(t *testing.T) {
 		if err := s.ReadTx(ctx, func(r Reader) error {
 			c := &queryCounter{Reader: r}
 			var err error
-			out, err = AskerGatesIn(ctx, c, judge.GatePick, keys, writer, "m", time.Now())
+			out, err = AskerGatesIn(ctx, c, judge.GatePick, keys, judge.GateWriter{Conv: writer}, "m", time.Now())
 			n = c.n
 			return err
 		}); err != nil {
@@ -130,7 +130,7 @@ func TestAskerGatesInAgreesWithTheOneCardRead(t *testing.T) {
 	keys := []model.ItemRef{{Project: "q", Item: "plain"}, {Project: "q", Item: "asked"}, {Project: "q", Item: "moved"}, {Project: "q", Item: "reborn"}}
 	var gates map[model.ItemRef]CardGate
 	if err := s.ReadTx(ctx, func(r Reader) (err error) {
-		gates, err = AskerGatesIn(ctx, r, judge.GatePick, keys, nil, "", time.Now())
+		gates, err = AskerGatesIn(ctx, r, judge.GatePick, keys, judge.GateWriter{}, "", time.Now())
 		return err
 	}); err != nil {
 		t.Fatal(err)

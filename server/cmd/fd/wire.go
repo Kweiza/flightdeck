@@ -78,6 +78,9 @@ type addReq struct {
 type claimReq struct {
 	Project   string `json:"project"`
 	SessionID string `json:"session_id"`
+	// SessionCC 는 이 요청을 만든 대화다(요청을 만들 때 서버에서 방금 읽은 그 세션 행의 cc). 비면 키째 빠진다 - 옛 서버 · 옛 멱등 지문과
+	// 같은 본문이다. 물은 차례 관문이 이 값으로 /clear 전 대화의 늦은 요청을 가른다(internal/api 의 checkSessionCC).
+	SessionCC string `json:"session_cc,omitempty"`
 	// ItemIDs 는 묶음 선점이다. internal/api 의 claimRequest.ItemIDs 와 이름이 같아야 한다 —
 	// 어긋나면 서버가 조용히 0값을 받아 단독 선점으로 접힌다.
 	ItemIDs []string `json:"item_ids,omitempty"`
@@ -99,8 +102,11 @@ type followupReq struct {
 }
 
 type finishReq struct {
-	Project     string        `json:"project"`
-	SessionID   string        `json:"session_id"`
+	Project   string `json:"project"`
+	SessionID string `json:"session_id"`
+	// SessionCC 는 이 요청을 만든 대화다(요청을 만들 때 서버에서 방금 읽은 그 세션 행의 cc). 비면 키째 빠진다 - 옛 서버 · 옛 멱등 지문과
+	// 같은 본문이다. 물은 차례 관문이 이 값으로 /clear 전 대화의 늦은 요청을 가른다(internal/api 의 checkSessionCC).
+	SessionCC   string        `json:"session_cc,omitempty"`
 	Outcome     string        `json:"outcome"`
 	Title       string        `json:"title,omitempty"`
 	Body        string        `json:"body"`
@@ -301,8 +307,11 @@ func labelPath(itemID string) string {
 // 필드 이름이 internal/api 의 labelRequest 와 어긋나면 서버가 조용히 0값을 받는다
 // (label_seam_test.go 가 잠근다).
 type labelReq struct {
-	Project   string   `json:"project"`
-	SessionID string   `json:"session_id"`
+	Project   string `json:"project"`
+	SessionID string `json:"session_id"`
+	// SessionCC 는 이 요청을 만든 대화다(요청을 만들 때 서버에서 방금 읽은 그 세션 행의 cc). 비면 키째 빠진다 - 옛 서버 · 옛 멱등 지문과
+	// 같은 본문이다. 물은 차례 관문이 이 값으로 /clear 전 대화의 늦은 요청을 가른다(internal/api 의 checkSessionCC).
+	SessionCC string   `json:"session_cc,omitempty"`
 	Add       []string `json:"add"`
 	Rm        []string `json:"rm"`
 }

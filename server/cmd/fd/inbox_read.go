@@ -169,10 +169,10 @@ func (a *App) runInboxAck(ctx context.Context, args []string, out io.Writer) int
 		fmt.Fprintf(out, "알림을 확인으로 치지 않았다(쓰기 0): %v\n", err)
 		return 1
 	}
-	if sess != "" {
-		a.cli.Session = sess
+	if sess.ID != "" {
+		a.cli.Session = sess.ID
 	}
-	res, err := a.cli.Write(ctx, CmdInbox, fmt.Sprintf("/api/v1/notifications/%d/ack", id), inboxAckReq{SessionID: sess})
+	res, err := a.cli.Write(ctx, CmdInbox, fmt.Sprintf("/api/v1/notifications/%d/ack", id), inboxAckReq{SessionID: sess.ID, SessionCC: sess.CC})
 	if err != nil {
 		return inboxFailure(out, "알림을 확인으로 못 쳤다", err)
 	}
@@ -188,6 +188,9 @@ func (a *App) runInboxAck(ctx context.Context, args []string, out io.Writer) int
 // inboxAckReq 는 손 확인의 본문이다. 세션이 없으면 빈 객체다(옛 서버는 본문을 안 읽는다 - 세션 없는 손 확인 그대로).
 type inboxAckReq struct {
 	SessionID string `json:"session_id,omitempty"`
+	// SessionCC 는 이 요청을 만든 대화다(요청을 만들 때 서버에서 방금 읽은 그 세션 행의 cc). 비면 키째 빠진다 - 옛 서버 · 옛 멱등 지문과
+	// 같은 본문이다. 물은 차례 관문이 이 값으로 /clear 전 대화의 늦은 요청을 가른다(internal/api 의 checkSessionCC).
+	SessionCC string `json:"session_cc,omitempty"`
 }
 
 // inboxFailure 는 수신함 요청 실패의 줄과 종료 값이다. 라우트가 없는 404 · 405 는 옛 서버(종료 2), 알림 표면 403(notification_forbidden)은
