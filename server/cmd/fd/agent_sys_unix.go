@@ -52,22 +52,41 @@ func dirAt(d *privDir, fn func(fd int) error) error {
 }
 
 // openAt 은 d 아래 name 을 연다(flag 에 O_NOFOLLOW · O_CLOEXEC 를 더한다).
+// ★ O_EXCL 없는 O_CREAT 는 커널에 맡기지 않고 「있으면 열기 → 없으면 O_EXCL 로 만들기 → 그사이 남이 만들었으면(EEXIST) 열기」로 푼다.
+// macOS 의 openat(폴더 fd, O_CREAT) 는 같은 이름을 동시에 만들 때 진 쪽이 ENOENT 로 끝난다(경로 open 은 안 그렇다) - 처음 잠금 파일을
+// 함께 만드는 훅들이 잠금을 못 열고 할 일을 건너뛰었다. 「만들기」를 O_EXCL 한 번으로 좁히면 만드는 쪽은 하나고 나머지는 EEXIST 를 받는다.
 func openAt(d *privDir, name string, flag int, perm os.FileMode) (*os.File, error) {
 	var nfd int
 	err := dirAt(d, func(fd int) error {
-		for {
-			n, err := unix.Openat(fd, name, flag|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(perm.Perm()))
-			if err == unix.EINTR {
-				continue
-			}
-			nfd = n
+		var err error
+		if flag&unix.O_CREAT == 0 || flag&unix.O_EXCL != 0 {
+			nfd, err = openatRetry(fd, name, flag, perm)
 			return err
 		}
+		existing := flag &^ unix.O_CREAT
+		if nfd, err = openatRetry(fd, name, existing, 0); err != unix.ENOENT {
+			return err
+		}
+		if nfd, err = openatRetry(fd, name, flag|unix.O_EXCL, perm); err != unix.EEXIST {
+			return err
+		}
+		nfd, err = openatRetry(fd, name, existing, 0)
+		return err
 	})
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: d.join(name), Err: err}
 	}
 	return os.NewFile(uintptr(nfd), d.join(name)), nil
+}
+
+// openatRetry 는 openat 한 번이다(O_NOFOLLOW · O_CLOEXEC 를 더하고, EINTR 이면 다시 부른다).
+func openatRetry(fd int, name string, flag int, perm os.FileMode) (int, error) {
+	for {
+		n, err := unix.Openat(fd, name, flag|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(perm.Perm()))
+		if err != unix.EINTR {
+			return n, err
+		}
+	}
 }
 
 // openDirAt 은 d 아래 폴더 name 을 연다 - 심볼릭이거나 폴더가 아니면 열지 않는다.

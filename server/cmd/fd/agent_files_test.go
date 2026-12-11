@@ -758,3 +758,34 @@ func TestClientRingHeaderOnWrites(t *testing.T) {
 		t.Fatalf("요청 %d 개만 받았다", len(got))
 	}
 }
+
+// 여럿이 같은 새 이름을 O_CREAT 로 동시에 열어도(처음 잠금 파일을 함께 만드는 훅들) 모두 같은 파일을 연다. macOS 의 openat(O_CREAT)
+// 는 진 쪽에 ENOENT 를 냈다 - 훅이 잠금을 못 열고 후보를 건너뛰었다(TestHookAdvanceRace 의 첫 회).
+func TestOpenAtConcurrentCreate(t *testing.T) {
+	for round := 0; round < 200; round++ {
+		d, err := openPrivDir(filepath.Join(t.TempDir(), "svc"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		errs := make(chan error, 8)
+		for g := 0; g < 8; g++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				f, err := d.open(".lock", os.O_RDWR|os.O_CREATE, 0o600)
+				if err != nil {
+					errs <- err
+					return
+				}
+				f.Close()
+			}()
+		}
+		wg.Wait()
+		d.close()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("%d 회: 동시에 만들며 연 쪽이 졌다: %v", round, err)
+		}
+	}
+}
