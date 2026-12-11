@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -234,7 +235,7 @@ func TestAskerIsBoundToTheTokenMachine(t *testing.T) {
 // 열린 물은 차례의 사다리는 물은 세션 한 칸(①)이다: 만든 · 띄운 세션과 ②~⑤ 로 떨어지지 않고, 물은 대화가 없으면 빈 사다리다. 세 상태가
 // 갈린다 - 이 판 앞의 옛 차례(칸 없음)는 예전 사다리, 세션 없는 쓰기가 연 차례(「없음」)는 빈 사다리, 세션이 연 차례는 그 대화. 선점은 차례를
 // 끊지 않고, 진행 중(status:running)이 붙으면 사람 꼬리표가 남아도 차례 밖이다. 같은 cc 의 --resume 은 같은 대화이고, rekey(/clear)로 cc 가
-// 바뀐 원장 행은 다른 대화다.
+// 바뀐 원장 행은 다른 대화다. 받는 계정 경계는 계정이다 - 다른 계정 기기의 대화는 소유자 몫에 없고, 소유자의 다른 기기의 대화는 ① 이다.
 func TestAskedLadderGoesOnlyToTheAsker(t *testing.T) {
 	f := newBellFixture(t)
 	f.watch(t)
@@ -282,6 +283,13 @@ func TestAskedLadderGoesOnlyToTheAsker(t *testing.T) {
 		}, "1:resumed"},
 		{"같은 대화가 다 사라지면 빈 사다리", func() { f.unobserve(t, "resumed") }, ""},
 		{"다른 계정 기기의 세션이 물으면 소유자 몫은 빈 사다리", func() { ask(t, f.st, "p", "card", f.id["far"], "owner") }, ""},
+		// 받는 계정은 기계가 아니라 계정이다: 소유자의 다른 기기(m3)에서 띄운 대화가 물으면 소유자 몫 사다리의 ① 이다(그 기기의 관측이 후보).
+		{"같은 계정 다른 기기의 세션이 물으면 그 대화가 ①", func() {
+			bindDevice(t, f.st, store.OwnerAccountID, "m3", "th-o3")
+			f.obs.agents["m3"] = newAgentObs(f.s, store.OwnerAccountID, "m3", "th-o3")
+			f.coord(t, "away", "p", "m3", "cc-a", strp(""))
+			ask(t, f.st, "p", "card", f.id["away"], "owner")
+		}, "1:away"},
 	}
 	for _, s := range steps {
 		s.do()
@@ -432,7 +440,8 @@ func TestRestrictedLadderReadsOnlyTheAskedConversation(t *testing.T) {
 }
 
 // 원장 초인종 계획과 카드 상세의 「알림이 갈 칸」은 같은 판정 하나를 쓴다(accountLadders): 물은 세션이 서면 둘이 함께 그 한 칸으로
-// 바뀐다. 계획의 후보도 물은 대화 하나만 읽는다.
+// 바뀐다. 계획의 후보도 물은 대화 하나만 읽는다. 둘이 같은 함수라 같음만으로는 화면 배선을 못 재므로, 카드 상세 응답(KanbanItem 의 route -
+// cardRoute)이 받는 계정마다 그 한 칸만 내는지도 값으로 잰다.
 func TestPlannerAndPreviewFollowTheAsker(t *testing.T) {
 	f := newPlanFixture(t)
 	f.put(t, planRun1, 0, 0, 1, map[string]int64{f.sb1: 1, f.sb2: 1})
@@ -474,15 +483,29 @@ func TestPlannerAndPreviewFollowTheAsker(t *testing.T) {
 		}
 		return preview, plan, cands
 	}
+	route := func() map[string]string {
+		t.Helper()
+		v, err := f.s.KanbanItem(ctx(), "p", "d")
+		if err != nil || v.Route == nil {
+			t.Fatalf("d 상세 = %+v, %v · 실패 %v", v.Route, err, v.Failures)
+		}
+		return lineRungs(f.names, v.Route)
+	}
 	if preview, plan, cands := read(); !slices.Equal(plan, []string{"card:sb1", "project_all:sb2"}) || !slices.Equal(preview, plan) ||
 		!slices.Equal(cands, []string{"sb1", "sb2"}) {
 		t.Fatalf("이 판 앞의 옛 차례 - 계획 %v · 미리보기 %v · 후보 %v", plan, preview, cands)
+	}
+	if got, want := route(), map[string]string{"bob": "1 card  [sb1]"}; !maps.Equal(got, want) {
+		t.Fatalf("이 판 앞의 옛 차례 - 상세의 알림이 갈 칸 %v, want %v", got, want)
 	}
 	markLaunched(t, f.st, f.sb2)
 	ask(t, f.st, "p", "d", f.sb2, "alice")
 	if preview, plan, cands := read(); !slices.Equal(plan, []string{"card:sb2"}) || !slices.Equal(preview, plan) ||
 		!slices.Equal(cands, []string{"sb2"}) {
 		t.Fatalf("sb2 가 물은 차례 - 계획 %v · 미리보기 %v · 후보 %v, 계획 · 미리보기 [card:sb2] · 후보 [sb2] 여야 한다", plan, preview, cands)
+	}
+	if got, want := route(), map[string]string{"bob": "1 card  [sb2]"}; !maps.Equal(got, want) {
+		t.Fatalf("sb2 가 물은 차례 - 상세의 알림이 갈 칸 %v, want %v(물은 대화 한 칸)", got, want)
 	}
 }
 

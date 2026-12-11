@@ -364,8 +364,8 @@ func (s *Service) progressCoordinator(ctx context.Context, project string, d *de
 		if err != nil {
 			return err
 		}
-		rule, accounts := askRecipients(base, nil, launched)
-		out = coordLine(rule, accounts, base.BranchesKnown, per, nil)
+		rule, accounts := askRecipients(base.Ask, nil, launched)
+		out = coordLine(rule, accounts, base.In.BranchesKnown, per, nil)
 		return ctx.Err() // 마지막 질의 뒤에 기한이 끝났을 수 있다
 	})
 	if err != nil {

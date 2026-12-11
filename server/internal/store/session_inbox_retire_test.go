@@ -147,6 +147,165 @@ func TestRetiredTableMustBeAbsentForImportAndVerify(t *testing.T) {
 	})
 }
 
+// 판 38 대상은 걷은 표의 원본 값을 재지 않는다: 그 표 소켓의 NUL(식별자 칸 - 바꿔 넣지 않고 거절하는 값)과 모드의 NUL(바꿔 넣는 값)이 든
+// 같은 원본이 판 37 대상에는 사전 검사로 거절되고(예행 · 본 실행 · 대조), 판 38 대상에는 그 표를 「의도적 누락」(원본 행 수)으로 적고
+// 옮기며 맞는다 - 걸린 칸 · 바꾼 칸 보고 · 바꾼 행 수 · 바꾼 칸 기록 파일에 그 표가 없다. 옮기는 표의 바꾼 칸(항목 본문의 NUL)은 어느 판이든
+// 그대로 센다.
+func TestRetiredTableValuesDoNotGateTheVersionThatDropsIt(t *testing.T) {
+	ctx := context.Background()
+	table := retiredInbox(t)
+	broken := func(t *testing.T) string {
+		t.Helper()
+		src := storetest.SQLiteV22(t)
+		liteExec(t, src, `UPDATE `+table+` SET socket = CAST(X'2F72756E2F6E756C00' AS TEXT), mode = CAST(X'6D00' AS TEXT);
+			UPDATE item SET body = CAST(X'6100' AS TEXT) WHERE rowid = (SELECT min(rowid) FROM item)`)
+		return src
+	}
+	// faultsOf · rewritesOf 는 보고의 갈래 가운데 표 tb 의 것 「칸/사유」다.
+	faultsOf := func(rep TransferReport, tb string) []string {
+		var out []string
+		for _, g := range rep.Faults {
+			if g.Table == tb {
+				out = append(out, g.Column+"/"+string(g.Reason))
+			}
+		}
+		return out
+	}
+	rewritesOf := func(rep TransferReport, tb string) []string {
+		var out []string
+		for _, g := range rep.Rewrites {
+			if g.Table == tb {
+				out = append(out, g.Column+"/"+string(g.Reason))
+			}
+		}
+		return out
+	}
+	rows := func(rep TransferReport) int {
+		for _, r := range rep.Rows {
+			if r.Table == table {
+				return r.Rows
+			}
+		}
+		return -1
+	}
+	t.Run("판 37 은 거절", func(t *testing.T) {
+		src := broken(t)
+		dsn, dst := importTargetAt(t, 37)
+		for _, dry := range []bool{true, false} {
+			rep, err := importLedger(t, ctx, src, dsn, TransferOptions{DryRun: dry})
+			if err == nil || !strings.Contains(err.Error(), "사전 검사") {
+				t.Fatalf("예행 %v: 걷지 않는 판 37 대상이 걸린 원본을 받았다: %v", dry, err)
+			}
+			if got := faultsOf(rep, table); !slices.Equal(got, []string{"socket/" + string(pg.FaultIdentNUL)}) {
+				t.Fatalf("예행 %v: %s 의 걸린 칸 = %v - 소켓의 NUL 이 걸려야 한다(전제)", dry, table, got)
+			}
+			if got := rewritesOf(rep, table); !slices.Equal(got, []string{"mode/" + string(pg.RewriteNUL)}) || rep.RewrittenRows != 2 {
+				t.Fatalf("예행 %v: %s 의 바꾼 칸 = %v · 바꾼 행 %d - 모드의 NUL 과 항목 본문 두 행이어야 한다(전제)", dry, table, got, rep.RewrittenRows)
+			}
+			if n := pgCount(t, dst, `SELECT count(*) FROM item`); n != 0 {
+				t.Fatalf("예행 %v: 거절했는데 카드 %d 개를 옮겼다", dry, n)
+			}
+		}
+		// 대조도 같은 원본의 그 표 값을 잰다(옮긴 쪽은 깨기 전 원본).
+		vdsn, _ := importTargetAt(t, 37)
+		if _, err := importLedger(t, ctx, storetest.SQLiteV22(t), vdsn, TransferOptions{}); err != nil {
+			t.Fatalf("판 37 대상에 온전한 원본 이관: %v", err)
+		}
+		settleLedger(t, vdsn)
+		rep, err := VerifySQLite(ctx, src, vdsn, quietLog())
+		if err == nil || !strings.Contains(err.Error(), "사전 검사") || len(faultsOf(rep, table)) == 0 {
+			t.Fatalf("판 37 대조가 %s 의 걸린 값을 안 쟀다: %v · %+v", table, err, rep.Faults)
+		}
+	})
+	t.Run("판 38 은 의도적 누락", func(t *testing.T) {
+		src := broken(t)
+		dsn, dst := importTargetAt(t, 38)
+		for _, dry := range []bool{true, false} {
+			rep, err := importLedger(t, ctx, src, dsn, TransferOptions{DryRun: dry})
+			if err != nil {
+				t.Fatalf("예행 %v: 판 38 대상이 걷은 표의 값으로 거절했다: %v", dry, err)
+			}
+			if len(rep.Faults) != 0 || len(rewritesOf(rep, table)) != 0 || rep.RewrittenRows != 1 ||
+				!slices.Equal(rewritesOf(rep, "item"), []string{"body/" + string(pg.RewriteNUL)}) {
+				t.Fatalf("예행 %v: 걸린 칸 %+v · 바꾼 칸 %+v · 바꾼 행 %d - 걷은 표는 빠지고 항목 본문 한 행만이어야 한다", dry, rep.Faults,
+					rep.Rewrites, rep.RewrittenRows)
+			}
+			if rows(rep) != 1 || !slices.Equal(rep.Omitted, []OmittedTable{{Table: table, Since: 38, Rows: 1}}) {
+				t.Fatalf("예행 %v: 원본 행 수 %d · 누락 %+v - 걷은 표는 행 수만 적는다", dry, rows(rep), rep.Omitted)
+			}
+			if dry {
+				continue
+			}
+			if rep.RewriteRecord == "" {
+				t.Fatal("항목 본문을 바꿨는데 바꾼 칸 기록이 없다")
+			}
+			for _, c := range readRecord(t, rep.RewriteRecord) {
+				if c.Table != "item" {
+					t.Errorf("바꾼 칸 기록에 옮기지 않은 표의 칸이 있다: %+v", c)
+				}
+			}
+		}
+		if n := pgCount(t, dst, `SELECT count(*) FROM item`); n == 0 {
+			t.Fatal("판 38 이관이 카드를 안 옮겼다")
+		}
+		settleLedger(t, dsn)
+		ver, err := VerifySQLite(ctx, src, dsn, quietLog())
+		if err != nil || len(ver.Faults) != 0 || len(rewritesOf(ver, table)) != 0 ||
+			!slices.Equal(ver.Omitted, []OmittedTable{{Table: table, Since: 38, Rows: 1}}) {
+			t.Fatalf("판 38 대조 = 걸린 칸 %+v · 바꾼 칸 %+v · 누락 %+v, %v - 걷은 표 값은 안 재고 맞아야 한다", ver.Faults, ver.Rewrites,
+				ver.Omitted, err)
+		}
+	})
+}
+
+// 빈 대상 검사(`fd migrate --to 38 --require-empty` 와 그 예행 `--dry-run` - requireEmptyTarget)도 걷은 표의 부재를 이관과 같은 검사 · 같은
+// 사유로 잰다: 판 38 원장에 누가 그 이름의 표를 다시 만들고 행을 넣었으면 다른 표가 비었어도 「빈 원장」이 아니다. 둘 다 거절하고 판 38 과
+// 그 표 · 행이 그대로다. 다시 만들기 전의 같은 원장은 둘 다 받는다(전제).
+func TestRequireEmptyRefusesARevivedRetiredTable(t *testing.T) {
+	ctx := context.Background()
+	table := retiredInbox(t)
+	path, s := ledgerAtVersion(t, 38)
+	_ = s.Close() // 재기 · 실행기는 붙은 연결이 없을 때 잰다(settleLedger)
+	with := func(f func(s *Store)) {
+		t.Helper()
+		s := pgOpen(t, path)
+		defer s.Close()
+		f(s)
+	}
+	judge := func() (probe, real error) {
+		t.Helper()
+		settleLedger(t, path)
+		probe = ProbeEmptyTarget(ctx, path, 38)
+		settleLedger(t, path)
+		m, run := pgMigrator(t, path, MigrateOptions{Target: 38, RequireEmpty: true, BackupDir: t.TempDir()})
+		run.backup = func(context.Context, *migrateSession, int) (string, error) { return "시험 덤프", nil }
+		real = m.migrateTo(ctx, run)
+		_ = m.Close()
+		return probe, real
+	}
+	if probe, real := judge(); probe != nil || real != nil {
+		t.Fatalf("갓 깐 판 38 원장을 빈 대상으로 안 받았다(전제) - 재기 %v, 실행기 %v", probe, real)
+	}
+	with(func(s *Store) {
+		pgExec(t, s, `CREATE TABLE public.`+table+` (x text)`)
+		pgExec(t, s, `INSERT INTO public.`+table+` VALUES ('kept')`)
+	})
+	probe, real := judge()
+	for who, err := range map[string]error{"재기(--dry-run)": probe, "실행기": real} {
+		if err == nil || !strings.Contains(err.Error(), "판 38 의 증분이 지운 표 "+table+" 가 있다") {
+			t.Errorf("%s 가 다시 만든 %s 를 이관과 같은 사유로 거절하지 않았다: %v", who, table, err)
+		}
+	}
+	with(func(s *Store) {
+		if n := pgCount(t, s, `SELECT count(*) FROM public.`+table+` WHERE x = 'kept'`); n != 1 {
+			t.Fatalf("다시 만든 %s 의 행이 %d 개다(1 이어야 한다 - 건드리지 않는다)", table, n)
+		}
+		if v := pgCount(t, s, `SELECT max(version) FROM public.schema_version`); v != 38 {
+			t.Fatalf("거절했는데 판이 %d 다", v)
+		}
+	})
+}
+
 // 0.103 바이너리가 세션 받는 곳에 쓰던 SQL 이다(그 판 store/inbox.go 의 PutInbox · DropInbox · ListInbox 문자열 그대로). 38→37 로
 // 내린 원장에서 옛 바이너리가 다시 도는지를 지금 Go 함수가 아니라 이 글로 잰다 - 지금 판은 그 함수를 갖지 않는다.
 const (
@@ -383,8 +542,9 @@ func TestMigrateDownRefusesWhenTheRetiredNameIsTaken(t *testing.T) {
 }
 
 // 038(올림)은 지울 표가 기준선이 만든 그 표의 모양(칸 · 제약 · 색인 · 주인)일 때만 지운다. 판 37 에서 원래 표를 다른 이름으로 옮기고 같은
-// 이름에 다른 표(같은 주인 · 행 있음)를 두었거나, 기준선 표에 칸 · 색인을 더했거나, 주인이 다르면 37→38 은 거절하고 판 37 · 그 표 · 행 ·
-// 카탈로그가 그대로다. 기준선 그대로의 표는 행과 함께 지우고, 기준 모양을 잰 사본(retireProbe)은 어느 쪽이든 남지 않는다.
+// 이름에 다른 표(같은 주인 · 행 있음)를 두었거나, 기준선 표에 칸 · 색인을 더했거나, 주인이 다르거나, 기준선 밖 객체를 그 표에 자동 삭제
+// 종속으로 묶었으면(OWNED BY 시퀀스 · 확장 통계 · 트리거 - CASCADE 없는 DROP 도 함께 지운다) 37→38 은 거절하고 판 37 · 그 표 · 행 · 카탈로그 · 그
+// 종속(시퀀스는 번호 상태째)이 그대로다. 기준선 그대로의 표는 행과 함께 지우고, 기준 모양을 잰 사본(retireProbe)은 어느 쪽이든 남지 않는다.
 func TestRetireUpDropsOnlyTheBaselineTable(t *testing.T) {
 	table := retiredInbox(t)
 	probes := func(t *testing.T, s *Store) int64 {
@@ -402,17 +562,32 @@ func TestRetireUpDropsOnlyTheBaselineTable(t *testing.T) {
 		name string
 		make []string
 		want string
+		keep string // 거절 뒤 1 을 내야 하는 질의(그 종속이 제 상태째 남았다) - 비면 안 잰다
 	}{
 		{"원래 표를 옮기고 같은 이름에 다른 표", []string{
 			`ALTER TABLE public.` + table + ` RENAME TO ` + table + `_moved`,
 			`CREATE TABLE public.` + table + ` (session_id text PRIMARY KEY, note text NOT NULL)`,
 			`ALTER TABLE public.` + table + ` OWNER TO ` + pg.OwnerRole,
 			`INSERT INTO public.` + table + ` VALUES ('s', 'keep')`,
-		}, "기준선이 만든 그 표의 모양이 아니다"},
-		{"기준선 표에 칸을 더함", []string{`ALTER TABLE public.` + table + ` ADD COLUMN note text`}, "기준선에 없는 것"},
-		{"기준선 표에 색인을 더함", []string{`CREATE INDEX ` + table + `_mode ON public.` + table + ` (mode)`}, table + "_mode"},
-		{"기준선 표의 제약을 뺌", []string{`ALTER TABLE public.` + table + ` DROP CONSTRAINT ` + table + `_socket_check`}, "빠진 것"},
-		{"주인이 다름", []string{`ALTER TABLE public.` + table + ` OWNER TO postgres`}, "증분 38"},
+		}, "기준선이 만든 그 표의 모양이 아니다", ""},
+		{"기준선 표에 칸을 더함", []string{`ALTER TABLE public.` + table + ` ADD COLUMN note text`}, "기준선에 없는 것", ""},
+		{"기준선 표에 색인을 더함", []string{`CREATE INDEX ` + table + `_mode ON public.` + table + ` (mode)`}, table + "_mode", ""},
+		{"기준선 표의 제약을 뺌", []string{`ALTER TABLE public.` + table + ` DROP CONSTRAINT ` + table + `_socket_check`}, "빠진 것", ""},
+		{"주인이 다름", []string{`ALTER TABLE public.` + table + ` OWNER TO postgres`}, "증분 38", ""},
+		// 칸 · 제약 · 색인은 기준선 그대로인데 기준선 밖 객체가 그 표에 자동 삭제로 묶였다 - CASCADE 없는 DROP 도 그것을 함께 지운다.
+		{"OWNED BY 로 묶은 시퀀스", []string{
+			`CREATE SEQUENCE public.` + table + `_note_seq`,
+			`ALTER SEQUENCE public.` + table + `_note_seq OWNER TO ` + pg.OwnerRole,
+			`SELECT setval('public.` + table + `_note_seq', 41)`,
+			`ALTER SEQUENCE public.` + table + `_note_seq OWNED BY public.` + table + `.socket`,
+		}, "dep sequence public." + table + "_note_seq",
+			`SELECT count(*) FROM public.` + table + `_note_seq WHERE last_value = 41 AND is_called`},
+		{"확장 통계", []string{`CREATE STATISTICS public.` + table + `_st ON machine_id, socket FROM public.` + table},
+			"dep statistics object public." + table + "_st", `SELECT count(*) FROM pg_statistic_ext WHERE stxname = '` + table + `_st'`},
+		{"트리거", []string{
+			`CREATE FUNCTION public.` + table + `_noop() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$`,
+			`CREATE TRIGGER ` + table + `_noop BEFORE INSERT ON public.` + table + ` FOR EACH ROW EXECUTE FUNCTION public.` + table + `_noop()`,
+		}, "dep trigger " + table + "_noop on public." + table, `SELECT count(*) FROM pg_trigger WHERE tgname = '` + table + `_noop'`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path, s := ledgerAtVersion(t, 37)
@@ -439,6 +614,11 @@ func TestRetireUpDropsOnlyTheBaselineTable(t *testing.T) {
 			}
 			if n := probes(t, s); n != 0 {
 				t.Fatalf("기준 모양 사본이 %d 개 남았다", n)
+			}
+			if c.keep != "" {
+				if n := pgCount(t, s, c.keep); n != 1 {
+					t.Fatalf("거절했는데 그 종속이 제 상태째 남지 않았다(%s = %d)", c.keep, n)
+				}
 			}
 		})
 	}

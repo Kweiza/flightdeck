@@ -1257,6 +1257,7 @@ var jsCatalog = [][2]string{
 	{`"이 상세는 지금 연 카드의 것이 아니다 - 쓰지 않았다. 연 카드를 보고 다시 해라."`, `"These details are not for the open card - nothing written. Check the open card and try again."`},
 	{`"이 이름은 개정 "`, `"This name was recreated in revision "`},
 	{`"이 카드를 못 찾았다(지워졌거나 다른 프로젝트다)."`, `"Card not found (deleted, or in another project)."`},
+	{`"이 화면과 서버의 판이 다르다 - 알림이 갈 칸을 읽지 못했다. 페이지를 새로 고친다."`, `"This screen and the server are different versions - could not read where notifications go. Reload the page."`},
 	{`"이 카드를 아래로 묶기"`, `"Put this card under it"`},
 	{`"이 카드의 결정 보기 ("`, `"This card's decisions ("`},
 	{`"이 카드의 알림"`, `"This card's notifications"`},

@@ -437,7 +437,7 @@ func TestScreenLaddersAreThePlannersAttempts(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		line = coordLine(rule, accts, base.BranchesKnown, per, nil)
+		line = coordLine(rule, accts, base.In.BranchesKnown, per, nil)
 		return nil
 	})
 	if err != nil {
@@ -483,6 +483,49 @@ func TestPlannerAttemptSurvivesBranchReadFailure(t *testing.T) {
 	f.settle()
 	if got, want := f.tried(t, n), lineTried(f.names, v.Route); !maps.Equal(got, want) {
 		t.Errorf("갈래 재료 실패 뒤 시도 %v ≠ 상세가 보인 칸 %v - 갈래 질의의 실패가 계획기 트랜잭션을 버렸다", got, want)
+	}
+}
+
+// 멤버 프로젝트의 갈래 재료는 읽는데 루트의 것만 못 읽으면(루트의 정의 행이 깨졌다) 칸반 web 갈래 줄의 받는 계정은 실제 새 ask 알림의
+// 받는 계정(notification_target)과 같다: 쓰기(askMaterial)는 이 프로젝트의 갈래 재료만으로 서브 프로젝트 줄을 고르므로, 화면도 루트 재료와
+// 따로 그 몫을 안다 - 루트를 못 읽었다고 프로젝트 줄(모든 띄운 계정)로 접지 않는다. 사다리는 루트 재료가 없어 갈래를 모른다(degraded).
+func TestBranchAskRecipientsSurviveAnUnreadRoot(t *testing.T) {
+	f := newLadderFixture(t)
+	if err := f.st.UpsertProject(ctx(), model.Project{ID: "r", Path: "/nope/r", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	at := "'2026-01-01T00:00:00.000000Z'"
+	rawExec(t, f.st, `INSERT INTO project_member(root_project, member_project, path, declared_at) VALUES ('r', 'p', 'p', `+at+`)`,
+		`INSERT INTO project_subproject(project, name, paths, created_at, updated_at) VALUES ('r', 'bad', '{', `+at+`, `+at+`)`)
+
+	kv, err := f.s.Kanban(ctx(), "p", 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := kv.Branches
+	var web *ProgressCoordinator
+	if b != nil {
+		for _, br := range b.Branches {
+			if br.Kind == judge.BranchSubproject && br.Name == "web" && br.Coordinator != nil {
+				web = b.Coordinators[*br.Coordinator]
+			}
+		}
+	}
+	if web == nil {
+		t.Fatalf("칸반 web 갈래 줄이 없다: %+v · 실패 %v", b, kv.Failures)
+	}
+	if web.Rule != judge.RuleCoordinatorsSub || !slices.Equal(lineAccounts(web), []string{"alice", "bob"}) || !web.Degraded {
+		t.Errorf("루트만 못 읽은 web 갈래 줄 = %s %v(degraded %v), want coordinators_sub [alice bob](degraded) - 받는 계정은 이 프로젝트의 갈래 "+
+			"재료로 정한다", web.Rule, lineAccounts(web), web.Degraded)
+	}
+	before := f.notifyMark(t)
+	if _, err := f.s.AddAsk(ledger(asAccount("owner", auth.RoleAdmin)), AddItemInput{Project: "p", ID: "ask-web", Title: "맡긴 일", Body: "해 줘",
+		Paths: []string{"web/x.go"}, Labels: []string{judge.StatusHumanAsk}}, txIdem("K-root")); err != nil {
+		t.Fatal(err)
+	}
+	n := f.lastNotificationOf(t, before, "ask-web")
+	if rule, accts := f.targets(t, n); rule != web.Rule || !slices.Equal(accts, lineAccounts(web)) {
+		t.Errorf("web 갈래 새 ask 알림의 받는 줄 = %s %v, 화면의 web 갈래 줄 = %s %v - 둘이 같아야 한다", rule, accts, web.Rule, lineAccounts(web))
 	}
 }
 

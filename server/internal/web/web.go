@@ -133,6 +133,7 @@ func (h *handler) dashboardMoved(w http.ResponseWriter, r *http.Request) {
 
 // indexMoved 는 걷은 로컬 Python 보드의 책갈피(/index.html?project=P&item=X - 알림 글 · 옛 링크)를 서버 보드로 넘긴다(303). 그 보드가 읽던
 // 두 인자(project · item)만 원값 그대로 싣는다 - 목적지는 늘 보드 뿌리다(열린 리다이렉트가 아니다). 상대 참조라 경로 접두 뒤에서도 맞다.
+// 이 서버에 닿은 요청만 넘긴다 - 옛 로컬 보드의 호스트 · 포트를 가리킨 책갈피는 그 보드를 내리면 여기 오지 않는다(README 가 주소를 바꾸라고 한다).
 func (h *handler) indexMoved(w http.ResponseWriter, r *http.Request) {
 	q, in := url.Values{}, r.URL.Query()
 	if v := in.Get("project"); v != "" {

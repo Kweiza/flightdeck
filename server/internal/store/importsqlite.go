@@ -265,8 +265,13 @@ func (s *Store) transferInto(ctx context.Context, src *Store, what string, dryRu
 		defer sess.release()
 		var copied int
 		err = s.sessionTx(ctx, sess, what, func(ctx context.Context, tx *txConn) error {
-			// 대상의 거절과 원본의 사전 검사를 함께 낸다 - 한 번 돌려 고칠 것을 다 본다.
+			// 대상의 거절과 원본의 사전 검사를 함께 낸다 - 한 번 돌려 고칠 것을 다 본다. 판을 읽었으면(대상이 받을 수 없어도) 원본 셈을 그
+			// 판의 표에 맞춘다(forTarget).
 			v, err := prepareTarget(ctx, tx)
+			if v != 0 {
+				sc.forTarget(v)
+				sc.report(rep)
+			}
 			if err := errors.Join(err, sc.refusal()); err != nil {
 				return err
 			}
@@ -348,6 +353,8 @@ func VerifySQLite(ctx context.Context, from, to string, log *slog.Logger) (Trans
 			if err != nil {
 				return err
 			}
+			sc.forTarget(v)
+			sc.report(&rep)
 			return checkTarget(ctx, tx, v, sc, &rep)
 		})
 	})
@@ -549,7 +556,7 @@ func pgOnlyPristine(ctx context.Context, q Reader, v int) error {
 
 // retiredAbsent 는 판 v 의 대상 원장 스키마에 그 판까지의 증분이 일부러 지운 옮기는 표(pg.RetiredAt - 판 38 의 session_inbox)의 이름이
 // 없는가다. 그 이름의 관계(표 · 뷰 · 색인 · 시퀀스 무엇이든)가 있으면 그 이름을 대고 거절한다 - 그 관계와 행은 건드리지 않는다.
-// pgOnlyPristine 이 부른다(이관의 빈 대상 검사와 대조의 한 자리).
+// pgOnlyPristine(이관의 빈 대상 검사와 대조의 한 자리)과 이관 대상을 까는 판올림의 빈 대상 검사(requireEmptyTarget)가 부른다.
 //
 // ★ 왜 재나: 「의도적 누락」(TransferReport.Omitted)은 그 판의 원장에 그 표가 **실제로 없을 때만** 참이다. 판 기록만 믿으면 누가 같은
 // 이름의 표를 다시 만들고 행을 넣은 원장에서 이관은 그 표를 건너뛰고(pg.TablesAt) 대조는 「맞다」를 낸다 - 행이 있는 원장을 빈 원장 ·
@@ -652,22 +659,24 @@ func listOrNone(xs []string) string {
 // ★ 붙은 연결도 역할을 바꾸기 전에 잰다. 초사용자로 붙었으면 그때는 남의 연결의 종류까지 보인다(soleClient).
 // ★ 소유 역할이어야 하는 까닭: identity 시퀀스를 다시 시작하는 것(ALTER SEQUENCE)은 시퀀스의 주인만 하고, 순번을 읽는
 // 권한(SELECT)도 앱 역할에는 없다. 앱 역할로 붙으면 여기서 거절한다 - 예행도 같다.
+// ★ 판을 읽었으면 뒤 단계가 거절해도 그 판을 낸다(0 은 판을 못 읽음) - 부르는 쪽이 원본 셈을 그 판의 표에 맞춰 거절 사유를 낸다
+// (ledgerScan.forTarget).
 func prepareTarget(ctx context.Context, tx *txConn) (int, error) {
 	v, err := targetVersion(ctx, tx)
 	if err != nil {
 		return 0, err
 	}
 	if err := soleClient(ctx, tx, "대상"); err != nil {
-		return 0, err
+		return v, err
 	}
 	eng := tx.dialect()
 	if role := eng.stepRole(); role != "" {
 		if _, err := tx.ExecContext(ctx, role); err != nil {
-			return 0, fmt.Errorf("소유 역할(%s)로 바꿔 타지 못했다 - 접속 계정이 초사용자나 그 역할의 멤버여야 한다: %w", pg.OwnerRole, err)
+			return v, fmt.Errorf("소유 역할(%s)로 바꿔 타지 못했다 - 접속 계정이 초사용자나 그 역할의 멤버여야 한다: %w", pg.OwnerRole, err)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, deferForeignKeys); err != nil {
-		return 0, fmt.Errorf("FK 검사 미루기 실패: %w", err)
+		return v, fmt.Errorf("FK 검사 미루기 실패: %w", err)
 	}
 	return v, targetReady(ctx, tx, v)
 }
@@ -706,7 +715,9 @@ func targetReady(ctx context.Context, q dbtx, v int) error {
 // DB 이름을 잘못 골랐다)을 올린 뒤다 - 판올림은 되돌릴 수 없다.
 // ★ 기준선만 깐 빈 원장(앞 실행이 판올림 뒤 · 이관 전에 섰다)은 받는다 - 다시 붙여 넣은 절차가 그 자리에서 잇는다.
 // ★ 판이 낮은 원장에는 그 판에 없는 표가 있다 - 있는 표만 잰다(to_regclass). 이관 밖 표(pg.PGOnlyTables)도 있으면 함께 잰다 -
-// 이 판정은 판 target 이하의 원장만 받으므로 보통은 없다. 옮기는 표는 원장의 판이 갖는 것(pg.TablesAt)이다 - 그 판이 걷은 표는 안 잰다.
+// 이 판정은 판 target 이하의 원장만 받으므로 보통은 없다. 옮기는 표는 원장의 판이 갖는 것(pg.TablesAt)이다 - 그 판이 걷은 표(pg.RetiredAt)는
+// 행을 세는 대신 **없어야** 한다(retiredAbsent - 이관의 빈 대상 검사 targetReady 와 같은 부재 검사, 같은 사유). 걷은 이름에 누가 표를 다시
+// 만들고 행을 넣은 원장을 재기 · 판올림만 「빈 원장」으로 받고 이관은 거절하면, 업그레이드의 가 가 커밋 여부를 잘못 읽는다.
 //
 // ★ 판을 바꾸지 않는 재기(ProbeEmptyTarget - `fd migrate --require-empty --dry-run`)가 같은 함수를 잠금 없는 연결로, 같은 판 재기
 // 값으로 부른다(q). 객체 수를 버리면 판 기록 없이 행이 든 표가 남은 DB 를 재기만 받고 실행기는 거절한다.
@@ -722,6 +733,9 @@ func requireEmptyTarget(ctx context.Context, q Reader, hasTable bool, dbVersion,
 	}
 	if !hasTable {
 		return nil
+	}
+	if err := retiredAbsent(ctx, q, dbVersion); err != nil {
+		return fmt.Errorf("%w - --require-empty: 판을 바꾸지 않았다", err)
 	}
 	var present []pg.Table
 	for _, t := range append(pg.TablesAt(dbVersion), pg.PGOnlyTables()...) {
@@ -908,13 +922,13 @@ type ledgerScan struct {
 }
 
 // cellTally 는 훑기 한 번이 칸 규칙(cellRule)에서 센 것이다: 걸린 칸(faults), 바꿔 넣은 칸의 갈래(rewrites)와 그 칸 전부
-// (rewritten - 상한 없이, 원래 바이트와 함께), 바꿔 넣은 칸이 하나라도 있는 행의 수(rewrittenRows). 원본의 사전 검사와 대조가
-// 읽은 대상 값이 같은 셈을 쓴다.
+// (rewritten - 상한 없이, 원래 바이트와 함께), 표마다 바꿔 넣은 칸이 하나라도 있는 행의 수(rewrittenRows). 원본의 사전 검사와 대조가
+// 읽은 대상 값이 같은 셈을 쓴다. 표마다 가르는 까닭: 대상의 판이 일부러 지운 표의 셈은 그 판을 안 뒤에 걷는다(drop).
 type cellTally struct {
 	faults        tally[pg.Fault]
 	rewrites      tally[pg.Rewrite]
 	rewritten     []rewrittenCell
-	rewrittenRows int
+	rewrittenRows map[string]int
 }
 
 // row 는 표 t 의 행 하나(r)에서 걸린 칸과 바꿔 넣은 칸을 센다. key 는 그 행의 좌표다.
@@ -931,8 +945,28 @@ func (ct *cellTally) row(t pg.Table, r cellRow, key string) {
 		}
 	}
 	if rewritten {
-		ct.rewrittenRows++
+		if ct.rewrittenRows == nil {
+			ct.rewrittenRows = map[string]int{}
+		}
+		ct.rewrittenRows[t.Name]++
 	}
+}
+
+// rows 는 바꿔 넣은 칸이 하나라도 있는 행의 수다(표 전부).
+func (ct *cellTally) rows() int {
+	n := 0
+	for _, k := range ct.rewrittenRows {
+		n += k
+	}
+	return n
+}
+
+// drop 은 표 table 의 셈(걸린 칸 · 바꿔 넣은 칸 · 그 행 수)을 걷는다. 같은 표로 거듭 불러도 같다.
+func (ct *cellTally) drop(table string) {
+	ct.faults.drop(table)
+	ct.rewrites.drop(table)
+	ct.rewritten = slices.DeleteFunc(ct.rewritten, func(c rewrittenCell) bool { return c.Table == table })
+	delete(ct.rewrittenRows, table)
 }
 
 // tally 는 칸을 갈래(표 · 칸 · 사유)마다 센다.
@@ -944,6 +978,22 @@ type tally[R ~string] struct {
 type tallyAt[R ~string] struct {
 	table, column string
 	reason        R
+}
+
+// drop 은 표 table 의 갈래를 걷는다(남은 갈래의 차례는 그대로).
+func (tl *tally[R]) drop(table string) {
+	groups := tl.groups
+	tl.groups, tl.at = nil, nil
+	for _, g := range groups {
+		if g.Table == table {
+			continue
+		}
+		if tl.at == nil {
+			tl.at = map[tallyAt[R]]int{}
+		}
+		tl.at[tallyAt[R]{g.Table, g.Column, g.Reason}] = len(tl.groups)
+		tl.groups = append(tl.groups, g)
+	}
 }
 
 func (tl *tally[R]) add(table, column string, r R, key string) {
@@ -975,8 +1025,22 @@ func groupCount[R ~string](groups []CellGroup[R]) int {
 
 func (sc *ledgerScan) report(rep *TransferReport) {
 	rep.Faults, rep.Rewrites, rep.RewrittenRows, rep.Rows = sc.cells.faults.groups, sc.cells.rewrites.groups,
-		sc.cells.rewrittenRows, sc.rows
+		sc.cells.rows(), sc.rows
 	rep.Attribution = sc.attribution
+}
+
+// forTarget 은 훑기를 판 v 의 대상에 맞춘다: 그 판이 일부러 지운 표(pg.RetiredAt)의 칸 검사 · 바꿔 넣기 · 부모 없는 행 셈을 걷는다 - 그 표는
+// 옮기지도 맞대지도 않으므로(「의도적 누락」 - copyTables · checkTarget) 그 값이 이관 · 대조를 막거나(refusal) 바꾼 칸 기록에 오르지 않는다.
+// 행 수(rows · marks)는 남긴다 - 보고가 원본의 그 표 행 수를 적는다(Omitted). 같은 v 로 거듭 불러도 같다.
+//
+// ★ 훑기는 대상의 판을 읽기 전에 돈다(transferInto 는 원본을 다 훑은 뒤 대상 세션을 연다). 그래서 걷기는 판을 읽은 자리에서 부르고,
+// 그 뒤 보고를 다시 싣는다(report). 판을 못 읽었으면 걷지 않는다 - 어느 표를 옮길지 모르면 원본 전부로 거절한다.
+// ★ 걷은 표를 부모로 삼는 표는 없다(폐기 증분의 DROP 은 CASCADE 없이 돌아, 자식이 있으면 판이 안 오른다) - 걷은 표의 부모 없는 행 셈만
+// 걷으면 된다.
+func (sc *ledgerScan) forTarget(v int) {
+	for _, gone := range pg.RetiredAt(v) {
+		sc.cells.drop(gone.Table)
+	}
 }
 
 // refusal 은 사전 검사에 걸린 것이 있으면 그 수와 다음 수를 담은 오류다.

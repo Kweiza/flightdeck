@@ -114,7 +114,7 @@ func TestComposeRoundTrip(t *testing.T) {
 				}
 			}
 			body := Compose(c.free, c.c)
-			if ps := Verify(body, c.c); len(ps) > 0 {
+			if ps := Verify(body, c.c, nil); len(ps) > 0 {
 				t.Fatalf("Verify(Compose(x), x) 가 비어야 한다: %v\n%s", ps, body)
 			}
 			if c.c.Decision == nil {
@@ -145,11 +145,11 @@ func TestFreeBodySwallowsDecision(t *testing.T) {
 		{"끝의 빈 사람:", "할 일\n사람:", CodeLineValueNextLine},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := codesOf(CheckFree(tc.free, true)); !slices.Contains(got, tc.code) {
+			if got := codesOf(CheckFree(tc.free, true, nil)); !slices.Contains(got, tc.code) {
 				t.Fatalf("자유 본문 판정 %v 에 %s 가 없다", got, tc.code)
 			}
 			// 입력 판정 겹을 지나쳤다 쳐도 다시 읽기가 결정 없음을 잡는다.
-			got := Verify(Compose(tc.free, c), c)
+			got := Verify(Compose(tc.free, c), c, nil)
 			found := false
 			for _, p := range got {
 				found = found || (p.Code == CodeVerify && p.Where == "decision")
@@ -180,10 +180,10 @@ func TestFreeBodySectionHeadsWithDecision(t *testing.T) {
 			}
 			return ps[0].Code
 		}
-		if got := first(CheckFree(tc.free, true)); got != tc.with {
+		if got := first(CheckFree(tc.free, true, nil)); got != tc.with {
 			t.Errorf("%q withDecision: %q, 기대 %q", tc.free, got, tc.with)
 		}
-		if got := first(CheckFree(tc.free, false)); got != tc.bare {
+		if got := first(CheckFree(tc.free, false, nil)); got != tc.bare {
 			t.Errorf("%q lines 만: %q, 기대 %q", tc.free, got, tc.bare)
 		}
 	}
@@ -228,7 +228,7 @@ func TestCheckDecisionNames(t *testing.T) {
 				t.Fatalf("이름 %q 판정: %v", name, codesOf(ps))
 			}
 			c := CardFields{Decision: &d}
-			if ps := Verify(Compose("", c), c); len(ps) > 0 {
+			if ps := Verify(Compose("", c), c, nil); len(ps) > 0 {
 				t.Fatalf("이름 %q 다시 읽기: %v\n%s", name, ps, Compose("", c))
 			}
 		})
@@ -282,7 +282,7 @@ func TestCheckDecisionTable(t *testing.T) {
 func TestCheckLines(t *testing.T) {
 	ok := LinesInput{Preview: strs("https://a.example/x", "http://b.example/p?q=1#h"), Link: &[]LinkInput{{Name: "a|b", URL: "https://a.example"}},
 		Commit: strs("abc1234"), Human: strs("본다")}
-	if ps := CheckLines(ok); len(ps) > 0 {
+	if ps := CheckLines(ok, nil); len(ps) > 0 {
 		t.Fatalf("받을 값: %v", codesOf(ps))
 	}
 	many := make([]string, LinesPerKeyMax+1)
@@ -309,7 +309,7 @@ func TestCheckLines(t *testing.T) {
 		{"키당 상한", LinesInput{Human: &many}, CodeLinesCount},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := codesOf(CheckLines(c.l)); !slices.Contains(got, c.code) {
+			if got := codesOf(CheckLines(c.l, nil)); !slices.Contains(got, c.code) {
 				t.Fatalf("%v 에 %s 가 없다", got, c.code)
 			}
 		})
@@ -372,7 +372,7 @@ func TestCheckBodyTable(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := codesOf(CheckBody(c.body))
+			got := codesOf(CheckBody(c.body, nil))
 			if c.code == "" {
 				if len(got) > 0 {
 					t.Fatalf("문제 없어야 한다: %v", got)
@@ -392,7 +392,7 @@ const incidentBody = "### 질문\n띠를 어떻게 할까?\n### 배경\n지금 �
 
 // 사건 꼴은 보드가 결정으로 읽지 않는다(콜론 없는 ### 보기) - 고를 보기 없는 선택 줄로 거절되고, 거절 안내는 그 본문에서 결정을 주워 담는다.
 func TestIncidentFormRefusedWithSuggestion(t *testing.T) {
-	if got := codesOf(CheckBody(incidentBody)); !slices.Equal(got, []string{CodeChoiceWithout}) {
+	if got := codesOf(CheckBody(incidentBody, nil)); !slices.Equal(got, []string{CodeChoiceWithout}) {
 		t.Fatalf("사건 꼴이 choice_without_decision 하나가 아니다: %v", got)
 	}
 	s := SuggestDecision(incidentBody)
@@ -429,7 +429,7 @@ func TestMerge(t *testing.T) {
 		if !ok || got != want {
 			t.Fatalf("got %q\nwant %q", got, want)
 		}
-		if ps := Verify(got, final); len(ps) > 0 {
+		if ps := Verify(got, final, nil); len(ps) > 0 {
 			t.Fatalf("Verify: %v", ps)
 		}
 	})
@@ -492,12 +492,12 @@ func TestDecisionSpanAndResubmit(t *testing.T) {
 	if !ok || !strings.HasPrefix(body[s:], "### 질문") || !strings.HasSuffix(body[:e], "회색 그대로") {
 		t.Fatalf("덩이 [%d,%d) %q", s, e, body[s:e])
 	}
-	if ps := CheckBodyOutside(body, s, e); len(ps) > 0 {
+	if ps := CheckBodyOutside(body, s, e, nil); len(ps) > 0 {
 		t.Fatalf("덩이 밖 판정: %v", codesOf(ps))
 	}
 	before := "선택: a | b\n" + body
 	s, e, _ = DecisionSpan(before)
-	if got := codesOf(CheckBodyOutside(before, s, e)); !slices.Contains(got, CodeChoiceTwice) {
+	if got := codesOf(CheckBodyOutside(before, s, e, nil)); !slices.Contains(got, CodeChoiceTwice) {
 		t.Fatalf("덩이 밖(앞) 둘째 선택 줄: %v", got)
 	}
 }
@@ -543,7 +543,7 @@ func TestCardAudit(t *testing.T) {
 	by := map[string][]string{}
 	for _, c := range cards {
 		seen := map[string]bool{}
-		for _, p := range CheckBody(c.Body) {
+		for _, p := range CheckBody(c.Body, nil) {
 			if !seen[p.Code] {
 				seen[p.Code] = true
 				by[p.Code] = append(by[p.Code], c.Project+"/"+c.ID)
@@ -571,7 +571,7 @@ func TestHandDecisionFollowsBoardTable(t *testing.T) {
 		if !isDec {
 			nulls++
 		}
-		got := slices.Contains(codesOf(CheckBody(c.Body.text())), CodeDecisionHandwritten)
+		got := slices.Contains(codesOf(CheckBody(c.Body.text(), nil)), CodeDecisionHandwritten)
 		if got != isDec {
 			t.Errorf("%s: 보드 결정=%v 인데 손 결정 판정=%v", c.Name, isDec, got)
 		}
@@ -629,11 +629,11 @@ func TestInputCheckImpliesVerify(t *testing.T) {
 					d.Recommend.Why = tx
 				}
 				c := CardFields{Decision: &d, Lines: &LinesInput{Human: strs("본다")}}
-				if len(CheckDecision(d)) > 0 || len(CheckLines(*c.Lines)) > 0 || len(CheckFree(free, true)) > 0 {
+				if len(CheckDecision(d)) > 0 || len(CheckLines(*c.Lines, nil)) > 0 || len(CheckFree(free, true, nil)) > 0 {
 					continue
 				}
 				n++
-				if ps := Verify(Compose(free, c), c); len(ps) > 0 {
+				if ps := Verify(Compose(free, c), c, nil); len(ps) > 0 {
 					t.Errorf("글 %q 칸 %d 자유 %q: 입력 판정은 지났는데 다시 읽기가 어긋났다: %v", tx, field, free, ps)
 				}
 			}
@@ -680,10 +680,10 @@ func TestPartsSplitsLegacyCommitLine(t *testing.T) {
 		if !ok || !slices.Equal(*final.Lines.Commit, []string{"abc1234", "def5678"}) {
 			t.Fatalf("%q: ok=%v commit=%v", cur, ok, final.Lines.Commit)
 		}
-		if ps := CheckLines(*final.Lines); len(ps) > 0 {
+		if ps := CheckLines(*final.Lines, nil); len(ps) > 0 {
 			t.Fatalf("%q: 보내지 않은 커밋 줄로 막혔다: %v", cur, codesOf(ps))
 		}
-		if got := Compose(free, final); got != "할 일\n\n커밋: abc1234\n커밋: def5678\n사람: 본다" || len(Verify(got, final)) > 0 {
+		if got := Compose(free, final); got != "할 일\n\n커밋: abc1234\n커밋: def5678\n사람: 본다" || len(Verify(got, final, nil)) > 0 {
 			t.Fatalf("%q → %q", cur, got)
 		}
 	}
@@ -711,7 +711,7 @@ func TestCheckDecisionBounded(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		body.WriteString("소유자: x\n")
 	}
-	if n := len(CheckBody(body.String())); n != ProblemsMax {
+	if n := len(CheckBody(body.String(), nil)); n != ProblemsMax {
 		t.Fatalf("본문 문제 목록 %d 개", n)
 	}
 }

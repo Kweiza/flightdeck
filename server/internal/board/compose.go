@@ -208,7 +208,7 @@ func nearMiss(line string) bool {
 	case "사람", "소유자", "선택":
 		return true
 	}
-	return lineCode(m[1], m[2]) == ""
+	return lineCode(m[1], m[2], nil) == ""
 }
 
 // isChoiceLine 은 한 줄이 선택 줄(콜론 · 전각 콜론)인가다.
@@ -342,8 +342,8 @@ func openFence(body string, spans [][2]int, fenced []bool) int {
 	return open
 }
 
-// CheckLines 는 lines 칸을 판정한다. 순수 함수다.
-func CheckLines(l LinesInput) []Problem {
+// CheckLines 는 lines 칸을 판정한다. 순수 함수다. kept 는 개정 전 본문에 이미 적힌 미리보기 값이다(PreviewValues - add · 새 후속은 nil).
+func CheckLines(l LinesInput, kept []string) []Problem {
 	var out []Problem
 	count := func(where string, n int) {
 		if n > LinesPerKeyMax {
@@ -356,7 +356,7 @@ func CheckLines(l LinesInput) []Problem {
 			where := fmt.Sprintf("lines.preview[%d]", i+1)
 			if !oneLine(v) {
 				out = append(out, problem(CodeLinesValue, where, 0, v))
-			} else if !previewValue(v) {
+			} else if !previewValue(v, kept) {
 				out = append(out, problem(CodeLinePreview, where, 0, v))
 			}
 		}
@@ -396,9 +396,26 @@ func CheckLines(l LinesInput) []Problem {
 }
 
 // previewValue 는 미리보기 값 꼴이다: 공백 없는 절대 http(s)(SafeLink). 주소 뒤만 적은 꼴(`?` · `/` · `#` 머리)은 보드가 붙일 프로젝트
-// 미리보기 주소가 원장에 없어 그리지 못한다(Directives 의 PreviewMissing) - 규약 밖이라 받지 않는다.
-func previewValue(v string) bool {
-	return SafeLink(v)
+// 미리보기 주소가 원장에 없어 그리지 못한다(Directives 의 PreviewMissing) - 규약 밖이라 새로 적는 값은 받지 않는다.
+//
+// ★ kept(개정 전 본문에 이미 적힌 미리보기 값 - PreviewValues)에 든 값(같은 글)은 꼴을 재지 않는다: 개정은 새로 생긴 미리보기 값만 잰다.
+// 0.103 까지 관문이 받던 주소 뒤만 적은 줄이 든 옛 카드도 그 줄을 둔 채(손 본문 · lines 칸 개정 모두) 개정된다 - 작업자는 걷은 보드의 바탕
+// 주소를 몰라 전체 주소로 고칠 수 없다. 화면은 그 줄에 까닭만 띄운다(PreviewMissing).
+func previewValue(v string, kept []string) bool {
+	return SafeLink(v) || slices.Contains(kept, v)
+}
+
+// PreviewValues 는 본문 body 의 미리보기 줄 값이다(코드 덩이 밖 규약 줄 - 판정이 재는 값과 같은 스캔, 적힌 순서). 개정의 kept 재료다.
+// 순수 함수다.
+func PreviewValues(body string) []string {
+	bl := scanLines(body)
+	var out []string
+	for _, d := range bl.dirs {
+		if d.key == "미리보기" {
+			out = append(out, d.val(body))
+		}
+	}
+	return out
 }
 
 // mediaExts 는 로컬 경로 첨부 줄 종류마다 받는 확장자다.
@@ -414,18 +431,18 @@ var mediaExts = map[string][]string{
 // 결정으로 읽는 본문만 손 꼴 결정(decision_handwritten)이고, 보드가 안 읽는 「## 배경」 · 「질문: 왜 느린가?」 · 「### 보기 좋게 다듬기」는
 // 보통 글이라 지난다. 결정 없는 `선택:` 줄은 choice_without_decision 이다(보드가 고를 보기가 없다). 지금 저장된 결정 덩이를 그대로 다시
 // 보내는 개정은 부르는 쪽이 그 덩이를 빼고 잰다(CheckBodyOutside).
-func CheckBody(body string) []Problem { return checkBody(body, -1, -1, false) }
+func CheckBody(body string, kept []string) []Problem { return checkBody(body, -1, -1, false, kept) }
 
 // CheckBodyOutside 는 바이트 범위 [start, end)(결정 덩이 - DecisionSpan)의 줄을 빼고 판정한다. 덩이 밖 `선택:` 줄은 choice_twice 다. 덩이
 // 밖에서는 보드의 결정 묶음이 바뀌지 않는다(질문은 첫 절만, 보기 절은 모두 덩이 안이다 - decisionSpan).
-func CheckBodyOutside(body string, start, end int) []Problem {
-	return checkBody(body, start, end, false)
+func CheckBodyOutside(body string, start, end int, kept []string) []Problem {
+	return checkBody(body, start, end, false, kept)
 }
 
 // CheckFree 는 칸 쓰기의 자유 본문 판정이다. withDecision 이면(decision 칸과 함께) 보드가 결정 절 머리로 읽는 줄(isSectionHead)과 `선택:`
 // 줄이 decision_twice 다 - 자유 본문은 지은 결정 앞에 놓여 그 줄이 결정의 절을 가로챈다. 아니면(lines 칸만) CheckBody 와 같다.
-func CheckFree(body string, withDecision bool) []Problem {
-	return checkBody(body, -1, -1, withDecision)
+func CheckFree(body string, withDecision bool, kept []string) []Problem {
+	return checkBody(body, -1, -1, withDecision, kept)
 }
 
 // ProblemsMax 는 한 판정이 내는 문제 수의 상한이다(넘는 입력도 목록이 입력 크기만큼 자라지 않는다).
@@ -438,7 +455,7 @@ func capProblems(ps []Problem) []Problem {
 	return ps
 }
 
-func checkBody(body string, skipStart, skipEnd int, withDecision bool) []Problem {
+func checkBody(body string, skipStart, skipEnd int, withDecision bool, kept []string) []Problem {
 	bl := scanLines(body)
 	dirAt := make(map[int]dirLine, len(bl.dirs))
 	for _, d := range bl.dirs {
@@ -479,7 +496,7 @@ func checkBody(body string, skipStart, skipEnd int, withDecision bool) []Problem
 			continue
 		}
 		if d, ok := dirAt[i]; ok {
-			if code := lineCode(d.key, d.val(body)); code != "" {
+			if code := lineCode(d.key, d.val(body), kept); code != "" {
 				out = append(out, problem(code, "본문", i+1, line))
 			}
 			continue
@@ -495,10 +512,10 @@ func checkBody(body string, skipStart, skipEnd int, withDecision bool) []Problem
 }
 
 // lineCode 는 규약 줄 하나(같은 줄 값)의 하위 코드다(맞으면 빈 글).
-func lineCode(key, val string) string {
+func lineCode(key, val string, kept []string) string {
 	switch key {
 	case "미리보기":
-		if !previewValue(val) {
+		if !previewValue(val, kept) {
 			return CodeLinePreview
 		}
 	case "그림", "영상", "파일":
@@ -703,7 +720,7 @@ func Parts(body string) (free string, dec *DecisionInput, lines LinesInput, ok b
 	for begin > floor {
 		i := begin - 1
 		d, isDir := dirAt[i]
-		if bl.fenced[i] || !isDir || d.first != d.last || !slices.Contains(linesKeys, d.key) || lineCode(d.key, d.val(body)) != "" ||
+		if bl.fenced[i] || !isDir || d.first != d.last || !slices.Contains(linesKeys, d.key) || lineCode(d.key, d.val(body), nil) != "" ||
 			strip(bl.text(i)) != strings.TrimRightFunc(bl.text(i), isSpace) || !ownedLinesValue(d.key, d.val(body)) {
 			break
 		}
@@ -856,8 +873,9 @@ func deref[T any](p *[]T) []T {
 }
 
 // Verify 는 지은 본문을 보드 파서로 다시 읽어 요청한 결정 · 보기 · 규약 줄이 입력과 일치하는지 잰다. 순수 함수다. 쓰기 성공 조건이
-// 「문제 없음」이 아니라 이것이다 - 자유 본문의 안 닫힌 울타리 · 빈 규약 머리가 결정을 삼키면 결정이 사라진 본문도 「문제 없음」이다.
-func Verify(body string, want CardFields) []Problem {
+// 「문제 없음」이 아니라 이것이다 - 자유 본문의 안 닫힌 울타리 · 빈 규약 머리가 결정을 삼키면 결정이 사라진 본문도 「문제 없음」이다. kept 는
+// 입력 판정과 같은 개정 전 미리보기 값이다(CheckLines) - 입력이 지난 옛 줄을 지은 본문에서 다시 걸지 않는다.
+func Verify(body string, want CardFields, kept []string) []Problem {
 	var out []Problem
 	bad := func(what string) { out = append(out, problem(CodeVerify, what, 0, "")) }
 	p := parse(body, Bases{})
@@ -931,7 +949,7 @@ func Verify(body string, want CardFields) []Problem {
 	if !hasDec {
 		ds, de = -1, -1
 	}
-	return append(out, CheckBodyOutside(body, ds, de)...)
+	return append(out, CheckBodyOutside(body, ds, de, kept)...)
 }
 
 func hasTail[T comparable](got, want []T) bool {

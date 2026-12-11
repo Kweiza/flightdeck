@@ -98,8 +98,11 @@ One table (`server/internal/board/testdata/cards.json`) locks its answers - chan
 
 `할 일:` stays a task-description line head, not a person's step (the board does not highlight it). The old line head `소유자:` reads the same as `사람:`.
 Write a full address with its scheme after `미리보기:`. A line with only what goes after an address (starting with `?` · `/` · `#`) is not
-turned into an address; the card detail shows only the reason. The convention gate also refuses such a line in a new write
-(`lines.preview` or a hand-written line) with 400 `card_convention` (`line_preview`) - only lines already written show the reason.
+turned into an address; the card detail shows only the reason. The convention gate also refuses such a value when it is newly
+written (add · a new follow-up, or a value an amend adds or changes - `lines.preview` or a hand-written line) with 400
+`card_convention` (`line_preview`). An amend does not check a value that is already written the same way in the current body - an
+old card with such a line can still be amended with the line kept (hand-written body or fields alike), and the screen shows only
+the reason on that line.
 
 **When a person has to choose**, do not leave just a `선택:` line. Fill all four parts in the `decision` field (the server builds the form below):
 1. Question: what has to be decided, in one or two sentences, and why now.

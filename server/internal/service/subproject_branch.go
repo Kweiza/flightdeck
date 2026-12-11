@@ -73,49 +73,58 @@ func (s *Service) launchPlace(ctx context.Context, project string, rel *string, 
 }
 
 // doorbellBranches 는 받는 세션 사다리(doorbell.go)의 갈래 이음매다 - 갈래 재료(카드 paths · P · P 가 멤버면 루트)를 읽는 면 r 의
-// 저장점 안(store.ContainRead)에서 읽어 in 에 채운다. 못 읽었으면 known 이 거짓이고 오류는 없다(로그만) - 단 요청 기한이 끝났거나
-// 저장점이 깨졌으면(트랜잭션이 망가졌다) 그것은 스냅숏 전체의 오류다.
+// 저장점 안(store.ContainRead)에서 읽어 in 에 채우고, 지금 새로 맡길 일(ask)의 받는 계정 재료(askScope - P 의 갈래 색인)를 낸다. 못 읽은 몫은
+// 그 몫만 모른다(로그만, 오류 없음) - 단 요청 기한이 끝났거나 저장점이 깨졌으면(트랜잭션이 망가졌다) 그것은 스냅숏 전체의 오류다.
 //
 // ★ 저장점이어야 한다: r 은 화면의 읽기 스냅숏(ReadTx)이기도 하고 계획기의 쓰기 트랜잭션(Tx.Reader)이기도 하다. 계획기는 이 뒤에 시도를
 // 쓴다(PlanAttempts) - 갈래 질의 하나가 실패한 채 트랜잭션이 버려지면(PG 25P02) 화면에 보인 ① 의 시도까지 커밋되지 않는다.
 //
+// ★ 두 몫을 가른다: ask 의 받는 계정은 P 의 갈래 재료만으로 정한다(쓰기 store.askMaterial 이 P 하나만 읽는다), 사다리 ② · ③ · ④ 는 루트
+// 재료까지 다 읽어야 판정한다. 루트만 못 읽었을 때 둘을 하나로 접으면 화면은 프로젝트 줄(모든 띄운 계정)을 보이는데 실제 알림은 서브 프로젝트
+// 줄의 계정에만 간다. 그래서 P 를 읽었으면 askScope 는 Known 이고, 루트를 못 읽었으면 in 만 모른다(BranchesKnown 거짓).
 // ★ in 의 갈래 칸(Attach · ScopeP · Root · ScopeR · BranchesKnown)은 재료를 **다** 읽은 뒤에 한 번에 채운다. P 는 읽고 루트에서 실패한
 // 반쯤 찬 재료가 in 에 남으면, 판정이 BranchesKnown 아닌 다른 칸으로 ②③ 을 가르게 바뀌는 순간 반쪽 재료로 칸이 선다.
-func (s *Service) doorbellBranches(ctx context.Context, r store.Reader, card store.DoorbellCard, in *judge.LadderInput) (bool, error) {
-	unread := func(err error) (bool, error) {
+func (s *Service) doorbellBranches(ctx context.Context, r store.Reader, card store.DoorbellCard, in *judge.LadderInput) (askScope, error) {
+	unread := func(what string, err error) error {
 		if cerr := ctx.Err(); cerr != nil {
-			return false, cerr
+			return cerr
 		}
-		s.log.WarnContext(ctx, "받는 세션 사다리의 갈래 재료를 못 읽었다 — ① · ⑤ 만 낸다", "project", clip(in.Project, 64), "error", err.Error())
-		return false, nil
+		s.log.WarnContext(ctx, "받는 세션 사다리의 "+what+"를 못 읽었다 — ① · ⑤ 만 낸다", "project", clip(in.Project, 64), "error", err.Error())
+		return nil
 	}
-	if card.PathsErr != nil { // 카드 경로도 갈래 재료다
-		return unread(card.PathsErr)
+	read := func(what, project string) (src store.BranchSource, axisErr, err error) {
+		axisErr, err = store.ContainRead(ctx, r, what, func(q store.Reader) error {
+			var e error
+			src, e = store.BranchSourceIn(ctx, q, project)
+			return e
+		})
+		return src, axisErr, err
 	}
-	var src, rsrc store.BranchSource
-	root := "" // P 가 멤버면 그 루트(루트 재료 rsrc 도 읽는다)
-	axisErr, err := store.ContainRead(ctx, r, "갈래 재료", func(q store.Reader) error {
-		var err error
-		if src, err = store.BranchSourceIn(ctx, q, in.Project); err != nil || src.Root == "" || src.Root == in.Project {
-			return err
-		}
-		root = src.Root
-		rsrc, err = store.BranchSourceIn(ctx, q, root)
-		return err
-	})
+	src, axisErr, err := read("갈래 재료", in.Project)
 	if err != nil {
-		return false, err
+		return askScope{}, err
 	}
 	if axisErr != nil {
-		return unread(axisErr)
+		return askScope{}, unread("갈래 재료", axisErr)
 	}
-	scopeP, scopeR := branchScope(in.Project, src), judge.SubprojectScope{}
-	if root != "" {
-		scopeR = branchScope(root, rsrc)
+	ask := askScope{Known: true, Scope: branchScope(in.Project, src)}
+	if card.PathsErr != nil { // 카드 경로도 사다리의 갈래 재료다(ask 의 받는 계정 재료는 아니다)
+		return ask, unread("카드 경로", card.PathsErr)
 	}
-	in.ScopeP, in.Attach, in.Root, in.ScopeR = scopeP, judge.AttachOf(card.Paths, card.Pin, scopeP), root, scopeR
+	root, scopeR := "", judge.SubprojectScope{} // P 가 멤버면 그 루트(루트 재료도 읽는다)
+	if src.Root != "" && src.Root != in.Project {
+		rsrc, axisErr, err := read("루트 갈래 재료", src.Root)
+		if err != nil {
+			return ask, err
+		}
+		if axisErr != nil {
+			return ask, unread("루트 갈래 재료", axisErr)
+		}
+		root, scopeR = src.Root, branchScope(src.Root, rsrc)
+	}
+	in.ScopeP, in.Attach, in.Root, in.ScopeR = ask.Scope, judge.AttachOf(card.Paths, card.Pin, ask.Scope), root, scopeR
 	in.BranchesKnown = true
-	return true, nil
+	return ask, nil
 }
 
 // branchLadder 는 빈 카드로 읽은 프로젝트 사다리 재료 in 을 갈래 ref 에 붙은 카드의 것으로 바꾼다 - 초인종(Doorbell)이 그 갈래의 카드에

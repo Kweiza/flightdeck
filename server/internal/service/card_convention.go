@@ -33,6 +33,9 @@ type cardPart struct {
 	// Resubmit 은 amend 본문의 지금 저장 본문이다 - 결정 덩이가 지금 덩이와 바이트로 같으면(재제출) 그 덩이를 판정에서 뺀다. nil 이면 손 꼴
 	// 결정은 모두 거절이다(add · 후속).
 	Resubmit *string
+	// Kept 는 amend 의 지금 저장 본문에 이미 적힌 미리보기 값이다(board.PreviewValues) - 같은 규칙으로 그 값(같은 글)의 꼴은 재지 않는다:
+	// 개정은 새로 생긴 미리보기 값만 잰다(손 본문 · 칸 모두). nil 이면 모두 잰다(add · 후속).
+	Kept []string
 }
 
 // prepareCard 는 조각 하나를 짓고 판정한다. 순수 함수다. 지은 본문 · 입력 문제 · 서버 불일치(입력 판정을 다 지났는데 다시 읽어 안 맞음)를
@@ -40,33 +43,34 @@ type cardPart struct {
 func prepareCard(p cardPart) (body string, input, internal []board.Problem) {
 	input = append(input, labelProblems(p.AddLabels)...)
 	if p.Fields == nil || p.Fields.Empty() {
-		input = append(input, handBodyProblems(p.Body, p.Resubmit)...)
+		input = append(input, handBodyProblems(p.Body, p.Resubmit, p.Kept)...)
 		return p.Body, input, nil
 	}
 	if p.Fields.Decision != nil {
 		input = append(input, board.CheckDecision(*p.Fields.Decision)...)
 	}
 	if p.Fields.Lines != nil {
-		input = append(input, board.CheckLines(*p.Fields.Lines)...)
+		input = append(input, board.CheckLines(*p.Fields.Lines, p.Kept)...)
 	}
-	input = append(input, board.CheckFree(p.Body, p.Fields.Decision != nil)...)
+	input = append(input, board.CheckFree(p.Body, p.Fields.Decision != nil, p.Kept)...)
 	if len(input) > 0 {
 		return "", input, nil
 	}
 	body = board.Compose(p.Body, *p.Fields)
-	return body, nil, board.Verify(body, *p.Fields)
+	return body, nil, board.Verify(body, *p.Fields, p.Kept)
 }
 
-// handBodyProblems 는 칸 없는 본문의 판정이다. cur 가 있으면(amend) 결정 덩이가 지금 덩이와 바이트로 같을 때만 그 덩이를 뺀다.
-func handBodyProblems(body string, cur *string) []board.Problem {
+// handBodyProblems 는 칸 없는 본문의 판정이다. cur 가 있으면(amend) 결정 덩이가 지금 덩이와 바이트로 같을 때만 그 덩이를 뺀다. kept 는 꼴을
+// 재지 않을 미리보기 값이다(cardPart.Kept).
+func handBodyProblems(body string, cur *string, kept []string) []board.Problem {
 	if cur != nil {
 		if ns, ne, ok := board.DecisionSpan(body); ok {
 			if os, oe, had := board.DecisionSpan(*cur); had && (*cur)[os:oe] == body[ns:ne] {
-				return board.CheckBodyOutside(body, ns, ne)
+				return board.CheckBodyOutside(body, ns, ne, kept)
 			}
 		}
 	}
-	return board.CheckBody(body)
+	return board.CheckBody(body, kept)
 }
 
 // labelProblems 는 더하는 꼬리표의 status: 판정을 규약 문제로 옮긴다.
@@ -230,9 +234,12 @@ func (e *BackfillNotMediaOnlyError) Error() string {
 //
 //	title · paths 만     판정 없음
 //	body 만(옛 경로)     손 꼴 판정 + 결정 덩이 재제출 비교
-//	body + 칸            자유 본문 + 칸으로 짓기 → 다시 읽기(지금 본문 안 봄)
+//	body + 칸            자유 본문 + 칸으로 짓기 → 다시 읽기(지금 본문은 미리보기 값만 본다)
 //	칸만                 board.Merge(지금 본문) → 다시 읽기. 지금 결정이 비정본이면 amend_needs_body
 //	조건부(backfill)     board.MediaOnlyRewrite(지금, 새) - 아니면 backfill_not_media_only
+//
+// 판정하는 세 갈래 모두 지금 본문에 이미 적힌 미리보기 값(board.PreviewValues(old))은 꼴을 재지 않는다(cardPart.Kept) - 개정은 새로 생긴
+// 미리보기 값만 잰다.
 func amendCheck(in AmendInput) func(old string) (*string, error) {
 	switch {
 	case in.ExpectBodySHA256 != "" && in.Body != nil:
@@ -251,7 +258,7 @@ func amendCheck(in AmendInput) func(old string) (*string, error) {
 					Why: "지금 본문의 결정 덩이가 정본 꼴이 아니라 칸만 갈아 끼울 수 없다",
 					Fix: "body(결정 꼴 줄을 뺀 자유 본문)와 decision 칸을 함께 보내라 - suggest 가 서버가 읽은 결정이다"}}}
 			}
-			v := judgeCardWrite("amend", []cardPart{{Body: free, Fields: &final}})
+			v := judgeCardWrite("amend", []cardPart{{Body: free, Fields: &final, Kept: board.PreviewValues(old)}})
 			if v.Err != nil {
 				return nil, v.Err
 			}
@@ -265,7 +272,7 @@ func amendCheck(in AmendInput) func(old string) (*string, error) {
 		}
 	case in.Body != nil:
 		return func(old string) (*string, error) {
-			part := cardPart{Body: *in.Body, Fields: in.Card}
+			part := cardPart{Body: *in.Body, Fields: in.Card, Kept: board.PreviewValues(old)}
 			if in.Card == nil || in.Card.Empty() {
 				part.Resubmit = &old
 			}

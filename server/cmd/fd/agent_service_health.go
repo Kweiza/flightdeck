@@ -362,7 +362,8 @@ func RenderAgentSetup(f agentHealthFacts, device bool) string {
 	return b.String()
 }
 
-// osUserName 은 기본 라벨의 사용자 이름이다(launchd 라벨 무리 com.<사용자>.flightdeck-* - 보드 install.sh 의 id -un 과 같은 값).
+// osUserName 은 기본 라벨의 사용자 이름이다(launchd 라벨 무리 com.<사용자>.flightdeck-* - 0.104 에서 걷은 로컬 보드의 설치 스크립트가 쓰던
+// id -un 과 같은 값이라, README 가 치우라는 옛 보드 에이전트 com.<사용자>.flightdeck-board 와 같은 무리다).
 func osUserName() string {
 	if u, err := user.Current(); err == nil {
 		return u.Username

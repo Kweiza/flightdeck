@@ -22,6 +22,20 @@ import (
 //   뒤의 문장을 모두 거절하므로, 갈래 재료의 실패를 사다리 안(① · ⑤ 만, degraded)에 가두려면 저장점이어야 한다 - 계획기는 이 뒤에 같은
 //   트랜잭션으로 시도를 쓴다.
 
+// ladderBase 는 계정 사다리의 공통 재료다: In 은 갈래 재료까지 채운 입력(후보 없음 - 계정 몫은 accountLadder), Ask 는 지금 새로 맡길 일의
+// 받는 계정 재료(askRecipients)다. 둘은 따로 안다 - 루트 갈래 재료만 못 읽으면 In 은 갈래를 모르고(degraded) Ask 는 안다(doorbellBranches).
+type ladderBase struct {
+	In  judge.LadderInput
+	Ask askScope
+}
+
+// askScope 는 ask 의 받는 계정 재료다: 이 프로젝트(P)의 갈래 색인과 그것을 읽었는지. 쓰기의 askMaterial 이 읽는 몫(P 의 갈래 재료 하나)과
+// 같다 - 못 읽었으면(Known 거짓) 쓰기처럼 프로젝트 줄로 간다.
+type askScope struct {
+	Known bool
+	Scope judge.SubprojectScope
+}
+
 // accountLadder 는 받는 계정 하나의 사다리 재료다: 갈래 재료까지 채운 입력(In - 후보는 그 계정의 것)과 그 후보(Cands - 기기 세션 관측).
 type accountLadder struct {
 	Account string
@@ -30,12 +44,12 @@ type accountLadder struct {
 }
 
 // accountLadders 는 읽는 면 r 에서 카드(card · 그 세션 열쇠 keys - 프로젝트 몫이면 빈 카드)의 받는 계정 accounts 마다 사다리 재료를 읽는다(지금
-// now - 생존 창의 기준). 반환의 base 는 갈래 재료까지 채운 공통 입력(후보 없음)이고, 계정 몫은 accounts 순서 그대로다. 후보 범위 · 물은 세션
+// now - 생존 창의 기준). 반환의 base 는 공통 재료(ladderBase - 갈래 재료까지 채운 입력 · ask 받는 계정 재료)이고, 계정 몫은 accounts 순서 그대로다. 후보 범위 · 물은 세션
 // 제한은 card.Asked 를 따른다(ladderScopeOf · ladderInputOf - 계획기는 그 알림의 제한을, 화면은 카드의 지금 제한을 싣는다). 후보가 상한을
 // 넘으면 오류다(자르지 않는다 - store.DoorbellCandidatesOverflowError).
 func (s *Service) accountLadders(ctx context.Context, r store.Reader, project string, card store.DoorbellCard, keys []judge.CardSession,
-	accounts []string, now time.Time) (judge.LadderInput, []accountLadder, error) {
-	base := ladderInputOf(project, card, keys)
+	accounts []string, now time.Time) (ladderBase, []accountLadder, error) {
+	base := ladderBase{In: ladderInputOf(project, card, keys)}
 	sc := ladderScopeOf(project, card, keys)
 	q := store.DeviceCandidateQuery{Project: sc.Project, Sessions: sc.Sessions, Now: now}
 	for _, k := range sc.Keys {
@@ -52,11 +66,13 @@ func (s *Service) accountLadders(ctx context.Context, r store.Reader, project st
 		}
 		per = append(per, accountLadder{Account: a, Cands: cands})
 	}
-	if _, err := s.doorbellBranches(ctx, r, card, &base); err != nil {
+	ask, err := s.doorbellBranches(ctx, r, card, &base.In)
+	if err != nil {
 		return base, nil, err
 	}
+	base.Ask = ask
 	for i := range per {
-		per[i].In = base
+		per[i].In = base.In
 		per[i].In.Candidates = deviceLadderCandidates(per[i].Cands)
 	}
 	return base, per, nil
@@ -87,14 +103,15 @@ func launchedAccounts(launched []judge.LaunchedSession) []string {
 	return slices.Compact(out)
 }
 
-// askRecipients 는 갈래 ref(nil 이면 프로젝트 몫)에 지금 새로 맡길 일(ask)이 받을 계정과 그 줄이다 - 쓰기의 askMaterial 과 같은 규칙: 갈래 재료를
-// 읽었고 서브 프로젝트 갈래면 그 이름, 아니면 프로젝트 줄. 만든 계정 갈래는 화면에 없다(보는 사람이 곧 만든 사람이 된다).
-func askRecipients(base judge.LadderInput, ref *judge.BranchRef, launched []judge.LaunchedSession) (string, []string) {
+// askRecipients 는 갈래 ref(nil 이면 프로젝트 몫)에 지금 새로 맡길 일(ask)이 받을 계정과 그 줄이다 - 쓰기의 askMaterial 과 같은 재료 · 같은
+// 규칙: P 의 갈래 재료를 읽었고(ask.Known - 루트 재료와 따로다) 서브 프로젝트 갈래면 그 이름, 아니면 프로젝트 줄. 만든 계정 갈래는 화면에
+// 없다(보는 사람이 곧 만든 사람이 된다).
+func askRecipients(ask askScope, ref *judge.BranchRef, launched []judge.LaunchedSession) (string, []string) {
 	sub := ""
-	if base.BranchesKnown && ref != nil && ref.Kind == judge.BranchSubproject {
+	if ask.Known && ref != nil && ref.Kind == judge.BranchSubproject {
 		sub = ref.Name
 	}
-	return judge.NotifyRecipients(judge.NotifyInput{Kind: judge.NotifyAsk, Sub: sub, Scope: base.ScopeP, Launched: launched})
+	return judge.NotifyRecipients(judge.NotifyInput{Kind: judge.NotifyAsk, Sub: sub, Scope: ask.Scope, Launched: launched})
 }
 
 // coordLine 은 받는 계정 accounts(줄 rule)마다의 첫 칸으로 조정 세션 줄 하나를 짓는다. 순수 함수다. per 는 계정 사다리(accountLadders)이고

@@ -1762,9 +1762,12 @@ var FDPure = (function () {
   // coordLines 는 조정 세션 줄 c({rule, degraded, accounts})의 글이다: {head, accounts: [{who, text, sessions}]}. 받는 계정마다 첫 칸을 따로
   // 말한다(합쳐 하나를 고르면 한 계정의 ① 이 다른 계정의 ③ 을 가린다). 받는 계정이 없으면 accounts 가 비고 head 가 그 까닭이다(from 1 = 카드
   // - 쥔 세션 · 만든 계정이 없다, 그 밖 = 새 일 알림은 만든 사람에게 간다). 못 읽었으면 null.
+  // ★ accounts 칸이 없는 줄(배열이 아니다)은 「받는 계정 없음」이 아니다 - 계정별 줄을 모르는 다른 판 서버(0.103 이하 - 한 줄 칸 rung · name)의
+  // 답이다. 살아 있는 세션이 있어도 「없음」으로 그리지 않고 판이 다르다 · 새로 고치라고 말한다.
   function coordLines(c, from, sub) {
     if (!c) return null;
-    var accts = c.accounts || [];
+    if (!Array.isArray(c.accounts)) return { head: "이 화면과 서버의 판이 다르다 - 알림이 갈 칸을 읽지 못했다. 페이지를 새로 고친다.", accounts: [] };
+    var accts = c.accounts;
     if (!accts.length) {
       return { head: from === 1 ? "받는 계정 없음 - 이 카드의 사람 동작 알림을 받을 계정이 없다(쥔 세션 · 만든 계정 없음)" :
         "받는 계정 없음 - 24시간 안에 조정 세션을 띄운 계정이 없어 새 일 알림은 만든 사람에게 간다", accounts: [] };

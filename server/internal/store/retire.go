@@ -18,7 +18,8 @@ import (
 // 소유 역할로 바꿔 탄 뒤 부른다(기준 모양의 주인이 그 역할이다).
 //
 // ★ 왜 재나: 판 번호만 보면, 판 37 에서 원래 표를 다른 이름으로 옮겨 두고 같은 이름에 다른 표(다른 칸 · 같은 주인)를 둔 원장에서 038 이 그
-// 다른 표를 행과 함께 지운다. 038 이 버려도 되는 것은 기준선이 만든 그 표(덧없는 받는 곳 관측)의 행뿐이다.
+// 다른 표를 행과 함께 지운다. 038 이 버려도 되는 것은 기준선이 만든 그 표(덧없는 받는 곳 관측)의 행뿐이다. 모양이 같은 표라도 기준선 밖의
+// 객체를 그 표에 묶어 두었으면(OWNED BY 시퀀스 따위 - CASCADE 없이도 DROP 이 함께 지운다) 거절한다(retiredShapeSQL 의 dep 줄).
 // ★ 잠금이 먼저다(ACCESS EXCLUSIVE, 원장 스키마로 한정한 이름 - inLedger). 잰 모양과 지우는 표가 같은 표 · 같은 순간이다.
 // ★ 기준 모양은 베낀 글이 아니라 기준선 문장을 이 트랜잭션에서 실제로 돌려 얻는다(baselineShape) - 카탈로그가 낸 표기끼리 맞대므로 Postgres
 // 판의 표기(기본값 · 제약 글)에 흔들리지 않는다. 그 사본 표는 재자마자 지운다 - 거절이든 아니든 트랜잭션 밖으로 남지 않는다.
@@ -96,7 +97,15 @@ func probeDDL(stmts, names []string) []string {
 
 // retiredShapeSQL 은 원장 스키마의 표 하나(인자 - 원장 스키마로 한정한 이름)의 모양을 줄로 낸다: 관계(종류 · 지속성 · 주인), 칸마다 한 줄
 // (살아 있는 칸 안의 차례 - 지운 칸의 빈 번호는 안 센다 - · 이름 · 형 · NOT NULL · 기본값 · identity · 생성식), 제약(이름 · 정의), 색인(정의 -
-// 이름과 표 포함). 칸을 줄마다 두어 거절 사유가 다른 칸만 댄다. 권한은 안 잰다 - 걷을 표의 모양이 아니다.
+// 이름과 표 포함), 그리고 DROP 이 함께 지우는 종속(dep - 종류 · 이름). 칸을 줄마다 두어 거절 사유가 다른 칸만 댄다. 권한은 안 잰다 - 걷을
+// 표의 모양이 아니다.
+//
+// ★ dep 줄: pg_depend 에서 이 표를 가리키는 정상(n) 밖의 종속 - CASCADE 없는 DROP TABLE 이 저절로 지우는 것(자동 a · 내부 i · 분할 P · S)이다.
+// OWNED BY 로 칸에 묶은 시퀀스(그 번호 상태째), 트리거, 규칙, 정책, 확장 통계, 발행 소속이 여기 든다 - 칸 · 제약 · 색인이 기준선과 같아도
+// 038 이 그것들까지 지우지 않게 기준 사본의 종속과 맞댄다. 제약 · 기본값 · 색인은 위 줄이 정의로 재므로 뺀다. TOAST 표는 이름에 oid 가 들어
+// 종류만 적는다(칸이 같으면 둘 다 있다). 정상 종속(뷰 · 다른 표의 FK · 그 행 형을 쓰는 칸)은 DROP 을 거절시키므로 잴 까닭이 없다. 한 겹만
+// 잰다: 행을 담는 것(시퀀스 · 표)이 저절로 지워지는 길은 이 표에 바로 묶인 것뿐이다 - 시퀀스의 OWNED BY 는 표 칸만 받고, 분할 표는 위
+// 관계 줄(relkind)이 거절한다.
 const retiredShapeSQL = `
 	WITH r AS (SELECT CAST(? AS regclass) AS oid)
 	SELECT 'rel ' || c.relkind::text || ' ' || c.relpersistence::text || ' ' || pg_get_userbyid(c.relowner) FROM pg_class c, r WHERE c.oid = r.oid
@@ -108,7 +117,12 @@ const retiredShapeSQL = `
 	UNION ALL
 	SELECT 'con ' || k.conname || ' ' || pg_get_constraintdef(k.oid) FROM pg_constraint k, r WHERE k.conrelid = r.oid
 	UNION ALL
-	SELECT 'idx ' || pg_get_indexdef(i.indexrelid) FROM pg_index i, r WHERE i.indrelid = r.oid`
+	SELECT 'idx ' || pg_get_indexdef(i.indexrelid) FROM pg_index i, r WHERE i.indrelid = r.oid
+	UNION ALL
+	SELECT DISTINCT 'dep ' || CASE WHEN o.type = 'toast table' THEN o.type ELSE o.type || ' ' || o.identity END
+	  FROM r JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = r.oid AND d.deptype <> 'n'
+	  CROSS JOIN LATERAL pg_identify_object(d.classid, d.objid, d.objsubid) o
+	  WHERE d.classid NOT IN ('pg_constraint'::regclass, 'pg_attrdef'::regclass) AND o.type <> 'index'`
 
 // retiredShape 는 원장 스키마의 표 table 의 모양 줄(retiredShapeSQL)이다(정렬). retireGate 가 지울 표와 기준 사본에 같은 질의로 잰다.
 func retiredShape(ctx context.Context, q Reader, table string) ([]string, error) {

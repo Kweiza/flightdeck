@@ -308,6 +308,67 @@ func TestAmendCardConvention(t *testing.T) {
 	})
 }
 
+// TestAmendKeepsPreviewLinesAlreadyWritten 은 개정이 새로 생긴 미리보기 값만 재는지다: 0.103 까지 관문이 받던 주소 뒤만 적은 줄(`?tab=1`)이 든 옛
+// 카드는 그 줄을 둔 채 손 본문으로도(같은 줄 그대로) · lines 칸만으로도(커밋 줄 더하기 - 옛 줄은 Merge 가 그대로 싣는다) · 본문 + 칸으로도
+// 개정된다. 같은 개정에 새로 적은 상대 값은 그것만 400 line_preview 로 거절하고 본문 그대로다. add 는 그 꼴을 그대로 거절한다(새 규칙).
+func TestAmendKeepsPreviewLinesAlreadyWritten(t *testing.T) {
+	s, st := ccSvc(t)
+	const old = "본문\n\n미리보기: ?tab=1"
+	ptr := func(s string) *string { return &s }
+	refusedOnly := func(t *testing.T, err error, id, want string) {
+		t.Helper()
+		ce := asCardErr(t, err)
+		if len(ce.Problems) != 1 || ce.Problems[0].Code != board.CodeLinePreview || !strings.Contains(ce.Problems[0].Text, want) {
+			t.Fatalf("새로 적은 상대 값 %q 하나만 line_preview 로 거절해야 한다: %+v", want, ce.Problems)
+		}
+		if got := amendBody(t, st, id); got != old {
+			t.Fatalf("거절인데 바뀌었다: %q", got)
+		}
+	}
+	t.Run("손 본문", func(t *testing.T) {
+		seedLegacy(t, st, "hand", old)
+		_, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: "hand", Reason: "r", Body: ptr(old + "\n미리보기: /new")})
+		refusedOnly(t, err, "hand", "/new")
+		if _, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: "hand", Reason: "r", Body: ptr("본문 고침\n\n미리보기: ?tab=1")}); err != nil {
+			t.Fatalf("옛 미리보기 줄을 둔 손 본문 개정: %v", err)
+		}
+		if got := amendBody(t, st, "hand"); got != "본문 고침\n\n미리보기: ?tab=1" {
+			t.Fatalf("%q", got)
+		}
+	})
+	t.Run("lines 칸만", func(t *testing.T) {
+		seedLegacy(t, st, "lines", old)
+		_, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: "lines", Reason: "r",
+			Card: &board.CardFields{Lines: &board.LinesInput{Preview: &[]string{"?tab=2"}}}})
+		refusedOnly(t, err, "lines", "?tab=2")
+		if _, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: "lines", Reason: "r",
+			Card: &board.CardFields{Lines: &board.LinesInput{Commit: &[]string{"abc1234"}}}}); err != nil {
+			t.Fatalf("옛 미리보기 줄이 든 카드의 커밋 줄 개정: %v", err)
+		}
+		if got := amendBody(t, st, "lines"); got != old+"\n\n커밋: abc1234" {
+			t.Fatalf("%q", got)
+		}
+	})
+	t.Run("본문 + 칸", func(t *testing.T) {
+		seedLegacy(t, st, "both", old)
+		if _, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: "both", Reason: "r", Body: ptr(old),
+			Card: &board.CardFields{Lines: &board.LinesInput{Commit: &[]string{"abc1234"}}}}); err != nil {
+			t.Fatalf("옛 미리보기 줄을 둔 본문 + 칸 개정: %v", err)
+		}
+	})
+	t.Run("add 는 새 규칙", func(t *testing.T) {
+		_, err := s.AddItem(ctx(), AddItemInput{Project: "p", ID: "new-hand", Title: "t", Body: old})
+		if !slices.Contains(cardCodes(asCardErr(t, err)), board.CodeLinePreview) {
+			t.Fatal("add 손 본문의 상대 미리보기가 지나갔다")
+		}
+		_, err = s.AddItem(ctx(), AddItemInput{Project: "p", ID: "new-lines", Title: "t", Body: "본문",
+			Card: &board.CardFields{Lines: &board.LinesInput{Preview: &[]string{"?tab=1"}}}})
+		if !slices.Contains(cardCodes(asCardErr(t, err)), board.CodeLinePreview) {
+			t.Fatal("add lines 칸의 상대 미리보기가 지나갔다")
+		}
+	})
+}
+
 // TestAmendResubmitTailChangesDecision 은 정본 덩이 뒤에 붙여 보드의 결정 묶음을 바꾸는 꼬리(판정자 줄 · 빈 줄 뒤 메모 · 옛 콜론 꼴 꼬리 목록)
 // 를 옛 경로 개정이 거절하는지 잰다 - 덩이 바이트만 같아 지나가던 길이다. 거절이면 저장 본문 그대로다.
 func TestAmendResubmitTailChangesDecision(t *testing.T) {

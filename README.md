@@ -629,10 +629,12 @@ line or a non-canonical `status:` label is refused with 400 `card_convention` (w
 The full card body convention, person actions and session notification rules: [board/README.md](board/README.md).
 
 **The local board was retired in 0.104.** The Python board each device ran on its own before (`board/board.py`) and its install
-script (`board/install.sh`) are not in this version. An old bookmark `/index.html?project=<id>&item=<id>` forwards to the server
-board's `?project=<id>&item=<id>` (the board address from `fd whoami`; 303 - opened outside the board address, it goes through the same
-place inside it). On a device that had that board installed, clear what is left by hand - a plugin update
-does not remove it:
+script (`board/install.sh`) are not in this version. An old bookmark `/index.html?project=<id>&item=<id>` on the server board's
+host · port forwards to the server board's `?project=<id>&item=<id>` (the board address from `fd whoami`; 303 - opened outside the
+board address, it goes through the same place inside it). The forward only happens when the request reaches the server - a bookmark
+pointing at the old local board's port (7430 by default, or the `tailscale serve` path that exposed it) has nowhere to go once that
+board is taken down, so change its address to the server board address. On a device that had that board installed, clear what is
+left by hand - a plugin update does not remove it:
 
 - The launchd agent `com.<user name>.flightdeck-board` - take it down (`launchctl bootout`) and remove its plist in
   `~/Library/LaunchAgents/` and the log `~/Library/Logs/flightdeck-board.log`.
@@ -2554,9 +2556,12 @@ switched the selection file on), go back to the old version with "Stopped before
   given in, the conversation an attempt chose), version 36 is one new table of conversation sightings (the input for whether the asking
   conversation is alive), version 37 is one index on sessions (finding sessions by conversation). Version 38 drops the retired local
   board's session receiver table (`session_inbox`) - only its rows (a receiver observation that changes every time a session comes up
-  again) are deliberately dropped, and no other record changes. Before dropping it locks that table and checks it has the shape the baseline\n  made (columns, constraints, indexes, owner); a different table under the same name is kept with its rows and the version is not raised. Lower in
-  this order: (1) stop this version's server
-  and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
+  again) are deliberately dropped, and no other record changes. Before dropping it locks that table and checks it has the shape the baseline
+  made (columns, constraints, indexes, owner) and that nothing outside the baseline is tied to it as an automatically dropped
+  dependent (a sequence `OWNED BY` one of its columns, a trigger, extended statistics - a `DROP` without `CASCADE` drops those
+  too); a different table under the same name, or a table with such a dependent, is kept with its rows and the version is not
+  raised. Lower in this order: (1) stop this version's server and make sure it stopped (`fdc stop flightdeck`), so no
+  subproject write crosses the lowering. With a live server, its
   writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
   tables being lowered can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the
   timeout, and after the lowering that server fails looking for the dropped tables and columns. (2) With a runner that knows
@@ -2767,9 +2772,12 @@ fd migrate verify --from fd-copy.db --db <URL>
   refused. The compare does the same.
 - When the target is at version 38 or later (the version that dropped the retired local board's session receiver table
   `session_inbox`), that source table is neither moved nor compared - the comparison table records it as "의도적 누락" (intentionally
-  left out) with the source table's row count (one log line too), and it does not count toward the verdict. If such a target
-  has a relation under that name again (a ledger someone recreated it in), the dry run, the real import and the compare all
-  refuse and leave that relation and its rows alone. A target at versions 22 - 37 moves and compares that table as before.
+  left out) with the source table's row count (one log line too), and it does not count toward the verdict. The values of that
+  source table are not checked either - a pre-check finding or rewritten cell in that table alone is not reported, not written
+  to the rewrite record and does not block the import (a target at version 37 or lower refuses it). If such a target has a
+  relation under that name again (a ledger someone recreated it in), the dry run, the real import, the compare and
+  `fd migrate --require-empty` (with its `--dry-run`) all refuse with the same reason and leave that relation and its rows
+  alone. A target at versions 22 - 37 moves and compares that table as before.
 - If any connection other than this run is attached to the target database (a server, psql, ...), the dry run and the real
   import both refuse and list each remaining connection's pid · role · application_name. Some writes of an attached server
   (observation records) do not take the migration lock and would interleave with the moving transaction.

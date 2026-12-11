@@ -1673,6 +1673,12 @@ test("조정 세션 줄: 받는 계정마다 칸 번호대로 말하고, 못 읽
   assert.equal(P.coordSummary({ rule: "coordinators", accounts: [{ account_id: "a1", rung: 3, name: "project" }, { account_id: "b2", rung: 4, name: "workspace_root" }] }, 3, ""),
     "a1: 프로젝트 조정 세션 · b2: 프로젝트 조정 세션 없음 → 워크스페이스 뿌리의 조정 세션으로 올림");
   assert.match(P.coordSummary({ rule: "", accounts: [] }, 2, "web"), /받는 계정 없음/);
+  // 계정별 줄을 모르는 다른 판 서버의 답(accounts 칸 없음 - 한 줄 칸)은 「받는 계정 없음」이 아니라 판이 다르다는 안내다.
+  const old = P.coordLines({ rule: "coordinators", degraded: false, rung: 3, name: "project", sessions: [{ id: "s1" }] }, 3, "");
+  assert.equal(old.accounts.length, 0);
+  assert.match(old.head, /서버의 판이 다르다 .*새로 고친다/);
+  assert.doesNotMatch(old.head, /받는 계정 없음/);
+  assert.match(P.coordSummary({ rule: "coordinators", rung: 3, name: "project" }, 3, ""), /서버의 판이 다르다/);
 });
 
 test("세션 관측: 창 밖은 안 읽음, 첫 읽기는 관측 중, 못 읽은 브랜치는 미확인이다", () => {

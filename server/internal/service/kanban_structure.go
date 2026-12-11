@@ -220,12 +220,12 @@ func (s *Service) kanbanCoordinators(ctx context.Context, project string, b *Kan
 			lines = append(lines, c)
 			return len(lines) - 1
 		}
-		rule, accounts := askRecipients(base, nil, launched)
-		share = put(coordLine(rule, accounts, base.BranchesKnown, per, nil))
+		rule, accounts := askRecipients(base.Ask, nil, launched)
+		share = put(coordLine(rule, accounts, base.In.BranchesKnown, per, nil))
 		for i, br := range b.Branches {
 			ref := judge.BranchRef{Kind: br.Kind, Name: br.Name}
-			rule, accounts := askRecipients(base, &ref, launched)
-			at[i] = put(coordLine(rule, accounts, base.BranchesKnown, per, func(in judge.LadderInput) judge.LadderInput { return branchLadder(in, ref) }))
+			rule, accounts := askRecipients(base.Ask, &ref, launched)
+			at[i] = put(coordLine(rule, accounts, base.In.BranchesKnown, per, func(in judge.LadderInput) judge.LadderInput { return branchLadder(in, ref) }))
 		}
 		return ctx.Err()
 	})
@@ -290,7 +290,7 @@ func (s *Service) cardRoute(ctx context.Context, project, itemID string, d *deri
 		if err != nil {
 			return err
 		}
-		out = coordLine(rule, accounts, base.BranchesKnown, per, nil)
+		out = coordLine(rule, accounts, base.In.BranchesKnown, per, nil)
 		return ctx.Err()
 	})
 	if err != nil {
