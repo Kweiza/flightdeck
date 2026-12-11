@@ -347,8 +347,8 @@ You rarely need the manual ack: leaving a handling trace acknowledges it - the s
 (`note` · `finish`), a revision (`amend`), a claim (`pick`), a release of its own claim (`pick` leave) or a close on that card.
 When another account claims the card or anyone closes it, that is recorded separately as "handled", not acknowledged, and it leaves
 the unacknowledged count. A claim not bound to an account (a shared token, say) leaves other accounts' notifications alone - it
-cannot tell who took the card. One exception: while the card has an open asked turn, the answers made in that turn belong to the
-asking conversation - a judgment (`note`), a revision or a release of one's own claim does not acknowledge them; `pick` (resuming a
+cannot tell who took the card. One exception: while the card has an open asked turn, the answers made in that turn (older notifications
+with no turn binding included) belong to the asking conversation - a judgment (`note`), a revision or a release of one's own claim does not acknowledge them; `pick` (resuming a
 card you already hold too, when you are the asking conversation), `finish` or the manual ack (`fd inbox ack` - typed inside a session it
 is sent as that session's ack) clears them. Even `finish` acknowledges them only when the asking conversation closes the card or there is
 no asking conversation to receive them (no asking session recorded, or it went quiet past the grace period); otherwise (the session holding the card's
@@ -403,11 +403,13 @@ cards other conversations asked show too); with `--json` it goes to stderr and s
 coordinating conversation - from the card detail's "Receiving conversation" section (with no session to receive it opens by itself with
 the recommended candidate picked; cards the same conversation asked go together with "Hand off all n cards this conversation asked") or
 from the kanban head line "Cards without a receiver: n · oldest t" (click it to pick queued cards one by one and hand them over together).
-It works even while the asking conversation is alive; the confirmation dialog shows the receiving conversation and whether the doorbell
+It works even while the asking conversation is alive (candidates are judged by the receiving accounts after the handoff and by whether
+the doorbell reaches them after it - the same check as the handoff write); the confirmation dialog shows the receiving conversation and whether the doorbell
 reaches it, the current asking conversation's last sighting, whether it is alive and a /clear hint, and any held claim. For a held card
 the button is "Reclaim and hand off", and reclaiming the claim and handing over are one transaction. If the card changed meanwhile
 (409) the section is redrawn with the current values and the person presses again. After the handover that turn's answers ring only the
-new conversation, and the old conversation's handling of that card is 409 `handed_off`. Even when the card is handed to the new
+new conversation, and the old conversation's handling of that card (a `pick` after the new conversation took it and the manual ack of
+those answers included) is 409 `handed_off`. Even when the card is handed to the new
 conversation of the same session after /clear, a late request sent by the conversation before /clear cannot close it - `fd` and MCP send
 the conversation that made each write. When another session `pick`s a card with no
 session to receive, that conversation becomes the receiver. Over REST it is `POST /api/v1/handoffs` · `GET /api/v1/receivers`

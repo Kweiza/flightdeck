@@ -40,7 +40,7 @@ type HandoffWrite struct {
 }
 
 // HandAsker 는 카드의 열린 물은 차례를 받을 대화 w.To 로 넘긴다: 넘기기 기록 한 줄을 이 Tx 에 넣고(그 id 가 새 세대다), 같은 Tx 에서 그
-// 차례에 묶인 알림(turn = 그 차례 또는 묶음 없음 - judge.NotificationAsked 가 지금 카드 제한을 내는 것)의 planned 시도 가운데 받을 대화가
+// 차례의 답(turn = 그 차례 또는 묶음 없음 - judge.TurnBound, 계획기가 지금 카드 제한으로 울리는 것)의 planned 시도 가운데 받을 대화가
 // 아닌 대화에 고정된 것을 끝내고(expired · reassigned), 그 알림의 열린 받는 계정에 계획 신호를 낸다 - 커밋 뒤 첫 기기 GET 부터 옛 대화의
 // 임대는 0 건이고 계획이 곧 받을 대화로 고른다. 판정은 부른 쪽의 몫이다(이 함수는 다시 재지 않는다).
 func (t *Tx) HandAsker(w HandoffWrite) (int64, error) {
@@ -82,17 +82,18 @@ func turnAskerOfSession(c *judge.CardSession) *model.TurnAsker {
 	return &model.TurnAsker{Session: c.ID, Machine: c.Machine, CC: c.CC}
 }
 
-// turnBoundPlanSQL 은 카드 (project, item_id)의 알림 가운데 차례 turn 에 묶였거나 묶음이 없는 것이다(인자: project, item_id, turn) - 계획이
-// 지금 카드의 물은 세션 제한을 쓰는 알림(judge.NotificationAsked)이다. 알림 색인(notification_by_item)으로 그 카드의 행만 짚는다.
-const turnBoundPlanSQL = `SELECT id FROM notification WHERE project = ? AND item_id = ? AND (turn = ? OR turn IS NULL)`
-
-// expireReassigned 는 HandAsker 의 옛 임대 끝내기다: 차례 turn 에 묶인 알림의 planned 시도 가운데 받을 대화 to 가 아닌 대화에 고정된 것
-// (judge.PinnedElsewhere)을 expired · reassigned 로 끝내고, 끝낸 시도의 계정과 그 알림의 열린 받는 계정에 계획 신호를 낸다. 행마다 planned
+// expireReassigned 는 HandAsker 의 옛 임대 끝내기다: 차례 turn 의 답(turnBoundSQL)의 planned 시도 가운데 받을 대화 to 가 아닌 대화에 고정된
+// 것(judge.PinnedElsewhere)을 expired · reassigned 로 끝내고, 끝낸 시도의 계정과 그 알림의 열린 받는 계정에 계획 신호를 낸다. 행마다 planned
 // 조건을 문장에 다시 건다(바뀐 행이 하나가 아니면 Tx 를 되감는다).
+//
+// ★ 남기는 시도 가운데 cc 를 안 적은 것(제한 없는 사다리의 임대 - AttemptRow.Pinned 거짓)은 같은 Tx 에서 받을 대화의 cc 로 박는다. 그 시도의
+// cc 는 세션 행의 **지금** cc 로 읽히므로, 그대로 두면 받을 대화 B 의 행이 곧 /clear 로 C 가 될 때 다음 계획 전의 기기 GET 이 같은 임대를
+// C 의 cc 로 내준다(넘긴 차례의 답이 넘겨받지 않은 대화에 울린다). 임대(lease)는 올리지 않는다 - 박기 전후 그 시도가 가리키는 대화가 B 로
+// 같아, 진행 중인 전달 보고를 stale 로 만들 까닭이 없다.
 func (t *Tx) expireReassigned(project, item string, turn int64, to judge.CardSession, at time.Time) error {
 	var rows []AttemptRow
 	if err := eachRow(t.ctx, t.tx, `SELECT `+attemptCols+` FROM notification_attempt a
-		WHERE a.notification_id IN (`+turnBoundPlanSQL+`) AND a.outcome IS NULL ORDER BY a.id`, []any{project, item, turn},
+		WHERE a.notification_id IN (`+turnBoundSQL+`) AND a.outcome IS NULL ORDER BY a.id`, []any{project, item, turn},
 		"넘긴 차례의 planned 시도", func(rs *rowSet) error {
 			r, err := scanAttempt(rs)
 			if err != nil {
@@ -107,6 +108,12 @@ func (t *Tx) expireReassigned(project, item string, turn int64, to judge.CardSes
 	var accounts []string
 	for _, r := range rows {
 		if !judge.PinnedElsewhere(r.PlanAttempt, &to) {
+			if !r.Pinned {
+				if err := t.execOne(fmt.Sprintf("넘긴 차례의 시도 %d 를 받을 대화에 박기", r.ID), `UPDATE notification_attempt
+					SET cc_session_id = ? WHERE id = ? AND outcome IS NULL AND cc_session_id IS NULL`, to.CC, r.ID); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if err := t.execOne(fmt.Sprintf("넘긴 차례의 시도 %d 끝내기", r.ID), `UPDATE notification_attempt SET outcome = ?, why = ?, settled_at = ?
@@ -116,7 +123,7 @@ func (t *Tx) expireReassigned(project, item string, turn int64, to judge.CardSes
 		accounts = append(accounts, r.Account)
 	}
 	if err := eachRow(t.ctx, t.tx, `SELECT DISTINCT account_id FROM notification_target
-		WHERE notification_id IN (`+turnBoundPlanSQL+`) AND acked_at IS NULL AND handled_at IS NULL`, []any{project, item, turn},
+		WHERE notification_id IN (`+turnBoundSQL+`) AND acked_at IS NULL AND handled_at IS NULL`, []any{project, item, turn},
 		"넘긴 차례의 열린 받는 계정", func(rs *rowSet) error {
 			var a string
 			if err := rs.Scan(&a); err != nil {

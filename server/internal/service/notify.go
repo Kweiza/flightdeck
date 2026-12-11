@@ -244,8 +244,9 @@ type NotifyAckInput struct {
 //
 // 세션을 실었으면 세션 몫의 쓰기라 맨 앞에서 그 세션을 연 기기인가를 잰다(actOnSession - 없는 세션 404, 남의 기기 403). 그 뒤 한 Tx 안의
 // 순서(DESIGN 「처리 확인의 차례」): ① 지금 주체 · 세션 재인가(잠금 안의 지금 주체로 같은 판정) → ② 계정 대상 확인(남의 알림 · 없는 알림
-// 404 - 카드를 읽기 전이라 남의 알림 id 로 관문 재료를 엿보지 못한다) → ③ 관문(세션을 실었고, 그 알림이 지금 열린 물은 차례에 묶인 답이며
-// 아직 미확인일 때만 - 거절이면 409 asker_only, 아무것도 안 쓴다) → ④ 확인 쓰기.
+// 404 - 카드를 읽기 전이라 남의 알림 id 로 관문 재료를 엿보지 못한다) → ③ 관문(세션을 실었고, 그 알림이 카드의 지금 열린 물은 차례의 답
+// (judge.TurnBound - 그 차례에 묶인 알림과 묶음 없는 옛 알림, 수신함 몫 · 계획기와 같은 집합)이며 아직 미확인일 때만 - 거절이면 409
+// asker_only · handed_off, 아무것도 안 쓴다) → ④ 확인 쓰기.
 func (s *Service) AckNotification(ctx context.Context, in NotifyAckInput) (NotifyAckResult, error) {
 	if err := s.actOnSession(ctx, in.SessionID, "notification ack"); err != nil {
 		return NotifyAckResult{}, err
@@ -284,7 +285,7 @@ func (s *Service) AckNotification(ctx context.Context, in NotifyAckInput) (Notif
 			if err != nil {
 				return err
 			}
-			if judge.TurnBoundAck(ref.Turn, asked) {
+			if judge.TurnBound(ref.Turn, asked) {
 				if _, _, err := s.askerGate(ctx, t, judge.GateAck, ref.Project, ref.Item, in.SessionID, in.SessionCC, judge.GateWant{}); err != nil {
 					return err
 				}
@@ -580,12 +581,12 @@ func (sp *inboxSplit) shows(sh judge.Share) bool {
 	return sh != judge.ShareOthers && !(sp.hideQueue && sh == judge.ShareNoReceiver)
 }
 
-// notification 은 알림 n 의 몫이다: 카드의 지금 열린 물은 차례에 묶인 알림과 묶음 없는 옛 알림(turn NULL - judge.InboxTurnBound, 계획기가 카드의
+// notification 은 알림 n 의 몫이다: 카드의 지금 열린 물은 차례에 묶인 알림과 묶음 없는 옛 알림(turn NULL - judge.TurnBound, 계획기가 카드의
 // 지금 제한으로 울리는 것과 같은 집합)이 카드의 몫을 따르고, 차례 밖(0) · 끝난 차례의 알림은 지금처럼 보인다(ShareOpen). 차례 묶음을 못 읽은
 // 알림(같은 스냅숏이라 없어야 한다)은 보인다 - 숨겨서 「없음」으로 만들지 않는다.
 func (sp *inboxSplit) notification(n model.Notification) judge.Share {
 	k := model.ItemRef{Project: n.Project, Item: n.Item}
-	if bound, ok := sp.turns[n.ID]; !ok || !judge.InboxTurnBound(bound, sp.gates[k].Open) {
+	if bound, ok := sp.turns[n.ID]; !ok || !judge.TurnBound(bound, sp.gates[k].Open) {
 		return judge.ShareOpen
 	}
 	return sp.card(k)

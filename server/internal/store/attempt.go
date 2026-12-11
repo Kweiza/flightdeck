@@ -28,11 +28,15 @@ type PairKey struct {
 }
 
 // AttemptRow 는 시도 행 하나다: 판정 재료(judge.PlanAttempt - 계획 · 전달 상태가 그대로 받는다)와 그 쌍 · 고른 때.
+//   - Pinned: 시도 행에 대화의 cc 가 실제로 적혔다(물은 세션 제한 차례의 시도). 거짓이면 PlanAttempt.CC 는 그 세션 행의 **지금** cc 로 채운
+//     조회 대체값이다(제한 없는 사다리의 시도 - 행이 /clear 로 rekey 되면 따라간다). 두 값을 가르는 자리는 넘기기의 옛 임대 끝내기
+//     (expireReassigned)다 - 받을 대화에 남기는 미고정 임대를 그 대화에 박는다.
 type AttemptRow struct {
 	judge.PlanAttempt
 	Notification int64
 	Account      string
 	ChosenAt     time.Time
+	Pinned       bool
 }
 
 // PlanAttemptsOf 는 행들의 판정 재료다(judge.PlanNext · judge.Delivery 의 입력).
@@ -45,16 +49,16 @@ func PlanAttemptsOf(rows []AttemptRow) []judge.PlanAttempt {
 }
 
 // attemptCols 는 시도 행의 칸이다(scanAttempt 의 차례 - 별칭 a). 고정된 대화의 cc 는 시도 행의 cc, 비었으면(제한 없는 사다리) 그 세션 행의
-// 지금 cc 다(judge.PinnedElsewhere 의 재료 - 세션 행이 없으면 빈 글).
+// 지금 cc 다(judge.PinnedElsewhere 의 재료 - 세션 행이 없으면 빈 글). 어느 쪽인지는 마지막 칸(Pinned)이 가른다.
 const attemptCols = `a.id, a.notification_id, a.account_id, a.round, a.rung, a.session_id, a.machine_id,
 	coalesce(a.cc_session_id, (SELECT cc_session_id FROM session WHERE id = a.session_id), ''), a.chosen_at, a.lease, a.holder_gen,
-	a.leased_at, a.expires_at, coalesce(a.outcome, ''), coalesce(a.why, ''), coalesce(a.settled_at, '')`
+	a.leased_at, a.expires_at, coalesce(a.outcome, ''), coalesce(a.why, ''), coalesce(a.settled_at, ''), a.cc_session_id IS NOT NULL`
 
 func scanAttempt(sc interface{ Scan(...any) error }) (AttemptRow, error) {
 	var a AttemptRow
 	var chosen, leased, expires, settled string
 	if err := sc.Scan(&a.ID, &a.Notification, &a.Account, &a.Round, &a.Rung, &a.Session, &a.Machine, &a.CC, &chosen, &a.Lease, &a.HolderGen,
-		&leased, &expires, &a.Outcome, &a.Why, &settled); err != nil {
+		&leased, &expires, &a.Outcome, &a.Why, &settled, &a.Pinned); err != nil {
 		return a, err
 	}
 	var err error

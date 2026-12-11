@@ -146,6 +146,21 @@ type HandoffHold struct {
 	Since      time.Time
 }
 
+// HolderAfter 는 대상 대화 target 으로 넘긴 **뒤** 그 카드를 쥘 세션이다(빈 글이면 쥠 없음). 쥠이 없거나 쥔 대화가 대상이면 그대로고, 다른
+// 대화가 쥐었으면 넘기기가 그 쥠을 푼다(빈 글 - Q-H2). 순수 함수다. 넘기기 쓰기(HandoffStep 의 풀기 · planHandoff 의 받는 계정)와 넘길 후보
+// 읽기(후보마다의 받는 계정)가 이 하나로 잰다 - 후보 목록이 올바른 풀기를 실은 쓰기가 받는 대상과 같게.
+func (h HandoffHold) HolderAfter(target CardSession) string {
+	if h.Releases(target) {
+		return ""
+	}
+	return h.Holder
+}
+
+// Releases 는 대상 target 으로 넘기면 그 쥠을 풀어야 하나다(다른 대화가 쥐었다).
+func (h HandoffHold) Releases(target CardSession) bool {
+	return h.Holder != "" && !h.HolderConv.SameLedgerConversation(target)
+}
+
 // HandoffRelease 는 화면이 본 쥠(점유 세션 · 선점 시각) - 「넘기면 이 쥠도 푼다」를 사람이 받았다.
 type HandoffRelease struct {
 	Holder string
@@ -208,7 +223,7 @@ func HandoffStep(open AskedOpen, closed bool, hold HandoffHold, want HandoffWant
 	}
 	sawOther := want.Release != nil && (want.Release.Holder != hold.Holder || !want.Release.Since.Equal(hold.Since))
 	release := false
-	if hold.Holder != "" && !hold.HolderConv.SameLedgerConversation(target) {
+	if hold.Releases(target) {
 		switch {
 		case want.Release == nil:
 			return HandoffResult{Kind: HandoffHeldByOther}
@@ -240,9 +255,22 @@ func PinnedElsewhere(att PlanAttempt, asker *CardSession) bool {
 	return asker == nil || !asker.SameLedgerConversation(CardSession{Machine: att.Machine, CC: att.CC})
 }
 
+// RungOffLadder 는 넘기면 원장 초인종이 닿는데(ReachesAfterHandoff) 제한 없는 사다리 ①~⑤ 의 어느 칸에도 안 서는 후보의 순서 칸이다(⑤ 뒤 -
+// 띄운 자리를 모르는 · 루트의 하위 디렉토리에서 띄운 루트 조정 대화). 닿음과 순서를 가르는 표지일 뿐 계획기의 칸이 아니다.
+const RungOffLadder = RungProjectAll + 1
+
+// ReachesAfterHandoff 는 카드의 사다리 입력 in(받는 계정 하나의 기기 관측 후보 - 제한 없는 범위)에서, 대화 conv 로 넘긴 뒤 계획기가 그
+// 차례의 답을 울릴 사다리(물은 세션 제한 Only · Asker = conv 의 DoorbellLadder)가 비지 않나다. 순수 함수다. 후보 읽기의 「닿음」은 이것
+// 하나다 - 제한 없는 사다리의 칸 조건(② · ③ · ④ 의 띄운 자리, ⑤ 의 프로젝트)은 순서에만 쓴다.
+func ReachesAfterHandoff(in LadderInput, conv CardSession) bool {
+	in.Asked = AskedLimit{Only: true, Asker: &conv}
+	return len(DoorbellLadder(in)) > 0
+}
+
 // ReceiverCandidate 는 넘길 후보 대화 하나의 순위 재료다(받을 대상 판정 HandoffFit 을 지난 것만).
 //   - Session: 그 대화의 대표 세션 행 id(넘기기 본문의 to.session - 순서의 동률 깨기).
-//   - Rung: 닿는 후보의 사다리 칸(제한 없는 DoorbellLadder 의 ①~⑤ - 원장 초인종이 실제로 쓰는 기기 관측). 닿지 않으면 0 이다.
+//   - Rung: 넘기면 닿는 후보(ReachesAfterHandoff)의 순서 칸 - 제한 없는 DoorbellLadder 의 ①~⑤ 에 섰으면 그 칸, 안 섰으면 RungOffLadder. 닿지
+//     않으면 0 이다.
 //   - LastSeen: 그 대화의 마지막 관측(표시 · 닿지 않는 후보의 순서). Cleared: 지금 물은 세션 행의 /clear 뒤 새 대화다(힌트).
 type ReceiverCandidate struct {
 	Session  string
@@ -251,7 +279,7 @@ type ReceiverCandidate struct {
 	Cleared  bool
 }
 
-// Reachable 은 원장 초인종이 그 대화에 닿는가다(사다리 칸이 섰다).
+// Reachable 은 넘기면 원장 초인종이 그 대화에 닿는가다(순서 칸이 섰다).
 func (c ReceiverCandidate) Reachable() bool { return c.Rung > 0 }
 
 // OrderReceiverCandidates 는 넘길 후보 cs 를 제자리에서 순서대로 놓고 추천 후보의 자리(없으면 -1)를 낸다. 순수 함수다.

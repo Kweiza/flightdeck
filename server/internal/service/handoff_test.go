@@ -884,3 +884,109 @@ func TestHandoffToTheSameRowAfterClearRefusesTheOldConversation(t *testing.T) {
 		t.Fatalf("넘겨받은 대화 B 의 finish: %v", err)
 	}
 }
+
+// 넘긴 뒤 옛 대화와 묶음 없는 옛 답(turn NULL): 그 답도 넘긴 차례의 답이라(judge.TurnBound - 수신함 몫 · 계획기와 같은 집합) 넘겨받은 대화 B 가
+// 살아 있는 동안 옛 대화 A 의 손 확인은 409 handed_off(쓰기 0)이고, A 의 판단(일반 활동)도 그 답을 확인하지 않는다. B 의 손 확인만 선다.
+func TestHandedTurnsNullAnswerStaysWithTheReceiver(t *testing.T) {
+	f := newAckFixture(t)
+	proj, far := f.id["proj"], f.id["far"]
+	f.card(t, "r3", proj, true)
+	f.beat(t, proj)
+	f.beat(t, far)
+	n := plantTurn(t, f.st, "r3", nil, "owner")
+	if _, err := f.hand(ctx(), far, "cc-f", "", handCard(t, f.st, "r3")); err != nil {
+		t.Fatal(err)
+	}
+	ack := func(c context.Context, sess string) error {
+		_, err := f.s.AckNotification(c, NotifyAckInput{ID: n, SessionID: sess})
+		return err
+	}
+	handedOff(t, "넘긴 뒤 옛 대화의 옛 답 손 확인", ack(ownerDevice(), proj))
+	if got := markOf(t, f.st, n, "owner"); got != "open" {
+		t.Fatalf("거절된 손 확인 뒤 %s", got)
+	}
+	if _, err := f.s.Note(ownerDevice(), NoteInput{Project: "p", SessionID: proj, Kind: model.JudgmentDecision, Title: "t", Body: "b",
+		Links: []model.JudgmentLink{{TargetKind: "item", TargetID: "r3"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := markOf(t, f.st, n, "owner"); got != "open" {
+		t.Fatalf("옛 대화의 판단이 넘긴 차례의 옛 답을 확인했다: %s", got)
+	}
+	if err := ack(farDevice(), far); err != nil {
+		t.Fatalf("넘겨받은 대화의 손 확인: %v", err)
+	}
+	if acked, _ := targetOf(t, f.st, n, "owner"); acked != far {
+		t.Fatalf("확인 세션 %q, want 넘겨받은 대화", acked)
+	}
+}
+
+// 넘겨받은 대화 B 가 먼저 집은 뒤의 옛 대화 A 의 pick 도 넘긴 직후와 같은 409 handed_off(처방 그대로)다 - 점유 거절(claim_held)보다 넘기기를
+// 먼저 알린다. 넘겨지지 않은 차례의 남이 쥔 카드는 지금처럼 claim_held 다.
+func TestOldConversationsPickAfterTheReceiverHoldsIsHandedOff(t *testing.T) {
+	f := newAckFixture(t)
+	proj, far, sub := f.id["proj"], f.id["far"], f.id["sub"]
+	f.card(t, "r7", proj, true)
+	f.card(t, "r7-plain", proj, true)
+	f.beat(t, proj)
+	f.beat(t, far)
+	if _, err := f.hand(ctx(), far, "cc-f", "", handCard(t, f.st, "r7")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Pick(farDevice(), PickInput{Project: "p", SessionID: far, ItemID: "r7"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.s.Pick(ownerDevice(), PickInput{Project: "p", SessionID: proj, ItemID: "r7"})
+	if ao := handedOff(t, "B 가 집은 뒤 A 의 pick", err); ao.Asker.CC != "cc-f" || !strings.Contains(ao.Guidance(), "판단(note)") {
+		t.Fatalf("거절 %+v", ao)
+	}
+	if c := liveClaimAt(t, f.st, "p", "r7"); c.SessionID != far {
+		t.Fatalf("거절 뒤 쥔 세션 %q, want 넘겨받은 대화", c.SessionID)
+	}
+	f.pick(t, proj, "r7-plain")
+	_, err = f.s.Pick(ownerDevice(), PickInput{Project: "p", SessionID: sub, ItemID: "r7-plain"})
+	var ao *AskerOnlyError
+	if err == nil || errors.As(err, &ao) {
+		t.Fatalf("넘겨지지 않은 차례의 남이 쥔 카드: %T %v - claim_held 여야 한다", err, err)
+	}
+}
+
+// 제한 없는 사다리의 임대(cc 를 안 적은 시도)가 넘겨받을 대화 자신이면 넘기기 Tx 가 그 시도를 받을 대화의 cc 로 박는다 - 그 뒤 같은 세션 행이
+// /clear 로 새 대화가 되어도 다음 계획 전의 기기 시도 목록이 그 임대를 새 대화의 cc 로 내주지 않는다(넘겨받지 않은 대화에 울리지 않는다).
+func TestHandoffPinsTheUnpinnedLeaseToTheReceiver(t *testing.T) {
+	f := newPlanFixture(t)
+	f.put(t, planRun1, 0, 0, 1, map[string]int64{f.sb1: 1, f.sb2: 1})
+	f.settle()
+	markLaunched(t, f.st, f.sb1)
+	alice := ledger(asAccount("alice", auth.RoleMember))
+	if _, err := actResult(f.s.HumanAct(alice, choose("d", "A", f.seen(t, "d")))); err != nil {
+		t.Fatal(err)
+	}
+	n := f.lastNotification(t)
+	f.settle()
+	if got := f.attempts(t, n); len(got) != 1 || !strings.HasPrefix(got[0], "1/1/sb1/") || !strings.HasSuffix(got[0], "//") {
+		t.Fatalf("전제: 옛 기록 차례의 시도 %v", got)
+	}
+	if pinned := countRows(t, f.st, `SELECT count(*) FROM notification_attempt WHERE notification_id = $1 AND cc_session_id IS NOT NULL`,
+		n); pinned != 0 {
+		t.Fatalf("전제: 제한 없는 사다리의 시도는 cc 를 안 적는다(%d)", pinned)
+	}
+	if err := f.s.Beat(ctx(), f.sb1, model.SignalPrompt, nil); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.s.Handoff(alice, HandoffInput{To: HandoffTo{Session: f.sb1, CC: "ccb1"}, Cards: []HandoffCard{handCard(t, f.st, "d")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := out.Result.Cards[0]; r.Result != string(judge.HandoffHanded) {
+		t.Fatalf("넘기기 %+v", r)
+	}
+	if got := f.attempts(t, n); len(got) != 1 || !strings.HasSuffix(got[0], "/1//") {
+		t.Fatalf("받을 대화 자신의 임대는 끝나지 않고 lease 그대로다: %v", got)
+	}
+	if _, err := f.st.Rekey(ctx(), f.sb1, "ccb1-new"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.deviceAttempts(t, n); !slices.Equal(got, []string{"sb1/ccb1"}) {
+		t.Fatalf("/clear 뒤 계획 앞의 기기 시도 %v, want [sb1/ccb1] - 새 대화(ccb1-new)에 내주면 안 된다", got)
+	}
+}

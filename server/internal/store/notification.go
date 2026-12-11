@@ -276,16 +276,17 @@ type TraceBy struct {
 	HeldTurn int64
 }
 
-// generalTrace 는 흔적의 길 ackVia 가 일반 활동(판단 · 개정 · 자기 선점 놓기)인가다. 일반 활동은 지금 열린 물은 차례에 묶인 답
-// (judge.TurnBoundAck)을 확인하지 않는다 - 그 답은 물은 대화가 pick · finish · 손 확인으로 처리한다(물은 세션 유무와 무관).
+// generalTrace 는 흔적의 길 ackVia 가 일반 활동(판단 · 개정 · 자기 선점 놓기)인가다. 일반 활동은 카드의 지금 열린 물은 차례의 답
+// (judge.TurnBound - 그 차례에 묶인 알림과 묶음 없는 옛 알림)을 확인하지 않는다 - 그 답은 물은 대화가 pick · finish · 손 확인으로 처리한다(물은 세션 유무와 무관).
 func generalTrace(ackVia string) bool {
 	return ackVia == AckJudgment || ackVia == AckRevision || ackVia == AckRelease
 }
 
-// turnBoundSQL 은 카드 (project, item_id) 의 알림 가운데 차례 묶음이 열린 차례 held 인 것의 id 다(인자: project, item_id, held). held 가
-// 양수일 때만 쓴다 - 그때 「turn = held」는 judge.TurnBoundAck(알림 turn, 지금 차례 held)의 SQL 꼴이다(NULL · 0 · 다른 차례는 안 맞는다).
-// 알림 색인(notification_by_item)으로 그 카드의 행만 짚는다.
-const turnBoundSQL = `SELECT id FROM notification WHERE project = ? AND item_id = ? AND turn = ?`
+// turnBoundSQL 은 카드 (project, item_id) 의 알림 가운데 열린 차례 held 의 답인 것의 id 다(인자: project, item_id, held). held 가 양수일 때만
+// 쓴다 - 그때 「turn = held 또는 NULL」은 judge.TurnBound(알림 turn, 지금 차례 held)의 SQL 꼴이다(0 · 다른 차례는 안 맞는다). 일반 활동 ·
+// 닫기의 흔적(NotifyTrace)과 넘기기의 옛 임대 끝내기(expireReassigned)가 이 하나를 쓴다. 알림 색인(notification_by_item)으로 그 카드의 행만
+// 짚는다.
+const turnBoundSQL = `SELECT id FROM notification WHERE project = ? AND item_id = ? AND (turn = ? OR turn IS NULL)`
 
 // traceAccount 는 처리 흔적을 남긴 세션의 몫을 **확인**으로 칠 계정이다(빈 글이면 확인할 계정이 없다). 순수 함수다.
 //
@@ -306,7 +307,7 @@ func traceAccount(p auth.Principal, sessMachine, sessAccount string) string {
 //   - ackVia(비지 않으면): 흔적을 쓴 세션의 계정 몫을 확인으로 친다 - 그 계정은 주체로 묶인 것이어야 한다(traceAccount).
 //   - handledVia(선점 · 닫기만): 다른 계정 몫을 처리됨으로 친다. 묶인 계정이 없으면 닫기만 열린 대상 전부이고, 선점은 아무것도 안
 //     바꾼다 - 누가 맡았는지를 계정으로 못 가리는 선점(공용 토큰 · 남의 주체가 실은 세션 id)이 남의 알림을 지우지 않게.
-//   - 열린 물은 차례에 묶인 답(judge.TurnBoundAck): 일반 활동(generalTrace)은 확인하지 않는다 - 그 차례를 이 Tx 에서 다시 읽는다(열린
+//   - 열린 물은 차례의 답(judge.TurnBound - 묶음 없는 옛 알림 포함): 일반 활동(generalTrace)은 확인하지 않는다 - 그 차례를 이 Tx 에서 다시 읽는다(열린
 //     대상이 있고 묶인 계정이 있을 때만). 닫기는 by.HeldTurn 이 양수면 그 차례의 답을 확인하지 않고 어느 계정 몫이든 처리됨으로만
 //     친다(선점 행의 마무리 · 세션 없는 닫기 - 답을 받은 것이 아니다). 그 밖의 답(turn NULL · 0 · 끝난 차례)은 지금처럼이다.
 //

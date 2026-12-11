@@ -364,24 +364,17 @@ func (w GateWant) Miss(open AskedOpen) WantMiss {
 	return ""
 }
 
-// TurnBoundAck 는 알림(그 알림이 난 순간의 차례 묶음 notifTurn - nil 은 이 판 앞, 0 은 차례 밖, 양수는 처음 진입 id)이 지금 열린 물은
-// 차례에 묶였나다. 참이면 일반 활동(판단 · 개정 · 놓기)이 그 알림을 확인하지 않는다 - 그 답은 물은 대화가 pick · finish · 손 확인으로
-// 처리한다. 순수 함수다.
+// TurnBound 는 알림(그 알림이 난 순간의 차례 묶음 notifTurn - nil 은 이 판 앞, 0 은 차례 밖, 양수는 처음 진입 id)이 카드의 지금 열린 물은
+// 차례 open 의 답인가다. 순수 함수다. 지금 열린 물은 차례에 묶인 알림과, 차례 묶음이 없는 이 판 앞의 옛 알림(turn NULL - 카드의 지금 차례를
+// 따른다)이다. 0(차례 밖에서 난 알림) · 끝난 차례의 알림 · 열린 물은 차례가 아닌 카드의 알림은 아니다.
 //
+// ★ 이 집합 하나를 다섯 자리가 같이 쓴다 - 계획기가 카드의 지금 물은 세션 제한으로 울리는 알림(NotificationAsked 가 카드 제한을 내는 것), 수신함
+// 가르기의 카드 몫(InboxShare), 손 확인의 관문(AckNotification), 일반 활동(판단 · 개정 · 놓기)이 확인하지 않는 답, 닫기가 처리됨으로만 적는
+// 답(CloseHeldTurn - store 의 turnBoundSQL 이 이 함수의 SQL 꼴이다), 답 대기 집계(store.TurnWaitsIn). 한 자리만 좁으면 그 틈으로 남의 답이
+// 새거나(넘긴 뒤 옛 대화가 turn NULL 답을 손 확인 · 판단으로 지운다) 받을 대화가 못 본다.
 // ★ 물은 세션 유무(세션 · null · 칸 없는 옛 기록)와 무관하다 - null 차례의 「받을 세션 없음」 답도 판단 하나로 확인되지 않는다.
-func TurnBoundAck(notifTurn *int64, open AskedOpen) bool {
-	return notifTurn != nil && *notifTurn > 0 && open.Turn > 0 && *notifTurn == open.Turn
-}
-
-// InboxTurnBound 는 가른 수신함에서 알림 하나가 그 카드의 몫(InboxShare)을 따르나다. 순수 함수다. 계획기가 그 알림을 카드의 지금 물은 세션
-// 제한으로 울리는 알림(NotificationAsked 가 카드의 제한을 내는 것)과 같은 집합이다: 지금 열린 물은 차례에 묶인 알림(TurnBoundAck)과 차례
-// 묶음이 없는 이 판 앞의 옛 알림(notification.turn NULL - 카드의 지금 차례를 따른다). 0(차례 밖에서 난 알림) · 끝난 차례의 알림 · 열린 물은
-// 차례가 아닌 카드의 알림은 따르지 않는다(지금처럼 보인다).
-//
-// ★ 손 확인 · 일반 활동의 확인 규칙(TurnBoundAck)은 그대로다 - 옛 알림을 일반 활동이 확인하던 동작을 바꾸지 않는다. 이것은 수신함의
-// 보이기 몫만이다(남의 차례 몫인 옛 알림이 부른 대화에 「내 답」으로 보이지 않게).
-func InboxTurnBound(notifTurn *int64, open AskedOpen) bool {
-	return open.Turn > 0 && (notifTurn == nil || TurnBoundAck(notifTurn, open))
+func TurnBound(notifTurn *int64, open AskedOpen) bool {
+	return open.Turn > 0 && (notifTurn == nil || *notifTurn == open.Turn)
 }
 
 // CloseHeldTurn 은 finish 의 관문 입력 in · 판정 v 로 그 닫기가 「확인」으로 적지 않을 열린 물은 차례(처음 진입 id)다. 0 이면 거르지
@@ -389,7 +382,7 @@ func InboxTurnBound(notifTurn *int64, open AskedOpen) bool {
 //
 // 답의 수신권은 물은 대화에만 있다: 물은 대화 자신(PassAsker)과 관문이 열린 갈래(차례 밖 · 물은 세션 「없음」 · 유예 지남 - 그 답을 맡을
 // 세션이 없어 닫는 쪽이 처리자다)는 지금처럼 확인한다. 선점 행의 마무리(PassHolder) · 세션 없는 쓰기(OpenSessionless)는 닫을 권리만 있고
-// 답을 받은 것이 아니라, 그 차례에 묶인 알림(TurnBoundAck)은 어느 계정 몫이든 처리됨(close)만 적는다. 거절(Refuse)은 관문이 켜지면 닫기에
+// 답을 받은 것이 아니라, 그 차례의 답(TurnBound)은 어느 계정 몫이든 처리됨(close)만 적는다. 거절(Refuse)은 관문이 켜지면 닫기에
 // 닿지 않는다(쓰기 전 409) - 닿더라도 같은 쪽(처리됨만)이다.
 func CloseHeldTurn(in GateInput, v GateVerdict) int64 {
 	switch v.Kind {

@@ -1112,7 +1112,8 @@ func boardBriefFoot(v service.BoardView) []string {
 	return out
 }
 
-// receiverWaitsLine 은 보드의 답 대기열 줄이다(받을 세션 없는 카드에 묶인 열린 답 - service.ReceiverWaits). 0 장 · 칸 없음(옛 서버 · 안 물음)은
+// receiverWaitsLine 은 보드의 답 대기열 줄이다(받을 세션 없는 카드에 묶인 열린 답 - service.ReceiverWaits). 상한에 잘린 0 장은 「앞 N장에 없음 ·
+// 뒤는 안 셌다」(실제 0 장과 다르다). 0 장 · 칸 없음(옛 서버 · 안 물음)은
 // 빈 글이고, 못 읽었으면(파생 실패 receiver) 「못 읽음」이다 - 칸 없음을 「대기열 없음」으로 접지 않는다.
 func receiverWaitsLine(v service.BoardView) string {
 	w := v.ReceiverWaits
@@ -1124,7 +1125,10 @@ func receiverWaitsLine(v service.BoardView) string {
 		}
 		return ""
 	}
-	if w.Cards == 0 {
+	switch {
+	case w.Cards == 0 && w.Clipped: // 앞 상한 장에 없을 뿐 뒤는 모른다 - 「대기열 없음」과 가른다
+		return fmt.Sprintf("답 대기열(받을 세션 없음) 앞 %d장에 없음 · 뒤 카드는 안 셌다 - 보드에서 본다", service.ReceiverCardsMax)
+	case w.Cards == 0:
 		return ""
 	}
 	line := fmt.Sprintf("답 대기열 %d장(받을 세션 없음)", w.Cards)
@@ -1132,7 +1136,7 @@ func receiverWaitsLine(v service.BoardView) string {
 		line += " · 가장 오래 " + FormatAge(v.At.Sub(*w.Oldest))
 	}
 	if w.Clipped {
-		line += " · 상한을 넘어 뒤 카드는 안 셌다"
+		line += fmt.Sprintf(" · 앞 %d장만 셌다", service.ReceiverCardsMax)
 	}
 	return line + " - fd-pickup 으로 맡는다"
 }

@@ -298,8 +298,9 @@ func TestAskerGateCarriesTheSeenTimes(t *testing.T) {
 	}
 }
 
-// 일반 활동의 확인 막기는 알림의 차례가 지금 열린 차례와 같을 때뿐이다 - 물은 세션 유무와 무관하다.
-func TestTurnBoundAck(t *testing.T) {
+// 카드의 지금 차례의 답(손 확인의 관문 · 일반 활동의 확인 막기 · 수신함 몫)은 지금 열린 차례에 묶인 알림과 묶음 없는 옛 알림이다 - 물은 세션
+// 유무와 무관하다.
+func TestTurnBound(t *testing.T) {
 	n := func(v int64) *int64 { return &v }
 	asker := &CardSession{ID: "s", Machine: "m", CC: "c"}
 	for _, lim := range []struct {
@@ -312,22 +313,23 @@ func TestTurnBoundAck(t *testing.T) {
 			open  int64
 			want  bool
 		}{
-			{"turn NULL(이 판 앞의 알림)", nil, 7, false},
+			{"turn NULL(이 판 앞의 알림)", nil, 7, true},
+			{"turn NULL · 열린 물은 차례 아님", nil, 0, false},
 			{"turn 0(차례 밖에서 난 알림)", n(0), 7, false},
 			{"같은 차례", n(7), 7, true},
 			{"다른 차례(다시 물음)", n(6), 7, false},
 			{"차례 닫힘", n(7), 0, false},
 		} {
-			if got := TurnBoundAck(c.notif, AskedOpen{Turn: c.open, Asked: lim.l}); got != c.want {
+			if got := TurnBound(c.notif, AskedOpen{Turn: c.open, Asked: lim.l}); got != c.want {
 				t.Errorf("%s · %s: %v, want %v", lim.name, c.name, got, c.want)
 			}
 		}
 	}
 }
 
-// 수신함 가르기에서 알림이 카드의 몫을 따르는 것은 지금 열린 물은 차례에 묶인 알림과 묶음 없는 옛 알림(turn NULL)이다. 같은 집합을 계획기가
-// 카드의 지금 물은 세션 제한으로 울린다(NotificationAsked 가 카드 제한 · 멈추지 않음) - 0 · 끝난 차례는 그 제한 밖이다.
-func TestInboxTurnBound(t *testing.T) {
+// 카드의 지금 차례의 답(TurnBound)은 계획기가 카드의 지금 물은 세션 제한으로 울리는 알림(NotificationAsked 가 카드 제한 · 멈추지 않음)과 같은
+// 집합이다 - 0 · 끝난 차례는 그 제한 밖이다.
+func TestTurnBoundIsThePlannersSet(t *testing.T) {
 	n := func(v int64) *int64 { return &v }
 	card := AskedLimit{Only: true, Asker: &CardSession{ID: "s", Machine: "m", CC: "c"}}
 	for _, c := range []struct {
@@ -344,7 +346,7 @@ func TestInboxTurnBound(t *testing.T) {
 		{"차례 닫힘", n(7), 0, false},
 	} {
 		open := AskedOpen{Turn: c.open, Asked: card}
-		if got := InboxTurnBound(c.notif, open); got != c.want {
+		if got := TurnBound(c.notif, open); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 		limit := AskedLimit{}

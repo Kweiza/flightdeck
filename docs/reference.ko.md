@@ -108,15 +108,19 @@ dropped) · 물은 차례를 건드리는 `label`(사람 상태를 바꾸거나 
   서버 보드의 `/ui/item.json` · `/ui/board.json` 카드의 `receiver`. 표지(`view` · `mark` · `open_marks`) 안이 아니라 그 옆 칸이다 - 표지는
   사람 동작 · 옮기기의 기대값이라 읽을 때마다 바뀌는 표시 칸을 섞지 않는다. 못 읽으면 칸이 없고 `failures` 에 `receiver` 한 줄이다.
 - 답 대기 집계 `receiver_waits{cards, count, oldest, clipped}`: `GET /api/v1/dashboard.json`(열린 큐를 물을 때)과 `/ui/board.json` 이 같은
-  칸으로 싣는다. 원장 전달 대기(받을 세션은 있는데 초인종이 안 닿는다)와 따로 센다. `fd board` 는 0 장이 아니면 「답 대기열 n장(받을 세션
-  없음) · 가장 오래 t」 한 줄을 낸다.
+  칸으로 싣는다. 원장 전달 대기(받을 세션은 있는데 초인종이 안 닿는다)와 따로 센다. 카드 id 순 앞 500장만 세고 넘으면 `clipped` 다.
+  `fd board` 는 0 장이 아니면 「답 대기열 n장(받을 세션 없음) · 가장 오래 t」 한 줄을, 0 장인데 `clipped` 면 「앞 500장에 없음 · 뒤 카드는
+  안 셌다」를 낸다(실제 0 장은 침묵).
 - `GET /api/v1/receivers?project=P&item=<id>`(서버 보드는 `/ui/receivers.json` - 같은 처리): `{project, item, at, receiver, hold{holder,
   since, label}, candidates[], same_asker[], truncated}`. 후보는 물은 세션 제한을 푼 범위(카드 프로젝트 · 그 루트 · 카드 세션의 대화)의
-  열린 대화 가운데 넘기기 쓰기와 같은 받을 대상 판정을 지난 것이고, 지금 물은 대화 자신은 빠진다. 후보마다 `session, machine,
-  machine_name, cc, label, rung, reachable, last_seen, alive_until, claims[], project, launch_rel, cleared_of_current, recommended`.
-  `reachable` 은 원장 초인종이 실제로 닿는가(받는 계정 기기의 세션 관측)이고 `rung` 은 그 사다리 칸 ①~⑤(닿지 않으면 0)다. 닿는 후보가
-  칸 순으로 먼저, 닿지 않는 후보가 마지막 관측 늦은 순으로 뒤에 선다. `recommended` 는 닿는 첫째(/clear 관계 후보가 닿으면 그것)이고,
-  물은 대화가 살아 있거나 닿는 후보가 없으면 없다. `same_asker` 는 같은 물은 대화가 받을 세션인 다른 카드(넘기기 기대값 `turn` · `mark` ·
+  열린 대화 가운데 넘기기 쓰기와 같은 받을 대상 판정을 지난 것이고, 지금 물은 대화 자신은 빠진다. 받는 계정은 후보마다 그 대화로 넘긴
+  뒤의 것이다(다른 대화가 쥔 카드는 넘기면 쥠이 풀린다) - 목록은 올바른 `release` 를 실은 넘기기가 받는 대상과 같다. 후보마다 `session,
+  machine, machine_name, cc, label, rung, reachable, last_seen, alive_until, claims[], claims_out_of_scope, project, launch_rel,
+  cleared_of_current, recommended`. `reachable` 은 그 대화로 넘기면 원장 초인종이 닿는가(넘긴 뒤 계획기가 그 차례를 울리는 판정 - 받는
+  계정 기기의 세션 관측)이고, `rung` 은 순서 칸이다: 제한 없는 사다리 ①~⑤ 에 섰으면 그 칸, 닿지만 어느 칸에도 안 서면(띄운 자리를 모르는 ·
+  루트의 하위 디렉토리에서 띄운 대화) 6, 닿지 않으면 0. 닿는 후보가 칸 순으로 먼저, 닿지 않는 후보가 마지막 관측 늦은 순으로 뒤에 선다.
+  `recommended` 는 닿는 첫째(/clear 관계 후보가 닿으면 그것)이고, 물은 대화가 살아 있거나 닿는 후보가 없으면 없다 - 후보 상한에 잘리지
+  않는다. `claims` 는 그 대화가 쥔 카드 가운데 이 카드 프로젝트에서 읽을 수 있는 좌표이고 범위 밖은 `claims_out_of_scope` 수만이다. `same_asker` 는 같은 물은 대화가 받을 세션인 다른 카드(넘기기 기대값 `turn` · `mark` ·
   쥠)다. 상한: 후보 32 · 같은 물은 대화 카드 50. 질의가 깨졌거나 되풀이 · 빈 값이면 400 `bad_query` · `missing_project` ·
   `missing_item`, 없는 카드는 404 다.
 - 추천(`pick` 인자 없음): 선두가 대기열 카드이고 답이 묶였으면 `queued_answer{count, since}` 표지(「답 옴 · 받을 세션 없음 t」)를 싣는다 -

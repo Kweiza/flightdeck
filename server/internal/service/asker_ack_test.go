@@ -15,7 +15,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
-// 처리 확인의 차례(2단계): 지금 열린 물은 차례에 묶인 답(judge.TurnBoundAck)은 물은 대화의 몫이다 - 일반 활동(판단 · 개정 · 자기 선점
+// 처리 확인의 차례(2단계): 카드의 지금 열린 물은 차례의 답(judge.TurnBound - 그 차례에 묶인 알림과 묶음 없는 옛 알림)은 물은 대화의 몫이다 - 일반 활동(판단 · 개정 · 자기 선점
 // 놓기)은 그 답을 확인하지 않고, 닫기는 finish 의 관문 판정(judge.CloseHeldTurn)대로 확인 · 처리됨을 가르며, 손 확인은 세션을 싣는다.
 
 // newAckFixture 는 gateFixture 의 두 기계를 owner 계정에 묶는다(m 은 ownerDevice 의 토큰, m2 는 farDevice 의 토큰) - 흔적이 세션의
@@ -68,7 +68,7 @@ func i64(v int64) *int64 { return &v }
 
 // 일반 활동(판단 · 개정 · 자기 선점 놓기)은 지금 열린 물은 차례에 묶인 답을 확인하지 않는다 - 물은 세션 자신의 쓰기도 같다. 카드 셋(물은
 // 세션이 있는 차례 · 물은 세션 「없음」 차례 · 옛 기록 차례) × 길 셋 × 알림의 차례 넷(지금 차례 · NULL · 0 · 끝난 차례)을 잰다. 기대값은
-// judge.TurnBoundAck 로 계산한다(SQL 꼴과 판정 함수를 묶는다). 선점은 그대로 확인한다.
+// judge.TurnBound 로 계산한다(SQL 꼴과 판정 함수를 묶는다 - 지금 차례 · NULL 둘이 남는다). 선점은 그대로 확인한다.
 func TestGeneralTraceLeavesTheOpenTurnsAnswer(t *testing.T) {
 	f := newAckFixture(t)
 	proj := f.id["proj"]
@@ -128,7 +128,7 @@ func TestGeneralTraceLeavesTheOpenTurnsAnswer(t *testing.T) {
 			}
 			for i, tn := range turns {
 				want := "acked " + p.via
-				if judge.TurnBoundAck(tn, asked) {
+				if judge.TurnBound(tn, asked) {
 					want, held = "open", held+1
 				}
 				if got := markOf(t, f.st, ids[i], "owner"); got != want {
@@ -137,8 +137,8 @@ func TestGeneralTraceLeavesTheOpenTurnsAnswer(t *testing.T) {
 			}
 		}
 	}
-	if held != len(kinds)*len(paths) {
-		t.Fatalf("지금 차례의 답을 남긴 칸이 %d 개다(want %d) - 시험이 그 갈래에 안 닿았다", held, len(kinds)*len(paths))
+	if held != 2*len(kinds)*len(paths) {
+		t.Fatalf("지금 차례의 답을 남긴 칸이 %d 개다(want %d) - 시험이 그 갈래에 안 닿았다", held, 2*len(kinds)*len(paths))
 	}
 
 	// 선점은 그대로 확인한다(지금 차례의 답 포함).
@@ -161,8 +161,8 @@ func fmtTurn(p *int64) string {
 }
 
 // 닫기는 finish 의 관문 판정이 정한다: 물은 대화의 닫기 · 물은 대화가 끝난 뒤의 닫기는 지금 차례의 답을 확인하고, 선점 행의 닫기 ·
-// 세션 없는 닫기는 그 답을 어느 계정 몫이든 처리됨으로만 적는다(handled_session 은 닫은 세션). 그 밖의 답(NULL)은 지금처럼 판단(finish 의
-// 판단이 먼저다)으로 확인 · 다른 계정은 처리됨이다. 살아 있는 남의 닫기는 409 asker_only 라 어느 답도 건드리지 않고 로그 한 줄만 남긴다.
+// 세션 없는 닫기는 그 답을 어느 계정 몫이든 처리됨으로만 적는다(handled_session 은 닫은 세션). 묶음 없는 옛 답(NULL)도 지금 차례의 답이라
+// (judge.TurnBound) 같은 규칙이다 - finish 의 판단(먼저 쓴다)이 일반 활동으로 확인하지 않는다. 살아 있는 남의 닫기는 409 asker_only 라 어느 답도 건드리지 않고 로그 한 줄만 남긴다.
 func TestCloseAcksTheOpenTurnOnlyForTheAskingConversation(t *testing.T) {
 	f := newAckFixture(t)
 	proj, far, sub := f.id["proj"], f.id["far"], f.id["sub"]
@@ -217,11 +217,11 @@ func TestCloseAcksTheOpenTurnOnlyForTheAskingConversation(t *testing.T) {
 
 	from := f.count()
 	finish(farDevice(), far, "k-holder")
-	check("k-holder", from, want{judge.PassHolder, "handled close", "handled close", "acked judgment", "handled close", far})
+	check("k-holder", from, want{judge.PassHolder, "handled close", "handled close", "handled close", "handled close", far})
 
 	from = f.count()
 	finish(ownerDevice(), proj, "k-asker")
-	check("k-asker", from, want{judge.PassAsker, "acked close", "handled close", "acked judgment", "handled close", ""})
+	check("k-asker", from, want{judge.PassAsker, "acked close", "handled close", "acked close", "handled close", ""})
 
 	from = f.count()
 	_, err := f.s.Finish(ownerDevice(), FinishInput{Project: "p", SessionID: sub, ItemID: "k-refuse", Outcome: model.ItemDone, Title: "t",
@@ -239,10 +239,11 @@ func TestCloseAcksTheOpenTurnOnlyForTheAskingConversation(t *testing.T) {
 	f.clk.add(judge.AskerGrace)
 	from = f.count()
 	finish(ownerDevice(), sub, "k-gone")
-	check("k-gone", from, want{judge.OpenAskerGone, "acked close", "handled close", "acked judgment", "handled close", ""})
+	check("k-gone", from, want{judge.OpenAskerGone, "acked close", "handled close", "acked close", "handled close", ""})
 }
 
-// 손 확인의 순서(한 Tx): ① 지금 주체 · 세션 재인가 → ② 계정 대상 확인 → ③ 관문(세션을 실었고 지금 차례의 미확인 답일 때만 - 거절은
+// 손 확인의 순서(한 Tx): ① 지금 주체 · 세션 재인가 → ② 계정 대상 확인 → ③ 관문(세션을 실었고 지금 차례의 미확인 답 - 묶음 없는 옛 답 포함 -
+// 일 때만 - 거절은
 // 409 asker_only) → ④ 확인 쓰기(acked_session = 그 세션). 앞 단계의 거절은 관문을 부르지 않고, 어느 거절도 아무것도 안 쓴다.
 func TestManualAckChecksInOrderAndRecordsTheSession(t *testing.T) {
 	f := newAckFixture(t)
@@ -322,7 +323,7 @@ func TestManualAckChecksInOrderAndRecordsTheSession(t *testing.T) {
 	if got := f.last(t, "물은 대화의 확인", from); got.v.Kind != judge.PassAsker {
 		t.Errorf("물은 대화의 확인: 판정 %s", got.v.Kind)
 	}
-	// 세션 없는 확인 · 이미 확인한 알림 · 지금 차례에 안 묶인 알림은 관문을 안 탄다.
+	// 세션 없는 확인 · 이미 확인한 알림은 관문을 안 탄다.
 	from = f.count()
 	if _, err := ack(ownerDevice(), nBare, ""); err != nil {
 		t.Fatal(err)
@@ -330,16 +331,23 @@ func TestManualAckChecksInOrderAndRecordsTheSession(t *testing.T) {
 	if r, err := ack(ownerDevice(), nAsker, sub); err != nil || !r.Unchanged {
 		t.Fatalf("다시 확인: %+v %v", r, err)
 	}
-	if _, err := ack(ownerDevice(), nNull, sub); err != nil {
-		t.Fatal(err)
-	}
 	if n := f.count() - from; n != 0 {
-		t.Fatalf("세션 없는 · 다시 · 차례 밖 확인이 관문을 %d 번 불렀다", n)
+		t.Fatalf("세션 없는 · 다시 확인이 관문을 %d 번 불렀다", n)
+	}
+	// 묶음 없는 옛 답(turn NULL)도 지금 차례의 답이다(judge.TurnBound - 수신함 몫 · 계획기와 같은 집합): 산 남의 확인은 409, 물은 대화는 지난다.
+	from = f.count()
+	refused("산 남의 옛 답 확인", func() error { _, err := ack(ownerDevice(), nNull, sub); return err }(),
+		func(err error) bool { var ao *AskerOnlyError; return errors.As(err, &ao) }, nNull)
+	if got := f.last(t, "산 남의 옛 답 확인", from); got.v.Kind != judge.Refuse {
+		t.Errorf("산 남의 옛 답 확인: 판정 %s", got.v.Kind)
+	}
+	if _, err := ack(ownerDevice(), nNull, proj); err != nil {
+		t.Fatal(err)
 	}
 	for _, c := range []struct {
 		id   int64
 		sess string
-	}{{nAsker, proj}, {nBare, ""}, {nNull, sub}} {
+	}{{nAsker, proj}, {nBare, ""}, {nNull, proj}} {
 		if got := markOf(t, f.st, c.id, "owner"); got != "acked manual" {
 			t.Errorf("#%d: %s", c.id, got)
 		}

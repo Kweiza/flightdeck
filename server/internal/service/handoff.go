@@ -278,8 +278,8 @@ func (s *Service) handoffOnce(ctx context.Context, in HandoffInput, signals map[
 	return out, nil
 }
 
-// planHandoff 는 카드 한 장을 대상 tgt 로 넘길 수 있나를 판정한다(쓰지 않는다). 받는 계정은 쓰기 **뒤**의 쥔 세션으로 잰다(풀면 쥠 없음) -
-// 넘김 노트의 알림이 실제로 갈 계정이다.
+// planHandoff 는 카드 한 장을 대상 tgt 로 넘길 수 있나를 판정한다(쓰지 않는다). 받는 계정은 쓰기 **뒤**의 쥔 세션으로 잰다(다른 대화의 쥠은
+// 풀린다 - judge.HandoffHold.HolderAfter) - 넘김 노트의 알림이 실제로 갈 계정이다.
 func (s *Service) planHandoff(ctx context.Context, t *store.Tx, c HandoffCard, it model.Item, tgt store.HandoffTargetRow,
 	now time.Time) (handoffPlan, error) {
 	p := handoffPlan{card: c}
@@ -296,11 +296,9 @@ func (s *Service) planHandoff(ctx context.Context, t *store.Tx, c HandoffCard, i
 	}
 	target := tgt.Target.Session.CardSession
 	p.step = judge.HandoffStep(p.open, it.State.Closed(), p.hold, want, target)
-	holderAfter := p.hold.Holder
-	if p.step.Release {
-		holderAfter = ""
-	}
-	recipients, err := t.RecipientsAfter(c.Project, c.Item, holderAfter)
+	// 받는 계정은 「이 대상으로 넘긴 뒤」의 쥠으로 잰다(judge.HandoffHold.HolderAfter - 후보 읽기와 같은 함수). 풀기를 안 실어 거절될 카드도
+	// 같은 값이다 - 그래야 거절 코드가 「쥠도 푼다」(held_by_other)이고, 받는 계정 층의 거절이 지금 쥔 대화의 계정으로 새지 않는다.
+	recipients, err := t.RecipientsAfter(c.Project, c.Item, p.hold.HolderAfter(target))
 	if err != nil {
 		return p, err
 	}

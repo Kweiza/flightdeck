@@ -192,6 +192,43 @@ func TestHandoffStepLayers(t *testing.T) {
 		if got.Kind.Refused() == (c.kind == HandoffHanded || c.kind == HandoffUnchanged || c.kind == HandoffReleased) {
 			t.Errorf("%s: Refused 가 판정과 어긋난다", c.name)
 		}
+		// 넘긴 뒤 쥘 세션(HolderAfter - 후보 읽기 · planHandoff 의 받는 계정)은 넘기는 판정의 풀기와 같은 술어다: 풀면 빈 글, 아니면 지금 쥔 세션.
+		after := c.hold.HolderAfter(target)
+		if !got.Kind.Refused() && (after == "") != (got.Release || c.hold.Holder == "") {
+			t.Errorf("%s: HolderAfter %q 가 풀기 %v 와 어긋난다", c.name, after, got.Release)
+		}
+		if after != "" && after != c.hold.Holder {
+			t.Errorf("%s: HolderAfter %q 는 지금 쥔 세션이거나 빈 글이어야 한다", c.name, after)
+		}
+	}
+}
+
+// 넘긴 뒤 닿음(ReachesAfterHandoff)은 대화를 수신자로 고정한 사다리 그대로다 - 제한 없는 사다리 ①~⑤ 의 칸 조건(띄운 자리)과 무관하게 같은 대화의
+// 조정 후보가 관측에 있으면 닿고, 없거나 조정 대화가 아니면 안 닿는다.
+func TestReachesAfterHandoff(t *testing.T) {
+	in := ladderIn(nil, "", nil,
+		rcand("s-docs", "r", "cc-docs", "docs"),         // 루트의 하위 디렉토리에서 띄움 - ④ 밖
+		rcand("s-null", "r", "cc-null", "-"),            // 띄운 자리 모름 - 루트라 ⑤ 밖
+		unattended(rcand("s-work", "p", "cc-work", ""))) // 무인 작업자 - 조정 대화 아님
+	if got := DoorbellLadder(in); len(got) != 0 {
+		t.Fatalf("전제: 제한 없는 사다리가 비어야 한다 %+v", got)
+	}
+	for _, c := range []struct {
+		conv CardSession
+		want bool
+	}{
+		{CardSession{ID: "s-docs", Machine: "m", CC: "cc-docs"}, true},
+		{CardSession{ID: "s-null", Machine: "m", CC: "cc-null"}, true},
+		{CardSession{ID: "s-other", Machine: "m", CC: "cc-docs"}, true}, // 같은 대화의 다른 행(보조 키)
+		{CardSession{ID: "s-work", Machine: "m", CC: "cc-work"}, false},
+		{CardSession{ID: "s-gone", Machine: "m", CC: "cc-gone"}, false},
+	} {
+		if got := ReachesAfterHandoff(in, c.conv); got != c.want {
+			t.Errorf("%+v: %v, want %v", c.conv, got, c.want)
+		}
+	}
+	if in.Asked.Only {
+		t.Fatal("ReachesAfterHandoff 가 부른 쪽 입력의 제한을 바꿨다")
 	}
 }
 

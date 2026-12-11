@@ -10,7 +10,8 @@ import (
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-// 답 대기열 줄(fd board): 받을 세션 없는 카드에 열린 답이 묶였으면 장 수 · 가장 오래 · 처방 한 줄, 0 장 · 칸 없음(옛 서버 · 안 물음)은 침묵,
+// 답 대기열 줄(fd board): 받을 세션 없는 카드에 열린 답이 묶였으면 장 수 · 가장 오래 · 처방 한 줄, 상한에 잘린 0 장은 「앞 N장에 없음」(침묵이
+// 아니다), 0 장 · 칸 없음(옛 서버 · 안 물음)은 침묵,
 // 못 읽었으면(파생 실패 receiver) 「못 읽음」이다 - 칸 없음을 「대기열 없음」으로 접지 않는다. 간단 · 자세히 둘 다 같은 줄이다.
 func TestReceiverWaitsLine(t *testing.T) {
 	at := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
@@ -26,8 +27,10 @@ func TestReceiverWaitsLine(t *testing.T) {
 		}, "답 대기열 2장(받을 세션 없음) · 가장 오래 1시간 30분 - fd-pickup 으로 맡는다"},
 		{"상한 넘음", func(v *service.BoardView) {
 			v.ReceiverWaits = &service.ReceiverWaits{Cards: 1, Count: 1, Oldest: &oldest, Clipped: true}
-		}, "답 대기열 1장(받을 세션 없음) · 가장 오래 1시간 30분 · 상한을 넘어 뒤 카드는 안 셌다 - fd-pickup 으로 맡는다"},
+		}, "답 대기열 1장(받을 세션 없음) · 가장 오래 1시간 30분 · 앞 500장만 셌다 - fd-pickup 으로 맡는다"},
 		{"0 장", func(v *service.BoardView) { v.ReceiverWaits = &service.ReceiverWaits{} }, ""},
+		{"상한 앞 0 장 · 뒤는 안 셈(실제 0 장과 다르다)", func(v *service.BoardView) { v.ReceiverWaits = &service.ReceiverWaits{Clipped: true} },
+			"답 대기열(받을 세션 없음) 앞 500장에 없음 · 뒤 카드는 안 셌다 - 보드에서 본다"},
 		{"칸 없음", func(*service.BoardView) {}, ""},
 		{"못 읽음", func(v *service.BoardView) {
 			v.Failures = []service.DerivedFailure{{Axis: service.AxisReceiver, Detail: "x"}}

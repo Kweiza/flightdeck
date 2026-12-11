@@ -96,8 +96,8 @@ type TurnWait struct {
 const turnWaitsChunk = 200
 
 // TurnWaitsIn 은 읽는 면 q 에서 프로젝트 project 의 카드마다(turns - 항목 id → 그 카드의 열린 물은 차례의 처음 진입 id) 답 대기를 낸다. 열린
-// 대상이 없는 카드는 결과에 없다. 묶음 규칙은 계획기와 같다(judge.NotificationAsked): 알림의 차례가 그 차례와 같거나 NULL(차례 묶음 앞의 옛
-// 알림 - 카드의 지금 차례를 따른다)이면 묶인 것이고, 0(차례 밖) · 다른 차례(끝난 차례)는 아니다. 질의는 프로젝트마다 묶음 하나다
+// 대상이 없는 카드는 결과에 없다. 묶음 규칙은 계획기 · 관문과 같은 judge.TurnBound 하나다: 알림의 차례가 그 차례와 같거나 NULL(차례 묶음 앞의
+// 옛 알림 - 카드의 지금 차례를 따른다)이면 묶인 것이고, 0(차례 밖) · 다른 차례(끝난 차례)는 아니다. 질의는 프로젝트마다 묶음 하나다
 // (notification_by_item).
 func TurnWaitsIn(ctx context.Context, q Reader, project string, turns map[string]int64) (map[string]TurnWait, error) {
 	ids := make([]string, 0, len(turns))
@@ -120,7 +120,11 @@ func TurnWaitsIn(ctx context.Context, q Reader, project string, turns map[string
 			if err := rs.Scan(&item, &turn, &count, &since); err != nil {
 				return err
 			}
-			if turn.Valid && turn.Int64 != turns[item] {
+			var bound *int64
+			if turn.Valid {
+				bound = &turn.Int64
+			}
+			if !judge.TurnBound(bound, judge.AskedOpen{Turn: turns[item]}) {
 				return nil
 			}
 			at, err := parseTime(since)
@@ -161,9 +165,11 @@ type ReceiverSession struct {
 	CC      string
 }
 
-// ReceiverSessionsIn 은 읽는 면 q 에서 범위 rq 안의 열린(done 아님) 세션 행을 대화(기계, cc)로 묶어 낸다(cc 가 빈 CLI 세션은 대화가 아니라
-// 뺀다). 대화 순서는 (기계, cc) 순이다. 상한을 넘으면 truncated 가 참이다(앞 ReceiverSessionMax 개만). 기기 관측 없이 원장 행만 본다 -
-// 닿음은 부른 쪽이 기기 관측(DeviceCandidatesIn)으로 따로 잰다.
+// ReceiverSessionsIn 은 읽는 면 q 에서 범위 rq 안의 열린 세션 행을 대화(기계, cc)로 묶어 낸다(cc 가 빈 CLI 세션은 대화가 아니라 뺀다).
+// 상한 앞에서 넘길 수 없는 대화를 거른다 - 경계 밖(세션 done · 기기 철회 - liveBoundsSQL, 받을 대상 판정의 InBounds 와 같은 술어)과 관측이
+// 하나도 없는 대화(conversation_seen 행 없음 - judge.HandoffFit 이 늘 target_gone 으로 거른다)다. 대화 순서는 마지막 관측 늦은 순(signal_at ·
+// device_at 가운데 늦은 것) · (기계, cc) 순이다 - 살아 있는 대화가 상한에 잘리지 않게. 상한을 넘으면 truncated 가 참이다(앞
+// ReceiverSessionMax 개만). 기기 세션 관측(device_session) 없이 원장 행만 본다 - 닿음은 부른 쪽이 기기 관측(DeviceCandidatesIn)으로 따로 잰다.
 func ReceiverSessionsIn(ctx context.Context, q Reader, rq ReceiverSessionQuery) ([]ReceiverSession, bool, error) {
 	scope, args := sessionScopeSQL(rq.Project, rq.Sessions, rq.Pairs)
 	out := []ReceiverSession{}
@@ -172,12 +178,16 @@ func ReceiverSessionsIn(ctx context.Context, q Reader, rq ReceiverSessionQuery) 
 	}
 	args = append([]any{string(model.SessionDone)}, args...)
 	args = append(args, ReceiverSessionMax+1)
-	err := eachRow(ctx, q, `SELECT max(s.id), s.machine_id, s.cc_session_id FROM session s
-		WHERE s.state <> ? AND s.cc_session_id <> '' AND (`+scope+`)
-		GROUP BY s.machine_id, s.cc_session_id ORDER BY s.machine_id, s.cc_session_id LIMIT ?`, args, "넘길 후보 대화",
+	err := eachRow(ctx, q, `SELECT max(s.id), s.machine_id, s.cc_session_id,
+			max(greatest(coalesce(cs.signal_at, ''), coalesce(cs.device_at, ''))) AS last_seen
+		FROM session s LEFT JOIN machine m ON m.id = s.machine_id
+		JOIN conversation_seen cs ON cs.machine_id = s.machine_id AND cs.cc_session_id = s.cc_session_id
+		WHERE `+liveBoundsSQL+` AND s.cc_session_id <> '' AND (`+scope+`)
+		GROUP BY s.machine_id, s.cc_session_id ORDER BY last_seen DESC, s.machine_id, s.cc_session_id LIMIT ?`, args, "넘길 후보 대화",
 		func(rs *rowSet) error {
 			var r ReceiverSession
-			if err := rs.Scan(&r.Session, &r.Machine, &r.CC); err != nil {
+			var last string
+			if err := rs.Scan(&r.Session, &r.Machine, &r.CC, &last); err != nil {
 				return err
 			}
 			out = append(out, r)

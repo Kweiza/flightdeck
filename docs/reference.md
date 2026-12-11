@@ -127,16 +127,23 @@ These fields read the expected values and candidates for the write that hands a 
   field is absent and `failures` carries a `receiver` line.
 - The waiting tally `receiver_waits{cards, count, oldest, clipped}`: `GET /api/v1/dashboard.json` (when the open queue is asked for) and
   `/ui/board.json` carry the same field. It is counted apart from the ledger's delivery waiting (a session can receive, but the doorbell
-  does not reach it). `fd board` prints "answer queue n cards (no session to receive) · oldest t" when it is not 0.
+  does not reach it). It counts only the first 500 cards in id order and sets `clipped` past that. `fd board` prints "answer queue n
+  cards (no session to receive) · oldest t" when it is not 0, and "none in the first 500 cards · later cards not counted" when it is 0 with
+  `clipped` (a real 0 stays silent).
 - `GET /api/v1/receivers?project=P&item=<id>` (the server board's `/ui/receivers.json` - the same handler): `{project, item, at, receiver,
   hold{holder, since, label}, candidates[], same_asker[], truncated}`. Candidates are the open conversations in the scope with the asker
   limit lifted (the card's project, its root, the conversations of the card's sessions) that pass the same target check as the handoff
-  write; the current asking conversation itself is left out. Each candidate has `session, machine, machine_name, cc, label, rung,
-  reachable, last_seen, alive_until, claims[], project, launch_rel, cleared_of_current, recommended`. `reachable` says whether the ledger
-  doorbell actually reaches it (session observations from the receiving account's devices) and `rung` is that ladder rung 1-5 (0 when not
-  reachable). Reachable candidates come first in rung order, unreachable ones after, latest observation first. `recommended` is the first
-  reachable one (a `/clear`-related candidate if it is reachable), and there is none while the asking conversation is alive or nothing is
-  reachable. `same_asker` lists the other cards whose receiver is the same conversation (with the handoff's expected `turn` · `mark` ·
+  write; the current asking conversation itself is left out. The receiving accounts are, per candidate, the ones after handing to that
+  conversation (a claim held by another conversation is released by the handoff) - the list equals the targets a handoff carrying the
+  right `release` accepts. Each candidate has `session, machine, machine_name, cc, label, rung, reachable, last_seen, alive_until, claims[],
+  claims_out_of_scope, project, launch_rel, cleared_of_current, recommended`. `reachable` says whether the ledger doorbell would reach it
+  after handing to it (the planner's own check for the handed turn - session observations from the receiving account's devices), and
+  `rung` is the order slot: the unrestricted ladder rung 1-5 when it sits on one, 6 when it is reachable but on no rung (a conversation
+  whose launch place is unknown or that was launched in a subdirectory of the root), 0 when not reachable. Reachable candidates come
+  first in rung order, unreachable ones after, latest observation first. `recommended` is the first reachable one (a `/clear`-related
+  candidate if it is reachable), and there is none while the asking conversation is alive or nothing is reachable - the candidate cap never
+  cuts it. `claims` are the cards that conversation holds that this card's project can read; the rest are only counted in
+  `claims_out_of_scope`. `same_asker` lists the other cards whose receiver is the same conversation (with the handoff's expected `turn` · `mark` ·
   hold). Caps: 32 candidates, 50 same-asker cards. A broken, repeated or empty query is 400 `bad_query` · `missing_project` ·
   `missing_item`; an unknown card is 404.
 - Recommendation (`pick` with no item): when the lead is a queued card with a bound answer it carries the marker

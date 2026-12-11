@@ -19,11 +19,12 @@ import (
 // AxisReceiver 는 받을 세션 칸 · 답 대기 집계의 실패 이름이다(Failures 한 줄 - 칸이 없는 것을 「받을 세션 있음」으로 읽지 않게).
 const AxisReceiver = "receiver"
 
-// receiverCardsMax 는 한 장(칸반 · 대시보드)에서 받을 세션 칸을 읽는 열린 물은 차례 카드의 상한이다(id 순 앞부터 - 넘으면 집계가 Clipped).
-const receiverCardsMax = 500
+// ReceiverCardsMax 는 한 장(칸반 · 대시보드)에서 받을 세션 칸을 읽는 열린 물은 차례 카드의 상한이다(id 순 앞부터 - 넘으면 집계가 Clipped,
+// 표시는 「앞 N장」).
+const ReceiverCardsMax = 500
 
 // ReceiverWaits 는 머리의 답 대기 집계다: 대기열 차례(받을 세션 없음 - none · quiet)에 열린 답이 묶인 카드 수(Cards), 그 답의 열린 대상 수
-// (Count), 가장 이른 답 시각(Oldest - 없으면 null), 상한(receiverCardsMax)을 넘어 뒤 카드를 안 셌는가(Clipped). 원장 「전달 대기」(KanbanSent -
+// (Count), 가장 이른 답 시각(Oldest - 없으면 null), 상한(ReceiverCardsMax)을 넘어 뒤 카드를 안 셌는가(Clipped). 원장 「전달 대기」(KanbanSent -
 // 받을 세션은 있는데 초인종이 안 닿는다)와 따로 센다.
 type ReceiverWaits struct {
 	Cards   int        `json:"cards"`
@@ -43,8 +44,8 @@ func (s *Service) openReceivers(ctx context.Context, project string, items []mod
 		}
 	}
 	slices.SortFunc(keys, func(a, b model.ItemRef) int { return strings.Compare(a.Item, b.Item) })
-	waits := &ReceiverWaits{Clipped: len(keys) > receiverCardsMax}
-	keys = keys[:min(len(keys), receiverCardsMax)]
+	waits := &ReceiverWaits{Clipped: len(keys) > ReceiverCardsMax}
+	keys = keys[:min(len(keys), ReceiverCardsMax)]
 	out := map[string]*board.Receiver{}
 	if len(keys) == 0 {
 		return out, waits
@@ -123,8 +124,12 @@ type ReceiverHold struct {
 }
 
 // ReceiverCandidate 는 넘길 후보 대화 하나다(받을 대상 판정 HandoffFit 을 지난 것만).
-//   - Rung: 원장 초인종 사다리(제한 없는 judge.DoorbellLadder)의 칸 번호 ①~⑤, 0 이면 닿지 않는다(Reachable 거짓 - 기기 세션 관측에 없다).
+//   - Reachable: 그 대화로 넘기면 원장 초인종이 닿는다 - 넘긴 뒤 계획기가 그 차례를 울리는 판정(judge.ReachesAfterHandoff - 후보를 수신자로
+//     고정한 사다리, 받는 계정은 넘긴 뒤의 것) 그대로다.
+//   - Rung: 순서 칸 - 닿는 후보가 제한 없는 사다리(judge.DoorbellLadder)의 ①~⑤ 에 섰으면 그 칸, 안 섰으면 6(judge.RungOffLadder - 띄운 자리를
+//     모르는 · 루트의 하위 디렉토리에서 띄운 대화), 닿지 않으면 0.
 //   - Project · LaunchRel: 그 세션 행의 프로젝트와 기기가 관측한 띄운 자리(닿지 않으면 nil - 모른다).
+//   - Claims · ClaimsOutOfScope: 그 대화가 쥔 살아 있는 선점 가운데 카드 프로젝트의 읽기 범위 안 좌표와, 범위 밖의 수.
 //   - ClearedOfCurrent: 지금 물은 세션 행이 /clear 로 연 그 대화다.
 //   - Recommended: 추천 후보(judge.OrderReceiverCandidates).
 type ReceiverCandidate struct {
@@ -138,6 +143,7 @@ type ReceiverCandidate struct {
 	LastSeen         *time.Time      `json:"last_seen"`
 	AliveUntil       *time.Time      `json:"alive_until"`
 	Claims           []model.ItemRef `json:"claims"`
+	ClaimsOutOfScope int             `json:"claims_out_of_scope"`
 	Project          string          `json:"project"`
 	LaunchRel        *string         `json:"launch_rel"`
 	ClearedOfCurrent bool            `json:"cleared_of_current"`
@@ -179,9 +185,10 @@ const (
 // 같은 GateTargetProject 이고, 없는 카드는 store.ErrNotFound(404)다.
 //
 // 후보 범위는 제한을 푼 사다리 범위다(ladderScopeOf 에 물은 세션 제한을 비운 카드 - 카드 프로젝트 · 그 루트 · 카드 세션의 대화): 물은 세션이
-// 「없음」이거나 살아 있는 카드에서도 다른 대화가 후보로 선다. 닿음은 원장 초인종이 실제로 쓰는 재료 하나(받는 계정마다의 기기 세션 관측 -
-// accountLadders · judge.DoorbellLadder)이고, 닿지 않는 열린 대화는 원장 세션 행(store.ReceiverSessionsIn)에서 온다. 후보마다 받을 대상
-// 판정(judge.HandoffFit - 넘기기 쓰기와 같은 재료 · 같은 now)을 지난 것만 싣고, 지금 물은 대화 자신은 뺀다(칸 receiver 가 그 대화다).
+// 「없음」이거나 살아 있는 카드에서도 다른 대화가 후보로 선다. 후보 대화는 받는 계정마다의 기기 세션 관측(accountLadders - 원장 초인종이 쓰는
+// 재료)과 원장 세션 행(store.ReceiverSessionsIn - 관측 없는 열린 대화)에서 온다. 후보마다 그 대화로 넘긴 뒤의 받는 계정으로 받을 대상 판정
+// (judge.HandoffFit - 넘기기 쓰기와 같은 재료 · 같은 함수 · 같은 now)을 지난 것만 싣고, 닿음은 넘긴 뒤 계획기의 판정(judge.ReachesAfterHandoff)
+// 이다. 지금 물은 대화 자신은 뺀다(칸 receiver 가 그 대화다).
 func (s *Service) Receivers(ctx context.Context, project, item string) (ReceiversView, error) {
 	project, err := s.GateTargetProject(ctx, "", strings.TrimSpace(project))
 	if err != nil {
@@ -201,7 +208,11 @@ func (s *Service) Receivers(ctx context.Context, project, item string) (Receiver
 		if err != nil {
 			return err
 		}
-		if out.Hold, err = receiverHold(t, project, item); err != nil {
+		hold, err := t.HandoffHoldOf(project, item)
+		if err != nil {
+			return err
+		}
+		if out.Hold, err = holdView(t, hold); err != nil {
 			return err
 		}
 		rc := got[key]
@@ -209,7 +220,7 @@ func (s *Service) Receivers(ctx context.Context, project, item string) (Receiver
 			return nil
 		}
 		out.Receiver = rc
-		if out.Candidates, out.Truncated, err = s.receiverCandidates(ctx, t, project, item, out.Hold, rc, now); err != nil {
+		if out.Candidates, out.Truncated, err = s.receiverCandidates(ctx, t, project, item, hold, rc, now); err != nil {
 			return err
 		}
 		same, clipped, err := sameAskerCards(ctx, t, project, item, rc)
@@ -225,11 +236,20 @@ func (s *Service) Receivers(ctx context.Context, project, item string) (Receiver
 // receiverHold 는 카드의 살아 있는 쥠과 그 점유 대화의 표지다(없으면 nil).
 func receiverHold(t *store.Tx, project, item string) (*ReceiverHold, error) {
 	h, err := t.HandoffHoldOf(project, item)
-	if err != nil || h.Holder == "" {
+	if err != nil {
 		return nil, err
+	}
+	return holdView(t, h)
+}
+
+// holdView 는 쥠 h 의 표시 꼴이다(쥠이 없으면 nil).
+func holdView(t *store.Tx, h judge.HandoffHold) (*ReceiverHold, error) {
+	if h.Holder == "" {
+		return nil, nil
 	}
 	label := ""
 	if h.HolderConv.CC != "" {
+		var err error
 		if label, err = conversationLabel(t, h.HolderConv); err != nil {
 			return nil, err
 		}
@@ -237,15 +257,9 @@ func receiverHold(t *store.Tx, project, item string) (*ReceiverHold, error) {
 	return &ReceiverHold{Holder: h.Holder, Since: h.Since, Label: label}, nil
 }
 
-// reachInfo 는 닿는 대화 하나의 사다리 자리다(가장 앞 칸 · 그 칸의 세션 · 기기 관측).
-type reachInfo struct {
-	rung int
-	cand store.DeviceCandidate
-}
-
-// reachableConversations 는 계정 사다리들(per)에 선 대화마다 가장 앞 칸이다(같은 칸이면 세션 id 가 작은 쪽 - 고르는 순서가 읽기 순서와
-// 무관하다). 「닿음」은 이 맵에 있다는 것 하나다 - 원장 초인종과 같은 기기 관측 · 같은 사다리(judge.DoorbellLadder). 순수 함수다.
-func reachableConversations(per []accountLadder) map[store.MachineCC]reachInfo {
+// ladderRungs 는 계정 사다리들(per - 제한 없는 범위)에 선 대화마다 가장 앞 칸이다(같은 칸이면 세션 id 가 작은 쪽 - 고르는 순서가 읽기 순서와
+// 무관하다). 순서에만 쓴다 - 「닿음」은 후보를 수신자로 고정한 판정(judge.ReachesAfterHandoff)이다. 순수 함수다.
+func ladderRungs(per []accountLadder) map[store.MachineCC]reachInfo {
 	reach := map[store.MachineCC]reachInfo{}
 	for _, a := range per {
 		obs := make(map[string]store.DeviceCandidate, len(a.Cands))
@@ -268,8 +282,29 @@ func reachableConversations(per []accountLadder) map[store.MachineCC]reachInfo {
 	return reach
 }
 
+// reachInfo 는 사다리에 선 대화 하나의 자리다(가장 앞 칸 · 그 칸의 세션 · 기기 관측).
+type reachInfo struct {
+	rung int
+	cand store.DeviceCandidate
+}
+
+// reachAfterHandoff 는 대화 to 로 넘긴 뒤 받는 계정 recipients 가운데 하나라도 원장 초인종이 그 대화에 닿나다 - 계획기가 넘긴 차례를 울리는
+// 판정(judge.ReachesAfterHandoff - 물은 세션 제한 사다리) 그대로다. 순수 함수다.
+func reachAfterHandoff(per []accountLadder, recipients []string, to judge.CardSession) bool {
+	for _, a := range per {
+		if slices.Contains(recipients, a.Account) && judge.ReachesAfterHandoff(a.In, to) {
+			return true
+		}
+	}
+	return false
+}
+
 // receiverCandidates 는 카드의 넘길 후보와 그 상한 넘침이다(Receivers 의 머리말).
-func (s *Service) receiverCandidates(ctx context.Context, t *store.Tx, project, item string, hold *ReceiverHold, rc *board.Receiver,
+//
+// ★ 후보마다 그 대화로 넘긴 **뒤**의 받는 계정으로 거른다(hold.HolderAfter - 넘기기 쓰기 planHandoff 와 같은 함수): 다른 대화가 쥔 카드는 넘기면
+// 쥠이 풀려 받는 계정이 바뀐다. 그래서 받는 계정은 많아야 둘(쥠 유지 · 풂)이고, 기기 관측은 두 집합의 합에서 읽는다 - 목록이 「올바른 풀기를
+// 실은 넘기기 쓰기가 받는 대상」과 같다.
+func (s *Service) receiverCandidates(ctx context.Context, t *store.Tx, project, item string, hold judge.HandoffHold, rc *board.Receiver,
 	now time.Time) ([]ReceiverCandidate, bool, error) {
 	r := t.Reader()
 	card, keys, err := cardSessionsIn(ctx, r, project, item)
@@ -277,23 +312,48 @@ func (s *Service) receiverCandidates(ctx context.Context, t *store.Tx, project, 
 		return nil, false, err
 	}
 	card.Asked = judge.AskedLimit{} // 제한 푼 범위 - 물은 세션 제한은 읽기 앞에서 비운다(순위에서만 풀지 않는다)
-	_, accounts, err := store.CardRecipientsIn(ctx, r, project, item)
-	if err != nil {
-		return nil, false, err
+	recipientsOf := map[string][]string{}
+	var accounts []string
+	for _, h := range []string{hold.Holder, ""} {
+		if _, ok := recipientsOf[h]; ok {
+			continue
+		}
+		got, err := t.RecipientsAfter(project, item, h)
+		if err != nil {
+			return nil, false, err
+		}
+		recipientsOf[h] = got
+		accounts = append(accounts, got...)
 	}
+	slices.Sort(accounts)
+	accounts = slices.Compact(accounts)
 	_, per, err := s.accountLadders(ctx, r, project, card, keys, accounts, now)
 	if err != nil {
 		return nil, false, err
 	}
-	reach := reachableConversations(per)
+	rungs := ladderRungs(per)
 	sc := ladderScopeOf(project, card, keys)
 	rows, truncated, err := store.ReceiverSessionsIn(ctx, r, store.ReceiverSessionQuery{Project: sc.Project, Sessions: sc.Sessions, Pairs: sc.pairs()})
 	if err != nil {
 		return nil, false, err
 	}
+	// 대화마다 대표 세션 행: 사다리 칸에 선 세션, 그다음 기기 관측 후보(세션 id 작은 쪽), 그다음 원장 행(가장 새 행). 기기 관측 후보는 띄운
+	// 자리(launch_rel)의 재료다.
+	observed := map[store.MachineCC]store.DeviceCandidate{}
+	for _, a := range per {
+		for _, c := range a.Cands {
+			k := store.MachineCC{Machine: c.Session.MachineID, CC: c.Session.CCSessionID}
+			if prev, ok := observed[k]; k.CC != "" && (!ok || c.Session.ID < prev.Session.ID) {
+				observed[k] = c
+			}
+		}
+	}
+	for k, ri := range rungs {
+		observed[k] = ri.cand
+	}
 	sessions := map[store.MachineCC]string{}
-	for k, ri := range reach {
-		sessions[k] = ri.cand.Session.ID
+	for k, c := range observed {
+		sessions[k] = c.Session.ID
 	}
 	for _, row := range rows {
 		k := store.MachineCC{Machine: row.Machine, CC: row.CC}
@@ -301,18 +361,9 @@ func (s *Service) receiverCandidates(ctx context.Context, t *store.Tx, project, 
 			sessions[k] = row.Session
 		}
 	}
-	holder := ""
-	if hold != nil {
-		holder = hold.Holder
-	}
-	recipients, err := t.RecipientsAfter(project, item, holder)
-	if err != nil {
-		return nil, false, err
-	}
 	scopes := map[string]bool{}
 	byID := map[string]ReceiverCandidate{}
 	var order []judge.ReceiverCandidate
-	var convs []store.MachineCC
 	for k, id := range sessions {
 		if k.Machine == rc.Machine && k.CC == rc.CC {
 			continue // 지금 물은 대화 자신(칸 receiver)
@@ -331,6 +382,7 @@ func (s *Service) receiverCandidates(ctx context.Context, t *store.Tx, project, 
 			}
 			scopes[tgt.Project] = inScope
 		}
+		recipients := recipientsOf[hold.HolderAfter(tgt.Target.Session.CardSession)]
 		if judge.HandoffFit(tgt.Target, judge.HandoffCard{Recipients: recipients, InScope: inScope}, now) != "" {
 			continue
 		}
@@ -343,32 +395,64 @@ func (s *Service) receiverCandidates(ctx context.Context, t *store.Tx, project, 
 				c.AliveUntil = &until
 			}
 		}
-		if ri, ok := reach[k]; ok {
-			c.Rung, c.Reachable, c.LaunchRel = ri.rung, true, ri.cand.Obs.LaunchRel
+		if reachAfterHandoff(per, recipients, judge.CardSession{ID: id, Machine: k.Machine, CC: k.CC}) {
+			c.Rung, c.Reachable, c.LaunchRel = judge.RungOffLadder, true, observed[k].Obs.LaunchRel
+			if ri, ok := rungs[k]; ok {
+				c.Rung = ri.rung
+			}
 		}
 		byID[id] = c
 		order = append(order, judge.ReceiverCandidate{Session: id, Rung: c.Rung, LastSeen: c.LastSeen, Cleared: c.ClearedOfCurrent})
-		convs = append(convs, k)
 	}
 	rec := judge.OrderReceiverCandidates(order, judge.ReceiverState(rc.State))
+	order, rec, clipped := clipKeepingRecommended(order, rec, ReceiverCandidatesMax)
+	truncated = truncated || clipped
+	convs := make([]store.MachineCC, 0, len(order))
+	for _, o := range order {
+		c := byID[o.Session]
+		convs = append(convs, store.MachineCC{Machine: c.Machine, CC: c.CC})
+	}
 	claims, err := store.ConversationClaimsIn(ctx, r, convs)
 	if err != nil {
 		return nil, false, err
 	}
-	out := make([]ReceiverCandidate, 0, min(len(order), ReceiverCandidatesMax))
+	// 쥔 카드 좌표는 카드 프로젝트의 읽기 범위(워크스페이스 관문 - 보드의 다른 카드 좌표와 같은 판정) 안만 싣고 밖은 수만 남긴다.
+	claimScopes := map[string]bool{project: true}
+	out := make([]ReceiverCandidate, 0, len(order))
 	for i, o := range order {
-		if i == ReceiverCandidatesMax {
-			truncated = true
-			break
-		}
 		c := byID[o.Session]
 		c.Recommended = i == rec
-		if got := claims[store.MachineCC{Machine: c.Machine, CC: c.CC}]; got != nil {
-			c.Claims = got
+		for _, ref := range claims[store.MachineCC{Machine: c.Machine, CC: c.CC}] {
+			in, ok := claimScopes[ref.Project]
+			if !ok {
+				if in, err = pickInScope(ctx, t.Scope(), project, ref.Project); err != nil {
+					return nil, false, err
+				}
+				claimScopes[ref.Project] = in
+			}
+			if in {
+				c.Claims = append(c.Claims, ref)
+			} else {
+				c.ClaimsOutOfScope++
+			}
 		}
 		out = append(out, c)
 	}
 	return out, truncated, nil
+}
+
+// clipKeepingRecommended 는 순서대로 놓인 후보 order(추천 자리 rec, 없으면 -1)를 max 개로 자른다. 추천은 자르기에서 빠지지 않는다 - 상한 밖이면
+// 남는 마지막 자리로 올리고 나머지 순서는 그대로 둔다. 잘린 순서 · 그 안의 추천 자리 · 잘렸나를 낸다. 순수 함수다.
+func clipKeepingRecommended(order []judge.ReceiverCandidate, rec, max int) ([]judge.ReceiverCandidate, int, bool) {
+	if len(order) <= max {
+		return order, rec, false
+	}
+	if rec >= max {
+		moved := order[rec]
+		copy(order[max:rec+1], order[max-1:rec])
+		order[max-1], rec = moved, max-1
+	}
+	return order[:max], rec, true
 }
 
 // sameAskerCards 는 프로젝트 project 의 다른 열린 물은 차례 카드 가운데 받을 세션이 rc 의 대화와 같은 것이다(id 순, 상한 ReceiverSameAskerMax

@@ -561,6 +561,8 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 			if err := s.refuseOpenChildren(ctx, t, fresh, in.SessionID); err != nil {
 				return err
 			}
+		} else if err := s.handedOffBeforeHeld(ctx, t, proj.ID, fresh, in); err != nil {
+			return err
 		}
 		// 발자국은 잠금 안에서 다시 읽은 경로(fresh)로 남긴다 - 잠금 전 읽기 뒤에 개정된 경로를 옛 값으로 남기면 실제 겹침을 놓친다.
 		inside := make([]string, 0, len(fresh.Paths))
@@ -2086,4 +2088,28 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (Ad
 	s.log.InfoContext(ctx, "항목 등록",
 		"project", in.Project, "session_id", in.SessionID, "item", it.ID, "count", len(it.After))
 	return AddedItem{Item: saved, ParentFlattenedFrom: flattened, Notification: notified}, nil
+}
+
+// handedOffBeforeHeld 는 남이 쥔(새 선점이 아닌) 열린 물은 차례 카드의 pick 에서, 그 차례가 넘겨졌고(judge.HandedBoard · HandedPick) 부른 대화가
+// 받을 대화가 아니면 claim_held 대신 409 handed_off 를 낸다 - 넘겨받은 대화가 먼저 집은 뒤의 옛 대화도 넘긴 직후와 같은 코드 · 처방(「한 일은
+// 판단으로 남겨라」)을 받는다. 관문과 같은 순서로 이 잠금 안에서 주체 · 세션을 다시 잰 뒤 관문(askerGate)을 잰다. 넘겨지지 않은 차례는 관문을
+// 안 탄다 - 그 pick 은 지금처럼 ClaimItem 이 claim_held 로 거절한다(점유 거절이 asker_only 보다 앞이다).
+func (s *Service) handedOffBeforeHeld(ctx context.Context, t *store.Tx, project string, fresh model.Item, in PickInput) error {
+	if fresh.State.Closed() || !judge.AskedTurnOpen(fresh.Labels) {
+		return nil
+	}
+	open, err := t.AskedTurn(project, fresh.ID)
+	if err != nil {
+		return err
+	}
+	if open.Handed == "" {
+		return nil
+	}
+	if _, err := s.requireWriterAs(ctx, t, writeProbe{sessionID: in.SessionID}, "pick"); err != nil {
+		return err
+	}
+	if _, _, err := s.askerGate(ctx, t, judge.GatePick, project, fresh.ID, in.SessionID, in.SessionCC, judge.GateWant{}); err != nil {
+		return err
+	}
+	return nil
 }
