@@ -5,11 +5,14 @@ package main
 import (
 	"context"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -351,25 +354,90 @@ func TestAgent401Reasons(t *testing.T) {
 	}
 }
 
-// 역할 바꾸기 · 재인가의 끊김(: bye reauth)은 같은 토큰으로 곧 다시 붙고, 다시 붙은 뒤 PUT 은 차지가 아니다(지금 gen · seq + 1).
-func TestAgentRoleReconnect(t *testing.T) {
-	r := newAgentRig(t)
-	r.start()
-	c1 := r.f.nextConn(t)
-	waitFor(t, "첫 PUT", func() bool { return len(r.f.putsCopy()) >= 1 })
-	c1.write(": bye reauth\n\n")
-	c1.close()
-	c2 := r.f.nextConn(t)
-	if c2.auth != c1.auth || c2.auth != "Bearer "+agentTestToken {
-		t.Fatal("다시 붙을 때 같은 기기 토큰을 안 실었다")
-	}
-	waitFor(t, "다시 붙은 뒤 PUT", func() bool { return len(r.f.putsCopy()) >= 2 })
-	puts := r.f.putsCopy()
-	if puts[0].Gen != 0 || puts[1].Gen != 1 || puts[1].PrevGen != nil || puts[1].Seq != puts[0].Seq+1 || puts[1].Run != puts[0].Run {
-		t.Fatalf("PUT = %+v, 첫째만 차지(gen 0)이고 둘째는 gen 1 · seq + 1 · 같은 run 이어야 한다", puts)
-	}
-	if st := r.state().Live; st.Stopped != "" {
-		t.Fatalf("재인가 끊김에 멈췄다: %q", st.Stopped)
+// 서버가 연 스트림을 닫는 작별(`: bye <사유>` + EOF)은 사유와 무관하게 한 길이다: 같은 토큰 · 같은 커서로 백오프(ready 의 retry 2초 + 지터
+// 1초 안) 뒤 다시 붙고, 다시 붙은 ready 가 미확인 맞추기와 세션 목록 PUT 을 다시 깨운다. 멈추지 않고, status 경고 칸을 안 바꾸고, 사유는 로그
+// 한 줄뿐이다.
+//   - reauth: 역할 바꾸기 · 재인가. REST 가 정상이라 다시 붙은 뒤 PUT 은 차지가 아니다(지금 gen · seq + 1).
+//   - unheard: 서버가 그 기기를 240초 넘게 못 들어 끊었다 - 여기서는 REST 가 인증 입구 앞에서 429 로만 돌아오는 살아 있는 기기(알려진 오탐)다.
+//
+// 잠그는 것: agent 를 안 바꾸는 근거(unheard 도 reauth 와 같은 비용)와 「경고 없음」 - 작별 하나로는 REST 장애 · 잠자기 · 훑기 지연을 못 가르므로
+// 경고를 지금 안 낸다. unheard 경고를 넣는 날 이 표의 기대를 바꾼다.
+func TestAgentByeReconnect(t *testing.T) {
+	for _, tc := range []struct {
+		reason      string
+		restRefused bool // 참이면 미확인 맞추기 · 세션 목록 PUT 이 늘 429(인증 앞 속도 제한)
+	}{{"reauth", false}, {"unheard", true}} {
+		t.Run(tc.reason, func(t *testing.T) {
+			r := newAgentRig(t)
+			r.k.Rescan = time.Hour // 세션 목록 PUT 은 ready 가 깨울 때만 - 다시 붙은 뒤의 PUT 이 그 ready 의 것이다
+			// 다시 붙기(둘째 스트림 요청)를 잡아 두는 자리 - 작별을 처리하고 다음 ready 가 경고 칸을 비우기 전의 상태를 읽는다.
+			entered, gate := make(chan struct{}, 1), make(chan struct{})
+			var once sync.Once
+			open := func() { once.Do(func() { close(gate) }) }
+			t.Cleanup(open)
+			r.f.set(func() {
+				r.f.streamFn = func(n int, _ *http.Request) *fakeReply {
+					if n == 2 {
+						entered <- struct{}{}
+						<-gate
+					}
+					return nil
+				}
+				if tc.restRefused {
+					r.f.putFn = func(int, model.DeviceSessionsPut) *fakeReply {
+						return fdErrReply(http.StatusTooManyRequests, "rate_limited", nil)
+					}
+					r.f.unackedFn = func(url.Values) *fakeReply { return fdErrReply(http.StatusTooManyRequests, "rate_limited", nil) }
+				}
+			})
+			r.start()
+			c1 := r.f.nextConn(t)
+			wantWarn := ""
+			if tc.restRefused {
+				wantWarn = putRefusedWarn(http.StatusTooManyRequests) // 작별 앞에 이미 있던 경고 - 작별이 이것을 바꾸지 않는다
+			}
+			waitFor(t, "첫 PUT · 미확인 맞추기 · 붙음 기록", func() bool {
+				st := r.state().Live
+				return len(r.f.putsCopy()) == 1 && r.f.unackedCount() == 1 && st.Connected && st.Warn == wantWarn
+			})
+			c1.write(notifyText(7, model.RingOutside))
+			waitFor(t, "커서 7", r.cursorIs(7))
+			c1.write(": ping\n\n")
+			c1.write(": ping\n\n")
+			c1.write(": bye " + tc.reason + "\n\n")
+			// 끊기는 작별이 닿은 뒤에 - 가짜 서버는 쓰기와 닫기를 한 select 로 받아 순서를 안 지킨다.
+			waitFor(t, "작별 사유가 로그에", func() bool { return strings.Contains(r.logs.String(), "reason="+tc.reason) })
+			c1.close()
+
+			waitChan(t, entered, "다시 붙기")
+			waitFor(t, "끊김 기록", func() bool { return !r.state().Live.Connected })
+			if st := r.state().Live; st.Stopped != "" || st.Warn != wantWarn {
+				t.Fatalf("작별 뒤 상태 = 멈춤 %q 경고 %q - 멈춤 없이 경고 칸 %q 그대로여야 한다", st.Stopped, st.Warn, wantWarn)
+			}
+			open()
+			c2 := r.f.nextConn(t)
+			if c2.auth != c1.auth || c2.auth != "Bearer "+agentTestToken || c2.lastID != "7" {
+				t.Fatalf("다시 붙기 = 토큰 %t · Last-Event-ID %q - 같은 기기 토큰 · 커서 7 이어야 한다", c2.auth == c1.auth, c2.lastID)
+			}
+			b := r.backoffsCopy()
+			if len(b) != 1 || b[0].Retry != 2*time.Second || b[0].Fails != 0 || b[0].RetryAfter != 0 {
+				t.Fatalf("백오프 입력 = %+v, ready 의 retry 2초 · 실패 수 0 · Retry-After 없음 하나여야 한다", b)
+			}
+			if lo, hi := judge.Backoff(b[0], 0), judge.Backoff(b[0], math.Nextafter(1, 0)); lo != 2*time.Second || hi >= 3*time.Second {
+				t.Fatalf("백오프 %v ~ %v - 2초 이상 3초 미만이어야 한다", lo, hi)
+			}
+			waitFor(t, "다시 붙은 ready 뒤 미확인 맞추기 · PUT", func() bool { return len(r.f.putsCopy()) == 2 && r.f.unackedCount() == 2 })
+			puts := r.f.putsCopy()
+			if puts[1].Seq != puts[0].Seq+1 || puts[1].Run != puts[0].Run {
+				t.Fatalf("PUT = %+v, 둘째는 seq + 1 · 같은 run 이어야 한다(같은 실행의 다음 목록)", puts)
+			}
+			if !tc.restRefused && (puts[0].Gen != 0 || puts[1].Gen != 1 || puts[1].PrevGen != nil) {
+				t.Fatalf("PUT = %+v, 첫째만 차지(gen 0)이고 둘째는 gen 1 이어야 한다", puts)
+			}
+			if st := r.state().Live; st.Stopped != "" {
+				t.Fatalf("%s 작별에 멈췄다: %q", tc.reason, st.Stopped)
+			}
+		})
 	}
 }
 

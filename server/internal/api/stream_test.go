@@ -178,8 +178,14 @@ func (f *streamFixture) dialWith(t *testing.T, client *http.Client, base, path s
 		cancel()
 		return nil, resp.StatusCode, string(b)
 	}
-	d := &devStream{cancel: cancel, frames: make(chan devFrame, 8192), fin: make(chan streamEnd, 1)}
 	t.Cleanup(cancel)
+	return readDevStream(resp, cancel), http.StatusOK, ""
+}
+
+// readDevStream 은 200 스트림 응답을 끝까지 읽는 고루틴을 띄운다. t 를 안 쓰므로 시험 고루틴 밖(동시 다시 붙기)에서도 부른다 - cancel 의
+// 정리는 부르는 쪽 몫이다.
+func readDevStream(resp *http.Response, cancel context.CancelFunc) *devStream {
+	d := &devStream{cancel: cancel, frames: make(chan devFrame, 8192), fin: make(chan streamEnd, 1)}
 	go func() {
 		defer resp.Body.Close()
 		br := bufio.NewReader(resp.Body)
@@ -214,7 +220,7 @@ func (f *streamFixture) dialWith(t *testing.T, client *http.Client, base, path s
 			}
 		}
 	}()
-	return d, http.StatusOK, ""
+	return d
 }
 
 // open 은 기기 스트림을 열고 첫 프레임(ready)을 받아 낸다. 200 이 아니면 세운다.
