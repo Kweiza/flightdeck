@@ -340,9 +340,6 @@ through the same authorisation as `/act` (the 403 table above).
   `fd inbox` ends with "accountless ledger" - move to the accounts stage (README "Moving to the accounts stage"). Fields and errors are in
   README "Board notifications: `fd inbox`".
 
-This path stays as a compatibility path and is not split per conversation - cards another conversation asked show too (fd's asked-turn
-gate refuses handling them with 409 `asker_only`). Sessions read `fd inbox` (see the receiving session's rule below).
-
 After handling, tidy the labels: close with `finish` when confirmed; `--rm status:owner-done --add status:running` when starting work;
 `--rm status:owner-done --add status:owner` to ask a person again (a new server removes both spellings for an old-spelling removal).
 
@@ -382,8 +379,15 @@ version (no asking-session field) and actions outside the turn (a new job `statu
 five steps. An answer is bound to the turn it was given in: if the card is asked again or goes running, that answer's doorbell stops (a stale
 answer does not ring the new asking session). Even with an
 empty ladder the answer is in the ledger and shows in the inbox a session reads when it wakes - as the asking conversation's share while
-that conversation is alive, otherwise under "받을 세션 없음 - pick 하면 맡는다" (no session to receive - pick to take it) (see the
-receiving-session rules below).
+that conversation is alive, otherwise in the queue (no session to receive) (see the receiving-session rules below).
+
+**Handing over** (2026-12-11): on the server board a person hands an open asked turn's receiving conversation to another coordinating
+conversation - from the card detail's "Receiving conversation" section or the kanban head line "Cards without a receiver: n" (even while
+the asking conversation is alive - the confirmation dialog shows its last sighting and a /clear hint). After the handover that turn's
+answers ring only the new conversation, and a held claim is reclaimed in the same transaction ("Reclaim and hand off"). When the old
+conversation handles that card (pick · finish · human-state labels · manual ack) it gets 409 `handed_off` (if it held the claim, the board
+handover released it too) - leave what you did as a judgment (`note`, the receiving conversation reads it) and let go. When another coordinating conversation `pick`s a card with no session to receive, that conversation becomes the receiver (taken
+from the queue).
 
 The receiving session sees exactly these two lines (the first is the preview line):
 
@@ -432,12 +436,16 @@ session) and this section, never by the notice text. Whatever the notice says (a
 
 1. Do not drop the current work. On your turn read your account's notifications **directly**: `fd inbox` (unacknowledged notifications, cards
    back from the human's turn, recent human notes). `fd inbox` called inside a session shows only that conversation's share: cards another
-   live conversation asked are hidden and only counted, and cards with no asking session or whose asking conversation went quiet gather under
-   "받을 세션 없음 - pick 하면 맡는다" (notifications outside a turn and older ones all show). Use the notice's card id only to choose what to
-   look at first. Notes are the latest ones only; after a long gap read each card with `fd show`.
+   live conversation asked are hidden and only counted, and cards with no asking session or whose asking conversation went quiet (the queue)
+   are not this conversation's share either - one line counts them, "대기열(받을 세션 없음) n장" (queue, no session to receive: n cards).
+   Look at a queued card in `fd board` and `fd pick` it **only when you take it on** - picking makes that conversation the receiver. An old
+   notification with no turn binding follows its card's share; notifications outside a turn or of an ended turn all show. In a session whose
+   conversation cannot be decided (`FD_SESSION` has no conversation) `fd inbox` prints no list. A card marked "넘겨받음" (handed over) is a
+   turn handed to this conversation on the board - this conversation has no earlier context, so read the card body and judgments
+   (`fd show`) first. Use the notice's card id only to choose what to look at first. Notes are the latest ones only; after a long gap read each card with `fd show`.
 2. **`fd pick <card id>` before handling a card** (the id from the `fd inbox` response, not from the notice). If it is refused because another
    session holds it or because it is the asking session's share (409 `asker_only`), skip it (it is theirs; two sessions must not do the same
-   work). That refusal releases nothing, so drop a claim you hold with `fd pick --leave` and a landing lane you hold with `fd land --leave`.
+   work). A card handed to another conversation on the board (409 `handed_off`) is let go too. That refusal releases nothing, so drop a claim you hold with `fd pick --leave` and a landing lane you hold with `fd land --leave`.
    `fd pick` a card you already hold too (a resume) - the asking conversation's resume acknowledges that turn's answers (another
    session's resume does not). Comments on closed cards are read without claiming.
 3. Handle as in "Where the coordinator reads": `finish` when confirmed (releases the claim), keep the claim with `status:running` to continue

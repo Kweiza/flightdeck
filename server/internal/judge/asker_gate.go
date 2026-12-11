@@ -305,6 +305,17 @@ func TurnBoundAck(notifTurn *int64, open AskedOpen) bool {
 	return notifTurn != nil && *notifTurn > 0 && open.Turn > 0 && *notifTurn == open.Turn
 }
 
+// InboxTurnBound 는 가른 수신함에서 알림 하나가 그 카드의 몫(InboxShare)을 따르나다. 순수 함수다. 계획기가 그 알림을 카드의 지금 물은 세션
+// 제한으로 울리는 알림(NotificationAsked 가 카드의 제한을 내는 것)과 같은 집합이다: 지금 열린 물은 차례에 묶인 알림(TurnBoundAck)과 차례
+// 묶음이 없는 이 판 앞의 옛 알림(notification.turn NULL - 카드의 지금 차례를 따른다). 0(차례 밖에서 난 알림) · 끝난 차례의 알림 · 열린 물은
+// 차례가 아닌 카드의 알림은 따르지 않는다(지금처럼 보인다).
+//
+// ★ 손 확인 · 일반 활동의 확인 규칙(TurnBoundAck)은 그대로다 - 옛 알림을 일반 활동이 확인하던 동작을 바꾸지 않는다. 이것은 수신함의
+// 보이기 몫만이다(남의 차례 몫인 옛 알림이 부른 대화에 「내 답」으로 보이지 않게).
+func InboxTurnBound(notifTurn *int64, open AskedOpen) bool {
+	return open.Turn > 0 && (notifTurn == nil || TurnBoundAck(notifTurn, open))
+}
+
 // CloseHeldTurn 은 finish 의 관문 입력 in · 판정 v 로 그 닫기가 「확인」으로 적지 않을 열린 물은 차례(처음 진입 id)다. 0 이면 거르지
 // 않는다(지금처럼 쓴 계정 몫은 확인 · 다른 계정 몫은 처리됨). 순수 함수다.
 //

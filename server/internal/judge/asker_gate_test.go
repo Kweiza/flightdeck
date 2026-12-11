@@ -225,6 +225,39 @@ func TestTurnBoundAck(t *testing.T) {
 	}
 }
 
+// 수신함 가르기에서 알림이 카드의 몫을 따르는 것은 지금 열린 물은 차례에 묶인 알림과 묶음 없는 옛 알림(turn NULL)이다. 같은 집합을 계획기가
+// 카드의 지금 물은 세션 제한으로 울린다(NotificationAsked 가 카드 제한 · 멈추지 않음) - 0 · 끝난 차례는 그 제한 밖이다.
+func TestInboxTurnBound(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	card := AskedLimit{Only: true, Asker: &CardSession{ID: "s", Machine: "m", CC: "c"}}
+	for _, c := range []struct {
+		name  string
+		notif *int64
+		open  int64
+		want  bool
+	}{
+		{"turn NULL(이 판 앞의 알림) - 카드의 지금 차례를 따른다", nil, 7, true},
+		{"turn NULL · 열린 물은 차례 아님", nil, 0, false},
+		{"turn 0(차례 밖에서 난 알림)", n(0), 7, false},
+		{"같은 차례", n(7), 7, true},
+		{"다른 차례(다시 물음)", n(6), 7, false},
+		{"차례 닫힘", n(7), 0, false},
+	} {
+		open := AskedOpen{Turn: c.open, Asked: card}
+		if got := InboxTurnBound(c.notif, open); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+		limit := AskedLimit{}
+		if c.open > 0 {
+			limit = card
+		}
+		got, stop := NotificationAsked(c.notif, c.open, limit)
+		if planned := c.open > 0 && !stop && got.Only && got.Asker == card.Asker; planned != c.want {
+			t.Errorf("%s: 수신함 몫 %v 와 계획기의 카드 제한 %v(%+v, stop %v)가 다르다", c.name, c.want, planned, got, stop)
+		}
+	}
+}
+
 // 닫기가 확인으로 적지 않을 차례는 답의 수신권이 없는 갈래(선점 행의 마무리 · 세션 없는 쓰기 · 그림자의 거절)의 그 차례뿐이다. 물은
 // 대화 자신과 관문이 열린 갈래는 지금처럼 확인한다(0). 차례가 없으면(0) 늘 0 이다.
 func TestCloseHeldTurn(t *testing.T) {

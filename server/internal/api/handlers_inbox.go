@@ -19,6 +19,8 @@ import (
 //   - view 가 둘 이상이거나 notifications 가 아님: 400 bad_view.
 //   - project 가 없음 · 빈 값 · 둘 이상 · 앞뒤 공백: 400 bad_project.
 //   - for_cc(부른 대화)가 둘 이상 · 빈 값 · 앞뒤 공백: 400 bad_query. 그 대화가 원장에 없으면 404(service.InboxNotify).
+//   - queue 가 hide 하나가 아니거나 for_cc 없이 실림: 400 bad_query. hide 는 클라이언트가 대기열 숨김을 알아듣는다는 표지다(가른 읽기의
+//     「받을 세션 없음」 몫을 숨기고 scope.queued 로 센다 - service.InboxQuery.HideQueue).
 //   - project=P: 200, view=notifications 를 실은 것과 같은 응답이다. for_cc 가 있으면 그 대화의 몫으로 가른다.
 //
 // ★ 이벤트(publish)를 내지 않는다. 읽기다.
@@ -26,6 +28,9 @@ import (
 // InboxViewNotifications 는 수신함의 보기 표지다(GET /api/v1/inbox?project=P&view=notifications). 표지가 없어도 같은 응답이다 - 0.103 까지
 // 표지 없는 요청은 옛 받는 곳 목록이었고, 표지는 그 둘을 가르던 이름이다(새 클라이언트는 계속 싣는다 - 옛 서버가 표지를 보고 옛 꼴을 안 낸다).
 const InboxViewNotifications = "notifications"
+
+// InboxQueueHide 는 대기열 숨김 표지의 값이다(GET /api/v1/inbox?…&for_cc=…&queue=hide).
+const InboxQueueHide = "hide"
 
 // inboxGoneKeys 는 0.103 까지의 받는 곳 조회 인자다. 실리면 410 이다 - 버리고 알림 원장을 읽으면 옛 보드 · 훅이 받는 곳 목록 대신
 // 알림 꼴을 받아 「받는 곳 없음」으로 잘못 읽는다.
@@ -75,6 +80,16 @@ func (s *server) handleInbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in.ForCC = cc[0]
+	}
+	if query.Has("queue") {
+		// ★ 숨김은 표지를 밝힌 요청에만 켠다 - 모르는 값 · 두 번 · 가르지 않은 읽기(for_cc 없음)에 실린 표지는 400 이다(말없이 무시하면 숨김을
+		//   기대한 클라이언트가 묶음을 모르고 읽는다).
+		if v := query["queue"]; len(v) != 1 || v[0] != InboxQueueHide || in.ForCC == "" {
+			s.writeError(w, r, badRequest("bad_query", "질의 인자 queue 는 hide 하나이고 for_cc 와 함께만 싣는다",
+				"대기열(받을 세션 없음) 카드를 숨기려면 부른 대화(for_cc)와 queue=hide 를 함께 적어라. 묶음으로 받으려면 queue 를 빼라."))
+			return
+		}
+		in.HideQueue = true
 	}
 	out, err := s.svc.InboxNotify(r.Context(), in)
 	if err != nil {

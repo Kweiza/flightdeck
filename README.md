@@ -380,17 +380,36 @@ send nothing. Codes and fields are in the
 **Inbox per conversation.** `fd inbox` called inside a session shows only that conversation's share - it sends the harness session
 variable's conversation as is (if the ledger has no session for it, the server answers 404), and with only `FD_SESSION` it sends that
 session's current conversation. If `FD_SESSION` cannot be found or points at a different conversation than the harness session
-variable, it does not read and ends with 1; if that session has no conversation, it reads unsplit and says so in one line. A person's
-shell with no clue is not split. Cards another live conversation
+variable, or that session has no conversation, it does not read and ends with 1 (handing a session that cannot be split the whole
+account would read someone else's answers as its own). A person's shell with no clue is not split and gets the head line "계정 전체
+열람(가르지 않음)" (whole account, unsplit). Cards another live conversation
 asked (returned cards, that turn's answers, that card's human notes) are hidden and counted in one line, "이 대화의 몫만 보인다 - 살아 있는
 다른 대화가 물은 카드 N장은 숨겼다" (only this conversation's share is shown - N cards asked by another live conversation were hidden). Cards
-with no asking session, or whose asking conversation went quiet, gather under "받을 세션 없음 - pick 하면 맡는다" (no session to receive -
-pick to take it). Notifications outside a turn and older ones all show. The unacknowledged count is this conversation's share, with the
+with no asking session, or whose asking conversation went quiet (the queue), are not this conversation's share either: they are hidden
+and counted in one line, "대기열(받을 세션 없음) n장 · 미확인 m건 - 이 대화 몫이 아니다. 맡으려면 fd board 에서 보고 pick" (queue, no
+session to receive: n cards · m unacknowledged - not this conversation's share; to take one, look in fd board and pick it). That holds
+only when the new `fd inbox` sends `queue=hide`; an old CLI that does not send it still gets those cards under "받을 세션 없음 - pick 하면
+맡는다" (no session to receive - pick to take it). An old notification with no turn binding follows its card's share when the card has an
+open asked turn (the same conversation the ring goes to); notifications outside a turn or of an ended turn all show. A handed-over
+card's line gets "넘겨받음(보드) - 이 대화에는 앞 맥락이 없다, 카드 본문 · 판단부터 읽어라" (handed over on the board - this conversation
+has no earlier context, read the card body and judgments first). The unacknowledged count is this conversation's share, with the
 account-wide count (other conversations' share included) given separately - unacknowledged notifications on hidden cards are counted
 in the hidden line. The reply tail's "보드 알림 미확인 n건" is account-wide (other conversations' share included). When the candidates to
 split reach the read cap, one line says so. Against an old server that does not split, one line is added: "이 서버는 수신함을
 대화별로 가르지 않는다(/fd-update) - 다른 대화가 물은 카드의 답도 보인다" (this server does not split the inbox per conversation - answers to
 cards other conversations asked show too); with `--json` it goes to stderr and stdout stays the server's reply.
+
+**Handing over the receiving conversation.** On the server board a person hands an open asked turn's receiving conversation to another
+coordinating conversation - from the card detail's "Receiving conversation" section (with no session to receive it opens by itself with
+the recommended candidate picked; cards the same conversation asked go together with "Hand off all n cards this conversation asked") or
+from the kanban head line "Cards without a receiver: n · oldest t" (click it to pick queued cards one by one and hand them over together).
+It works even while the asking conversation is alive; the confirmation dialog shows the receiving conversation and whether the doorbell
+reaches it, the current asking conversation's last sighting, whether it is alive and a /clear hint, and any held claim. For a held card
+the button is "Reclaim and hand off", and reclaiming the claim and handing over are one transaction. If the card changed meanwhile
+(409) the section is redrawn with the current values and the person presses again. After the handover that turn's answers ring only the
+new conversation, and the old conversation's handling of that card is 409 `handed_off`. When another session `pick`s a card with no
+session to receive, that conversation becomes the receiver. Over REST it is `POST /api/v1/handoffs` · `GET /api/v1/receivers`
+([Tool reference](docs/reference.md), "Reading the receiving session").
 
 - Notifications belong to an account, so only an account device token (`fd login`) reads them. On a shared-token or no-auth
   ledger the server answers 403 `notification_forbidden` (before looking at the idempotency key, body or query), `fd inbox` ends
@@ -410,11 +429,13 @@ cards other conversations asked show too); with `--json` it goes to stderr and s
 - REST: `GET /api/v1/notifications?project&state=unacked|all&limit&before` · `GET /api/v1/notifications/{id}` ·
   `POST /api/v1/notifications/{id}/ack` (the body `{"session_id"}` is optional - when sent, only the device that opened that
   session may use it), and the inbox `GET /api/v1/inbox?project=P` (the same reply with `&view=notifications`; with
-  `&for_cc=<cc>` it is split to that conversation's share and carries `scope`). Every inbox request is checked against the
+  `&for_cc=<cc>` it is split to that conversation's share and carries `scope`; adding `&queue=hide` hides the queued cards too and counts
+  them in `scope.queued` · `scope.queued_notifications`). Every inbox request is checked against the
   notification surface first (403 `notification_forbidden`). After that a broken query is 400 `bad_query`, any of the old receiver
   lookup's arguments (`item` · `machine` · `legacy`) is 410 `inbox_gone`, a `view` other than a single `notifications` is 400
   `bad_view`, a `project` that is not a single value without surrounding spaces is 400 `bad_project`, a `for_cc` that is not a
-  single value without surrounding spaces is 400 `bad_query`, and a conversation the ledger does not know is 404. The per-card
+  single value without surrounding spaces, or a `queue` that is not the single value `hide` or comes without `for_cc`, is 400
+  `bad_query`, and a conversation the ledger does not know is 404. The per-card
   receiving-session lookup (`?item=`) and the per-machine receiver list are gone since 0.104 - the server board's card detail shows
   which session a card's notification goes to ("알림이 갈 칸").
 - Each notification in the list (and the single read) carries who rings it (`ring_by` - `ledger` is the ledger's doorbell,

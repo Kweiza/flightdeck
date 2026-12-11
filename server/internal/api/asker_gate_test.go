@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -222,5 +223,32 @@ func TestInboxForCCOverHTTP(t *testing.T) {
 	}
 	if whole := g.okBody(t, inbox("", g.adm), "가르지 않은 수신함"); whole["scope"] != nil {
 		t.Fatalf("for_cc 없는 수신함에 scope = %v", whole["scope"])
+	}
+	// 대기열 숨김 표지(queue=hide)는 값 hide 하나 · for_cc 와 함께만이다 - 모르는 값 · 두 번 · 가르지 않은 읽기에 실리면 400(말없이 무시하지 않는다)
+	for _, q := range []string{"&for_cc=cc-asker&queue=show", "&for_cc=cc-asker&queue=hide&queue=hide", "&for_cc=cc-asker&queue=", "&queue=hide"} {
+		wantErr(t, "queue "+q, inbox(q, g.adm), http.StatusBadRequest, "bad_query")
+	}
+	// 받을 세션 없는 돌아온 카드(세션 없는 쓰기가 연 차례에 사람이 답했다): 숨김을 안 실으면 「받을 세션 없음」 묶음, 실으면 수만 센다
+	g.okBody(t, g.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": "g-q", "title": "t", "body": "b",
+		"labels": []string{judge.StatusHuman}}, g.adm), "세션 없는 사람 차례 카드")
+	g.okBody(t, g.write(http.MethodPost, "/api/v1/items/g-q/label", map[string]any{"project": testProject, "add": []string{judge.StatusHumanDone},
+		"rm": []string{judge.StatusHuman}}, g.adm), "사람이 답했다")
+	returned := func(body map[string]any) []string {
+		var ids []string
+		for _, c := range body["returned"].([]any) {
+			ids = append(ids, c.(map[string]any)["item"].(string))
+		}
+		return ids
+	}
+	grouped := g.okBody(t, inbox("&for_cc=cc-asker", g.adm), "숨김 없는 수신함")
+	if sc, _ := grouped["scope"].(map[string]any); sc == nil || sc["no_receiver"] != float64(1) || sc["queued"] != float64(0) ||
+		sc["queued_notifications"] != float64(0) ||
+		!slices.Contains(returned(grouped), "g-q") {
+		t.Fatalf("숨김 없는 scope = %v returned %v", grouped["scope"], returned(grouped))
+	}
+	hidden := g.okBody(t, inbox("&for_cc=cc-asker&queue=hide", g.adm), "대기열 숨김 수신함")
+	if sc, _ := hidden["scope"].(map[string]any); sc == nil || sc["queued"] != float64(1) || sc["no_receiver"] != float64(0) ||
+		sc["queued_notifications"] != float64(1) || slices.Contains(returned(hidden), "g-q") { // 답 알림 하나도 그 카드의 몫을 따른다
+		t.Fatalf("대기열 숨김 scope = %v returned %v", hidden["scope"], returned(hidden))
 	}
 }

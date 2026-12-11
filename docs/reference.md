@@ -65,7 +65,7 @@ shell, board actions), and a turn with no asking session or past its grace perio
 | `asker_only` | 409 | Another live conversation asked this card's turn. Nothing is written (`pick` alone leaves one failure metric, `item.claim.fail`). A "not ready yet" code, so it is not kept in the idempotency record | Skip it. Drop a claim you hold with `fd pick --leave` and a landing lane with `fd land --leave` (the refusal releases nothing). The same request goes through after the grace period. A person can end the turn by moving the card on the board |
 | `turn_changed` | 409 | `finish`'s `expect_turn` differs from the card's open asked turn, the turn ended, or the card is already closed. The same code when only `expect_turn` was sent without `expect_mark` and that turn was handed off (an old bundle that cannot prove its generation - the card stays open). Checked before the gate. A definite refusal - nothing written, no `current`. The same code also comes from the board's human actions (`/act`), but that is a different route's refusal and carries `current` (board/README "Human actions") | Hand the report to the asking session |
 | `bad_expect_turn` | 400 | `expect_turn` is negative | Drop the field or send the first entry id (positive) |
-| `bad_query` | 400 | The inbox `for_cc` appears twice, is empty or has surrounding spaces | Send one raw value; drop it to read unsplit |
+| `bad_query` | 400 | The inbox `for_cc` appears twice, is empty or has surrounding spaces; or `queue` is not the single value `hide`, or comes without `for_cc` | Send one raw value; drop both to read unsplit |
 | `not_found` | 404 | The `for_cc` conversation is not in the ledger for this machine (the token's machine) | Check the calling conversation's cc |
 
 - `asker_only` body: `message` (whose share it is, until when that conversation is taken as alive) · `guidance` ·
@@ -79,20 +79,25 @@ shell, board actions), and a turn with no asking session or past its grace perio
   `asker_only` bundle without a turn number is not sent; it is handed off.
 - `POST /api/v1/notifications/{id}/ack` body `session_id` (optional): when sent, the ack is that session's, and an unacknowledged answer
   bound to the open turn goes through the gate.
-- `GET /api/v1/inbox?project=P&view=notifications&for_cc=<cc>`: only the calling conversation's share (the token's machine, cc). Without
+- `GET /api/v1/inbox?project=P&view=notifications&for_cc=<cc>[&queue=hide]`: only the calling conversation's share (the token's machine, cc). Without
   it the inbox is not split. The reply adds the optional field `scope{for_cc (first 8 characters), split, hidden, no_receiver, truncated, unacked,
-  hidden_notifications}`
+  hidden_notifications, queued, queued_notifications}`
   and `share` on each returned card (`mine` the asking conversation · `open` not an open asked turn · `no_receiver` no session to receive -
   pick to take it). The share is, per (project, card), the gate's verdict for "if this conversation picked it now", applied alike to the
   returned card, the notifications bound to that card's open turn and that card's human notes. Another live conversation's share is
-  hidden and counted in `hidden`. Notifications outside a turn and older ones all show. The share is split first, then the display caps
+  hidden and counted in `hidden`. An old notification with no turn binding (no `turn`) also follows its card's share when the card has an
+  open asked turn (the same conversation the ring goes to). Notifications outside a turn (`turn` 0) and of an ended turn all show. With
+  `queue=hide` (the single value `hide`, only together with `for_cc`) the `no_receiver` share (the queue) is hidden too and counted in
+  `queued` (cards) and `queued_notifications` (unacknowledged notifications of that share) - without it those cards show as the group. The share is split first, then the display caps
   apply (20 notifications · 50 returned cards · 30 human notes). Each list that reaches the read cap of 256 sets `truncated`. The
   notifications' unacknowledged count (`notifications.unacked`) stays account-wide; `scope.unacked` and `scope.hidden_notifications` count
   the unacknowledged notifications in the read range that are shown and hidden (the shown share past the display cap is `scope.unacked`
   minus the lines sent). The read writes nothing. `fd inbox` sends the harness session variable's cc as `for_cc` as is (404 if the ledger
   has no session for that conversation), and with only `FD_SESSION` it sends that session's current cc - if `FD_SESSION` cannot be found
-  or points at a different conversation than the harness cc, it does not read and exits 1; if that session has no conversation, it sends
-  no `for_cc` and says so in one line. No clue, no `for_cc`.
+  or points at a different conversation than the harness cc, or that session has no conversation, it does not read and exits 1. When it
+  sends `for_cc` it also sends `queue=hide` and counts the queue in one line ("Queue (no session to receive) n cards · m unacknowledged - not
+  this conversation's share. To take one, look in fd board and pick it"). No clue, no `for_cc`, and a head line "Whole account (unsplit)"
+  (on standard error with `--json`).
 - `asker_gate: true` in `GET /healthz`: the marker of a server with the gate on. A new CLI sends no turn condition and no automatic replay
   to a server without it.
 

@@ -113,7 +113,7 @@ func TestInboxSplitsByTheCallingConversation(t *testing.T) {
 	for _, id := range []string{"i-mine", "i-other", "i-null"} {
 		f.humanDone(t, "p", id)
 	}
-	legacy := plantTurn(t, f.st, "i-other", nil, "owner") // 차례 묶음 앞의 옛 알림 - 카드의 몫과 무관하게 보인다
+	legacy := plantTurn(t, f.st, "i-other", nil, "owner") // 차례 묶음 앞의 옛 알림 - 카드의 지금 차례 몫을 따른다(계획기가 그 제한으로 울린다)
 	// 물은 세션 「없음」 카드의 했어는 받을 계정(만든 세션의 계정)이 없어 알림을 안 남긴다 - 그 차례에 묶인 답을 손으로 심는다.
 	plantTurn(t, f.st, "i-null", i64(openTurnOf(t, f.st, "i-null").Turn), "owner")
 	plain := plantFor(t, f.st, "i-plain", "owner")
@@ -127,8 +127,8 @@ func TestInboxSplitsByTheCallingConversation(t *testing.T) {
 	before := inboxLedger(t, f.st)
 
 	mine := f.inbox(t, ownerDevice(), "p", "cc-p")
-	if want := sorted(bound["i-mine"], bound["i-null"], []int64{legacy, plain}); !slices.Equal(mine.notified, want) {
-		t.Errorf("물은 대화의 알림 %v, want %v - 남의 차례에 묶인 알림만 숨긴다", mine.notified, want)
+	if want := sorted(bound["i-mine"], bound["i-null"], []int64{plain}); !slices.Equal(mine.notified, want) {
+		t.Errorf("물은 대화의 알림 %v, want %v - 남의 차례에 묶인 알림과 그 카드의 옛 알림(turn NULL)만 숨긴다", mine.notified, want)
 	}
 	if want := map[string]judge.Share{"p/i-mine": judge.ShareMine, "p/i-null": judge.ShareNoReceiver}; !maps.Equal(mine.returned, want) {
 		t.Errorf("물은 대화의 돌아온 카드 %v, want %v", mine.returned, want)
@@ -136,9 +136,9 @@ func TestInboxSplitsByTheCallingConversation(t *testing.T) {
 	if want := []string{"p/i-mine", "p/i-null"}; !slices.Equal(mine.notes, want) {
 		t.Errorf("물은 대화의 사람 노트 %v, want %v", mine.notes, want)
 	}
-	// 미확인 수: 보이는 몫은 보인 알림 전부(표시 상한 안), 숨긴 몫은 남의 차례에 묶인 알림이다
+	// 미확인 수: 보이는 몫은 보인 알림 전부(표시 상한 안), 숨긴 몫은 남의 차례에 묶인 알림과 그 카드의 옛 알림이다
 	if sc := mine.scope; sc == nil || *sc != (InboxScope{ForCC: "cc-p", Split: true, Hidden: 1, NoReceiver: 1, Unacked: len(mine.notified),
-		HiddenNotifications: len(bound["i-other"])}) {
+		HiddenNotifications: len(bound["i-other"]) + 1}) {
 		t.Errorf("물은 대화의 범위 %+v", sc)
 	}
 
@@ -151,6 +151,9 @@ func TestInboxSplitsByTheCallingConversation(t *testing.T) {
 	}
 	if slices.ContainsFunc(bound["i-mine"], func(id int64) bool { return slices.Contains(other.notified, id) }) {
 		t.Errorf("다른 대화에 물은 대화의 답 알림이 보인다: %v", other.notified)
+	}
+	if !slices.Contains(other.notified, legacy) {
+		t.Errorf("그 카드의 물은 대화에 옛 알림(turn NULL) #%d 이 안 보인다: %v", legacy, other.notified)
 	}
 
 	far := f.inbox(t, farDevice(), "p", "cc-f")
@@ -258,5 +261,76 @@ func TestInboxSplitsBeforeTheDisplayLimit(t *testing.T) {
 	}
 	if v := f.inbox(t, ownerDevice(), "p", "cc-p"); !v.scope.Truncated || len(v.notified) != InboxNotifyMax {
 		t.Fatalf("읽기 상한 닿음: 범위 %+v · 알림 %d", v.scope, len(v.notified))
+	}
+}
+
+// 대기열 숨김(queue=hide)은 표지를 실은 읽기에서만 켠다: 「받을 세션 없음」 몫의 카드 · 그 몫을 따르는 알림(차례에 묶인 것과 옛 turn NULL) ·
+// 사람 노트를 숨기고 scope.queued · queued_notifications 로만 센다(카드마다 한 번, 숨긴 남의 몫 · 보이는 미확인 수와 따로). 표지가 없으면 2/3
+// 묶음 그대로다. 수는 표시 상한 앞에서 센다 - 더 최근의 내 답이 표시 상한을 다 채워도 대기열 카드가 수에 남는다.
+func TestInboxHidesTheQueueOnlyWhenAsked(t *testing.T) {
+	f := newAckFixture(t)
+	proj, sub := f.id["proj"], f.id["sub"]
+	f.card(t, "q-null", "", true)
+	f.card(t, "q-mine", proj, true)
+	f.card(t, "q-other", sub, true)
+	f.beat(t, proj)
+	f.beat(t, sub)
+	for _, id := range []string{"q-mine", "q-other", "q-null"} {
+		f.humanDone(t, "p", id)
+	}
+	queuedBound := plantTurn(t, f.st, "q-null", i64(openTurnOf(t, f.st, "q-null").Turn), "owner")
+	queuedLegacy := plantTurn(t, f.st, "q-null", nil, "owner")
+	before := inboxLedger(t, f.st)
+
+	plain := f.inbox(t, ownerDevice(), "p", "cc-p")
+	if plain.returned["p/q-null"] != judge.ShareNoReceiver || !slices.Contains(plain.notified, queuedBound) || !slices.Contains(plain.notified, queuedLegacy) ||
+		plain.scope.NoReceiver != 1 || plain.scope.Queued != 0 || plain.scope.QueuedNotifications != 0 {
+		t.Fatalf("표지 없는 읽기는 2/3 묶음 그대로여야 한다: 돌아온 카드 %v · 알림 %v · 범위 %+v", plain.returned, plain.notified, plain.scope)
+	}
+
+	got, err := f.s.InboxNotify(ownerDevice(), InboxQuery{Project: "p", ForCC: "cc-p", HideQueue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range got.Returned {
+		if r.Item == "q-null" {
+			t.Errorf("숨김 읽기에 대기열 카드가 돌아온 카드로 보인다: %+v", r)
+		}
+	}
+	for _, n := range got.Notifications.Items {
+		if n.Item == "q-null" {
+			t.Errorf("숨김 읽기에 대기열 카드의 알림 #%d 이 보인다", n.ID)
+		}
+	}
+	for _, h := range got.HumanNotes {
+		if h.Item == "q-null" {
+			t.Errorf("숨김 읽기에 대기열 카드의 사람 노트가 보인다: %+v", h)
+		}
+	}
+	nullNotes := len(notificationsOf(t, f.st, "p", "q-null", true)) + 1 // 차례에 묶인 것 + 옛 turn NULL
+	sc := got.Scope
+	if sc == nil || sc.Queued != 1 || sc.QueuedNotifications != nullNotes || sc.NoReceiver != 0 || sc.Hidden != 1 ||
+		sc.Unacked != len(got.Notifications.Items) || sc.Unacked+sc.HiddenNotifications+sc.QueuedNotifications != plain.scope.Unacked+plain.scope.HiddenNotifications {
+		t.Errorf("숨김 읽기의 범위 %+v (대기열 알림 want %d, 표지 없는 읽기 %+v)", sc, nullNotes, plain.scope)
+	}
+	if got.Notifications.Unacked != len(plain.notified)+plain.scope.HiddenNotifications {
+		t.Errorf("알림 칸의 unacked 는 계정 전체 그대로여야 한다: %d", got.Notifications.Unacked)
+	}
+
+	// 표시 상한 앞에서 센다: 더 최근의 내 답이 돌아온 카드 상한을 다 채워도 가장 오래된 대기열 카드가 수에 남는다.
+	for i := range InboxReturnedMax {
+		f.card(t, fmt.Sprintf("q-new-%02d", i), proj, true)
+	}
+	rawExec(t, f.st, `UPDATE item SET labels = '["`+judge.StatusHumanDone+`"]' WHERE project = 'p' AND id LIKE 'q-new-%'`)
+	before = inboxLedger(t, f.st)
+	full, err := f.s.InboxNotify(ownerDevice(), InboxQuery{Project: "p", ForCC: "cc-p", HideQueue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Returned) != InboxReturnedMax || full.Scope.Queued != 1 {
+		t.Fatalf("상한이 찬 뒤 대기열 카드 수: 돌아온 카드 %d장 · 범위 %+v", len(full.Returned), full.Scope)
+	}
+	if after := inboxLedger(t, f.st); after != before { // 숨김 읽기도 조회다
+		t.Fatalf("수신함 조회가 원장을 바꿨다: %s → %s", before, after)
 	}
 }

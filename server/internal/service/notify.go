@@ -335,6 +335,9 @@ type InboxNotifications struct {
 //   - Unacked · HiddenNotifications: 읽은 범위의 미확인 알림 가운데 이 대화에 보이는 몫의 수와 숨긴(살아 있는 다른 대화 몫) 수다. 표시
 //     상한 밖의 보이는 몫은 Unacked - len(items) 다. 알림 칸의 unacked 는 계정 전체 그대로다(다른 대화 몫 · 읽기 상한 밖 포함) - 둘을
 //     섞어 「더 읽으라」고 하면 가르지 않는 길로 남의 몫을 집으러 간다.
+//   - Queued · QueuedNotifications: 대기열 숨김(InboxQuery.HideQueue - 질의 queue=hide)으로 숨긴 「받을 세션 없음」 카드 수((project, item)
+//     마다 한 번)와 그 카드의 몫을 따르는 미확인 알림 수다. 몫을 가른 뒤 · 표시 상한 앞에서 센다. 숨김을 안 실은 읽기에서는 0 이다(그 카드는
+//     NoReceiver 묶음으로 보인다). Hidden · Unacked 와 겹치지 않는다.
 type InboxScope struct {
 	ForCC               string `json:"for_cc"`
 	Split               bool   `json:"split"`
@@ -343,6 +346,8 @@ type InboxScope struct {
 	Truncated           bool   `json:"truncated"`
 	Unacked             int    `json:"unacked"`
 	HiddenNotifications int    `json:"hidden_notifications"`
+	Queued              int    `json:"queued"`
+	QueuedNotifications int    `json:"queued_notifications"`
 }
 
 // InboxNotifyPart 는 새 수신함의 알림 칸이다.
@@ -382,10 +387,14 @@ const inboxNoteBodyMax = 400
 // 그 뒤의 내 답이 보인다.
 const InboxSplitReadMax = 256
 
-// InboxQuery 는 새 수신함 읽기 하나다. ForCC 는 부른 대화의 cc 다(비면 가르지 않는다 - 지금처럼 계정 · 프로젝트 전체).
+// InboxQuery 는 새 수신함 읽기 하나다. ForCC 는 부른 대화의 cc 다(비면 가르지 않는다 - 지금처럼 계정 · 프로젝트 전체). HideQueue 는
+// 클라이언트가 대기열 숨김을 알아듣는다고 밝혔다는 표지다(질의 queue=hide - 가른 읽기에서만 뜻이 있다): 「받을 세션 없음」 몫의 카드 · 알림을
+// 숨기고 수만 센다(InboxScope.Queued). 안 실은 요청(옛 CLI · 사람의 계정 열람)은 그 카드를 「pick 하면 맡는다」 묶음으로 그대로 받는다 -
+// 숨김을 모르는 클라이언트에서 답이 말없이 빠지지 않게.
 type InboxQuery struct {
-	Project string
-	ForCC   string
+	Project   string
+	ForCC     string
+	HideQueue bool
 }
 
 // InboxNotify 는 새 수신함을 읽는다. 쓰지 않는다.
@@ -447,13 +456,14 @@ func (s *Service) InboxNotify(ctx context.Context, q InboxQuery) (InboxNotificat
 			if split, err = s.splitInbox(ctx, r, writer, ns, cards, notes); err != nil {
 				return err
 			}
+			split.hideQueue = q.HideQueue
 			out.Scope = &InboxScope{ForCC: head8(q.ForCC), Split: true, Truncated: truncated}
 		}
 		// 몫을 먼저 가르고(남의 몫은 숨긴 카드로 센다 - 읽은 범위 전부를 잰다) 표시 상한은 보이는 줄에만 건다. 하나 더 읽은 것(더 있음
 		// 표지) · 상한 밖은 버린다 - 알림의 수는 Unacked 가 말한다.
 		shown := map[model.ItemRef]judge.Share{}
 		visible := func(k model.ItemRef, sh judge.Share, room bool) bool {
-			if sh == judge.ShareOthers || !room {
+			if !split.shows(sh) || !room {
 				return false
 			}
 			if shown[k] != judge.ShareNoReceiver { // 카드의 「받을 세션 없음」 묶음은 그 카드의 어느 줄이 보여도 한 장이다
@@ -470,9 +480,12 @@ func (s *Service) InboxNotify(ctx context.Context, q InboxQuery) (InboxNotificat
 				continue
 			}
 			sh := split.notification(n)
-			if sh == judge.ShareOthers {
+			switch {
+			case sh == judge.ShareOthers:
 				out.Scope.HiddenNotifications++
-			} else {
+			case !split.shows(sh):
+				out.Scope.QueuedNotifications++
+			default:
 				out.Scope.Unacked++
 			}
 			if visible(model.ItemRef{Project: n.Project, Item: n.Item}, sh, room) {
@@ -522,7 +535,7 @@ func (s *Service) InboxNotify(ctx context.Context, q InboxQuery) (InboxNotificat
 			}
 		}
 		if split != nil {
-			out.Scope.Hidden = len(split.hidden)
+			out.Scope.Hidden, out.Scope.Queued = len(split.hidden), len(split.queued)
 			for _, sh := range shown {
 				if sh == judge.ShareNoReceiver {
 					out.Scope.NoReceiver++
@@ -537,27 +550,40 @@ func (s *Service) InboxNotify(ctx context.Context, q InboxQuery) (InboxNotificat
 	return out, nil
 }
 
-// inboxSplit 은 가른 수신함의 카드 몫이다(splitInbox): 카드마다의 관문 미리 보기와 알림마다의 차례 묶음. hidden 은 숨긴 카드다.
+// inboxSplit 은 가른 수신함의 카드 몫이다(splitInbox): 카드마다의 관문 미리 보기와 알림마다의 차례 묶음. hidden 은 숨긴 남의 몫 카드,
+// queued 는 대기열 숨김(hideQueue)으로 숨긴 「받을 세션 없음」 카드다.
 type inboxSplit struct {
-	gates  map[model.ItemRef]store.CardGate
-	turns  map[int64]*int64
-	hidden map[model.ItemRef]bool
+	gates     map[model.ItemRef]store.CardGate
+	turns     map[int64]*int64
+	hidden    map[model.ItemRef]bool
+	hideQueue bool
+	queued    map[model.ItemRef]bool
 }
 
-// card 는 카드 k 의 몫이다(judge.InboxShare). 남의 몫이면 숨긴 카드로 센다.
+// card 는 카드 k 의 몫이다(judge.InboxShare). 남의 몫이면 숨긴 카드로, 대기열 숨김에서 「받을 세션 없음」이면 숨긴 대기열 카드로 센다 -
+// 읽은 범위 전부에서 부르므로 표시 상한 앞에서 센다.
 func (sp *inboxSplit) card(k model.ItemRef) judge.Share {
 	sh := judge.InboxShare(sp.gates[k].Verdict)
-	if sh == judge.ShareOthers {
+	switch {
+	case sh == judge.ShareOthers:
 		sp.hidden[k] = true
+	case !sp.shows(sh):
+		sp.queued[k] = true
 	}
 	return sh
 }
 
-// notification 은 알림 n 의 몫이다: 그 카드의 지금 열린 물은 차례에 묶인 알림(judge.TurnBoundAck)만 카드의 몫을 따르고, 차례 밖 · 옛 ·
-// 끝난 차례의 알림은 지금처럼 보인다(ShareOpen).
+// shows 는 몫 sh 를 이 대화에 보이는가다: 남의 몫은 늘 숨기고, 「받을 세션 없음」은 대기열 숨김을 실은 읽기에서만 숨긴다.
+func (sp *inboxSplit) shows(sh judge.Share) bool {
+	return sh != judge.ShareOthers && !(sp.hideQueue && sh == judge.ShareNoReceiver)
+}
+
+// notification 은 알림 n 의 몫이다: 카드의 지금 열린 물은 차례에 묶인 알림과 묶음 없는 옛 알림(turn NULL - judge.InboxTurnBound, 계획기가 카드의
+// 지금 제한으로 울리는 것과 같은 집합)이 카드의 몫을 따르고, 차례 밖(0) · 끝난 차례의 알림은 지금처럼 보인다(ShareOpen). 차례 묶음을 못 읽은
+// 알림(같은 스냅숏이라 없어야 한다)은 보인다 - 숨겨서 「없음」으로 만들지 않는다.
 func (sp *inboxSplit) notification(n model.Notification) judge.Share {
 	k := model.ItemRef{Project: n.Project, Item: n.Item}
-	if !judge.TurnBoundAck(sp.turns[n.ID], sp.gates[k].Open) {
+	if bound, ok := sp.turns[n.ID]; !ok || !judge.InboxTurnBound(bound, sp.gates[k].Open) {
 		return judge.ShareOpen
 	}
 	return sp.card(k)
@@ -587,7 +613,7 @@ func (s *Service) splitInbox(ctx context.Context, r store.Reader, writer *judge.
 	if err != nil {
 		return nil, err
 	}
-	return &inboxSplit{gates: gates, turns: turns, hidden: map[model.ItemRef]bool{}}, nil
+	return &inboxSplit{gates: gates, turns: turns, hidden: map[model.ItemRef]bool{}, queued: map[model.ItemRef]bool{}}, nil
 }
 
 // returnedLabels 는 돌아온 카드를 SQL 에서 고르는 사람 상태 꼬리표다(새 이름과 옛 철자 - board.HumanState 가 HumanBack 으로 읽는 것 전부).

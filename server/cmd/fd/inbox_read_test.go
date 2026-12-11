@@ -280,7 +280,8 @@ func (s *inboxSpy) wrap(next http.Handler) http.Handler {
 		s.mu.Unlock()
 		if s.old.Load() {
 			q := r.URL.Query()
-			q.Del("for_cc")
+			q.Del("for_cc") // 옛 서버는 모르는 질의 인자(for_cc · queue)를 버린다
+			q.Del("queue")
 			r.URL.RawQuery = q.Encode()
 		}
 		rec := httptest.NewRecorder()
@@ -302,10 +303,11 @@ func (s *inboxSpy) take() ([]string, []byte) {
 	return q, b
 }
 
-// fd inbox 는 세션 단서로 부른 대화를 정해 for_cc 로 싣는다: 단서가 없으면 안 싣고 아무 말도 안 한다. 하네스의 cc 단서는 세션 행을 찾지 않고
-// 그대로 싣는다(그 대화의 행이 원장에 없으면 서버 404 - 이 워크트리에 행이 없어도 읽는다). FD_SESSION 은 id 로 찾아 그 행의 cc 를 싣고, 못
-// 찾거나 cc 단서와 다른 대화면 읽지 않으며(요청 0, rc 1), 행에 대화가 없으면 가르지 않되 한 줄로 말한다(--json 은 stderr). 실었는데 응답에
-// scope 가 없으면(옛 서버) 「가르지 않는다」 한 줄이고, --json 은 stdout 이 서버 응답 바이트 그대로 · 그 줄은 stderr 다.
+// fd inbox 는 세션 단서로 부른 대화를 정해 for_cc 와 대기열 숨김 표지(queue=hide)로 싣는다: 단서가 없으면 안 싣고 글 머리에 계정 전체
+// 열람이라고 적는다(--json 은 stderr). 하네스의 cc 단서는 세션 행을 찾지 않고 그대로 싣는다(그 대화의 행이 원장에 없으면 서버 404 - 이
+// 워크트리에 행이 없어도 읽는다). FD_SESSION 은 id 로 찾아 그 행의 cc 를 싣고, 못 찾거나 cc 단서와 다른 대화거나 행에 대화가 없으면 읽지
+// 않는다(요청 0, rc 1 - 깨운 세션이 몫을 못 가르면 목록을 내지 않는다). 실었는데 응답에 scope 가 없으면(옛 서버) 「가르지 않는다」 한
+// 줄이고, --json 은 stdout 이 서버 응답 바이트 그대로 · 그 줄은 stderr 다.
 func TestInboxCarriesTheCallingConversation(t *testing.T) {
 	const shared = "harness-shared-token"
 	h := newHarnessAuth(t, shared)
@@ -319,8 +321,14 @@ func TestInboxCarriesTheCallingConversation(t *testing.T) {
 	delete(noCue, "CLAUDE_CODE_SESSION_ID")
 
 	code, out := h.runEnv(noCue, "", "inbox")
-	if qs, _ := spy.take(); code != 0 || len(qs) != 1 || strings.Contains(qs[0], "for_cc") || strings.Contains(out, unsplitInbox) {
+	if qs, _ := spy.take(); code != 0 || len(qs) != 1 || strings.Contains(qs[0], "for_cc") || strings.Contains(qs[0], "queue") ||
+		strings.Contains(out, unsplitInbox) || !strings.HasPrefix(out, wholeInbox+"\n") {
 		t.Fatalf("단서 없음 rc=%d 질의 %q:\n%s", code, qs, out)
+	}
+	var wholeOut, wholeErr strings.Builder
+	code = run([]string{"inbox", "--json"}, envOf(noCue), strings.NewReader(""), &wholeOut, &wholeErr)
+	if _, body := spy.take(); code != 0 || wholeOut.String() != strings.TrimSpace(string(body))+"\n" || !strings.Contains(wholeErr.String(), wholeInbox) {
+		t.Fatalf("단서 없음 --json rc=%d\nstdout %q\nstderr %q", code, wholeOut.String(), wholeErr.String())
 	}
 
 	code, out = h.runEnv(asOwner, "", "inbox")
@@ -333,7 +341,8 @@ func TestInboxCarriesTheCallingConversation(t *testing.T) {
 		t.Fatalf("fd open rc=%d:\n%s", code, out)
 	}
 	code, out = h.runEnv(asOwner, "", "inbox")
-	if qs, _ := spy.take(); code != 0 || len(qs) != 1 || !strings.Contains(qs[0], "for_cc=cc-session-uuid-1") || strings.Contains(out, unsplitInbox) {
+	if qs, _ := spy.take(); code != 0 || len(qs) != 1 || !strings.Contains(qs[0], "for_cc=cc-session-uuid-1&queue=hide") || strings.Contains(out, unsplitInbox) ||
+		strings.Contains(out, wholeInbox) {
 		t.Fatalf("부른 대화 rc=%d 질의 %q:\n%s", code, qs, out)
 	}
 
@@ -360,14 +369,17 @@ func TestInboxCarriesTheCallingConversation(t *testing.T) {
 	if _, err := h.st.DB().Exec(`UPDATE session SET cc_session_id = '' WHERE id = $1`, sid); err != nil {
 		t.Fatal(err)
 	}
-	code, out = h.runEnv(byID, "", "inbox")
-	if qs, _ := spy.take(); code != 0 || len(qs) != 1 || strings.Contains(qs[0], "for_cc") || !strings.HasPrefix(out, inboxNoConversation+"\n") {
-		t.Fatalf("대화 없는 세션 rc=%d 질의 %q:\n%s", code, qs, out)
-	}
-	var jsonOut, jsonErr strings.Builder
-	code = run([]string{"inbox", "--json"}, envOf(byID), strings.NewReader(""), &jsonOut, &jsonErr)
-	if _, body := spy.take(); code != 0 || jsonOut.String() != strings.TrimSpace(string(body))+"\n" || !strings.Contains(jsonErr.String(), inboxNoConversation) {
-		t.Fatalf("대화 없는 세션 --json rc=%d\nstdout %q\nstderr %q", code, jsonOut.String(), jsonErr.String())
+	for _, asJSON := range []bool{false, true} {
+		args := []string{"inbox"}
+		if asJSON {
+			args = append(args, "--json")
+		}
+		var stdout, stderr strings.Builder
+		code = run(args, envOf(byID), strings.NewReader(""), &stdout, &stderr)
+		if qs, _ := spy.take(); code != 1 || len(qs) != 0 || !strings.Contains(stdout.String(), inboxNoConversation) ||
+			strings.Contains(stdout.String(), "미확인") {
+			t.Fatalf("대화 없는 세션(--json %v) rc=%d 질의 %q\nstdout %q", asJSON, code, qs, stdout.String())
+		}
 	}
 	if _, err := h.st.DB().Exec(`UPDATE session SET cc_session_id = 'cc-session-uuid-1' WHERE id = $1`, sid); err != nil {
 		t.Fatal(err)
@@ -448,5 +460,38 @@ func TestRenderInboxSplitScope(t *testing.T) {
 	if got := RenderInbox(in, now); strings.Contains(got, "받을 세션 없음") || strings.Contains(got, "숨겼다") || strings.Contains(got, "읽기 상한") ||
 		!strings.Contains(got, "사람 차례에서 돌아온 카드 2장") {
 		t.Errorf("가르지 않은 수신함 글:\n%s", got)
+	}
+}
+
+// 대기열 숨김(queue=hide)을 받은 수신함의 글: 숨긴 「받을 세션 없음」 카드는 목록 없이 수 한 줄(미확인 수가 있으면 함께)이고, 넘겨받은 카드의
+// 돌아온 줄에는 앞 맥락이 없다는 꼬리가 붙는다(보드 넘기기 · 대기열에서 맡음). 숨긴 카드가 없으면 그 줄이 없다(옛 서버 - 표지를 버리고 묶음을
+// 낸 응답도 같다).
+func TestRenderInboxQueueAndHanded(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	in := service.InboxNotifications{Version: 2, Project: "p", Account: "kim",
+		Returned: []service.InboxReturned{
+			{Project: "p", Item: "b", Title: "보드", HumanState: "status:human-done", Share: judge.ShareMine, Handed: judge.HandedBoard},
+			{Project: "p", Item: "q", Title: "맡음", HumanState: "status:human-ask", Share: judge.ShareMine, Handed: judge.HandedPick},
+			{Project: "p", Item: "o", Title: "그대로", HumanState: "status:human-done", Share: judge.ShareMine},
+		},
+		Scope: &service.InboxScope{ForCC: "cc-1", Split: true, Queued: 2, QueuedNotifications: 3}}
+	got := RenderInbox(in, now)
+	for _, want := range []string{
+		"  b [했어] 「보드」 · 넘겨받음(보드) - 이 대화에는 앞 맥락이 없다, 카드 본문 · 판단부터 읽어라\n",
+		"  q [맡긴 일] 「맡음」 · 넘겨받음(대기열에서 맡음) - 이 대화에는 앞 맥락이 없다, 카드 본문 · 판단부터 읽어라\n",
+		"  o [했어] 「그대로」\n",
+		"대기열(받을 세션 없음) 2장 · 미확인 3건 - 이 대화 몫이 아니다. 맡으려면 fd board 에서 보고 pick\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("대기열 · 넘겨받음 글에 %q 가 없다:\n%s", want, got)
+		}
+	}
+	in.Scope.QueuedNotifications = 0
+	if got := RenderInbox(in, now); !strings.Contains(got, "대기열(받을 세션 없음) 2장 - 이 대화 몫이 아니다. 맡으려면 fd board 에서 보고 pick\n") {
+		t.Errorf("미확인 없는 대기열 줄:\n%s", got)
+	}
+	in.Scope.Queued = 0
+	if got := RenderInbox(in, now); strings.Contains(got, "대기열(받을 세션 없음)") {
+		t.Errorf("숨긴 대기열 카드가 없는데 대기열 줄이 있다:\n%s", got)
 	}
 }

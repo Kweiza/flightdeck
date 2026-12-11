@@ -487,16 +487,25 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   「그 대화가 지금 pick 하면」의 관문 판정(`store.AskerGatesIn` → `judge.InboxShare` - 차례 경계는 프로젝트마다 묶어 읽어 질의 수가 카드
   수와 무관하다, 관측은 대화마다 한 번)이다: mine(물은 대화) · open(열린 물은 차례 아님 -
   지금처럼 보인다) · no_receiver(물은 세션 없음 · 유예 지남 - 「받을 세션 없음 - pick 하면 맡는다」 묶음) · others(살아 있는 다른 대화 -
-  숨기고 수만 센다). 세 목록(돌아온 카드 · 그 카드의 지금 열린 차례에 묶인 알림 · 그 카드의 사람 노트)에 같은 몫을 걸고, 차례 밖 · 옛
-  알림은 다 보인다. 몫을 먼저 가르고 표시 상한(알림 20 · 돌아온 카드 50 · 사람 노트 30)을 건다 - 최신 상한만큼이 다 남의 몫이어도 그 뒤의
+  숨기고 수만 센다). 세 목록(돌아온 카드 · 그 카드의 지금 열린 차례에 묶인 알림 · 그 카드의 사람 노트)에 같은 몫을 건다. 차례 묶음이 없는
+  옛 알림(turn NULL)도 그 카드에 열린 물은 차례가 있으면 카드의 몫을 따른다(`judge.InboxTurnBound` - 계획기가 그 카드의 지금 제한으로 울리는
+  `NotificationAsked` 와 같은 집합이라, 울림은 한 대화로 가는데 수신함은 모두에게 보이는 어긋남이 없다). 차례 밖(turn 0) · 끝난 차례의 알림과
+  열린 물은 차례가 없는 카드의 알림은 다 보인다. 처리 확인의 차례(`TurnBoundAck`)는 그대로다. **대기열 숨김**(2026-12-11, 3단계):
+  `queue=hide`(값은 hide 하나 · for_cc 와 함께만 - 아니면 400 `bad_query`)를 실은 읽기는 no_receiver 몫(대기열)의 카드 · 알림 · 사람 노트도
+  숨기고 `scope.queued`(카드 수) · `scope.queued_notifications`(그 몫의 미확인 알림 수)로 센다. 안 실은 요청(옛 CLI · 사람의 계정 열람)은
+  그 카드를 지금처럼 「받을 세션 없음 - pick 하면 맡는다」 묶음으로 받는다 - 숨김을 모르는 클라이언트에서 답이 말없이 빠지지 않게 클라이언트가
+  밝힌 때만 숨긴다. 새 `fd inbox` 는 가를 때 늘 싣는다 - 대기열은 그 대화의 몫이 아니라 수 한 줄(「대기열(받을 세션 없음) n장 · 미확인 m건 -
+  이 대화 몫이 아니다. 맡으려면 fd board 에서 보고 pick」)이다. 몫을 먼저 가르고 표시 상한(알림 20 · 돌아온 카드 50 · 사람 노트 30)을 건다 - 최신 상한만큼이 다 남의 몫이어도 그 뒤의
   내 답이 보인다. 목록마다 읽기 상한 256 에 닿으면 `scope.truncated` 다(안 보임은 없음이 아니다). 응답의 선택 칸 `scope{for_cc(앞 8자),
-  split, hidden, no_receiver, truncated, unacked, hidden_notifications}` 와 돌아온 카드의 `share` 가 그 결과다. 알림 칸의 미확인 수
+  split, hidden, no_receiver, truncated, unacked, hidden_notifications, queued, queued_notifications}` 와 돌아온 카드의 `share` 가 그 결과다. 알림 칸의 미확인 수
   (`notifications.unacked`)는 계정 전체 그대로이고, `scope.unacked` · `scope.hidden_notifications` 는 읽은 범위의 미확인 알림 가운데 보이는
   몫 · 숨긴 몫의 수다 - `fd inbox` 는 보이는 몫으로 세고 계정 전체 수를 따로 적으며, 가른 글에서는 가르지 않는 길(`/api/v1/notifications`)로
   「더 읽으라」고 하지 않는다(2026-12-11). 조회는 원장을 쓰지 않는다. `fd inbox` 의 for_cc 는 읽기라 세션 행을 열지도 이 워크트리 좌표로
   찾지도 않는다: 하네스 세션 변수의 cc 는 그대로 싣고(그 대화의 행이 없으면 서버 404), `FD_SESSION` 은 id 로 찾아 그 행의 지금 cc 를
-  싣는다 - 못 찾거나 cc 단서와 다른 대화면 읽지 않고, 그 행에 대화가 없으면 가르지 않되 한 줄로 알린다. 단서가 없으면 안 싣는다. 실었는데
-  scope 가 없으면(옛 서버) 한 줄로 알린다. 추천의 탈락 사유 `asker-only` 도 같은 판정의 미리 보기다(순위 · 기아 가중에는 안 쓴다).
+  싣는다 - 못 찾거나 cc 단서와 다른 대화이거나 그 행에 대화가 없으면 읽지 않는다(종료 1 - 몫을 가를 수 없는 세션에 계정 전체를 내면 남의
+  답을 제 것으로 읽는다). 단서가 없으면 안 싣고 「계정 전체 열람(가르지 않음)」 머리 줄을 단다(사람의 터미널). 실었는데 scope 가 없으면
+  (옛 서버) 한 줄로 알린다. 넘겨받은 돌아온 카드(`handed` - board · pick)의 줄에는 「넘겨받음 - 이 대화에는 앞 맥락이 없다, 카드 본문 ·
+  판단부터 읽어라」를 붙인다. 추천의 탈락 사유 `asker-only` 도 같은 판정의 미리 보기다(순위 · 기아 가중에는 안 쓴다).
   **넘기기와 대기열**(2026-12-11, 3단계 - 증분 039): 열린 물은 차례의 받을 대화를 바꾸는 기록은 이벤트 `item.asker_handoff` 하나다 -
   payload `{item, turn(처음 진입 id), asker{session, machine, cc}, from(앞 물은 세션 - 칸 없음은 옛 기록 · null · 세션), via(board · pick),
   by, tx}`. 진입 기록으로 적지 않는다(처음 진입 id 가 바뀌면 알림의 차례 묶음 · `expect_turn` 이 끊긴다). 동작 기록으로도 적지 않는다(사람 상태 판정의 재료에
@@ -545,7 +554,18 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   원장 초인종이 쓰는 기기 세션 관측 하나(계정 사다리 `accountLadders` · 제한 없는 `DoorbellLadder` 의 칸)다. 순서 · 추천은
   `judge.OrderReceiverCandidates`(닿는 후보 칸 순 → 닿지 않는 후보 마지막 관측 순, 추천은 닿는 첫째 · /clear 관계 우선 · 물은 대화가 살아
   있으면 없음)다. 조회는 한 읽기 스냅숏(`ReadSnapTx`)이고 쓰지 않는다. 추천의 `queued_answer` 표지 · `fd board` 의 답 대기열 줄이 같은
-  칸을 읽는다. 보드의 넘기기 화면 · 수신함 대기열 숨김은 이 문단 밖(다음 커밋)이다.
+  칸을 읽는다. 수신함 대기열 숨김은 위 「수신함 가르기」다.
+  서버 보드의 넘기기 화면(3단계 - 새 그림 없이 기존 칩 · 단추 · 대화 상자를 다시 쓴다)은 이 칸만 읽는다(`mark` 가 아니라 카드 · 상세의
+  `receiver`). 칸반 카드는 「받을 세션 없음」 칩(막힘 다음 - 원장의 「전달 대기」와 겹치면 이것만)과 살아 있는 물은 대화 칩을 단다. 머리에는
+  원장의 「전달 대기」와 따로 「받을 세션 없음 n장 · 가장 오래 t」 줄(`receiver_waits`)이 서고, 누르면 보이는 대기열 카드를 장마다 골라 묶어
+  넘기는 칸이 펴진다(후보는 첫 카드의 것 - 장마다 서버가 다시 잰다). 상세의 「받는 대화」 칸은 상태 · 마지막 관측 · /clear 힌트 · 넘겨받은
+  갈래 · 답 대기를 적고, 받을 세션이 없으면 칸을 곧바로 펴 추천 후보를 처음 고름으로 채운다(누르는 것은 사람). 물은 대화가 살아 있으면
+  단추를 눌러야 후보를 읽고 처음 고름을 비운다. 같은 물은 대화의 카드는 「이 대화가 물은 카드 n장 모두 넘기기」로 묶는다. [넘기기]는 확인
+  창을 거친다: 받는 대화 · 장 수 · 초인종 닿음, 지금 물은 대화마다 마지막 관측 · 살아 있음(유예 끝) · /clear 힌트, 쥔 카드마다 점유자 · 선점
+  시각(「넘기면 이 쥠도 푼다」). 쥔 카드가 있으면 단추가 「선점 회수하고 넘기기」(묶음이면 푸는 장 수)다. 보내는 값은 그린 값이다(장마다
+  `receiver.turn` · `receiver.mark` - 표지의 `view.turn` 이 아니다, 본 쥠은 `release`). 409 는 current 의 장마다 지금 값으로 칸을 다시 그리고
+  (닫혔거나 차례가 아니게 된 카드는 뺀다) 사람이 확인 창을 다시 보고 누르게 한다 - 자동 재시도는 없다. 결과 모름은 다른 화면 쓰기와 같은
+  머리 줄 보관(같은 키로 확인)이다.
 - `signal` — 생존 "사실"이지 판정이 아니다. `kind ∈ {prompt, tool, mcp, commit, push}`.
   **PK 가 `(session_id, kind)` 라 종류별 한 행이고 갱신된다 — 횟수·간격·이력이라는 값이 없다.**
   그것들의 재료는 `event` 표뿐이다(§10). 이 문장이 여기 있는 이유는 §4 아래에 있다.
@@ -2244,7 +2264,7 @@ GET    /sessions?machine&worktree&cc   (조회 전용 — 3중키. 없으면 404
 GET    /sessions?id=<카드>             (카드 id 로 지목 — 좌표 해석이 없는 유일한 축. 선점을 함께 낸다)
 POST   /sessions/{id}/signals       POST   /sessions/{id}/workspaces  ← 클라이언트 0건(아래)
 POST   /sessions/{id}/rekey         (훅 전용 — /clear·compact 로 갈린 대화의 새 cc 를 카드에 반영)
-GET    /inbox?project[&view=notifications][&for_cc]  (계정 기기 토큰만: 내 계정의 미확인 알림 · 사람 차례에서 돌아온 카드 · 최근 사람 노트 한 장 - `fd inbox`. view 는 없어도 notifications 와 같은 응답. for_cc(부른 대화의 cc, 원값 하나)를 실으면 그 대화의 몫으로 가르고 scope 를 싣는다. 위에서 먼저 걸린 것: 알림 표면 인가 403 notification_forbidden(모든 /inbox 요청에 질의 해석보다 먼저) → 깨진 질의 400 bad_query → item · machine · legacy 키가 하나라도 있으면 410 inbox_gone → view 가 notifications 하나가 아니면 400 bad_view → project 가 앞뒤 공백 없는 값 하나가 아니면 400 bad_project → for_cc 두 번 · 빈 값 · 앞뒤 공백 400 bad_query → 이 기계에 없는 대화 404 not_found. 옛 받는 곳 적기 · 지우기(/sessions/{id}/inbox 의 PUT · DELETE - 라우트 없음 404 no_route)와 카드별 받는 세션 조회는 0.104 에서 걷었다. 아래 「알림 원장」 · 「처리 자격 관문」)
+GET    /inbox?project[&view=notifications][&for_cc][&queue=hide]  (계정 기기 토큰만: 내 계정의 미확인 알림 · 사람 차례에서 돌아온 카드 · 최근 사람 노트 한 장 - `fd inbox`. view 는 없어도 notifications 와 같은 응답. for_cc(부른 대화의 cc, 원값 하나)를 실으면 그 대화의 몫으로 가르고 scope 를 싣는다. queue=hide 를 함께 실으면 대기열(받을 세션 없음) 몫도 숨기고 scope.queued 로 센다. 위에서 먼저 걸린 것: 알림 표면 인가 403 notification_forbidden(모든 /inbox 요청에 질의 해석보다 먼저) → 깨진 질의 400 bad_query → item · machine · legacy 키가 하나라도 있으면 410 inbox_gone → view 가 notifications 하나가 아니면 400 bad_view → project 가 앞뒤 공백 없는 값 하나가 아니면 400 bad_project → for_cc 두 번 · 빈 값 · 앞뒤 공백 400 bad_query → queue 가 hide 하나가 아니거나 for_cc 없이 실림 400 bad_query → 이 기계에 없는 대화 404 not_found. 옛 받는 곳 적기 · 지우기(/sessions/{id}/inbox 의 PUT · DELETE - 라우트 없음 404 no_route)와 카드별 받는 세션 조회는 0.104 에서 걷었다. 아래 「알림 원장」 · 「처리 자격 관문」)
 GET    /notifications?project&state&limit&before  GET /notifications/{id}  POST /notifications/{id}/ack {session_id?}  (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 내 계정이 받는 알림 목록(state=unacked · all) · 하나 · 손 확인. 남의 알림은 404. 손 확인의 session_id 는 그 세션을 연 기기만(403 session_not_yours, 없는 세션 404). 아래 「알림 원장」)
 GET    /stream                       (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 기기 SSE - 내 계정의 새 알림 힌트. 첫 프레임 ready(v 2), Last-Event-ID 재생, 20초 ping, id 줄 없는 plan 프레임(이 기기의 시도 목록 다시 읽기), 기기 철회 · 토큰 교체 · 계정 끄기 · 역할 바꾸기의 커밋 뒤에 끊긴다. 아래 「기기 스트림」)
 PUT    /devices/self/sessions        (계정 기기 토큰만: fd agent 의 세션 목록 {agent, run, gen, prev_gen?, seq, sessions[{id, reg, obs, launch_rel?, attended?}]} → {gen, accepted, unknown, alive_s, stale, unchanged}. 남의 기기 세션 403 session_forbidden, 점유 다툼 409 agent_conflict · agent_superseded, 같은 seq 다른 본문 409 seq_conflict)
