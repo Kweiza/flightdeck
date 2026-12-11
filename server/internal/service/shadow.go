@@ -49,29 +49,29 @@ type ShadowReader interface {
 // ShadowReaderFactory 는 저장소 경로 하나의 그림자 리더를 만든다.
 type ShadowReaderFactory func(repoPath string) ShadowReader
 
-// ShadowStreamSeen 은 기기 machine 의 스트림이 since 뒤에 새로 붙었거나 지금 붙어 있는가(seen - since 뒤에 떨어진 것은 아니다)와, 허브가
-// since 뒤를 아는가(known - 서버가 그 뒤에 떴으면 모른다)다(api 허브). since 는 관측의 받은 시각이고 허브도 같은 서비스 시계로 찍는다.
-type ShadowStreamSeen func(machine string, since time.Time) (seen, known bool)
+// ShadowStreamSnap 은 기기 스트림 허브의 사실을 한 잠금으로 뜬다(api 허브 - 판정은 judge.HubStreams.Seen). pick 은 카드를 붙잡는 순간
+// (T_cap) 부르고 배경 계산은 그 값만 쓴다 - 배경에서 허브를 다시 읽으면 T_cap 뒤의 끊김이 조용함으로 샌다.
+type ShadowStreamSnap func() judge.HubStreams
 
 // WithObsShadow 는 관측 그림자를 켠다. machine 은 마운트와 같은 저장소를 보는 기기(인증된 fd whoami 의 기기 id)다 - 비거나 꼴이 틀리면 끈다
 // (ObsShadowMachineOK). 꺼져 있으면 넣기 · 붙잡기 · 일꾼 · git 이 0 이다.
-func WithObsShadow(machine string, git ShadowReaderFactory, streamSeen ShadowStreamSeen) Option {
+func WithObsShadow(machine string, git ShadowReaderFactory, streamSnap ShadowStreamSnap) Option {
 	return func(s *Service) {
 		if !ObsShadowMachineOK(machine) || git == nil {
 			return
 		}
-		s.shadow = &obsShadow{machine: machine, git: git, streamSeen: streamSeen}
+		s.shadow = &obsShadow{machine: machine, git: git, streamSnap: streamSnap}
 	}
 }
 
-// AttachObsShadowStream 은 기기 스트림 허브의 확인 함수를 그림자에 건다(api 가 허브를 만든 뒤 부른다 - 서비스가 허브보다 먼저 선다). 그림자가
-// 꺼져 있으면 아무것도 안 한다.
-func (s *Service) AttachObsShadowStream(f ShadowStreamSeen) {
+// AttachObsShadowStream 은 기기 스트림 허브의 스냅숏 함수를 그림자에 건다(api 가 허브를 만든 뒤 부른다 - 서비스가 허브보다 먼저 선다).
+// 그림자가 꺼져 있으면 아무것도 안 한다.
+func (s *Service) AttachObsShadowStream(f ShadowStreamSnap) {
 	if s.shadow == nil || f == nil {
 		return
 	}
 	s.shadow.mu.Lock()
-	s.shadow.streamSeen = f
+	s.shadow.streamSnap = f
 	s.shadow.mu.Unlock()
 }
 
@@ -127,7 +127,7 @@ type obsShadow struct {
 	s          *Service
 	machine    string
 	git        ShadowReaderFactory
-	streamSeen ShadowStreamSeen
+	streamSnap ShadowStreamSnap
 	mono       func() time.Duration
 	every      time.Duration // 추출 칸
 	deadline   time.Duration // 작업 하나의 기한(기본 judge.ShadowJobDeadline - 시험만 줄인다)
@@ -152,6 +152,8 @@ type obsShadow struct {
 	writeBatch func(ctx context.Context, lines []store.EventLine) error
 	// cutHook 은 배치 직렬화(뮤텍스 밖) 앞에 부르는 시험 끼움이다 - 직렬화가 멈춰도 운영 PUT 이 안 막힘을 잰다.
 	cutHook func()
+	// pickHook 은 pick 배경 계산의 첫머리에 부르는 시험 끼움이다 - T_cap 과 배경 계산 사이에 허브가 바뀌어도 판정이 T_cap 의 사실로 남음을 잰다.
+	pickHook func()
 
 	mu        sync.Mutex
 	rings     map[shadowKey]*shadowRing
@@ -1150,8 +1152,9 @@ type pickCard struct {
 // pickCapture 는 pick 하나에서 붙잡은 판정 재료다. sessionCardsAndRoots(readNow)가 카드 몫을, pick 의 겹침 자리가 호출 인자 · 결과를 채운다.
 type pickCapture struct {
 	project      string
-	tcap         time.Time // 카드를 붙잡은 서비스 시각(관측 나이 · 시간대 · 해상도 증거 시차의 기준)
-	capNum       int64     // 그 순간의 커밋 순번(ShadowPickSeen - 본 관측을 가르는 기준)
+	tcap         time.Time         // 카드를 붙잡은 서비스 시각(관측 나이 · 시간대 · 해상도 증거 시차의 기준)
+	capNum       int64             // 그 순간의 커밋 순번(ShadowPickSeen - 본 관측을 가르는 기준)
+	hub          *judge.HubStreams // 그 순간 뜬 기기 스트림 허브의 사실(허브가 안 걸렸으면 nil - 기기 몫 조용함을 확인 못 한다)
 	cards        map[string]*pickCard
 	live         []judge.LiveSession
 	self, selfCC string
@@ -1216,6 +1219,9 @@ func (sh *obsShadow) endPick(c *pickCapture, ok bool) {
 
 // runPick 은 pick 하나의 배경 계산이다(4.2). pick 일꾼이 pick 직후 돌린다(관측 쌍 작업 뒤에 줄 서지 않는다).
 func (sh *obsShadow) runPick(c *pickCapture) {
+	if sh.pickHook != nil {
+		sh.pickHook()
+	}
 	s := sh.s
 	ctx, cancel := context.WithTimeout(sh.ctx, sh.deadline)
 	defer cancel()
@@ -1279,7 +1285,6 @@ func (sh *obsShadow) runPick(c *pickCapture) {
 		ds.age = c.tcap.Sub(row.ObservedAt)
 		ds.state = judge.DevFresh
 	}
-	seenFn := sh.streamSeenFn()
 	for id, card := range cards {
 		ds := dev[card.machine]
 		if judge.ShadowPhase(card.lastSignal, c.tcap) == "active" {
@@ -1292,8 +1297,8 @@ func (sh *obsShadow) runPick(c *pickCapture) {
 		ow, found := obsWorktreeFor(row.Worktrees, card.worktree)
 		in := judge.ShadowDeviceIn{HasRow: true, Age: ds.age, LastSeen: row.LastSeen, ReceivedAt: row.ReceivedAt,
 			Active: judge.ShadowPhase(card.lastSignal, c.tcap) == "active"}
-		if seenFn != nil {
-			in.HubSeen, in.HubKnown = seenFn(card.machine, row.ReceivedAt)
+		if c.hub != nil { // T_cap 의 허브 사실이다 - 여기서 허브를 다시 읽지 않는다
+			in.HubSeen, in.HubKnown = c.hub.Seen(card.machine, row.ReceivedAt)
 		}
 		var co judge.ShadowCardObs
 		if found {
@@ -1428,10 +1433,16 @@ func (sh *obsShadow) ringsOf(project string, ms []string) map[string]shadowRingV
 	return out
 }
 
-func (sh *obsShadow) streamSeenFn() ShadowStreamSeen {
+// hubSnap 은 지금 허브의 사실을 뜬다(허브가 안 걸렸으면 nil). 허브는 그림자 잠금 밖에서 읽는다.
+func (sh *obsShadow) hubSnap() *judge.HubStreams {
 	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	return sh.streamSeen
+	f := sh.streamSnap
+	sh.mu.Unlock()
+	if f == nil {
+		return nil
+	}
+	h := f()
+	return &h
 }
 
 // untrackedFor 는 놓친 겹침 쌍 가운데 `d/` 요약 상대 경로마다 마운트 미추적 파일 목록을 그림자 자리에서 읽는다. lag 은 마지막 목록을

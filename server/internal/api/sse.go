@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -359,10 +361,38 @@ type Hub struct {
 	// holds 는 COMMIT 왕복 중인 자격증명 끝(끝 보류)이다 - 그사이 등록되는 맞는 구독도 보류한다.
 	holds map[*endHold]struct{}
 	// born 은 허브가 만들어진 시각, attachedAt 은 기기마다 스트림이 마지막으로 **붙은**(승격한) 시각이다(관측 그림자의 「조용함」 확인 -
-	// StreamSeen). 떨어진 시각은 적지 않는다. now 는 두 시각을 찍는 시계이고, 관측의 받은 시각(received_at)과 같은 시계여야 한다(NewHub).
+	// StreamSnapshot). 떨어진 시각은 적지 않는다. clock 은 두 시각과 관측의 받은 시각(received_at - Stamp)을 함께 찍는 시계다.
 	born       time.Time
 	attachedAt map[string]time.Time
-	now        func() time.Time
+	clock      *stampClock
+}
+
+// stampClock 은 허브의 붙은 시각과 관측의 받은 시각을 한 줄로 찍는 시계다. 두 시각의 선후로 「관측 뒤 새로 붙음」을 가르므로, 찍기를 한
+// 잠금 안에서 읽어 순서를 매기고 앞 찍기보다 이른 값이 나오면(벽시계가 뒤로 갔다) 그 전 최대를 replayed 에 남긴다 - 그 이하의 시각은
+// 두 번 찍혔을 수 있어 선후를 증명할 수 없다(judge.HubStreams.Replayed). 잠금은 잎이다(그 안에서 다른 잠금을 잡지 않는다).
+type stampClock struct {
+	mu       sync.Mutex
+	now      func() time.Time
+	high     time.Time
+	replayed time.Time
+}
+
+func (c *stampClock) stamp() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t := c.now()
+	if t.Before(c.high) {
+		c.replayed = c.high
+	} else {
+		c.high = t
+	}
+	return t
+}
+
+func (c *stampClock) replayedTo() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.replayed
 }
 
 // endHold 는 자격증명 쓰기 하나의 끝 보류다: 고르는 열쇠와 보류를 건 구독들.
@@ -371,8 +401,8 @@ type endHold struct {
 	subs  []*Sub
 }
 
-// NewHub 는 구독자당 버퍼 크기를 정해 허브를 만든다. now 는 탄생 · 붙은 시각의 시계다(nil 이면 time.Now) - StreamSeen 이 그 시각을
-// 관측의 받은 시각과 견주므로 서버는 받은 시각을 찍는 서비스 시계를 넘긴다(newServer).
+// NewHub 는 구독자당 버퍼 크기를 정해 허브를 만든다. now 는 탄생 · 붙은 시각 · 관측의 받은 시각(Stamp)의 시계다(nil 이면 time.Now) - 서버는
+// 서비스 시계를 넘긴다(newServer).
 func NewHub(buf int, now func() time.Time) *Hub {
 	if buf <= 0 {
 		buf = 32
@@ -380,8 +410,9 @@ func NewHub(buf int, now func() time.Time) *Hub {
 	if now == nil {
 		now = time.Now
 	}
+	clock := &stampClock{now: now}
 	return &Hub{subs: map[*Sub]struct{}{}, buf: buf, roleGen: map[string]int64{}, holds: map[*endHold]struct{}{},
-		born: now(), attachedAt: map[string]time.Time{}, now: now,
+		born: clock.stamp(), attachedAt: map[string]time.Time{}, clock: clock,
 		lim: hubLimits{devices: DeviceStreamMaxDefault, candidates: deviceStreamCandidates, perDevice: deviceStreamsPerDevice}}
 }
 
@@ -438,7 +469,11 @@ func (h *Hub) Candidate(owner StreamOwner) (*Sub, error) {
 // 표시를 했으면 errCandidateCut - 드레인 뒤의 후보는 Drain 이 모두 끝냈고 새 후보는 Candidate 가 거절한다) · 끝 보류(errHeld - 그 자격증명
 // 쓰기의 결말을 기다려라) · 서버 전체 자리(차면 errStreamFull - 아무것도 안 민다)를 먼저 잰 뒤에만, 같은 계정 · 같은 기기의 살아 있는
 // 스트림이 기기 상한 이상이면 가장 오래된 것부터 evicted 로 민다. 다른 기기 · 다른 계정은 절대 안 민다.
+//
+// 붙은 시각은 잠금 **밖에서** 먼저 찍는다 - 허브 잠금은 커밋 길에서도 잡히므로 그 안에서 시계(시험 빌드는 파일을 읽는다)를 부르지 않는다.
+// 거절되면 찍은 시각은 버린다.
 func (h *Hub) Promote(c *Sub) (int, error) {
+	at := h.clock.stamp()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if _, ok := h.subs[c]; !ok || c.kind != subCandidate {
@@ -464,28 +499,27 @@ func (h *Hub) Promote(c *Sub) (int, error) {
 	c.kind, c.cand, c.slot = subDevice, false, true
 	h.cands--
 	h.slots++
-	h.attachedAt[c.owner.Machine] = h.now()
+	h.attachedAt[c.owner.Machine] = at
 	return evicted, nil
 }
 
-// StreamSeen 은 기기 machine 의 스트림이 since 뒤에 **새로 붙었거나** 지금 붙어 있는가(seen)와, 허브가 since 뒤를 아는가(known - 허브가
-// since 뒤에 만들어졌으면 그 사이를 모른다)다. 관측 그림자의 기기 몫 「조용함」은 known · !seen 일 때만이다.
-//
-// since 뒤에 **떨어진** 것은 seen 이 아니다: agent 는 스트림을 붙인 채 관측을 올리므로 since(마지막 관측의 받은 시각) 때 붙어 있다 그 뒤
-// 떨어진 스트림이 곧 「관측 뒤 사라진 기기」이고, 그것이 조용함이다. 떨어짐을 seen 으로 세면 허브가 살아 있는 한 조용함이 성립할 수 없다.
-func (h *Hub) StreamSeen(machine string, since time.Time) (seen, known bool) {
+// Stamp 는 허브 시계로 지금을 찍는다. 관측의 받은 시각은 이것으로 찍는다 - 붙은 시각과 한 줄로 순서가 매겨져야 시계 역행을 알아챈다.
+func (h *Hub) Stamp() time.Time { return h.clock.stamp() }
+
+// StreamSnapshot 은 관측 그림자의 「조용함」 확인 재료를 한 잠금으로 뜬다(judge.HubStreams - 판정은 그 Seen). pick 이 카드를 붙잡는
+// 순간(T_cap) 부른다. 후보(승격 전)와 화면 구독은 기기 스트림이 아니다. 역행 표시는 사실을 뜬 **뒤에** 읽는다 - 뜬 붙은 시각을 찍은 찍기는
+// 잠금 밖에서 먼저 끝났으므로 그것이 본 역행은 이미 적혀 있다(늦게 읽을수록 보수 쪽이다).
+func (h *Hub) StreamSnapshot() judge.HubStreams {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	known = !since.Before(h.born)
-	if at, ok := h.attachedAt[machine]; ok && at.After(since) {
-		return true, known
-	}
+	out := judge.HubStreams{Born: h.born, Draining: h.draining, Attached: maps.Clone(h.attachedAt), Live: map[string]bool{}}
 	for s := range h.subs {
-		if s.kind == subDevice && s.owner.Machine == machine {
-			return true, known
+		if s.kind == subDevice {
+			out.Live[s.owner.Machine] = true
 		}
 	}
-	return false, known
+	h.mu.Unlock()
+	out.Replayed = h.clock.replayedTo()
+	return out
 }
 
 // endLocked 는 구독 하나를 집합에서 빼고 끝을 표시한다(잠금 안). 지운 구독은 발행 · 깨움을 더 안 받는다.

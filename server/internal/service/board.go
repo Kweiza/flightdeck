@@ -612,6 +612,7 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 		sc = d.shadow
 		sc.capNum = s.shadow.commits.Load()
 		sc.tcap = s.now()
+		sc.hub = s.shadow.hubSnap() // 기기 몫 조용함의 허브 재료도 이 순간의 것이다(배경 계산은 허브를 다시 안 읽는다)
 	}
 	live, err := s.st.ListLive(ctx, proj.ID, cut)
 	if err != nil {

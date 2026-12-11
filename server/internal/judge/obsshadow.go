@@ -435,6 +435,32 @@ type ShadowDeviceIn struct {
 	AxisError  bool          // 쓰는 축이 errors 다
 }
 
+// HubStreams 는 기기 스트림 허브에서 한 잠금으로 뜬 사실이다. pick 은 카드를 붙잡는 순간(T_cap) 이것을 떠서 배경 계산에 넘긴다 - 배경에서
+// 허브를 다시 읽으면 T_cap 에 붙어 있다 그 뒤 떨어진 기기가 조용함으로 간다(판정은 T_cap 의 사실로만 한다).
+type HubStreams struct {
+	Born time.Time // 허브가 선 시각 - 그 앞은 모른다
+	// Draining 은 드레인이 시작됐다는 것이다 - 드레인이 스트림을 모두 끊으므로 그 뒤의 「안 붙어 있음」은 기기의 조용함이 아니다.
+	Draining bool
+	// Replayed 는 허브 시계가 뒤로 간 것을 본 때의 그 전 최대 시각이다(영값이면 역행 없음). 이 시각 이하의 시각은 두 번 찍혔을 수 있어
+	// 붙은 시각과의 선후를 증명할 수 없다.
+	Replayed time.Time
+	Attached map[string]time.Time // 기기 → 스트림이 마지막으로 붙은(승격한) 시각. 떨어진 시각은 없다.
+	Live     map[string]bool      // 기기 → 지금 붙어 있음
+}
+
+// Seen 은 기기 machine 의 스트림이 since(마지막 관측의 받은 시각) 뒤에 **새로 붙었거나** 지금 붙어 있는가(seen)와 허브가 since 뒤를 아는가
+// (known)다. since 뒤에 **떨어진** 것은 seen 이 아니다: agent 는 스트림을 붙인 채 관측을 올리므로 since 때 붙어 있다 그 뒤 떨어진 스트림이
+// 곧 「관측 뒤 사라진 기기」이고, 그것이 조용함이다. known 은 허브가 since 앞에 섰고 · 드레인 전이고 · since 가 시계 역행으로 다시 찍혔을 수
+// 있는 구간(Replayed 이하) 밖일 때만 참이다 - 선후를 증명 못 하면 모른다.
+func (h HubStreams) Seen(machine string, since time.Time) (seen, known bool) {
+	known = !h.Draining && !since.Before(h.Born) && since.After(h.Replayed)
+	if h.Live[machine] {
+		return true, known
+	}
+	at, ok := h.Attached[machine]
+	return ok && at.After(since), known
+}
+
 // ObsDeviceState 는 기기 몫 하나의 상태다(T-A10): 행 없음 → unknown/none. 나이 ≤ 120초 → fresh(쓰는 축이 잘렸거나 errors 면 unknown/truncated ·
 // axis_error). 넘으면: 기기가 그 뒤 말이 없고(last_seen ≤ received_at) 허브가 그 뒤 새로 붙은 스트림도 지금 붙은 스트림도 없음을 **확인**하면
 // quiet(관측 때 붙어 있다 그 뒤 떨어진 스트림은 조용함의 근거다), 허브가 모르면 unknown/unseen. 기기가 말했으면(또는 허브가 연결을

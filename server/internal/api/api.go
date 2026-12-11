@@ -331,7 +331,7 @@ func (s *server) handler() http.Handler {
 }
 
 // hubClock 은 허브의 시계다: 서비스가 있으면 서비스 시계다 - 허브의 탄생 · 붙은 시각을 관측의 받은 시각(handlePutObservation 이
-// svc.Now 로 찍는다)과 견주므로 두 시각이 한 시계에서 나와야 한다. 서비스 없는 조립은 api 시계다.
+// 허브의 Stamp 로 찍는다)과 견주므로 세 시각이 서비스 시계에서 한 줄로 나와야 한다. 서비스 없는 조립은 api 시계다.
 func hubClock(svc *service.Service, clock func() time.Time) func() time.Time {
 	if svc != nil {
 		return svc.Now
@@ -369,7 +369,7 @@ func newServer(svc *service.Service, opt Options) *server {
 		obs:               newObsGuard(opt.Clock),
 	}
 	if svc != nil {
-		svc.AttachObsShadowStream(s.hub.StreamSeen) // 관측 그림자의 「조용함」 확인(꺼져 있으면 아무것도 안 한다)
+		svc.AttachObsShadowStream(s.hub.StreamSnapshot) // 관측 그림자의 「조용함」 확인(꺼져 있으면 아무것도 안 한다)
 	}
 	s.idem.log = opt.Log
 	s.hub.lim.devices = opt.DeviceStreamMax

@@ -173,20 +173,20 @@ func TestObsShadowReadGuardIsTheFirstStatement(t *testing.T) {
 	}
 }
 
-// TestHubStreamSeen 은 관측 그림자의 「조용함」 확인 재료(Hub.StreamSeen)를 잰다: 허브가 since 뒤에 섰으면 모름(known 거짓), 기기 스트림이
-// since 뒤에 새로 붙었거나 지금 붙어 있으면 seen, since 때 붙어 있다 그 뒤 떨어진 것은 seen 이 아니다(그것이 조용함이다). 화면 구독 · 승격 전
-// 후보는 기기 스트림이 아니다. 시각은 허브에 넣은 시계로 찍는다(관측의 받은 시각과 같은 시계).
+// TestHubStreamSeen 은 관측 그림자의 「조용함」 확인 재료(Hub.StreamSnapshot 의 Seen)를 잰다: 허브가 since 뒤에 섰으면 모름(known 거짓),
+// 기기 스트림이 since 뒤에 새로 붙었거나 지금 붙어 있으면 seen, since 때 붙어 있다 그 뒤 떨어진 것은 seen 이 아니다(그것이 조용함이다).
+// 화면 구독 · 승격 전 후보는 기기 스트림이 아니다. 받은 시각은 관측 처리기처럼 허브 시계(Stamp)로 찍는다.
 func TestHubStreamSeen(t *testing.T) {
 	clk := &obsClock{}
 	clk.set(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
-	tick := func() time.Time { clk.step(time.Second); return clk.now() }
 	beforeHub := clk.now().Add(-time.Second)
 	h := NewHub(4, clk.now)
+	tick := func() time.Time { clk.step(time.Second); return h.Stamp() }
 	h.lim = hubLimits{devices: 3, candidates: 2, perDevice: 2}
 	kim := StreamOwner{Account: "kim", Machine: "m-kim"}
 	want := func(what string, since time.Time, seen, known bool) {
 		t.Helper()
-		if s, k := h.StreamSeen("m-kim", since); s != seen || k != known {
+		if s, k := h.StreamSnapshot().Seen("m-kim", since); s != seen || k != known {
 			t.Fatalf("%s: seen %v known %v - seen %v known %v 여야 한다", what, s, k, seen, known)
 		}
 	}
@@ -205,7 +205,7 @@ func TestHubStreamSeen(t *testing.T) {
 	want("since 뒤에 붙음", t0, true, true)
 	r := tick() // 마지막 관측의 받은 시각 - 스트림은 이때 붙어 있다
 	want("지금 붙어 있음", r, true, true)
-	if seen, _ := h.StreamSeen("m-other", t0); seen {
+	if seen, _ := h.StreamSnapshot().Seen("m-other", t0); seen {
 		t.Fatal("다른 기기가 seen 이다")
 	}
 	tick()
@@ -228,4 +228,59 @@ func TestHubStreamSeen(t *testing.T) {
 	h.Unsubscribe(again)
 	want("since 뒤 다시 붙음 → 떨어짐", r, true, true)
 	want("붙어 있다 떨어짐", r2, false, true)
+
+	// 드레인은 스트림을 모두 끊는다 - 그 뒤의 「안 붙어 있음」은 기기의 조용함이 아니라 서버 탓이라 모른다(드레인 ~ 그림자 일꾼 정지 사이의 pick).
+	third, err := h.Candidate(kim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Promote(third); err != nil {
+		t.Fatal(err)
+	}
+	r3 := tick()
+	want("드레인 전 붙어 있음", r3, true, true)
+	h.Drain()
+	want("드레인 뒤(처리기 반환 전)", r3, false, false)
+	h.Unsubscribe(third)
+	want("드레인 뒤(처리기 반환 뒤)", r3, false, false)
+}
+
+// TestHubStreamSeenClockBack 는 허브 시계가 뒤로 간 동안의 붙음이다: 받은 시각 R 을 찍은 뒤 시계가 R 앞으로 돌아가 기기가 다시 붙고(붙은 시각
+// < R 이지만 실제로는 R 뒤다) 떨어지면, 시각만 견주면 「R 뒤 새 붙음 없음」→ 조용함이 된다. 허브는 역행을 보고 선후를 증명 못 하는 R 을
+// 모름으로 낸다. 시계가 그 전 최대를 넘어 회복한 뒤 찍은 받은 시각은 다시 안다.
+func TestHubStreamSeenClockBack(t *testing.T) {
+	clk := &obsClock{}
+	clk.set(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	h := NewHub(4, clk.now)
+	kim := StreamOwner{Account: "kim", Machine: "m-kim"}
+	attach := func() *Sub {
+		t.Helper()
+		c, err := h.Candidate(kim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Promote(c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	clk.step(time.Minute)
+	first := attach()
+	clk.step(time.Minute)
+	r := h.Stamp()
+	h.Unsubscribe(first)
+	if s, k := h.StreamSnapshot().Seen("m-kim", r); s || !k {
+		t.Fatalf("역행 전 R 뒤 떨어짐: seen %v known %v - 조용함(seen 거짓 · known 참)이어야 한다", s, k)
+	}
+	clk.step(-30 * time.Second) // 시계가 R 앞으로 돌아간다
+	again := attach()           // 실제로는 R 뒤의 붙음 - 붙은 시각은 R 앞이다
+	h.Unsubscribe(again)
+	if s, k := h.StreamSnapshot().Seen("m-kim", r); k {
+		t.Fatalf("역행 중 R 뒤 붙음: seen %v known %v - 선후를 증명 못 하니 known 거짓이어야 한다", s, k)
+	}
+	clk.step(2 * time.Minute) // 그 전 최대(R)를 넘어 회복
+	r2 := h.Stamp()
+	if s, k := h.StreamSnapshot().Seen("m-kim", r2); s || !k {
+		t.Fatalf("회복 뒤 받은 시각: seen %v known %v - 조용함(seen 거짓 · known 참)이어야 한다", s, k)
+	}
 }

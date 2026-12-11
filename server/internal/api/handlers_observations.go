@@ -125,7 +125,9 @@ func (g *obsGuard) take(machine string) (func(), bool) {
 }
 
 func (s *server) handlePutObservation(w http.ResponseWriter, r *http.Request) {
-	received := s.svc.Now() // 본문을 읽기 전 - 본문 읽기 · 잠금 대기는 관측 나이에 든다(observed_at 을 늦추지 않는다)
+	// 본문을 읽기 전 - 본문 읽기 · 잠금 대기는 관측 나이에 든다(observed_at 을 늦추지 않는다). 허브의 붙은 시각과 한 줄로 찍는다(서비스
+	// 시계 - 「관측 뒤 새로 붙음」의 선후와 시계 역행을 허브가 가른다).
+	received := s.hub.Stamp()
 	rc := http.NewResponseController(w)
 	p := principal(r)
 	if v := service.CanPutObservation(p); !v.OK {

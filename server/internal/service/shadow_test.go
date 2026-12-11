@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -965,5 +966,49 @@ func TestShadowPickSkipsASupersededRow(t *testing.T) {
 		if drop && (pc.Superseded != 1 || pc.Fresh != 0) || !drop && (pc.Superseded != 0 || pc.Fresh != 1) {
 			t.Fatalf("고리 버전 뒤처짐 %+v: 기기 몫 %+v", c, *pc)
 		}
+	}
+}
+
+// 기기 몫 조용함의 허브 재료는 pick 이 카드를 붙잡는 순간(T_cap)의 것이다: T_cap 에 붙어 있던 기기 스트림이 배경 계산 전에 떨어져도 이번
+// pick 은 그 기기를 봤음(slow_cadence)으로 세고, 떨어진 뒤의 다음 pick 이 조용함으로 센다. 배경 계산이 허브를 다시 읽으면 이번 pick 이
+// 조용함으로 샌다(T_cap 에 기기는 붙어 있었다).
+func TestShadowPickReadsTheHubAtCapture(t *testing.T) {
+	repo, wt := newRepoWithWorktree(t, "feat")
+	gate := make(chan struct{}, 2)
+	f := newShadowFix(t, "m1", repo, func(r string) ShadowReader { return gitreader.New(r) },
+		withShadowTune(func(sh *obsShadow) { sh.pickHook = func() { <-gate } }))
+	var hubMu sync.Mutex
+	hub := judge.HubStreams{Born: f.s.Now().Add(-time.Hour), Attached: map[string]time.Time{"m1": f.s.Now()},
+		Live: map[string]bool{"m1": true}}
+	f.s.AttachObsShadowStream(func() judge.HubStreams {
+		hubMu.Lock()
+		defer hubMu.Unlock()
+		return judge.HubStreams{Born: hub.Born, Attached: maps.Clone(hub.Attached), Live: maps.Clone(hub.Live)}
+	})
+	me := openSession(t, f.s, "p", repo, wt, "cc-1", "나") // 관측 앞 - 관측 뒤 기기가 말이 없다
+	f.clk.step(time.Second)
+	f.put(t, f.dev, 1, 0, shSHA(1), shWT(repo, shSHA(2), "main"))
+	f.clk.step(11 * time.Minute) // 나이 > 120초 · 시간대 idle
+	pick := func(id string) {
+		t.Helper()
+		addItem(t, f.s, "p", id, []string{"a.go"}, nil)
+		if _, err := f.s.Pick(ctx(), PickInput{Project: "p", SessionID: me.Session.ID, ItemID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pick("x") // T_cap: 붙어 있다
+	hubMu.Lock()
+	hub.Live = map[string]bool{} // 배경 계산 전에 떨어진다(붙은 시각은 관측 앞 그대로)
+	hubMu.Unlock()
+	gate <- struct{}{}
+	f.sh.idle.Wait()
+	if pc := f.metrics(t).PickOf("mount", "idle"); pc.Quiet != 0 || pc.Unknown[judge.WhySlowCadence] != 1 {
+		t.Fatalf("T_cap 에 붙어 있던 기기: %+v - slow_cadence 1 · quiet 0 이어야 한다", *pc)
+	}
+	gate <- struct{}{}
+	pick("y") // T_cap: 떨어져 있다
+	f.sh.idle.Wait()
+	if pc := f.metrics(t).PickOf("mount", "idle"); pc.Quiet != 1 || pc.Unknown[judge.WhySlowCadence] != 1 {
+		t.Fatalf("T_cap 에 떨어져 있던 기기: %+v - 누계 quiet 1 · slow_cadence 1 이어야 한다", *pc)
 	}
 }

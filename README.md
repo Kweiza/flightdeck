@@ -584,7 +584,7 @@ fd agent run             # run it in the foreground without a service (ends on C
     5% excluded, coverage (time the server was actually awake) under 6 days, or more than 20,000 lines is **undecided** (never folded into
     pass). The coverage bound is 6 days whatever the window, so if the server's machine slept a lot, widen `--days` (up to 14) until it covers
     6 days. Batches of another version (`shadow_v`, now 4) are counted separately, outside the totals and coverage - version 4 is the
-    first to count another device's share as quiet (silent since its last observation, its device stream dropped and not reattached), so a
+    first to count another device's share as quiet (silent since its last observation, with no new device stream since then and none attached when the pick captured the cards), so a
     server upgraded from version 3 fills the 6 days of coverage anew. The missed-overlap criterion (S4) counts only pairs that overlap because of the git share; pairs that overlap on footprints alone
     are shown separately (outside the denominator). Only an admin account's device token reads it - the shared token, no auth and members get 403
     `obs_shadow_forbidden`. The server never returns raw paths, branches or worktrees, only fingerprints (the first 12 hex of

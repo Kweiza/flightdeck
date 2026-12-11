@@ -14,7 +14,7 @@ import (
 
 // 관측 그림자의 기기 몫 「조용함」을 **진짜 허브**와 이어서 잰다: 기기 스트림은 실제 HTTP 서버의 GET /api/v1/stream 으로 붙고 떨어지며(처리기의
 // 승격 · 구독 해제), 관측은 실제 PUT 처리기가 받고(받은 시각 = 서비스 시계), pick 은 실제 선점 처리기가 부른다 - 그림자의 배경 계산이
-// 허브의 StreamSeen 을 그대로 읽는다. judge 시험은 재료(HubSeen · HubKnown)를 손으로 넣고, 허브 시험은 그림자 없이 재므로 둘의 이음매
+// 허브의 StreamSnapshot(T_cap 에 뜬 값)을 그대로 읽는다. judge 시험은 재료(HubSeen · HubKnown)를 손으로 넣고, 허브 시험은 그림자 없이 재므로 둘의 이음매
 // (「관측 뒤 떨어진 스트림」이 seen 으로 가느냐)는 여기서만 보인다.
 
 // quietFix 는 그림자를 켠 서비스(마운트 기기 m-mount, 손으로 미는 서비스 시계) 위의 스트림 서버다. 관측을 올리고 스트림을 붙였다 떼는
@@ -31,8 +31,10 @@ const quietMachine = "m-obs"
 func newQuietFix(t *testing.T) *quietFix {
 	t.Helper()
 	clk := &obsClock{}
-	// 실제 시계로 찍히는 행(시험 기기 행의 last_seen 등)보다 늘 뒤에 둔다 - 받은 시각 · 마지막 본 시각은 모두 이 시계로만 견준다.
-	clk.set(time.Now().UTC().Add(time.Hour).Truncate(time.Second))
+	// 실제 시계보다 **앞**(과거)에 둔다: 허브가 붙은 · 떨어진 시각을 실제 시계로 적는 결함은 그 값이 늘 받은 시각 R 뒤라 seen 으로 새고,
+	// 「떨어짐」 장면이 빨갛게 된다(서비스 시계가 실제 시계 뒤면 그 결함이 R 앞이 되어 눈에 안 보인다). m-obs 의 last_seen 은 세션 열기
+	// (TouchMachine)가 이 시계로 다시 찍는다 - pick 이 그 전제(관측 뒤 말 없음)를 원장에서 먼저 잰다.
+	clk.set(time.Now().UTC().Add(-time.Hour).Truncate(time.Second))
 	f := newStreamFixture(t, nil, func(e *env) {
 		svc := service.New(e.st, slog.New(slog.NewJSONHandler(e.logs, nil)), service.WithClock(clk.now),
 			service.WithObsShadow("m-mount", func(r string) service.ShadowReader { return gitreader.New(r) }, nil))
@@ -108,6 +110,8 @@ func (q *quietFix) pick(t *testing.T) *judge.ShadowPickCount {
 //   - 떨어짐: R 때 붙어 있다 그 뒤 떨어졌다 → quiet(관측 뒤 사라진 기기).
 //   - 붙어 있음: 지금도 붙어 있다 → seen → slow_cadence.
 //   - R 뒤 다시 붙음: 떨어졌다 R 뒤에 다시 붙고 또 떨어졌다 → 그 붙음이 seen → slow_cadence(지금 붙어 있지 않아도).
+//   - 시계가 R 앞으로 간 동안 다시 붙음: 붙은 시각이 R 앞이지만 실제로는 R 뒤다 → 허브가 역행을 보고 선후를 모른다 → unseen(받은 시각을
+//     허브 시계로 찍어야 그 역행이 보인다).
 //   - 허브가 R 뒤에 섬: 떨어진 뒤 서버가 다시 섰다 → 허브가 R 뒤를 모른다 → unseen.
 func TestObsShadowQuietThroughTheRealHub(t *testing.T) {
 	for _, c := range []struct {
@@ -125,6 +129,13 @@ func TestObsShadowQuietThroughTheRealHub(t *testing.T) {
 			q.clk.step(time.Second)
 			q.detach(t, again)
 		}, 0, judge.WhySlowCadence},
+		{"시계가 R 앞으로 간 동안 다시 붙음", func(t *testing.T, q *quietFix, d *devStream) {
+			q.detach(t, d)
+			q.clk.step(-30 * time.Second)
+			again := q.attach(t)
+			q.clk.step(time.Second)
+			q.detach(t, again)
+		}, 0, judge.WhyUnseen},
 		{"허브가 R 뒤에 섬", func(t *testing.T, q *quietFix, d *devStream) {
 			q.detach(t, d)
 			q.clk.step(time.Second)
