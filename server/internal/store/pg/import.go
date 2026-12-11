@@ -76,7 +76,7 @@ func floorOf(steps []Step, top, base int) int {
 // 따라 닿는 판이다(ShapeOf) - SQLite 판이 멈춘 뒤 Postgres 에만 오른 증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 ·
 // 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과 정의 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸,
 // 027 - 항목의 부모 칸, 028 · 029 · 031 · 032 · 033 · 034 · 036 - 이관 밖 새 표, 030 · 035 - 기존 표의 NULL 칸, 037 - 인덱스, 038 - 옛 보드의
-// 받는 곳 표를 걷는다)이 그것이다.
+// 받는 곳 표를 걷는다, 039 - 인덱스)이 그것이다.
 //
 // ★ ImportFloor 와 같은 규칙의 위쪽이다: 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 판의 원장도 옮길 것(Tables)이 같다.
 // 새 표만 더한 증분도 기존 표 · 칸 · 행을 안 바꾸고, 그 표는 SQLite 원본에 없어 옮기지 않는다(PGOnlyTables). 기본값 없는 NULL 칸만
@@ -386,7 +386,7 @@ func AddedIndexOf(name string) (AddedIndex, bool) {
 	return ix, ok
 }
 
-// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023 · 037, NULL 칸 025 · 027 · 030)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
+// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023 · 037 · 039, NULL 칸 025 · 027 · 030)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
 var addedIndexes = map[string]AddedIndex{
 	"event_by_project_kind": {Table: "event",
 		Def: `CREATE INDEX event_by_project_kind ON public.event USING btree (project, kind, id)`},
@@ -401,6 +401,9 @@ var addedIndexes = map[string]AddedIndex{
 		Def: `CREATE INDEX session_launched ON public.session USING btree (project, launched_at) WHERE (launched_at IS NOT NULL)`},
 	"session_by_conversation": {Table: "session",
 		Def: `CREATE INDEX session_by_conversation ON public.session USING btree (machine_id, cc_session_id)`},
+	"event_asker_handoff_by_item": {Table: "event",
+		Def: `CREATE INDEX event_asker_handoff_by_item ON public.event USING btree (project, (((payload)::json ->> 'item'::text)), id) ` +
+			`WHERE (kind = 'item.asker_handoff'::text)`},
 }
 
 // columnsBefore 는 판 to 바로 아래(to-1)의 카탈로그에서 표 table 의 칸 이름이다: 옮기는 표 · 그 판보다 먼저 생긴 이관 밖 표의 칸과

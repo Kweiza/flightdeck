@@ -61,6 +61,10 @@ const (
 	// replayUIView 는 서버 보드의 저장된 보기 · 탭 자리 쓰기다(/ui/views · /ui/view-prefs). 업무 트랜잭션 멱등이다(txLedgerRule) - 같은 키의
 	// 재시도는 서비스가 지금 계정 관문(RequireActor · permitView)을 지난 뒤 첫 응답 바이트를 낸다. 기록은 보드 이름 공간이다(BoardIdemKey).
 	replayUIView
+	// replayHandoff 는 물은 세션 넘기기다(/api/v1/handoffs · /ui/handoff). 업무 트랜잭션 멱등이다(txLedgerRule) - 같은 키의 재시도는 서비스가
+	// 첫 응답의 카드마다 지금 주체로 사람 동작 인가와(쥠을 풀었던 카드면) 회수 인가를 다시 잰 뒤 첫 응답 바이트를 낸다. 기록은 보드 이름
+	// 공간이다(BoardIdemKey).
+	replayHandoff
 	// replayDeviceAPI 는 기기 API 의 쓰기 둘이다(세션 목록 PUT · 시도 결과 보고). 미들웨어의 멱등 표는 이 라우트의 응답을 아무것도 남기지
 	// 않는다(KeepIdemResponse) - 멱등은 업무가 정본이다(같은 번호 · 같은 본문 → unchanged, 같은 임대 · 같은 끝값 → unchanged). 같은 키의
 	// 재시도는 처음부터 다시 지나 지금 자격 · 소유권 · 점유(보고의 ①~③)를 다시 잰다.
@@ -109,6 +113,8 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayUIRecover
 	case uiParentPattern:
 		return replayUIParent
+	case handoffPattern, uiHandoffPattern:
+		return replayHandoff
 	case uiViewsPattern, uiViewPrefsPattern:
 		return replayUIView
 	case subprojectWritePattern, uiSubprojectsPattern:
@@ -181,6 +187,14 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule r
 		s.writeError(w, r, Classified{Status: http.StatusConflict, Code: "idempotency_conflict",
 			Message:  "등록의 재생은 업무 트랜잭션이 한다 - 미들웨어 기록의 성공은 내주지 않는다",
 			Guidance: "새 키로 다시 등록하기 전에 fd show 로 카드가 있는지 봐라."})
+		return false
+	case replayHandoff:
+		// 이 라우트의 응답은 멱등 표에 안 남아(업무 트랜잭션 멱등 - 재생 판정은 service.reauthorizeHandoff 한 벌) 여기 닿지 않는다. 닿으면
+		// (판정이 바뀐 판) 성공의 재생을 거절한다 - 닫히는 쪽이다. 재생 판정을 두 벌 두지 않는다.
+		if status < 200 || status >= 300 {
+			return true
+		}
+		s.fail(w, r, &service.HumanActForbiddenError{Action: "handoff", Reason: "넘기기의 재생은 업무 트랜잭션이 한다 - 미들웨어 기록의 성공은 내주지 않는다"})
 		return false
 	case replayNeedsHumanAct:
 		// 이 라우트의 응답은 멱등 표에 안 남아(KeepIdemResponse - 업무 트랜잭션 멱등) 여기 닿지 않는다. 닿으면(판정이 바뀐 판) 처음 처리와

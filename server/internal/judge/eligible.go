@@ -23,6 +23,9 @@ const (
 	// RejectAskerOnly 는 살아 있는 다른 대화가 물은 차례의 카드다 - 이 세션이 지금 집으면 물은 차례 관문이 409 asker_only 로 막는다
 	// (AskerGate 의 미리 보기 - Candidate.Asker). 물은 대화가 조용해지면(유예 뒤) 풀린다.
 	RejectAskerOnly = "asker-only"
+	// RejectAskerUnfit 은 받을 세션이 없거나 조용한 차례의 답을 이 세션이 맡을 수 없다는 것이다 - pick 대기열이 받을 대화를 정하지 못해
+	// 409 asker_unfit 으로 막았다(묶음 구성원의 탈락 - 추천 축은 아직 이것으로 거르지 않는다).
+	RejectAskerUnfit = "asker-unfit"
 
 	// RejectNotTop 은 **거르는 축이 아니다.** 적격이었으나 추천 1건에 못 든 항목이다.
 	// 원장을 완결시키기 위해 둔다 — 이것이 없으면 적격 후보가 여럿일 때

@@ -427,7 +427,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   보내지 않고 `cc_mismatch` 로 끝낸다. 제한 없는 사다리는 cc 를 박지 않는다(지금 동작 - /clear 뒤의 같은 행이 ① 직접 키다). 증분 035 는
   NULL 칸 셋(`item.dispatched_cc` · `notification.turn` · `notification_attempt.cc_session_id`)이고 내림은 셋을 비우고 내린다(쓸 때 정한
   힌트라 비우면 이 판 앞처럼 지금 값으로 짓는다). 처리할 자격과 수신함 가르기는 아래 「처리 자격 관문」이다 - 받을 세션이 없는 답은 수신함의
-  「받을 세션 없음 - pick 하면 맡는다」 묶음에 남아 누군가 맡는다. 보드의 넘기기 · 대기열은 3단계다.
+  「받을 세션 없음 - pick 하면 맡는다」 묶음에 남아 누군가 맡는다. 받을 대화를 바꾸는 길(사람의 넘기기 · pick 대기열)은 아래 「넘기기와 대기열」이다.
   **처리 확인의 차례**(2단계): 지금 열린 물은 차례에 묶인 답(`judge.TurnBoundAck` - 알림 turn 이 양수이고 카드의 지금 처음 진입 id 와
   같다)은 물은 대화의 몫이다. 일반 활동(판단 · 개정 · 자기 선점 놓기)의 흔적은 그 답을 확인하지 않는다 - 흔적의 Tx 가 지금 차례를 다시
   읽어 그 차례의 알림을 빼고 확인한다(물은 세션 자신의 판단도 같다 - 판단은 답을 받았다는 표지가 아니다). 그 밖의 답(turn NULL · 0 ·
@@ -497,6 +497,41 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   찾지도 않는다: 하네스 세션 변수의 cc 는 그대로 싣고(그 대화의 행이 없으면 서버 404), `FD_SESSION` 은 id 로 찾아 그 행의 지금 cc 를
   싣는다 - 못 찾거나 cc 단서와 다른 대화면 읽지 않고, 그 행에 대화가 없으면 가르지 않되 한 줄로 알린다. 단서가 없으면 안 싣는다. 실었는데
   scope 가 없으면(옛 서버) 한 줄로 알린다. 추천의 탈락 사유 `asker-only` 도 같은 판정의 미리 보기다(순위 · 기아 가중에는 안 쓴다).
+  **넘기기와 대기열**(2026-12-11, 3단계 - 증분 039): 열린 물은 차례의 받을 대화를 바꾸는 기록은 이벤트 `item.asker_handoff` 하나다 -
+  payload `{item, turn(처음 진입 id), asker{session, machine, cc}, from(앞 물은 세션 - 칸 없음은 옛 기록 · null · 세션), via(board · pick),
+  by, tx}`. 진입 기록으로 적지 않는다(처음 진입 id 가 바뀌면 알림의 차례 묶음 · `expect_turn` 이 끊긴다). 동작 기록으로도 적지 않는다(사람 상태 판정의 재료에
+  받을 대화를 섞으면 두 읽기가 갈린다). 물은 차례 읽기(`askedTurnOf` · 일괄 `askedTurnsIn` - 같은 값, 무작위 기록 열 시험)의 셋째
+  기록이다: 차례 경계 뒤 마지막 넘기기 가운데 turn 이 지금 처음 진입 id 와 같고(이동을 건너도 같은 차례) 꼴이 온전한 것만 물은 세션을
+  덮는다. 차례에는 세대 `Mark`(물은 세션을 정한 마지막 기록 id - 진입 또는 넘기기)와 갈래 `Handed`(board · pick, 없으면 빈 글)가 붙고,
+  이동 경계는 payload `asker_handed` 로 갈래를 잇는다. 보드 넘기기는 `POST /api/v1/handoffs` · `POST /ui/handoff` 가 같은 `Service.Handoff`
+  다(본문 `{to{session, cc}, cards[{project, item, expected_turn, expected_mark, release{holder, since}}]}` - release 는 선택). 물은 대화가 살아
+  있어도 넘긴다(소유자 결정 2026-12-11). 한 Tx 순서는 ① 지금 주체 ② 멱등 재생(재생 앞에 카드마다 지금 주체로 사람 동작 · 회수
+  인가를 다시 잰다 - 담당자가 바뀌었거나 강등이면 403) ③ 카드마다 사람 동작 인가(`board.ActHandoff`) ④ 대상 세션 행 ⑤ 카드마다 판정
+  ⑥ 쥠을 풀 카드마다 회수 인가 ⑦ 하나라도 거절이면 묶음 전체 409(첫 거절 코드, current 에 장마다 지금 값) · 쓰기 0 ⑧ 쓰기 ⑨ 멱등 봉인이다.
+  재료 · 시계는 잠금 뒤에 읽는다. 판정은 둘이다. 받을 대상은 `judge.HandoffFit`(그 카드 알림의 받는 계정 · pick 범위 · 조정 대화 · 열린 세션 ·
+  철회 안 된 기기 · 살아 있음 - 없는 세션 404 `not_found`, cc 다름 409 `target_changed`, 부적합 `target_unfit`, 조용함 `target_gone`)다. 카드
+  한 장은 `judge.HandoffStep`(닫힘 `item_closed` · 차례 아님 `not_asked_turn` · 차례 다름 `turn_changed` · 남의 쥠인데 풀기 없음
+  `held_by_other` · 본 쥠이 지금과 다름 `claim_changed` · 이미 받는 대화면 `unchanged`(쓰기 0) · 세대 다름 `receiver_changed`)다. 쥔 카드는 선점
+  회수와 넘기기를 한 Tx 로 한다(소유자 결정 2026-12-11): 풀기는 회수와 같은 함수(`reserveReclaim` · `reclaimTx`)이고, 선점을 닫는 원시를 바로
+  부르지 않는다. 쓰기는 `Tx.HandAsker`(기록 · 옛 임대 끝내기 · 계획 신호)와 넘김 노트(`소유자: 넘김 -> <대화 표지>` - 받는 계정의 댓글 알림)다.
+  409 는 멱등 행을 남기지 않는다 - 낡은 세대로 거절된 키를 고쳐 다시 보내면 선다. 울림은 두 입구 모두 원장이다(`judge.RingByEntry` -
+  화면 쓰기는 늘, REST 는 표지 없는 쓰기의 기본값). 옛 임대: `HandAsker` 는 같은 Tx 에서 그 차례 알림(turn 이 처음 진입 id 이거나 NULL)의 planned 시도 가운데 받을
+  대화가 아닌 대화에 고정된 것(`judge.PinnedElsewhere` - 시도에 박힌 (기계, cc) 대조, 세션 id 로 맞대지 않는다)을 expired · `reassigned` 로
+  끝낸다. 그래서 커밋 뒤 첫 기기 GET 부터 옛 대화 고정 임대는 0건이다. 늦은 보고는 Stale(`judge.AttemptTransition`)이고, 계획기(`PlanNext` 의 Pin
+  갈래)도 같은 함수로 잰다. 같은 세션 행의 새 cc(/clear 뒤)로 넘기면 그 행의 새 관측 뒤 같은 id 를 새 cc 로 다시 임대한다(lease + 1).
+  넘긴 뒤 옛 대화의 관문 쓰기(pick · finish · 꼬리표 · 손 확인)는 409 `handed_off` 다. 몸은 `asker_only` 와 같고 current 에 `mark` · `handed` 가
+  더 붙으며, 안내는 「보드에서 넘긴 카드 - 쥐고 있었다면 선점도 풀었다」다. finish 의 세대 조건 `expect_mark`(선택 · 0 이상)는 `expect_turn`
+  다음에 잰다 - 지금 세대와 다르면 409 `receiver_changed`(확정 거절 · 쓰기 0)다. 능력 표지는 `/healthz` 의 `asker_handoff: true` 다. 작업자
+  닫기의 다시 태우기는 관문 거절 묶음에 세대를 싣고 세대 조건과 함께 보낸다. `handed_off` 묶음, 표지 있는 서버에서 세대 없는 `asker_only`
+  묶음(넘기기 앞 판이 남긴 것 - 그 사이 받을 대화가 바뀌었는지 증명 못 함), `turn_changed` · `receiver_changed` 결과는 다시 보내지 않고
+  인계한다. 이 판정은 「아직 준비 안 됨」 재전송보다 앞이다. 대기열: pick 의 관문 판정이 「물은 세션 없음」 · 「물은 대화가 조용함」으로
+  지나면(새 선점만 - 재개는 아니다) ClaimItem **앞**에서 받을 대화를 정한다. 진입 기록과 같은 규칙이라 무인 작업자는 띄운 조정 대화로
+  접고, 그 대화가 `HandoffFit` 을 지나야 한다(못 정하거나 못 지나면 409 `asker_unfit` · 쓰기 0 · 실패 계측 하나). ClaimItem 뒤 같은 Tx 에서
+  `HandAsker`(via pick)가 적는다. 그래서 유예 뒤 남이 집은 카드는 그 세션이 물은 세션이 되고, 원래 대화의 뒤늦은 처리는 `handed_off` 다.
+  `HandAsker` 를 부르는 service 함수는 보드 넘기기와 pick 둘뿐이다 - 호출 그래프 감사(`TestHandAskerHasTwoEntrances`)가 잰다. 증분 039 는
+  색인 `event_asker_handoff_by_item` 하나다. 38 은 넘기기를 안 읽으므로, 열린 물은 차례 가운데 넘기기가 받을 대화를 바꾼 카드가 있으면
+  내림을 거절하고 그 카드를 댄다(내림 관문 `downIndexGuards` - 차례를 끝내거나 판올림 전 덤프로 되돌린다). 보드의 넘기기 화면 · 받을 후보
+  읽기 · 수신함 대기열 숨김은 이 문단 밖(다음 커밋들)이다.
 - `signal` — 생존 "사실"이지 판정이 아니다. `kind ∈ {prompt, tool, mcp, commit, push}`.
   **PK 가 `(session_id, kind)` 라 종류별 한 행이고 갱신된다 — 횟수·간격·이력이라는 값이 없다.**
   그것들의 재료는 `event` 표뿐이다(§10). 이 문장이 여기 있는 이유는 §4 아래에 있다.
@@ -2215,6 +2250,7 @@ POST   /items/{id}/amend            (제목·본문·경로를 제자리에서 �
 POST   /items/{id}/amend/conditional (조건부 개정 - fd attach --backfill 전용: 열린 · 선점된 항목의 본문을 지금 본문 해시가 expected_body_sha256 일 때만 바꾼다, 어긋나면 409. 옛 서버에 없는 경로라 거기 닿은 쓰기는 404 다. 아래 「첨부」)
 POST   /items/card                  POST   /items/{id}/amend/card       POST   /items/{id}/finish/card  (카드 칸 decision · lines 의 전용 경로 - 서버가 정본 본문을 짓고 다시 읽어 맞댄다. 옛 경로에 칸이 오면 400 card_fields_route, 옛 서버에 닿은 쓰기는 404 다)
 POST   /items/{id}/act              (칸반의 사람 동작 하나 — 고르기·했어·옮기기·댓글. 화면이 본 표지(GET /items/{id} 의 view, dashboard.json 의 open_marks)를 기대값으로 받아 쓰기 잠금 아래에서 맞대고, 꼬리표와 판단 노트를 한 Tx 에 쓴다. 차례 세대는 스키마 칸이 아니라 원장 이벤트 둘에서 파생한다 - 꼬리표 쓰기가 카드를 사람 차례에 넣으면 같은 Tx 에 `item.human_turn`, 고르기·했어 노트를 쓰면(옛 길 `/judgments` 도) 같은 Tx 에 `item.human_act`(그 노트의 판단 id 를 싣고, 고른 보기는 그 노트에서 읽는다). 순서 축은 event.id(전역 쓰기 잠금 아래의 커밋 순서)다. 두 기록은 증분 023 의 부분 인덱스 `event_human_turn_by_item`(project, kind, payload 의 item, id)으로 항목 키 하나의 마지막 행을 바로 찾는다. 진입 기록이 없는 배포 전 카드에 세션 없는 고르기 노트가 있으면 이미 고른 것으로 본다. 멱등 기록은 카드 부모와 같은 업무 Tx 안이다 - 꼬리표 · 노트 · 멱등 기록이 한 Tx, 재생은 지금 주체 · 담당자 관문 뒤 첫 응답 바이트, 거절은 어느 층에도 안 남는다. board/README 「사람 동작」)
+POST   /handoffs                    (사람이 카드들의 열린 물은 차례를 받을 대화 하나로 넘긴다 - 서버 보드의 /ui/handoff 와 같은 Handoff. 카드마다 본 차례 · 세대 · 쥠 대조(409), 요청 하나가 원자, 울림은 늘 원장(Fd-Ring 머리와 무관), 업무 Tx 멱등(보드 이름 공간). 아래 「D 계층」의 「넘기기와 대기열」)
 POST   /landing                     (줄 서기·보고·이탈 셋이 한 표면 — 셋 다 자기 줄 행 하나를 다룬다)
 POST   /landing/rows/{id}/release   (물린 줄 행을 사람이 회수 — 남의 점유를 끊는 일이라 위와 갈랐다)
 GET    /landing/queue               (줄 전체의 읽기 전용 조회 — 취득 판정은 여전히 POST 하나다)
@@ -2235,6 +2271,7 @@ POST   /ui/act                      POST   /ui/assign    POST /ui/add    POST /u
 GET    /ui/progress.json?project    GET    /ui/judgments.json?project&q  (접두 밖: 서버 보드 진행 화면의 데이터 - 조정 세션 · 진행 현황 · 선점 · 레인 · 막힘 · 기록, 판단 최근 · 검색. 읽기만. 아래 「진행 화면」)
 GET    /ui/decisions.json?project&q&item&author&no_author&from&to&offset  (접두 밖: 서버 보드 결정 화면의 데이터 - 고른 프로젝트의 결정 한 쪽(30건) · 총수 · 쓴 사람 보기. 읽기만. 아래 「결정 화면」)
 POST   /ui/reclaim                  POST   /ui/lane-release   POST /ui/drop  (접두 밖: 진행 화면의 회수 셋 - 선점 회수 · 줄 행 회수 · 항목 폐기. 화면 쓰기와 같은 문에 사유 · 본 상태 대조 · 업무 Tx 멱등. 아래 「진행 화면」)
+POST   /ui/handoff                  (접두 밖: 서버 보드의 물은 세션 넘기기 - REST /handoffs 와 같은 Handoff. 화면 쓰기와 같은 문. 아래 「D 계층」의 「넘기기와 대기열」)
 POST   /ui/parent                   (접두 밖: 카드 상세의 부모 묶기 · 떼기 - REST /items/{id}/parent 와 같은 SetItemParent. 화면 쓰기와 같은 문에 본 부모 · 본 개정 번호 대조(409) · 업무 Tx 멱등(보드 이름 공간). 아래 「서버 보드」의 「갈래 · 가족」)
 GET    /ui/subprojects.json?project POST   /ui/subprojects  (접두 밖: 갈래 관리 화면의 데이터 · 정의 쓰기 - 읽기는 GET /projects/{id}/subprojects 와 같은 한 스냅숏(Subprojects)을 칸반 머리 꼴로, 쓰기는 REST 와 같은 ReviseSubprojects(set · rm · ack · revert)에 본 개정 번호 필수(409) · 개정 행 멱등. 아래 「서버 보드」의 「갈래 관리 화면」)
 PUT    /observations                 (계정 기기 토큰만, 그 밖은 403 observation_forbidden: 기기 관측 올리기 - 처리기가 본문을 스스로 읽는 쓰기(멱등 밖, 키 없음). 꼴 400 · 없는 프로젝트 404 · 같은 seq 다른 본문 409 obs_seq_reused · 한도 · 자리 429 · 판 다름 503. → {accepted, stale_seq, unchanged, observed_at?, want, want_unknown, next_after_s}. 아래 「기기 관측」)
@@ -5060,7 +5097,8 @@ counters: [contract_revision]
 
 **사람 차례 꼬리표 넷 — 서버의 쓰기 규칙 (2026-12-01).** `status:human` · `status:human-done` · `status:human-ask` ·
 `status:running` 은 여전히 어떤 배제 판정(적격 · 선점 · 겹침)에도 안 쓴다 - 예외 하나는 물은 차례 관문(§3 D 계층 「처리 자격 관문」)이고,
-그것도 꼬리표로는 「차례가 열렸나 · 사람 상태가 바뀌나」만 재며 누구 몫인지는 진입 기록(물은 세션)이 정한다. 서버가 이 이름에 거는 **쓰기 규칙은 둘**이다:
+그것도 꼬리표로는 「차례가 열렸나 · 사람 상태가 바뀌나」만 재며 누구 몫인지는 진입 기록(물은 세션)과 넘기기 기록이 정한다(넘기기는 꼬리표를
+안 바꾸는 사람 동작이고 쥔 선점을 함께 풀 수 있다 - §3 D 계층 「넘기기와 대기열」). 서버가 이 이름에 거는 **쓰기 규칙은 둘**이다:
 `status:human` 에는 담당자가 늘 있고(비었으면 `service.DefaultAssignee` 로 채운다 - 담당자 판정 `CanAssign` 이 통과하는 주체(관리자 ·
 소유자)는 자기 계정, 그 밖(회원 · 공용 토큰 · 무인증)은 소유자 계정이라 꼬리표 쓰기가 `fd assign` 의 판정을 돌아가지 않는다. 정할 계정이 없으면 409
 `no_assignee_account` 로 아무것도 안 쓴다 - 증분 022 의 트리거가 마지막 방어. 그 안내는 관리자 수(`BootstrapAdmin` 의 관문과 같은 수)로

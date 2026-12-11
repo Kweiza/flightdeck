@@ -29,6 +29,8 @@ var ringEntrances = map[string]bool{
 	"POST /ui/add":                        false,
 	"POST /ui/assign":                     false,
 	"POST /ui/drop":                       false, // 마지막 자식 폐기 → 부모의 닫을 차례
+	"POST /api/v1/handoffs":               true,  // 넘김 노트의 댓글 알림
+	"POST /ui/handoff":                    false,
 }
 
 // ringEntrancePath 는 표의 패턴을 실제 요청 경로로 편다({id} 자리는 아무 카드).
@@ -163,7 +165,24 @@ func TestRingEntryHandlers(t *testing.T) {
 		}
 	})
 
+	// handoffPrep 은 넘길 카드(머리 갈래마다 새 카드 - 같은 카드를 다시 넘기면 unchanged 라 노트가 없다)를 만들고(알림은 그 앞에서 난다)
+	// 그 카드 id 와 넘기는 본문을 handoffItem · handoffs 에 둔다(uiEnv.handoffReady).
+	handoffs, handoffItem := map[string]map[string]any{}, map[string]string{}
+	handoffPrep := func(base string) func(*testing.T, int) {
+		return func(t *testing.T, n int) {
+			id := fmt.Sprintf("%s-%d", base, n)
+			handoffItem[base], handoffs[base] = id, u.handoffReady(t, id)
+		}
+	}
 	fires := map[string]ringFire{
+		"POST /api/v1/handoffs": {prep: handoffPrep("ring-hand-api"), fire: func(t *testing.T, n int, ring []reqOpt) (string, string) {
+			u.okBody(t, u.write(http.MethodPost, "/api/v1/handoffs", handoffs["ring-hand-api"], append([]reqOpt{u.adm}, ring...)...), "넘기기")
+			return handoffItem["ring-hand-api"], judge.NotifyComment
+		}},
+		"POST /ui/handoff": {prep: handoffPrep("ring-hand-ui"), fire: func(t *testing.T, n int, _ []reqOpt) (string, string) {
+			u.okBody(t, u.write(http.MethodPost, "/ui/handoff", handoffs["ring-hand-ui"], uiOpt(admWeb)...), "보드 넘기기")
+			return handoffItem["ring-hand-ui"], judge.NotifyComment
+		}},
 		"POST /api/v1/items": {fire: func(t *testing.T, n int, ring []reqOpt) (string, string) {
 			id := fmt.Sprintf("ring-add-%d", n)
 			u.okBody(t, u.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": id, "title": id, "body": "b"},

@@ -297,7 +297,8 @@ func (p *Planner) material(ctx context.Context, r store.Reader, k store.PairKey,
 // 판정이다. bound 는 그 알림이 난 차례의 묶음이다(notification.turn - judge.NotificationAsked). 후보가 상한을 넘으면 오류다(자르지 않는다).
 // 카드가 지워졌으면 빈 카드다(프로젝트 칸만).
 // ★ 알림이 난 차례가 지금 차례가 아니면(다시 물음 · 진행 중) 사다리를 짓지 않고 in.Stop 을 세운다 - 그 알림의 초인종을 멈춘다. 물은
-// 세션 제한이면 in.Pin 을 세운다 - 고른 시도가 그 대화의 cc 를 박는다. 후보 범위는 그 알림의 제한으로 정한다(ladderScopeOf).
+// 세션 제한이면 in.Pin 과 in.Asker 를 세운다 - 고른 시도가 그 대화의 cc 를 박고, 다른 대화에 고정된 planned 는 끝낸다(넘긴 뒤 · /clear).
+// 후보 범위는 그 알림의 제한으로 정한다(ladderScopeOf).
 func (s *Service) deviceLadder(ctx context.Context, r store.Reader, project, item, account string, now time.Time, bound *int64,
 	in *judge.PlanInput) ([]store.DeviceCandidate, error) {
 	card, keys, err := cardSessionsIn(ctx, r, project, item)
@@ -312,7 +313,7 @@ func (s *Service) deviceLadder(ctx context.Context, r store.Reader, project, ite
 		in.Stop, in.Ladder = model.WhyTurnEnded, []judge.Rung{}
 		return nil, nil
 	}
-	card.Asked, in.Pin = asked, asked.Only
+	card.Asked, in.Pin, in.Asker = asked, asked.Only, asked.Asker
 	_, per, err := s.accountLadders(ctx, r, project, card, keys, []string{account}, now)
 	if err != nil {
 		return nil, err

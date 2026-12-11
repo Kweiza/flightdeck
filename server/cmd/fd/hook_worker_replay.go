@@ -81,7 +81,14 @@ type workerBind struct {
 	Step string `json:"step,omitempty"`
 	Code string `json:"code,omitempty"`
 	Turn int64  `json:"turn,omitempty"`
+	// Mark 는 그 거절 current 의 세대(물은 세션을 정한 기록 id - 넘기기 표지가 있는 서버의 409 가 싣는다, 없으면 0)다. 다시 태우기가
+	// expect_mark 로 싣는다 - 그 사이 넘겨졌으면 receiver_changed 로 인계된다. 이 칸이 없는 asker_only 묶음은 넘기기 표지가 있는 서버에서
+	// 인계한다(넘기기 앞 세대를 증명하지 못한다).
+	Mark int64 `json:"mark,omitempty"`
 }
+
+// workerExpect 는 작업자 닫기의 finish 가 싣는 조건이다(다시 태우기만 - 첫 닫기는 빈 값): 차례(expect_turn) · 세대(expect_mark).
+type workerExpect struct{ Turn, Mark int64 }
 
 // 묶음의 단계(workerBind.Step)다.
 const (
@@ -138,6 +145,7 @@ type workerFinishResult struct {
 	Step string
 	Code string
 	Turn int64
+	Mark int64
 }
 
 // refused 는 단계 step 의 쓰기 결과 rec 가 확정 거절이고 앞서 거절된 단계가 없으면 그 단계를 처음 거절로 남긴다(진단용 - 다시 태우기의
@@ -168,7 +176,7 @@ func (a *App) fdCallW(ctx context.Context, run func(*App, context.Context, []str
 // 있어 건드리지 않는다), (3) 이 세션이 그 카드를 쥐었고(처음 pick 성공) 지금 그 카드에 running 이 없다(되달기 직전 다시 읽음) - 그 사이 다른
 // 세션이 다시 띄웠으면(running 을 달았으면) 되달아 띄운 세션(dispatched_by)을 덮지 않는다. (3) 은 서버 조건부가 아니라 직전 읽기다 - 남는
 // 틈은 읽기와 쓰기 사이 한 왕복이다.
-func (a *App) runWorkerFinish(ctx context.Context, item, project string, w workerFinish, sess []string, expectTurn int64) workerFinishResult {
+func (a *App) runWorkerFinish(ctx context.Context, item, project string, w workerFinish, sess []string, expect workerExpect) workerFinishResult {
 	with := func(args ...string) []string {
 		if project != "" {
 			args = append(args, "--project", project)
@@ -178,8 +186,11 @@ func (a *App) runWorkerFinish(ctx context.Context, item, project string, w worke
 	var r workerFinishResult
 	picked, removed := 1, false // 차례 조건이면 pick 을 안 보낸다 - 되달기 조건 (3)(이 세션이 쥐었다)이 서지 않는다
 	args := w.finishArgs(item, "")
-	if expectTurn > 0 {
-		args = append(args, "--expect-turn", strconv.FormatInt(expectTurn, 10))
+	if expect.Mark > 0 {
+		args = append(args, "--expect-mark", strconv.FormatInt(expect.Mark, 10))
+	}
+	if expect.Turn > 0 {
+		args = append(args, "--expect-turn", strconv.FormatInt(expect.Turn, 10))
 	} else {
 		// 이미 쥐었으면 재개로 성공한다. 남이 쥐었으면 실패 - 닫힘 여부는 finish 결과가 정한다
 		var rec *writeRecord
@@ -203,9 +214,10 @@ func (a *App) runWorkerFinish(ctx context.Context, item, project string, w worke
 	r.refused(workerStepFinish, r.Rec)
 	// 아예 안 보냈으면(인자 거절 · 세션을 못 엶 · 관문 표지 없음) 닫히지 않은 것이 확정이다
 	r.Definite = r.Rec == nil || r.Rec.Cmd != finishCmd || r.Rec.definitelyRefused()
-	if r.Rec != nil && r.Rec.Cmd == finishCmd { // 다시 태우기의 판단 재료는 finish 의 거절이다(workerBind.Code · Turn)
+	if r.Rec != nil && r.Rec.Cmd == finishCmd { // 다시 태우기의 판단 재료는 finish 의 거절이다(workerBind.Code · Turn · Mark)
 		_, r.Code, _ = r.Rec.refusalCodes()
-		r.Turn = r.Rec.refusalTurn()
+		cur := r.Rec.refusalCurrent()
+		r.Turn, r.Mark = cur.Turn, cur.Mark
 	}
 	switch {
 	case !removed:
@@ -496,6 +508,13 @@ func (a *App) runWorkerReplay(ctx context.Context, args []string, out io.Writer)
 			return refuse("followups 를 못 읽었다: %v", err)
 		}
 	}
+	// ★ 넘겨받은 물은 세션의 거절(handed_off)은 다시 보내지 않는다 - 소유자가 이 카드를 다른 대화로 넘겼다(보드 · 대기열). 받는 대화가
+	//   조용해져 관문이 열려도 이 대화의 옛 보고로 닫지 않는다. 「아직 준비 안 됨」 재전송(아래) 앞에서 가른다.
+	if b.Code == service.CodeHandedOff {
+		fmt.Fprintln(out, b.Result)
+		fmt.Fprintln(out, "소유자가 넘긴 카드다 - 자동으로 다시 보내지 않는다. 인계: 보고는 "+report)
+		return 1
+	}
 	// ★ 물은 차례 관문의 거절(asker_only)인데 차례 번호가 없는 묶음은 다시 보내지 않는다 - 어느 차례의 보고인지 증명할 수 없어 차례 조건
 	//   (expect_turn)을 못 싣고, 조건 없이 보내면 그 사이 끝났거나 새로 물은 차례를 옛 보고로 닫는다. 원보고를 물은 세션에 넘긴다.
 	if b.Code == service.CodeAskerOnly && b.Turn <= 0 {
@@ -536,16 +555,32 @@ func (a *App) runWorkerReplay(ctx context.Context, args []string, out io.Writer)
 	// ★ 물은 차례에 막혔던 묶음(Turn)은 그 차례일 때만 닫는다(expect_turn - finish 하나만 보낸다, runWorkerFinish 의 ★). 그 조건을 아는
 	//   서버(관문 표지)에만 보낸다 - 옛 서버는 모르는 조건을 버리고 닫아, 그 사이 새로 물은 차례를 옛 보고로 닫는다. fd finish --expect-turn
 	//   도 같은 확인을 하지만 여기서 먼저 재 인계 글(보고 자리)을 낸다.
+	// ★ 세대(Mark)는 넘기기 표지가 있는 서버에서만 싣는다(expect_mark). 그 서버에서 세대 없는 asker_only 묶음(넘기기 앞 서버가 남긴 것)은
+	//   인계한다 - 그 사이 넘겨졌는지 증명하지 못한다. 표지 없는 서버에는 넘기기가 없어 차례 조건만으로 보낸다.
+	expect := workerExpect{Turn: b.Turn}
 	if b.Turn > 0 {
-		if err := a.requireAskerGate(ctx); err != nil {
+		h, err := a.requireAskerGate(ctx)
+		if err != nil {
 			return refuse("%v - 인계: 보고는 %s", err, report)
 		}
+		if h.AskerHandoff {
+			if b.Mark <= 0 {
+				fmt.Fprintln(out, b.Result)
+				fmt.Fprintln(out, "넘기기 앞에 남긴 묶음이라 받을 대화가 그 사이 바뀌었는지 증명하지 못한다 - 자동으로 다시 보내지 않는다. 인계: 보고는 "+report)
+				return 1
+			}
+			expect.Mark = b.Mark
+		}
 	}
-	r := a.runWorkerFinish(ctx, b.Item, b.Project, w, sess, b.Turn)
+	r := a.runWorkerFinish(ctx, b.Item, b.Project, w, sess, expect)
 	fmt.Fprintln(out, r.Out)
 	if !r.OK {
-		if _, code, _ := r.Rec.refusalCodes(); code == service.CodeTurnChanged {
+		switch _, code, _ := r.Rec.refusalCodes(); code {
+		case service.CodeTurnChanged:
 			fmt.Fprintln(out, "차례가 바뀌었다 - 인계: 보고는 "+report)
+			return 1
+		case service.CodeReceiverChanged, service.CodeHandedOff:
+			fmt.Fprintln(out, "받을 대화가 바뀌었다(소유자 넘김 · 이동) - 인계: 보고는 "+report)
 			return 1
 		}
 		fmt.Fprintln(out, "다시 보냈으나 닫지 못했다"+r.LabelNote)
@@ -584,7 +619,7 @@ func (a *App) workerFinishFailure(report string, w workerFinish, b workerBind, r
 		logged += fmt.Sprintf(" problems=%d [%s]", len(sub), strings.Join(slices.Compact(slices.Sorted(slices.Values(sub))), ","))
 	}
 	b.Definite, b.Result = r.Definite, runeHead(r.Out, workerFinishFailMax)
-	b.Step, b.Code, b.Turn = r.Step, r.Code, r.Turn
+	b.Step, b.Code, b.Turn, b.Mark = r.Step, r.Code, r.Turn, r.Mark
 	tail := ""
 	if path, err := a.saveWorkerRecovery(report, sentRequest(w, r.Rec), b); err != nil {
 		tail = " | 복구 파일을 못 남겼다(" + runeHead(err.Error(), 160) + ") - 작업자 보고를 조정 세션이 직접 옮겨라"
@@ -608,12 +643,13 @@ func (a *App) workerFinishFailure(report string, w workerFinish, b workerBind, r
 // 물은 세션이 정할 일이라 인계 글만 낸다. 그 밖의 실패(닫힌 · 없는 카드, 미도달 …)는 빈 글이다 - 관문과 무관한 실패에 인계 묶음을 남기면
 // 복구 파일 셈만 늘고 다시 할 일이 없다(결과 줄은 부른 쪽이 낸다). w 는 남길 요청 칸이다(막힘이면 그 사유를 본문으로 - 사람이 옮겨 적을 재료).
 func (a *App) workerStepRecovery(report string, w workerFinish, b workerBind, step string, rec *writeRecord) string {
-	if _, code, _ := rec.refusalCodes(); !rec.definitelyRefused() || code != service.CodeAskerOnly {
+	if _, code, _ := rec.refusalCodes(); !rec.definitelyRefused() || (code != service.CodeAskerOnly && code != service.CodeHandedOff) {
 		return ""
 	}
 	b.Step, b.Definite = step, true
 	_, b.Code, _ = rec.refusalCodes()
-	b.Turn = rec.refusalTurn()
+	cur := rec.refusalCurrent()
+	b.Turn, b.Mark = cur.Turn, cur.Mark
 	if rec != nil && rec.Err != nil {
 		b.Result = runeHead(rec.Err.Error(), workerFinishFailMax)
 	}
@@ -627,16 +663,17 @@ func (a *App) workerStepRecovery(report string, w workerFinish, b workerBind, st
 
 // requireAskerGate 는 물은 차례 조건(expect_turn)을 실어도 되는 서버인가를 지금 잰다(/healthz 의 asker_gate 표지 - 캐시 없음). 표지가 없는
 // 서버(옛 판)는 모르는 칸을 버리고 조건 없이 닫으므로, 못 읽었거나 표지가 없으면 오류다 - 부르는 쪽은 보내지 않는다. fd finish
-// --expect-turn 과 다시 태우기가 이 하나를 지난다.
-func (a *App) requireAskerGate(ctx context.Context) error {
+// --expect-turn · --expect-mark 와 다시 태우기가 이 하나를 지난다. 읽은 표지를 돌려준다 - 세대 조건(expect_mark)은 넘기기 표지
+// (asker_handoff)까지 본다.
+func (a *App) requireAskerGate(ctx context.Context) (healthzResponse, error) {
 	h, err := a.cli.Healthz(ctx)
 	switch {
 	case err != nil:
-		return fmt.Errorf("서버의 물은 차례 관문 표지를 못 읽었다(%s)", runeHead(err.Error(), 120))
+		return h, fmt.Errorf("서버의 물은 차례 관문 표지를 못 읽었다(%s)", runeHead(err.Error(), 120))
 	case !h.AskerGate:
-		return errors.New("서버가 물은 차례 조건(expect_turn)을 모른다(관문 표지 없음)")
+		return h, errors.New("서버가 물은 차례 조건(expect_turn)을 모른다(관문 표지 없음)")
 	}
-	return nil
+	return h, nil
 }
 
 // followupsCarryCard 는 --followups 값에 카드 칸 있는 후속이 있나다(알림용). 못 읽으면 거짓이다.

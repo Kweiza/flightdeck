@@ -49,13 +49,15 @@ type PlanTarget struct {
 func (t PlanTarget) closed() bool { return t.Acked || t.Handled }
 
 // PlanAttempt 는 그 쌍의 시도 행 하나다(notification_attempt). Outcome 이 빈 글이면 planned(임대 중)이고 Why · SettledAt 은 비어 있다.
-// Outcome · Why 는 model 의 Outcome* · Why* 글이다.
+// Outcome · Why 는 model 의 Outcome* · Why* 글이다. CC 는 그 시도가 고정된 대화의 cc 다(시도 행의 cc - 물은 세션 제한 차례에서 계획이
+// 고른 대화, 비면 그 세션 행의 지금 cc - PinnedElsewhere 가 Machine 과 짝으로 잰다).
 type PlanAttempt struct {
 	ID        int64
 	Round     int
 	Rung      int
 	Session   string
 	Machine   string
+	CC        string
 	Lease     int64
 	HolderGen int64
 	LeasedAt  time.Time
@@ -81,7 +83,8 @@ type PlanSession struct {
 //   - Ladder: DoorbellLadder 가 낸 칸(번호 순 · 한 세션은 한 칸에만 선다). 칸 번호와 세션 id 만 읽는다.
 //   - Sessions: 세션 id → 생존 재료. ActorSession: 알림을 낸 세션(세션 없는 동작이면 빈 글).
 //   - Pin: 물은 세션 제한 사다리다 - 고른 시도에 그 세션의 대화 cc(사다리 칸의 CCSessionID)를 박는다(PlanChoice.CC). 고른 뒤 그 세션 행이
-//     rekey 돼도 기기는 고른 대화로만 보낸다.
+//     rekey 돼도 기기는 고른 대화로만 보낸다. Asker 는 그 제한의 물은 대화다(Pin 일 때만 읽는다 - nil 이면 물은 세션 없음): 다른 대화에
+//     고정된 planned 는 reassigned 로 끝낸다(PinnedElsewhere - 넘기기 · 받는 대화의 /clear).
 //   - Stop: 비지 않으면 그 알림의 초인종을 멈춘다(그 까닭 - model.WhyTurnEnded): planned 를 그 까닭으로 끝내고 더 고르지 않는다.
 type PlanInput struct {
 	Now          time.Time
@@ -91,6 +94,7 @@ type PlanInput struct {
 	Sessions     map[string]PlanSession
 	ActorSession string
 	Pin          bool
+	Asker        *CardSession
 	Stop         string
 }
 
@@ -104,7 +108,7 @@ const (
 	PlanDone    PlanState = "done"    // 끝 - 이 쌍은 더 울리지 않는다(닫힘 · 회차 끝 · 창 끝 · 고른 칸이 행동한 세션뿐)
 )
 
-// PlanExpire 는 끝낼 planned 시도 하나다(expired + Why: model.WhyLease · WhyWithdrawn · WhyLapsed · WhyClosed · WhyTurnEnded).
+// PlanExpire 는 끝낼 planned 시도 하나다(expired + Why: model.WhyLease · WhyWithdrawn · WhyLapsed · WhyReassigned · WhyClosed · WhyTurnEnded).
 type PlanExpire struct {
 	ID  int64
 	Why string
@@ -321,7 +325,8 @@ type planRungCands struct {
 	actorOnly bool
 }
 
-// expireWhy 는 planned 시도 a 를 지금 끝낼 까닭이다(끝내지 않으면 빈 글). 기한 → 목록에서 빠짐 → 살아 있지 않음 순서로 본다.
+// expireWhy 는 planned 시도 a 를 지금 끝낼 까닭이다(끝내지 않으면 빈 글). 기한 → 목록에서 빠짐 → 살아 있지 않음 → 다른 대화에 고정됨(물은
+// 세션 제한 사다리만 - PinnedElsewhere) 순서로 본다.
 func (in PlanInput) expireWhy(a PlanAttempt) string {
 	if !in.Now.Before(a.ExpiresAt) {
 		return model.WhyLease
@@ -331,6 +336,9 @@ func (in PlanInput) expireWhy(a PlanAttempt) string {
 	}
 	if _, ok := in.alive(a.Session); !ok {
 		return model.WhyLapsed
+	}
+	if in.Pin && PinnedElsewhere(a, in.Asker) {
+		return model.WhyReassigned
 	}
 	return ""
 }

@@ -429,6 +429,9 @@ type finishRequest struct {
 	// ExpectTurn 은 차례 조건이다(작업자 닫기의 다시 태우기만 싣는다 - 처음 진입 id, 0 · 생략은 조건 없음). 지금 열린 물은 차례가 다르면
 	// 409 turn_changed. 음수는 400 이다.
 	ExpectTurn int64 `json:"expect_turn"`
+	// ExpectMark 는 세대 조건이다(다시 태우기만 싣는다 - 물은 세션을 정한 기록 id, 0 · 생략은 조건 없음). 그 사이 넘겨졌거나 옮겨졌으면
+	// 409 receiver_changed. 음수는 400 이다.
+	ExpectMark int64 `json:"expect_mark"`
 }
 
 // handleFinishItem 은 판단 저장 + 후속 등록 + 항목 종료 + 자원 반납을 **한 호출**로 한다.
@@ -465,10 +468,15 @@ func (s *server) finishItemOn(w http.ResponseWriter, r *http.Request, req finish
 			"차례 조건은 물은 차례의 처음 진입 id(양수)다. 조건 없이 닫으려면 칸을 빼라."))
 		return
 	}
+	if req.ExpectMark < 0 {
+		s.writeError(w, r, badRequest("bad_expect_mark", "expect_mark 은 0 이상이다",
+			"세대 조건은 물은 세션을 정한 기록 id(양수)다. 조건 없이 닫으려면 칸을 빼라."))
+		return
+	}
 	in := service.FinishInput{
 		Project: req.Project, SessionID: req.SessionID, ItemID: r.PathValue("id"),
 		Outcome: model.ItemState(req.Outcome), Title: req.Title, Body: req.Body,
-		CloseReason: req.CloseReason, Links: toLinks(req.Links), ExpectTurn: req.ExpectTurn,
+		CloseReason: req.CloseReason, Links: toLinks(req.Links), ExpectTurn: req.ExpectTurn, ExpectMark: req.ExpectMark,
 	}
 	for _, f := range req.Followups {
 		in.Followups = append(in.Followups, service.FollowupInput{

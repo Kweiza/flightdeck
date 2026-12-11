@@ -104,10 +104,11 @@ func (t *Tx) Notify(w NotifyWrite) (*NotifyRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("알림 재료(카드 생성 시각) 해석 실패(project=%q id=%q): %w", clip(w.Project, 64), clip(w.ItemID, 64), err)
 	}
-	_, turn, err := cardAsked(t.ctx, t.tx, w.Project, w.ItemID, card.labels, card.state, bornAt)
+	open, err := cardAsked(t.ctx, t.tx, w.Project, w.ItemID, card.labels, card.state, bornAt)
 	if err != nil {
 		return nil, err
 	}
+	turn := open.Turn
 	at := w.At
 	if at.IsZero() {
 		at = time.Now()
@@ -217,11 +218,17 @@ func notifyClaimerIn(ctx context.Context, q Reader, project, item string) (strin
 // 그것을 고른 줄이다. 쓰기(Tx.Notify)와 같은 재료 읽기 · 같은 규칙(judge.NotifyRecipients)이다 - 보드의 「알림이 갈 칸」이 받는 계정마다
 // 사다리를 그릴 때 쓴다. 카드가 없으면 NotFoundError{NFItem} 다.
 func CardRecipientsIn(ctx context.Context, q Reader, project, item string) (string, []string, error) {
-	card, err := notifyCardIn(ctx, q, project, item)
+	claimer, err := notifyClaimerIn(ctx, q, project, item)
 	if err != nil {
 		return "", nil, err
 	}
-	claimer, err := notifyClaimerIn(ctx, q, project, item)
+	return cardRecipientsAs(ctx, q, project, item, claimer)
+}
+
+// cardRecipientsAs 는 CardRecipientsIn 의 몸이되 쥔 세션의 계정을 부르는 쪽이 댄다(claimer - 빈 글이면 쥠 없음). 지금 쥠(CardRecipientsIn)과
+// 넘기기 쓰기 뒤의 쥠(Tx.RecipientsAfter)이 같은 재료 읽기 · 같은 규칙을 지난다.
+func cardRecipientsAs(ctx context.Context, q Reader, project, item, claimer string) (string, []string, error) {
+	card, err := notifyCardIn(ctx, q, project, item)
 	if err != nil {
 		return "", nil, err
 	}

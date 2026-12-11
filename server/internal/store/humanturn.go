@@ -33,6 +33,10 @@ const (
 	// EventItemHumanAct 는 사람 동작(고르기 · 했어) 노트가 그 카드에 남았다는 것이다. 노트와 같은 트랜잭션에 남는다(새 길 /act 와
 	// 옛 길 /judgments 둘 다 - service 가 노트 꼴로 가린다).
 	EventItemHumanAct = "item.human_act"
+	// EventItemAskerHandoff 는 열린 물은 차례의 받을 대화를 다른 대화로 넘겼다는 것이다(보드 넘기기 · pick 대기열 - HandAsker 하나가
+	// 쓴다). 차례(처음 진입 id)는 그대로이고 물은 세션만 덮는다 - 진입 · 동작 기록으로 적지 않는다(진입이면 새 차례가 되어 알림 결박이
+	// 끊기고, 동작이면 그 차례가 「답함」으로 읽힌다).
+	EventItemAskerHandoff = "item.asker_handoff"
 )
 
 // humanTurnPayload 는 두 이벤트의 payload 다. item 은 자르지 않는다(맞대는 열쇠다). tx 는 같은 트랜잭션이라 늘 커밋이다.
@@ -61,31 +65,51 @@ func (t *Tx) logHumanTurnEntry(project, itemID string, before, after []string, w
 	if !judge.EntersHumanTurn(before, after) {
 		return nil
 	}
-	ws, err := t.turnSession(writer, "")
+	m, err := t.askerMaterial(project, itemID, writer)
 	if err != nil {
 		return err
+	}
+	sess := ""
+	if m.writer != nil {
+		sess = m.writer.ID
+	}
+	return t.insertHumanTurnEntry(project, itemID, sess, turnMark{known: true, asker: turnAskerOfSession(m.asker())})
+}
+
+// askerRead 는 쓴 세션이 카드에 사람 차례 쓰기를 한다면의 물은 세션 재료다(judge.AskerOf 의 입력): 쓴 세션 · 카드를 띄운 세션(띄운 순간의
+// cc) · 토큰 기계.
+type askerRead struct {
+	writer, dispatcher *judge.TurnSession
+	authMachine        string
+}
+
+// asker 는 그 재료의 물은 세션이다(judge.AskerOf).
+func (m askerRead) asker() *judge.CardSession {
+	return judge.AskerOf(m.writer, m.dispatcher, m.authMachine)
+}
+
+// askerMaterial 은 쓴 세션 writer 의 물은 세션 재료를 이 Tx 에서 읽는다. 진입 기록(logHumanTurnEntry)과 pick 대기열의 받을 대화
+// (QueueTarget)가 같은 규칙으로 읽는다.
+func (t *Tx) askerMaterial(project, itemID, writer string) (askerRead, error) {
+	var out askerRead
+	ws, err := t.turnSession(writer, "")
+	if err != nil {
+		return out, err
 	}
 	var disp, dispCC sql.NullString
 	if err := t.tx.QueryRowContext(t.ctx, `SELECT dispatched_by, dispatched_cc FROM item WHERE project = ? AND id = ?`, project, itemID).
 		Scan(&disp, &dispCC); err != nil {
-		return fmt.Errorf("사람 차례 띄운 세션 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+		return out, fmt.Errorf("사람 차례 띄운 세션 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}
 	ds, err := t.turnSession(str(disp), str(dispCC))
 	if err != nil {
-		return err
+		return out, err
 	}
-	sess, authMachine := "", ""
-	if ws != nil {
-		sess = ws.ID
-	}
+	out.writer, out.dispatcher = ws, ds
 	if p := t.principal(); p.Kind == auth.KindDevice {
-		authMachine = p.MachineID
+		out.authMachine = p.MachineID
 	}
-	mark := turnMark{known: true}
-	if a := judge.AskerOf(ws, ds, authMachine); a != nil {
-		mark.asker = &model.TurnAsker{Session: a.ID, Machine: a.Machine, CC: a.CC}
-	}
-	return t.insertHumanTurnEntry(project, itemID, sess, mark)
+	return out, nil
 }
 
 // insertHumanTurnEntry 는 진입 기록 한 줄이다(sess - 이벤트 세션 칸, mark - 물은 세션 칸).
@@ -144,22 +168,26 @@ func (t *Tx) markDispatched(project, itemID, session string) error {
 	return nil
 }
 
-// 진입 기록 · 이동이 이어 남긴 기록 payload 의 칸이다: 물은 세션(asker)과 이동이 이어 남긴 경계 표지(carried_turn - 그 차례의 처음 진입 id).
+// 진입 기록 · 이동이 이어 남긴 기록 payload 의 칸이다: 물은 세션(asker), 이동이 이어 남긴 경계 표지(carried_turn - 그 차례의 처음 진입 id),
+// 이동이 이어 남긴 넘기기 갈래(asker_handed - 옛 프로젝트에서 넘겨받은 물은 세션이면 board · pick).
 const (
 	turnAskerKey   = "asker"
 	turnCarriedKey = "carried_turn"
+	turnHandedKey  = "asker_handed"
 )
 
 // turnMark 는 진입 기록 · 이동이 이어 남긴 기록에 싣는 물은 세션 칸이다.
 //   - known 거짓: asker 칸을 안 싣는다 - 물은 세션 기록이 없는 옛 차례를 이동이 이어 남길 때뿐이다(꼬리표 쓰기의 진입은 늘 싣는다).
 //   - known 참: asker 칸에 물은 세션을 싣는다(nil 이면 null - 「물은 세션 없음」).
 //   - carried: 이동이 이어 남긴 기록이다 - carried_turn 칸(origin - 그 차례의 처음 진입 id, 모르면 0)을 싣는다. 이 칸이 있는 동작 기록이
-//     새 프로젝트에서 물은 세션의 경계다(askedTurnOf).
+//     새 프로젝트에서 물은 세션의 경계다(askedTurnOf). handed 가 비지 않으면 asker_handed 칸도 싣는다 - 넘겨받은 물은 세션이 이동 뒤에도
+//     넘겨받은 것으로 읽힌다(관문의 handed_off 거절 꼴).
 type turnMark struct {
 	known   bool
 	asker   *model.TurnAsker
 	carried bool
 	origin  int64
+	handed  string
 }
 
 func (m turnMark) put(fields map[string]any) {
@@ -168,6 +196,9 @@ func (m turnMark) put(fields map[string]any) {
 	}
 	if m.carried {
 		fields[turnCarriedKey] = m.origin
+		if m.handed != "" {
+			fields[turnHandedKey] = m.handed
+		}
 	}
 }
 
@@ -192,11 +223,15 @@ func turnAskerOf(payload string) (asker *model.TurnAsker, known bool) {
 // askedTurn 은 카드 하나의 지금 물은 차례 묶음이다(askedTurnOf).
 //   - Origin: 그 차례의 처음 진입 기록 id(이동이 이어 남긴 기록은 carried_turn 으로 그 값을 잇는다 - 이동을 건너도 같은 차례). 0 이면 이
 //     카드의 차례 기록이 없다. 알림이 난 차례와 지금 차례를 이 값으로 맞댄다(notification.turn).
-//   - Known · Asker: 그 차례의 물은 세션(turnAskerOf).
+//   - Known · Asker: 그 차례의 물은 세션(turnAskerOf - 넘기기가 있으면 그 받을 대화).
+//   - Mark: 물은 세션을 정한 기록의 id(진입 · 이동 경계 · 넘기기 가운데 마지막) - 물은 세션의 세대다. 넘기기 · 이동이 바꾼다.
+//   - Handed: 지금 물은 세션이 넘겨받은 것이면 그 갈래(judge.HandedBoard · HandedPick), 아니면 빈 글.
 type askedTurn struct {
 	Origin int64
 	Known  bool
 	Asker  *model.TurnAsker
+	Mark   int64
+	Handed string
 }
 
 // askedTurnOf 는 읽는 면 q 에서 카드 (project, item) 의 물은 차례 묶음을 읽는다. born 은 지금 카드의 생성 시각이다. 고르기 노트 · 동작
@@ -207,13 +242,14 @@ type askedTurn struct {
 // 옛 카드의 진입이 되살아나지 않는다).
 // ★ 경계 기록이 지금 카드보다 이르면(RecordOfCard) 같은 좌표에 살다 떠난 옛 카드의 것이라 기록 없음이다 - 같은 id 로 다시 만든 카드가 옛
 // 카드의 물은 세션을 읽지 않는다. 시각을 못 읽어도 기록 없음이다(못 읽은 기록을 이 카드의 것으로 짓지 않는다).
+// ★ 넘기기: 경계 기록 r 뒤의 마지막 넘기기가 같은 차례(turn == Origin)이면 물은 세션은 그 받을 대화다(askedTurnFrom).
 // 경계 규칙은 askedTurnFrom 하나이고 일괄 읽기(askedTurnsIn)와 같이 쓴다. 문장은 따로다 - 이 읽기는 쓰기 Tx(전역 쓰기 잠금 안)에서도 돌고,
 // 쓰기 Tx 의 칸 관문은 배열 인자(일괄 문장의 unnest)를 받지 않는다.
 func askedTurnOf(ctx context.Context, q Reader, project, itemID string, born time.Time) (askedTurn, error) {
 	fail := func(what string, err error) (askedTurn, error) {
 		return askedTurn{}, fmt.Errorf("물은 차례 %s 조회 실패(project=%q item=%q): %w", what, clip(project, 64), clip(itemID, 64), err)
 	}
-	var entry, boundary turnRecord
+	var entry, boundary, handoff turnRecord
 	switch err := q.QueryRowContext(ctx, humanTurnEntrySQL, project, itemID).Scan(&entry.id, &entry.at, &entry.payload); {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
@@ -225,7 +261,13 @@ func askedTurnOf(ctx context.Context, q Reader, project, itemID string, born tim
 	case err != nil:
 		return fail("이동 경계", err)
 	}
-	return askedTurnFrom(entry, boundary, born), nil
+	switch err := q.QueryRowContext(ctx, humanTurnHandoffSQL, project, itemID, max(entry.id.Int64, boundary.id.Int64)).
+		Scan(&handoff.id, &handoff.at, &handoff.payload); {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return fail("넘기기", err)
+	}
+	return askedTurnFrom(entry, boundary, handoff, born), nil
 }
 
 // turnRecord 는 물은 차례 경계를 정하는 기록 한 줄(event 의 id · at · payload)이다. 기록이 없으면 id 가 NULL 이다.
@@ -235,9 +277,12 @@ type turnRecord struct {
 	payload sql.NullString
 }
 
-// askedTurnFrom 은 마지막 진입 기록 entry 와 그 뒤 이동이 이어 남긴 마지막 기록 boundary 에서 카드(생성 시각 born)의 물은 차례 묶음을 짓는다
-// (askedTurnOf 의 경계 규칙 - 한 카드 읽기와 일괄 읽기 askedTurnsIn 이 이 하나를 지난다). 순수 함수다.
-func askedTurnFrom(entry, boundary turnRecord, born time.Time) askedTurn {
+// askedTurnFrom 은 마지막 진입 기록 entry, 그 뒤 이동이 이어 남긴 마지막 기록 boundary, 그 둘 뒤의 마지막 넘기기 handoff 에서 카드(생성 시각
+// born)의 물은 차례 묶음을 짓는다(askedTurnOf 의 경계 규칙 - 한 카드 읽기 · 일괄 읽기 askedTurnsIn · 내림 관문이 이 하나를 지난다). 경계
+// 기록 r(boundary, 없으면 entry)이 차례 · 물은 세션 · 세대를 정하고, 넘기기는 r 뒤 · 같은 차례 · 온전한 꼴일 때만 물은 세션과 세대를
+// 덮는다 - 못 읽은 넘기기는 없는 것으로 본다(남의 대화로 짓지 않는다). r 이 이 카드의 것이 아니면(RecordOfCard) 넘기기도 안 본다.
+// 순수 함수다.
+func askedTurnFrom(entry, boundary, handoff turnRecord, born time.Time) askedTurn {
 	r := entry
 	if boundary.id.Valid {
 		r = boundary
@@ -248,7 +293,7 @@ func askedTurnFrom(entry, boundary turnRecord, born time.Time) askedTurn {
 	if stamp, err := recordTime(r.at); err != nil || stamp.IsZero() || !RecordOfCard(stamp, born) {
 		return askedTurn{}
 	}
-	out := askedTurn{Origin: r.id.Int64}
+	out := askedTurn{Origin: r.id.Int64, Mark: r.id.Int64}
 	if raw, ok, err := payloadTopRaw(r.payload.String, turnCarriedKey); err == nil && ok {
 		var origin int64
 		if json.Unmarshal(raw, &origin) == nil && origin > 0 {
@@ -256,20 +301,65 @@ func askedTurnFrom(entry, boundary turnRecord, born time.Time) askedTurn {
 		}
 	}
 	out.Asker, out.Known = turnAskerOf(r.payload.String)
+	if out.Known && out.Asker != nil {
+		out.Handed = handedOf(r.payload.String, turnHandedKey)
+	}
+	if !handoff.id.Valid || handoff.id.Int64 <= r.id.Int64 {
+		return out
+	}
+	if a, via, ok := handoffOf(handoff.payload.String, out.Origin); ok {
+		out.Asker, out.Known, out.Mark, out.Handed = a, true, handoff.id.Int64, via
+	}
 	return out
 }
 
-// askedTurnsSQL 은 askedTurnOf 의 일괄판이다: 한 프로젝트의 카드 id 묶음마다 마지막 진입 기록과 그 뒤 이동이 이어 남긴 마지막 기록을
-// 한 문장으로 읽는다(humanTurnEntrySQL · humanTurnBoundarySQL 과 같은 두 범위 · 같은 「진입 id 뒤」 규칙 - lastHumanTurnsSQL 과 같은 꼴).
-// 카드마다 문장 두 개를 내면 수신함 · 추천이 물은 차례 카드 수에 비례해 질의한다. 읽기 스냅숏 전용이다(배열 인자).
-const askedTurnsSQL = `SELECT t.item, e.id, e.at, e.payload, b.id, b.at, b.payload FROM unnest(?::text[]) AS t(item)
+// handoffOf 는 넘기기 기록 payload 가 차례 origin 의 온전한 넘기기면 그 받을 대화와 갈래다. 차례가 다르거나(다시 물은 뒤의 옛 넘기기는
+// SQL 이 거르지만 경계를 이동이 다시 그은 경우) 꼴이 어긋나면(받을 대화 세 칸 · 갈래 중 하나라도 못 읽음) ok 가 거짓이다. 순수 함수다.
+func handoffOf(payload string, origin int64) (asker *model.TurnAsker, via string, ok bool) {
+	raw, found, err := payloadTopRaw(payload, handoffTurnKey)
+	if err != nil || !found {
+		return nil, "", false
+	}
+	var turn int64
+	if json.Unmarshal(raw, &turn) != nil || turn != origin {
+		return nil, "", false
+	}
+	a, known := turnAskerOf(payload)
+	if !known || a == nil {
+		return nil, "", false
+	}
+	via = handedOf(payload, handoffViaKey)
+	if via == "" {
+		return nil, "", false
+	}
+	return a, via, true
+}
+
+// handedOf 는 payload 의 갈래 칸 key 가 아는 갈래(judge.HandedBoard · HandedPick)면 그 값, 아니면 빈 글이다. 순수 함수다.
+func handedOf(payload, key string) string {
+	v, ok, err := payloadTopString(payload, key)
+	if err != nil || !ok || (v != judge.HandedBoard && v != judge.HandedPick) {
+		return ""
+	}
+	return v
+}
+
+// askedTurnsSQL 은 askedTurnOf 의 일괄판이다: 한 프로젝트의 카드 id 묶음마다 마지막 진입 기록, 그 뒤 이동이 이어 남긴 마지막 기록, 그 둘
+// 뒤의 마지막 넘기기를 한 문장으로 읽는다(humanTurnEntrySQL · humanTurnBoundarySQL · humanTurnHandoffSQL 과 같은 세 범위 · 같은 「앞 기록
+// id 뒤」 규칙 - lastHumanTurnsSQL 과 같은 꼴). 카드마다 문장 셋을 내면 수신함 · 추천이 물은 차례 카드 수에 비례해 질의한다. 읽기 스냅숏 ·
+// 내림 Tx 전용이다(배열 인자).
+const askedTurnsSQL = `SELECT t.item, e.id, e.at, e.payload, b.id, b.at, b.payload, h.id, h.at, h.payload FROM unnest(?::text[]) AS t(item)
 	LEFT JOIN LATERAL (SELECT id, at, payload FROM event
 		WHERE project = ? AND kind = 'item.human_turn' AND (payload::json ->> 'item') = t.item
 		ORDER BY id DESC LIMIT 1) e ON true
 	LEFT JOIN LATERAL (SELECT id, at, payload FROM event
 		WHERE project = ? AND kind = 'item.human_act' AND (payload::json ->> 'item') = t.item AND id > COALESCE(e.id, 0)
 		AND (payload::json ->> 'carried_turn') IS NOT NULL
-		ORDER BY id DESC LIMIT 1) b ON true`
+		ORDER BY id DESC LIMIT 1) b ON true
+	LEFT JOIN LATERAL (SELECT id, at, payload FROM event
+		WHERE project = ? AND kind = 'item.asker_handoff' AND (payload::json ->> 'item') = t.item
+		AND id > GREATEST(COALESCE(e.id, 0), COALESCE(b.id, 0))
+		ORDER BY id DESC LIMIT 1) h ON true`
 
 // askedTurnsBatch 는 askedTurnsIn 이 한 문장으로 읽는 카드 수다.
 const askedTurnsBatch = 200
@@ -277,40 +367,54 @@ const askedTurnsBatch = 200
 // askedTurnsIn 은 프로젝트 project 의 카드 born(id → 지금 카드의 생성 시각)마다 물은 차례 묶음을 읽는다(askedTurnOf 의 일괄판 - 경계 규칙은
 // askedTurnFrom 하나). 묶음마다 문장 하나다(카드 수가 아니라 묶음 수만큼 질의한다). 읽기 오류는 오류다.
 func askedTurnsIn(ctx context.Context, q Reader, project string, born map[string]time.Time) (map[string]askedTurn, error) {
-	ids := slices.Sorted(maps.Keys(born)) // 질의 순서를 고정한다(같은 입력에 같은 질의)
-	out := make(map[string]askedTurn, len(ids))
-	for len(ids) > 0 {
-		n := min(len(ids), askedTurnsBatch)
-		args := []any{ids[:n:n], project, project}
-		ids = ids[n:]
-		if err := eachRow(ctx, q, askedTurnsSQL, args, "물은 차례 일괄", func(r *rowSet) error {
-			var item string
-			var entry, boundary turnRecord
-			if err := r.Scan(&item, &entry.id, &entry.at, &entry.payload, &boundary.id, &boundary.at, &boundary.payload); err != nil {
-				return err
-			}
-			out[item] = askedTurnFrom(entry, boundary, born[item])
-			return nil
-		}); err != nil {
-			return nil, err
-		}
+	out := make(map[string]askedTurn, len(born))
+	err := eachAskedTurnRecords(ctx, q, project, born, func(item string, entry, boundary, handoff turnRecord) {
+		out[item] = askedTurnFrom(entry, boundary, handoff, born[item])
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
-// CardAsked 는 카드 상태(꼬리표 원문 labelsJSON · 상태 state · 생성 시각 born)에서 읽는 물은 세션 제한과 그 차례 묶음이다: 닫히지 않은
-// 물은 차례(judge.AskedTurnOpen - 선점은 안 본다)면 그 차례의 제한과 처음 진입 id, 아니면 제한 없음 · 0 이다. 꼬리표 칸을 해석하지
-// 못하면 차례를 모르므로 제한 없음 · 0 이다. 사다리 재료(DoorbellCardIn)와 알림의 차례 묶음(Tx.Notify)이 이 하나로 읽는다.
-func cardAsked(ctx context.Context, q Reader, project, itemID, labelsJSON, state string, born time.Time) (judge.AskedLimit, int64, error) {
+// eachAskedTurnRecords 는 askedTurnsSQL 의 행 순회다: 카드 born 의 id 마다 세 기록(진입 · 이동 경계 · 넘기기)을 fn 에 준다. 일괄 읽기
+// (askedTurnsIn)와 내림 관문(handoffDownRefusal - 넘기기를 읽는 꼴과 안 읽는 꼴을 맞댄다)이 같은 문장 · 같은 순서로 읽는다.
+func eachAskedTurnRecords(ctx context.Context, q Reader, project string, born map[string]time.Time,
+	fn func(item string, entry, boundary, handoff turnRecord)) error {
+	ids := slices.Sorted(maps.Keys(born)) // 질의 순서를 고정한다(같은 입력에 같은 질의)
+	for len(ids) > 0 {
+		n := min(len(ids), askedTurnsBatch)
+		args := []any{ids[:n:n], project, project, project}
+		ids = ids[n:]
+		if err := eachRow(ctx, q, askedTurnsSQL, args, "물은 차례 일괄", func(r *rowSet) error {
+			var item string
+			var entry, boundary, handoff turnRecord
+			if err := r.Scan(&item, &entry.id, &entry.at, &entry.payload, &boundary.id, &boundary.at, &boundary.payload,
+				&handoff.id, &handoff.at, &handoff.payload); err != nil {
+				return err
+			}
+			fn(item, entry, boundary, handoff)
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cardAsked 는 카드 상태(꼬리표 원문 labelsJSON · 상태 state · 생성 시각 born)에서 읽는 지금 물은 차례다: 닫히지 않은 물은 차례
+// (judge.AskedTurnOpen - 선점은 안 본다)면 그 차례의 제한 · 처음 진입 id · 세대 · 넘기기 갈래, 아니면 빈 값(제한 없음 · 0)이다. 꼬리표
+// 칸을 해석하지 못하면 차례를 모르므로 빈 값이다. 사다리 재료(DoorbellCardIn) · 알림의 차례 묶음(Tx.Notify) · 관문(AskedTurn)이 이
+// 하나로 읽는다.
+func cardAsked(ctx context.Context, q Reader, project, itemID, labelsJSON, state string, born time.Time) (judge.AskedOpen, error) {
 	if !cardTurnOpen(labelsJSON, state) {
-		return judge.AskedLimit{}, 0, nil
+		return judge.AskedOpen{}, nil
 	}
 	at, err := askedTurnOf(ctx, q, project, itemID, born)
 	if err != nil {
-		return judge.AskedLimit{}, 0, err
+		return judge.AskedOpen{}, err
 	}
-	lim, origin := at.limit()
-	return lim, origin, nil
+	return at.open(), nil
 }
 
 // cardTurnOpen 은 카드 행 칸(꼬리표 원문 · 상태)이 닫히지 않은 물은 차례(judge.AskedTurnOpen)인가다. 꼬리표를 못 읽으면 거짓이다.
@@ -319,13 +423,13 @@ func cardTurnOpen(labelsJSON, state string) bool {
 	return !model.ItemState(state).Closed() && json.Unmarshal([]byte(labelsJSON), &ls) == nil && judge.AskedTurnOpen(ls)
 }
 
-// limit 은 물은 차례 묶음의 물은 세션 제한과 처음 진입 id 다(cardAsked 의 값).
-func (at askedTurn) limit() (judge.AskedLimit, int64) {
+// open 은 물은 차례 묶음의 판정 재료다(물은 세션 제한 · 처음 진입 id · 세대 · 넘기기 갈래 - cardAsked 의 값).
+func (at askedTurn) open() judge.AskedOpen {
 	lim := judge.AskedLimit{Only: at.Known}
 	if a := at.Asker; a != nil {
 		lim.Asker = &judge.CardSession{ID: a.Session, Machine: a.Machine, CC: a.CC}
 	}
-	return lim, at.Origin
+	return judge.AskedOpen{Turn: at.Origin, Asked: lim, Mark: at.Mark, Handed: at.Handed}
 }
 
 // RecordHumanAct 는 사람 동작(고르기 · 했어) 노트 judgmentID 가 항목에 남았다는 기록을 같은 트랜잭션에 넣는다. 어떤 노트가 사람
@@ -518,6 +622,10 @@ const (
 		WHERE project = ? AND kind = 'item.human_act' AND (payload::json ->> 'item') = ? AND id > ?
 		AND (payload::json ->> 'carried_turn') IS NOT NULL
 		ORDER BY id DESC LIMIT 1`
+	// humanTurnHandoffSQL 은 경계 기록 id 뒤의 마지막 넘기기다(event_asker_handoff_by_item - 증분 039 의 범위 끝 한 행).
+	humanTurnHandoffSQL = `SELECT id, at, payload FROM event
+		WHERE project = ? AND kind = 'item.asker_handoff' AND (payload::json ->> 'item') = ? AND id > ?
+		ORDER BY id DESC LIMIT 1`
 )
 
 // legacyChoiceNote 는 항목에 걸린 세션 없는 고르기 노트 가운데 가장 늦은 것이다(없으면 nil). 배포 전 카드의 접기(humanTurnOf)만
@@ -575,8 +683,8 @@ func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 		return err
 	}
 	// 물은 세션은 옛 차례의 것을 그대로 잇는다(이동은 묻기가 아니다 - 옮긴 세션이 새 물은 세션이 되지 않는다). 옛 · 없음 · 세션 셋을 그대로
-	// 잇고, 처음 진입 id 도 잇는다(그 차례에 난 알림이 이동 뒤에도 같은 차례로 읽힌다).
-	mark := turnMark{known: asked.Known, asker: asked.Asker, carried: true, origin: asked.Origin}
+	// 잇고, 처음 진입 id 도 잇는다(그 차례에 난 알림이 이동 뒤에도 같은 차례로 읽힌다). 넘겨받은 물은 세션이면 그 갈래도 잇는다.
+	mark := turnMark{known: asked.Known, asker: asked.Asker, carried: true, origin: asked.Origin, handed: asked.Handed}
 	human := judge.InHumanTurn(it.Labels)
 	if human {
 		if err := t.insertHumanTurnEntry(toProject, itemID, "", mark); err != nil {

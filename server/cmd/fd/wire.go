@@ -111,6 +111,9 @@ type finishReq struct {
 	// 물은 차례 관문(409 asker_only)에 막혔던 finish 를 유예 뒤 다시 보낼 때, 그 사이 차례가 바뀌었으면 서버가 409 turn_changed 로
 	// 거절한다. 관문 표지(/healthz 의 asker_gate)가 있는 서버에만 보낸다 - 옛 서버는 모르는 조건을 버리고 닫는다.
 	ExpectTurn int64 `json:"expect_turn,omitempty"`
+	// ExpectMark 는 그 카드의 물은 세션 세대(물은 세션을 정한 기록 id)가 이것일 때만 닫으라는 조건이다(0 이면 없음). 다시 태우기만 싣는다 -
+	// 그 사이 넘겨졌거나 옮겨졌으면 서버가 409 receiver_changed 로 거절한다. 넘기기 표지(/healthz 의 asker_handoff)가 있는 서버에만 보낸다.
+	ExpectMark int64 `json:"expect_mark,omitempty"`
 }
 
 type noteReq struct {

@@ -224,25 +224,36 @@ func TestWorkerCloseBundleTakesTheFinishRefusal(t *testing.T) {
 	}
 }
 
-// replaySpy 는 다시 태우기가 부르는 서버를 꾸민다: 관문 표지(/healthz 의 asker_gate)를 marker 대로 싣거나 지우고(지우면 표지 없는 옛 판),
-// finish 요청의 expect_turn 을 받아 두고,
-// 원하면 finish 에 409 turn_changed 를 내고, 고른 항목 경로(「<항목>/claim · label · finish」)에 409 asker_only(current.turn)를 낸다.
+// replaySpy 는 다시 태우기가 부르는 서버를 꾸민다: 관문 표지(/healthz 의 asker_gate)를 marker 대로, 넘기기 표지(asker_handoff)를 handoff
+// 대로 싣거나 지우고(지우면 표지 없는 옛 판 - 둘 다 거짓이 기본이라 handoff 를 안 켠 시험은 0.103 서버다), finish 요청의 expect_turn ·
+// expect_mark 를 받아 두고, 원하면 finish 에 409 turn_changed · receiver_changed 를 내고, 고른 항목 경로(「<항목>/claim · label · finish」)에
+// 409 거절(asker_only · handed_off, current.turn · mark)을 낸다.
 type replaySpy struct {
-	marker, turnChanged atomic.Bool
-	mu                  sync.Mutex
-	finishes            []int64 // finish 요청마다 expect_turn
-	refuse              map[string]int64
-	writes              int // 항목 경로의 POST 수(take 가 비운다)
+	marker, handoff, turnChanged, receiverChanged atomic.Bool
+	mu                                            sync.Mutex
+	finishes                                      []int64 // finish 요청마다 expect_turn
+	marks                                         []int64 // finish 요청마다 expect_mark
+	refuse                                        map[string]spyRefusal
+	writes                                        int // 항목 경로의 POST 수(take 가 비운다)
 }
 
-// refuseAt 은 항목 경로 at(「<항목>/<동사>」)에 차례 turn 의 409 asker_only 를 낸다.
-func (s *replaySpy) refuseAt(at string, turn int64) {
+// spyRefusal 은 꾸민 409 하나다(코드 · current 의 차례 · 세대 - 세대 0 이면 칸을 안 싣는다).
+type spyRefusal struct {
+	code       string
+	turn, mark int64
+}
+
+// refuseAt 은 항목 경로 at(「<항목>/<동사>」)에 차례 turn 의 409 asker_only 를 낸다(세대 없음 - 넘기기 앞 서버의 꼴).
+func (s *replaySpy) refuseAt(at string, turn int64) { s.refuseWith(at, service.CodeAskerOnly, turn, 0) }
+
+// refuseWith 는 항목 경로 at 에 코드 code · 차례 turn · 세대 mark 의 409 를 낸다.
+func (s *replaySpy) refuseWith(at, code string, turn, mark int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refuse == nil {
-		s.refuse = map[string]int64{}
+		s.refuse = map[string]spyRefusal{}
 	}
-	s.refuse[at] = turn
+	s.refuse[at] = spyRefusal{code: code, turn: turn, mark: mark}
 }
 
 func (s *replaySpy) posts() int {
@@ -267,6 +278,11 @@ func (s *replaySpy) wrap(next http.Handler) http.Handler {
 			} else {
 				delete(body, "asker_gate")
 			}
+			if s.handoff.Load() {
+				body["asker_handoff"] = true
+			} else {
+				delete(body, "asker_handoff")
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(rec.Code)
 			_ = json.NewEncoder(w).Encode(body)
@@ -275,26 +291,34 @@ func (s *replaySpy) wrap(next http.Handler) http.Handler {
 			at := strings.TrimPrefix(r.URL.Path, "/api/v1/items/")
 			s.mu.Lock()
 			s.writes++
-			turn, refused := s.refuse[at]
+			ref, refused := s.refuse[at]
 			if strings.HasSuffix(at, "/finish") {
 				raw, _ := io.ReadAll(r.Body)
 				r.Body = io.NopCloser(bytes.NewReader(raw))
 				var req finishReq
 				_ = json.Unmarshal(raw, &req)
 				s.finishes = append(s.finishes, req.ExpectTurn)
+				s.marks = append(s.marks, req.ExpectMark)
 			}
 			s.mu.Unlock()
+			conflict := func(code, msg, current string) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = fmt.Fprintf(w, `{"error":{"code":%q,"message":%q,"request_id":"r"%s}}`, code, msg, current)
+			}
 			switch {
 			case refused:
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusConflict)
-				_, _ = fmt.Fprintf(w, `{"error":{"code":%q,"message":"물은 세션의 몫이다","request_id":"r","current":{"turn":%d}}}`,
-					service.CodeAskerOnly, turn)
+				cur := fmt.Sprintf(`,"current":{"turn":%d}`, ref.turn)
+				if ref.mark > 0 {
+					cur = fmt.Sprintf(`,"current":{"turn":%d,"mark":%d}`, ref.turn, ref.mark)
+				}
+				conflict(ref.code, "물은 세션의 몫이다", cur)
 				return
 			case s.turnChanged.Load() && strings.HasSuffix(at, "/finish"):
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusConflict)
-				_, _ = w.Write([]byte(`{"error":{"code":"` + service.CodeTurnChanged + `","message":"차례가 바뀌었다","request_id":"r"}}`))
+				conflict(service.CodeTurnChanged, "차례가 바뀌었다", "")
+				return
+			case s.receiverChanged.Load() && strings.HasSuffix(at, "/finish"):
+				conflict(service.CodeReceiverChanged, "받을 대화가 바뀌었다", "")
 				return
 			}
 		}
@@ -303,11 +327,17 @@ func (s *replaySpy) wrap(next http.Handler) http.Handler {
 }
 
 func (s *replaySpy) take() []int64 {
+	turns, _ := s.takeBoth()
+	return turns
+}
+
+// takeBoth 는 받아 둔 finish 마다의 expect_turn · expect_mark 를 내고 비운다(쓰기 POST 수도).
+func (s *replaySpy) takeBoth() (turns, marks []int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := s.finishes
-	s.finishes, s.writes = nil, 0
-	return out
+	turns, marks = s.finishes, s.marks
+	s.finishes, s.marks, s.writes = nil, nil, 0
+	return turns, marks
 }
 
 // 다시 태우기: 확정 거절이어도 「아직 준비 안 됨」 코드(api.IsNotReadyCode - asker_only)의 묶음은 고치지 않은 요청을 다시 보낸다(다른 확정

@@ -91,6 +91,10 @@ type HealthzBody struct {
 	// 가르기) - 능력 표지라 늘 참이다. 작업자 닫기의 다시 태우기 · fd finish --expect-turn 은 이 칸을 읽은 뒤에만 차례 조건을 싣는다 -
 	// 옛 서버는 모르는 칸을 버리고 조건 없이 닫는다.
 	AskerGate bool `json:"asker_gate"`
+	// AskerHandoff 는 이 서버에 물은 세션 넘기기(POST /api/v1/handoffs · pick 대기열 · 409 handed_off · finish 의 expect_mark 조건 ·
+	// 409 receiver_changed)가 있는가다 - 능력 표지라 늘 참이다. 작업자 닫기의 다시 태우기는 이 칸이 참인 서버에서만 세대(mark) 없는 옛
+	// asker_only 묶음을 인계한다(그 묶음은 넘기기 앞 세대를 증명하지 못한다) - 표지 없는 서버에는 넘기기가 없다.
+	AskerHandoff bool `json:"asker_handoff"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -226,6 +230,7 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		ItemParent:       true,
 		PickOpenChildren: true,
 		AskerGate:        true,
+		AskerHandoff:     true,
 		DeviceStreamV:    streamVersion,
 		Observations:     true,
 	}

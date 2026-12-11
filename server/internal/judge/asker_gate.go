@@ -123,6 +123,8 @@ const (
 //   - HolderSession · HolderRead: 카드의 살아 있는 선점 행의 세션 id(없으면 빈 글)와, 그것을 읽었나.
 //   - Seen · SeenRead: 물은 대화의 관측 행(없으면 nil)과, 그것을 읽었나.
 //   - Now: 쓰기 잠금을 얻은 뒤 읽은 서버 시계.
+//   - Mark · Handed: 카드의 지금 물은 세션을 정한 기록의 id(세대)와 넘기기 갈래(AskedOpen 의 같은 칸). 층 판정은 이 둘을 안 본다 - 거절의
+//     꼴(handed_off · asker_only)과 세대 조건(MarkGone)만 본다.
 //
 // ★ 앞 층에서 판정이 나면 뒤 층의 재료를 읽지 않는다 - AskerGateStep 이 「다음 재료가 필요한가」를 낸다(물은 대화 자신의 쓰기는 관측
 // 질의를 안 탄다).
@@ -137,6 +139,8 @@ type GateInput struct {
 	Seen          *ConversationSeen
 	SeenRead      bool
 	Now           time.Time
+	Mark          int64
+	Handed        string
 }
 
 // GateVerdict 는 관문 판정이다. LastSeen · AliveUntil 은 관측을 잰 갈래(OpenAskerGone · Refuse)에서만 찬다.
@@ -167,7 +171,7 @@ const (
 //  4. PassAsker: 같은 대화(CardSession.SameLedgerConversation)이고, 기기 토큰이면 쓴 세션이 그 토큰의 기계 세션이다.
 //  5. PassHolder: finish 이고 쓴 세션이 살아 있는 선점 **행** 자신이다(같은 cc 의 다른 행은 아니다 - 실제 finish 가 선점 행 id 로
 //     거절한다). 선점을 쥔 쪽까지 막으면 아무도 그 카드를 못 끝낸다.
-//  6. OpenAskerGone: 물은 대화의 관측이 없거나 Now ≥ AskerAliveUntil.
+//  6. OpenAskerGone: 물은 대화의 관측이 없거나 Now ≥ AskerAliveUntil(AliveAt).
 //  7. Refuse.
 //
 // ★ 대변(4)을 살아 있음(6)보다 먼저 잰다 - 물은 대화 자신의 쓰기(흔한 길)는 관측 질의를 안 탄다.
@@ -193,17 +197,23 @@ func AskerGateStep(in GateInput) (GateVerdict, GateNeed) {
 	if !in.SeenRead {
 		return GateVerdict{}, NeedSeen
 	}
-	if in.Seen == nil {
-		return GateVerdict{Kind: OpenAskerGone}, NeedNothing
-	}
-	until, ok := AskerAliveUntil(*in.Seen)
-	v := GateVerdict{LastSeen: in.Seen.LastSeen(), AliveUntil: until}
-	if !ok || !in.Now.Before(until) {
+	until, last, alive := AliveAt(in.Seen, in.Now)
+	v := GateVerdict{Kind: Refuse, LastSeen: last, AliveUntil: until}
+	if !alive {
 		v.Kind = OpenAskerGone
-		return v, NeedNothing
 	}
-	v.Kind = Refuse
 	return v, NeedNothing
+}
+
+// AliveAt 은 대화 관측 seen(없으면 nil)으로 그 대화가 지금 now 에 살아 있나다: 살아 있다고 보는 끝(AskerAliveUntil - 관측이 없으면 영 시각),
+// 마지막 관측(표시용 - 없으면 nil), 살아 있음(now < 끝). 순수 함수다. 관문 6층(AskerGateStep) · 받을 세션 상태(Receiver) · 넘기기 대상
+// 판정(HandoffFit)이 이 하나로 잰다 - 셋이 같은 재료 · 같은 now 면 같은 답이다.
+func AliveAt(seen *ConversationSeen, now time.Time) (until time.Time, lastSeen *time.Time, alive bool) {
+	if seen == nil {
+		return time.Time{}, nil, false
+	}
+	until, ok := AskerAliveUntil(*seen)
+	return until, seen.LastSeen(), ok && now.Before(until)
 }
 
 // AskerGate 는 재료를 다 읽은 입력의 판정이다(읽지 않은 재료는 없음으로 본다). 순수 함수다. 판정은 AskerGateStep 하나다.
@@ -213,12 +223,38 @@ func AskerGate(in GateInput) GateVerdict {
 	return v
 }
 
-// AskedOpen 은 카드의 지금 물은 차례다(store 의 cardAsked 가 내는 두 값): Turn 은 열린 물은 차례의 처음 진입 id(차례 밖이면 0), Asked 는
-// 그 차례의 물은 세션 제한이다.
+// AskedOpen 은 카드의 지금 물은 차례다(store 의 cardAsked): Turn 은 열린 물은 차례의 처음 진입 id(차례 밖이면 0), Asked 는 그 차례의 물은
+// 세션 제한이다. Mark 는 그 물은 세션을 정한 기록(진입 · 이동 경계 · 넘기기 가운데 마지막)의 event id - 세대다(차례 밖이면 0). Handed 는
+// 물은 세션이 넘기기로 정해졌으면 그 갈래(HandedBoard · HandedPick), 아니면 빈 글이다(이동 경계가 넘기기 갈래를 잇는다).
 type AskedOpen struct {
-	Turn  int64
-	Asked AskedLimit
+	Turn   int64
+	Asked  AskedLimit
+	Mark   int64
+	Handed string
 }
+
+// Gate 는 이 물은 차례로 쓰기 op 의 관문 입력을 짓는다(쓴 대화 writer · 토큰 기계 authMachine · 잠금 뒤 시계 now). 선점 · 관측 재료는
+// 비어 있다 - AskerGateStep 이 필요하다고 낼 때 읽는다. 쓰기 Tx 의 관문(store.AskerGateInput)과 미리 보기(store.AskerGatesIn)가 이
+// 하나로 짓는다.
+func (o AskedOpen) Gate(op GateOp, writer *CardSession, authMachine string, now time.Time) GateInput {
+	return GateInput{Op: op, Asked: o.Asked, Turn: o.Turn, Mark: o.Mark, Handed: o.Handed, Writer: writer, AuthMachine: authMachine, Now: now}
+}
+
+// Open 은 관문 입력이 실은 물은 차례다(Gate 의 거꾸로 - pick 대기열이 관문 판정과 같은 재료로 넘기기를 적는다).
+func (in GateInput) Open() AskedOpen {
+	return AskedOpen{Turn: in.Turn, Asked: in.Asked, Mark: in.Mark, Handed: in.Handed}
+}
+
+// 넘기기 갈래(AskedOpen.Handed · 넘기기 기록의 via)다.
+const (
+	HandedBoard = "board" // 사람이 보드에서 넘겼다
+	HandedPick  = "pick"  // 받을 세션이 없거나 조용한 차례를 새로 pick 한 대화가 맡았다(대기열)
+)
+
+// MarkGone 은 세대 조건 expect(물은 세션을 정한 기록 id, 0 이면 조건 없음)가 카드의 지금 세대 mark 와 어긋났나다 - 그 사이 넘겨졌거나
+// 이동했거나 차례가 바뀌었다. 참이면 그 조건을 실은 finish 는 409 receiver_changed(확정 거절)다: 넘기기 앞에 막혔던 옛 보고로 넘겨진
+// 카드를 닫지 않는다. 순수 함수다.
+func MarkGone(expect, mark int64) bool { return expect > 0 && mark != expect }
 
 // TurnGone 은 차례 조건 expect(처음 진입 id, 0 이면 조건 없음)가 카드의 지금 물은 차례 turn 과 어긋났나다 - 그 차례가 끝났거나(turn 0)
 // 다시 물어 새 차례다. 참이면 그 조건을 실은 finish 는 409 turn_changed(확정 거절)다: 물은 차례 관문에 막혔던 옛 보고로 새 차례를 닫지

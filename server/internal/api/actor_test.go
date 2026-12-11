@@ -227,7 +227,7 @@ func TestScreenWritesRefuseDeviceBearers(t *testing.T) {
 	dev := bearer(e.device("m-admin", admin.AccountID))
 	e.openSessionWith("cc-admin", nil, dev) // 프로젝트를 등록한다 - 표시 축 쓰기가 받을 대상이다
 	routes := screenWriteRoutes(t)
-	if len(routes) != 21 {
+	if len(routes) != 22 {
 		t.Fatalf("화면 쓰기 %d 개: %v - 등록 훑기가 무너졌거나 화면 쓰기가 늘었다(늘었으면 이 수를 고쳐라)", len(routes), routes)
 	}
 	// 리뷰가 짚은 자리(/actions/project-view)는 받으면 실제로 쓰는 폼이다 - 거절이 「폼이 틀렸다」 에 가려지지 않게.
@@ -264,7 +264,7 @@ func TestScreenWritesRefuseSharedBearer(t *testing.T) {
 	shared := bearer(sharedToken)
 	e.openSessionWith("cc-shared", nil, shared)
 	routes := screenWriteRoutes(t)
-	if len(routes) != 21 {
+	if len(routes) != 22 {
 		t.Fatalf("화면 쓰기 %d 개: %v", len(routes), routes)
 	}
 	form := url.Values{"project": {testProject}, "id": {testProject}, "axis": {"pin:" + testProject}, "item": {"x"}, "reason": {"r"}, "confirm": {"1"}}.Encode()

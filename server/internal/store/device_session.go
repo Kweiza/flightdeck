@@ -371,8 +371,11 @@ const deviceSessionFrom = `device_session ds JOIN session s ON s.id = ds.session
 
 // candidateBoundsSQL 은 받는 세션 후보 경계다(deviceSessionFrom 의 별칭, 인자는 candidateBoundsArgs): 세션 계정 = 대상 계정 · 기기 안
 // 철회 · 세션 done 아님. 후보 읽기(DeviceCandidatesIn)와 planned 세션의 생존 재료(PlanSessionsIn)가 이 한 술어를 쓴다 - 둘이 갈리면
-// 계획이 고른 세션을 다음 계획이 경계 밖으로 본다.
-const candidateBoundsSQL = `(` + sessionAccountSQL + ` = ? AND m.revoked_at IS NULL AND s.state <> ?)`
+// 계획이 고른 세션을 다음 계획이 경계 밖으로 본다. 계정 밖 몫(liveBoundsSQL)은 넘기기의 받을 대상 경계(HandoffTargetOf)도 쓴다.
+const candidateBoundsSQL = `(` + sessionAccountSQL + ` = ? AND ` + liveBoundsSQL + `)`
+
+// liveBoundsSQL 은 후보 경계의 계정 밖 몫이다(별칭 s · m, 인자는 세션 done 상태 하나): 기기 안 철회 · 세션 done 아님.
+const liveBoundsSQL = `(m.revoked_at IS NULL AND s.state <> ?)`
 
 func candidateBoundsArgs(account string) []any { return []any{account, string(model.SessionDone)} }
 

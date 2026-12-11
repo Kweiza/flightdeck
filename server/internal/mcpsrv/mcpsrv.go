@@ -1251,6 +1251,11 @@ func (s *Server) errText(tool string, err error) string {
 	if errors.As(err, &askerOnly) {
 		return RenderRefusal(tool, askerOnly.Message(), askerOnly.Guidance())
 	}
+	// pick 대기열의 받을 대화 없음(같은 프로세스 백엔드 - REST 백엔드는 409 asker_unfit 의 message · guidance 로 온다). 아무것도 안 썼다.
+	var unfit *service.AskerUnfitError
+	if errors.As(err, &unfit) {
+		return RenderRefusal(tool, unfit.Message(), unfit.Guidance())
+	}
 	// 부모 판정의 업무 거절(같은 프로세스 백엔드 - REST 백엔드는 상태 코드로 위의 두 갈래에 온다). 코드를 사유 앞에 싣는다.
 	var parent *judge.ParentRefusal
 	if errors.As(err, &parent) {

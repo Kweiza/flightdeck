@@ -177,7 +177,8 @@ var ringWhy = map[string][]string{
 	model.OutcomeUnknown:   {model.WhyWriteTimeout, model.WhyWriteBroken},
 	model.OutcomeFailed: {model.WhyDeadNoSocket, model.WhyDeadRefused, model.WhyTimeout, model.WhyStaleRegistration, model.WhyNotLocal,
 		model.WhyCCMismatch},
-	model.OutcomeExpired: {model.WhyLease, model.WhyWithdrawn, model.WhyLapsed, model.WhySuperseded, model.WhyClosed, model.WhyTurnEnded},
+	model.OutcomeExpired: {model.WhyLease, model.WhyWithdrawn, model.WhyLapsed, model.WhySuperseded, model.WhyClosed, model.WhyTurnEnded,
+		model.WhyReassigned},
 	model.OutcomeSkipped: {model.WhyActor},
 }
 
@@ -534,11 +535,12 @@ type AttemptKey struct {
 	Session   string
 }
 
-// AttemptLease 는 시도 행의 지금 임대 · 논리 키와 끝값이다(Outcome 빈 글 = planned).
+// AttemptLease 는 시도 행의 지금 임대 · 논리 키와 끝값 · 까닭이다(Outcome 빈 글 = planned).
 type AttemptLease struct {
 	HolderGen, Lease int64
 	Key              AttemptKey
 	Outcome          string
+	Why              string
 }
 
 // Transition 은 보고 항목 하나의 결과다.
@@ -568,14 +570,20 @@ func (t Transition) Result() string {
 //   - 항목 (gen, lease) ≠ 행 (holder_gen, lease) → Stale(옛 세대 · 옛 임대는 새 임대를 못 바꾼다).
 //   - 항목 논리 키(created_at · round · session) ≠ 행의 것 → Stale(같은 번호 · 같은 임대라도 다른 시도다 - 덤프 복원 뒤 다시 쓰인 번호에
 //     옛 결과가 와도 새 행을 닫지 않는다). 끝값을 보기 전이다 - 다른 시도의 끝값은 상충이 아니다.
-//   - planned · expired → Settled(기한 · 철회로 끝낸 임대의 늦은 보고도 받는다).
+//   - expired · reassigned → Stale(넘기기가 다른 대화로 옮긴 임대다 - 옛 대화가 그 답을 받았다는 늦은 보고를 받지 않는다).
+//   - planned · 그 밖의 expired → Settled(기한 · 철회로 끝낸 임대의 늦은 보고도 받는다).
 //   - failed · delivered · unknown · skipped → 같은 끝값 Unchanged, 다른 끝값 Conflict.
 func AttemptTransition(cur AttemptLease, item model.AttemptReportItem) Transition {
 	if item.Gen != cur.HolderGen || item.Lease != cur.Lease || ReportKey(item) != cur.Key {
 		return TransitionStale
 	}
 	switch cur.Outcome {
-	case "", model.OutcomeExpired:
+	case model.OutcomeExpired:
+		if cur.Why == model.WhyReassigned {
+			return TransitionStale
+		}
+		return TransitionSettled
+	case "":
 		return TransitionSettled
 	case item.Outcome:
 		return TransitionUnchanged

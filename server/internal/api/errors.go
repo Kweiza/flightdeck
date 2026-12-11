@@ -432,15 +432,29 @@ func ClassifyError(err error) Classified {
 	}
 
 	// 물은 대화가 살아 있는 카드를 남이 처리하려 했다(service.askerGate - 쓰기 잠금 안 판정). 아무것도 안 쓴 거절이고 물은 대화가 조용해지면
-	// 같은 요청이 선다 - 멱등 표에 안 남긴다(notReadyCodes). current 는 차례 · 물은 대화(앞 8자) · 살아 있는 끝이다.
+	// 같은 요청이 선다 - 멱등 표에 안 남긴다(asker_only 는 notReadyCodes, 넘겨받은 물은 세션의 handed_off 는 HandoffCurrentCodes). current 는
+	// 차례 · 세대 · 물은 대화(앞 8자) · 살아 있는 끝이다.
 	var askerOnly *service.AskerOnlyError
 	if errors.As(err, &askerOnly) {
 		return Classified{
 			Status:   http.StatusConflict,
-			Code:     service.CodeAskerOnly,
+			Code:     askerOnly.Code(),
 			Message:  askerOnly.Message(),
 			Guidance: askerOnly.Guidance(),
 			Current:  askerOnly.Current(),
+		}
+	}
+
+	// pick 대기열이 받을 대화를 정하지 못했다(service.pickQueue - 선점 앞). 아무것도 안 쓴 거절이고 받을 대화가 서면 같은 요청이 선다 - 멱등
+	// 표에 안 남긴다(notReadyCodes).
+	var unfit *service.AskerUnfitError
+	if errors.As(err, &unfit) {
+		return Classified{
+			Status:   http.StatusConflict,
+			Code:     service.CodeAskerUnfit,
+			Message:  unfit.Message(),
+			Guidance: unfit.Guidance(),
+			Current:  unfit.Current(),
 		}
 	}
 
@@ -453,6 +467,19 @@ func ClassifyError(err error) Classified {
 			Code:     service.CodeTurnChanged,
 			Message:  turnChanged.Message(),
 			Guidance: turnChanged.Guidance(),
+		}
+	}
+
+	// 세대 조건(expect_mark)을 실은 finish 가 넘겨졌거나 옮겨진 물은 세션을 만났다(service.askerGate). 아무것도 안 쓴 확정 거절이고 지금
+	// 세대를 싣는다 - 멱등 표에 안 남긴다(HandoffCurrentCodes - 되넘긴 뒤 같은 요청이 선다).
+	var receiverChanged *service.ReceiverChangedError
+	if errors.As(err, &receiverChanged) {
+		return Classified{
+			Status:   http.StatusConflict,
+			Code:     service.CodeReceiverChanged,
+			Message:  receiverChanged.Message(),
+			Guidance: receiverChanged.Guidance(),
+			Current:  receiverChanged.Current(),
 		}
 	}
 

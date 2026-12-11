@@ -3,6 +3,7 @@ package board
 import (
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -14,6 +15,9 @@ const (
 	ActDone   = "done"   // 사람 차례의 일을 했다(「했어」)
 	ActMove   = "move"   // 카드를 다른 열로 옮긴다
 	ActNote   = "note"   // 조정자에게 댓글을 남긴다
+	// ActHandoff 는 열린 물은 차례의 받을 대화를 다른 대화로 넘긴다(POST /api/v1/handoffs · /ui/handoff - /act 의 동작이 아니다). 노트는
+	// 표시이고 정본은 넘기기 기록(store 의 EventItemAskerHandoff)이다.
+	ActHandoff = "handoff"
 )
 
 // 사람 노트의 글 머리다. 서버(service.HumanAct)가 이 꼴로 쓰고, 이 꾸러미가 같은 꼴로 다시 읽는다(옛 보드가 남긴 노트도 같은 꼴이다). 제목은
@@ -22,6 +26,8 @@ const (
 	DoneText     = "소유자: 했어"
 	MovePrefix   = "소유자: 옮김 -> "
 	CommentTitle = "소유자 댓글"
+	// HandoffPrefix 는 넘김 노트의 머리다: 제목은 NoteTitle(HandoffPrefix + 받는 대화 표지), 본문 첫 줄은 HandoffPrefix + 같은 표지.
+	HandoffPrefix = "소유자: 넘김 -> "
 	// choiceTitleRunes 는 고르기 노트 제목에 싣는 보기 글자의 상한이다(코드 포인트 수 - 옛 보드가 남긴 노트와 같은 자름).
 	choiceTitleRunes = 80
 )
@@ -61,6 +67,8 @@ func HumanNoteAct(j model.Judgment) string {
 		return ActDone
 	case strings.HasPrefix(t, NoteTitle(MovePrefix)) && strings.HasPrefix(b, MovePrefix):
 		return ActMove
+	case strings.HasPrefix(t, NoteTitle(HandoffPrefix)) && strings.HasPrefix(b, HandoffPrefix):
+		return ActHandoff
 	case t == NoteTitle(CommentTitle):
 		return ActNote
 	}
@@ -79,13 +87,53 @@ func TurnAct(j model.Judgment) string {
 }
 
 // TurnResponse 는 노트가 사람 차례에 대한 사람의 응답(지표 V1 의 끝)인가다: 사람 노트(IsHumanNote - 고르기 · 했어 · 댓글 · 옮기기, 옛 길의
-// 모르는 꼴도)이되 「사람 차례로 옮김」은 아니다. 그 노트는 사람이 카드를 사람 차례에 **넣은** 자취다 - 진입 기록과 같은 동작이라 응답으로
-// 세면 그 차례의 응답 시간이 0 이 된다. 순수 함수다.
+// 모르는 꼴도)이되 「사람 차례로 옮김」 · 넘김은 아니다. 옮김 노트는 사람이 카드를 사람 차례에 **넣은** 자취다 - 진입 기록과 같은 동작이라
+// 응답으로 세면 그 차례의 응답 시간이 0 이 된다. 넘김 노트는 답의 받는 대화를 바꾼 것이지 물음에 답한 것이 아니다. 순수 함수다.
 func TurnResponse(j model.Judgment) bool {
 	if !IsHumanNote(j) {
 		return false
 	}
-	return HumanNoteAct(j) != ActMove || j.Body != MovePrefix+ColumnNames[ColumnHuman]
+	switch HumanNoteAct(j) {
+	case ActHandoff:
+		return false
+	case ActMove:
+		return j.Body != MovePrefix+ColumnNames[ColumnHuman]
+	}
+	return true
+}
+
+// conversationNameRunes 는 대화 표지에 싣는 기기 이름의 상한이다(넘으면 자르고 「…」).
+const conversationNameRunes = 40
+
+// ConversationLabel 은 대화 하나의 사람이 읽는 표지다: 「<기기 이름>/<cc 앞 8자>」, 기기 이름이 없으면(옛 기기) 기계 id 앞 8자. 넘김
+// 노트 · 넘기기 거절 글 · 보드가 이 하나로 짓는다. 기기 이름 · 열쇠는 남이 지은 글이라 제어 문자(C0 · DEL · C1)를 걷고 길이를 묶는다
+// (노트 본문 줄을 꾸미거나 끊지 못하게). 순수 함수다.
+func ConversationLabel(machineName, machine, cc string) string {
+	name := []rune(strings.TrimSpace(strings.Map(dropControl, machineName)))
+	if len(name) > conversationNameRunes {
+		name = append(name[:conversationNameRunes], '…')
+	}
+	if len(name) == 0 {
+		name = []rune(headRunes(strings.Map(dropControl, machine), 8))
+	}
+	return string(name) + "/" + headRunes(strings.Map(dropControl, cc), 8)
+}
+
+// dropControl 은 strings.Map 의 제어 문자 걷기다(unicode.IsControl - C0 · DEL · C1).
+func dropControl(r rune) rune {
+	if unicode.IsControl(r) {
+		return -1
+	}
+	return r
+}
+
+// headRunes 는 앞 n 룬이다.
+func headRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		r = r[:n]
+	}
+	return string(r)
 }
 
 // later 는 a 가 b 보다 늦은 노트인가다: 때가 늦거나, 때가 같으면 id 가 크다(원장 정렬 at DESC, id DESC 의 앞).

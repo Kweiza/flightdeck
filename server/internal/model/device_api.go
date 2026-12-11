@@ -89,7 +89,7 @@ const (
 	OutcomeDelivered = "delivered" // 줄을 끝까지 썼다(수신 확인은 아니다)
 	OutcomeUnknown   = "unknown"   // 쓰다 끊겼다(전달 불명)
 	OutcomeFailed    = "failed"    // 한 바이트도 안 갔다
-	OutcomeExpired   = "expired"   // 서버가 끝냈다(기한 · 철회 · 생존 끊김 · 점유 바뀜 · 대상 닫힘)
+	OutcomeExpired   = "expired"   // 서버가 끝냈다(기한 · 철회 · 생존 끊김 · 점유 바뀜 · 대상 닫힘 · 넘김)
 	OutcomeSkipped   = "skipped"   // 고른 칸 후보가 행동한 세션뿐이었다
 )
 
@@ -109,6 +109,7 @@ const (
 	WhySuperseded        = "superseded"         // expired: 점유(agent 실행)가 바뀌었다
 	WhyClosed            = "closed"             // expired: 대상이 닫혔다(확인 · 처리됨)
 	WhyTurnEnded         = "turn_ended"         // expired: 알림이 난 물은 차례가 끝났다(다시 물음 · 진행 중 · 사람 차례 밖)
+	WhyReassigned        = "reassigned"         // expired: 물은 세션이 다른 대화로 넘어갔다(넘기기 · 대기열) - 늦은 결과를 받지 않는다
 	WhyActor             = "actor"              // skipped: 행동한 세션뿐
 )
 

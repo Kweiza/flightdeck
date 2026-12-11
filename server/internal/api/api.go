@@ -483,6 +483,8 @@ func (s *server) routes() *http.ServeMux {
 	// 회수와 경로를 가른 것도 의도다: 두 축은 방벽이 서로 반대라 한 손잡이에 얹으면 뜻이 흐려진다.
 	mux.HandleFunc("POST /api/v1/claims/leave", s.handleLeaveClaim)
 	mux.HandleFunc("POST /api/v1/items/{id}/finish", s.handleFinishItem)
+	// 물은 세션 넘기기(handlers_handoff.go) - 사람 표면이다(세션 칸이 없다). 서버 보드의 /ui/handoff 와 같은 처리다.
+	mux.HandleFunc("POST /api/v1/handoffs", s.serveHandoff)
 	mux.HandleFunc("POST /api/v1/items/{id}/move", s.handleMoveItem)
 	// 꼬리표. 고칠 수 있는 축은 이 하나뿐이다 — move·after/cut 과 같은 전용 동사다.
 	mux.HandleFunc("POST /api/v1/items/{id}/label", s.handleLabelItem)
@@ -558,6 +560,7 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /ui/lane-release", s.handleUILaneRelease)
 	mux.HandleFunc("POST /ui/drop", s.handleUIDrop)
 	mux.HandleFunc("POST /ui/parent", s.handleUIParent)
+	mux.HandleFunc("POST /ui/handoff", s.serveHandoff)
 	mux.HandleFunc("POST /ui/subprojects", s.handleUIReviseSubprojects)
 	mux.HandleFunc("POST /ui/views", s.handleUIReviseView)
 	mux.HandleFunc("POST /ui/view-prefs", s.handleUIViewPrefs)

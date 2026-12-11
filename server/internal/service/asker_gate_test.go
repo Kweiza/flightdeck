@@ -305,7 +305,8 @@ func TestAskerGateJudgesEveryGatedWrite(t *testing.T) {
 		t.Fatalf("차례를 안 건드리는 쓰기가 관문을 %d 번 불렀다", n)
 	}
 
-	// 유예가 지나면 물은 대화는 「없음」이다 - 남의 pick 이 열린다. 물은 대화가 돌아와도 선점 행의 닫기는 PassHolder 로 지난다.
+	// 유예가 지나면 물은 대화는 「없음」이다 - 남의 pick 이 열리고(대기열) 집은 대화가 물은 세션이 된다. 옛 물은 대화가 돌아와도 집은 대화의
+	// 닫기는 PassAsker 로 지난다(선점 행의 닫기 PassHolder 는 TestCloseAcksTheOpenTurnOnlyForTheAskingConversation 이 잰다).
 	f.clk.add(judge.AskerGrace)
 	from = f.count()
 	f.pick(t, far, "c-gone")
@@ -317,8 +318,8 @@ func TestAskerGateJudgesEveryGatedWrite(t *testing.T) {
 	}
 	from = f.count()
 	f.finish(t, far, "c-gone")
-	if got := f.last(t, "선점 행의 닫기", from); got.v.Kind != judge.PassHolder {
-		t.Fatalf("물은 대화가 돌아온 뒤 선점 행의 닫기 판정 %s, want %s", got.v.Kind, judge.PassHolder)
+	if got := f.last(t, "집은 대화의 닫기", from); got.v.Kind != judge.PassAsker {
+		t.Fatalf("옛 물은 대화가 돌아온 뒤 집은 대화의 닫기 판정 %s, want %s", got.v.Kind, judge.PassAsker)
 	}
 
 	lines := strings.Split(strings.TrimSpace(f.logs.String()), "\n")

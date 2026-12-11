@@ -270,6 +270,7 @@ func TestTurnResponseIsAHumanNoteButNotTheEntry(t *testing.T) {
 		{"대기로 옮김", note("j-4", NoteTitle(MovePrefix+"대기"), MovePrefix+"대기", t0), true},
 		{"진행 중으로 옮김", note("j-5", NoteTitle(MovePrefix+"진행 중"), MovePrefix+"진행 중", t0), true},
 		{"사람 차례로 옮김(진입 자신)", note("j-6", NoteTitle(into), into, t0), false},
+		{"넘김(받는 대화만 바꿨다 - 답이 아니다)", note("j-10", NoteTitle(HandoffPrefix+"a/b"), HandoffPrefix+"a/b", t0), false},
 		{"손으로 쓴 노트(옛 길)", note("j-7", NoteMark+" 메모", "아무 글", t0), true},
 		{"세션 노트", session, false},
 		{"사람 노트 아님", note("j-9", "그냥 판단", "글", t0), false},

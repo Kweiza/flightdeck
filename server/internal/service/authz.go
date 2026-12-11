@@ -418,17 +418,17 @@ func (e *SubprojectForbiddenError) Error() string {
 }
 
 // CanHumanAct 는 주체 p 가 담당자가 assignee 인 카드에 사람 동작 action(board.Act*)을 해도 되는가다. 순수 함수다. owner 는 서버 소유자
-// 계정이다. 사람 동작(HumanAct)과 그 멱등 재생(AuthorizeHumanAct)이 이 판정 하나만 거친다.
+// 계정이다. 사람 동작(HumanAct) · 넘기기(Handoff - 카드마다)와 그 멱등 재생(AuthorizeHumanAct · 넘기기 재생의 재인가)이 이 판정 하나만 거친다.
 //
 //   - 전환 단계 주체(공용 토큰 · 무인증) · 서버 안 호출: 통과(옛 동작 - 보드가 /label · /judgments 로 하던 것과 같다, 누구인지 몰라 가를
 //     축이 없다).
 //   - 기기 토큰 · 화면 세션: 댓글은 통과(조정자에게 말을 거는 것이라 남의 카드에도 남긴다 - 고른 보기 · 차례는 안 바꾼다,
-//     board.HumanNoteAct). 고르기 · 했어 · 옮기기는 CanAssign 과 같은 축이다 - 관리자 · 소유자 계정 · 그 카드의 지금 담당자만.
+//     board.HumanNoteAct). 고르기 · 했어 · 옮기기 · 넘기기는 CanAssign 과 같은 축이다 - 관리자 · 소유자 계정 · 그 카드의 지금 담당자만.
 //     담당자를 정하는 사람과 그 차례를 끝내는 사람이 같은 규칙이어야 남이 맡은 결정을 다른 회원이 대신 고르지 못한다.
 //   - 부트스트랩 · 모르는 갈래 · 모르는 동작: 거절(닫히는 쪽).
 func CanHumanAct(p auth.Principal, owner, assignee, action string) SessionAuthz {
 	switch action {
-	case board.ActChoose, board.ActDone, board.ActMove, board.ActNote:
+	case board.ActChoose, board.ActDone, board.ActMove, board.ActNote, board.ActHandoff:
 	default:
 		return SessionAuthz{Reason: fmt.Sprintf("모르는 사람 동작 %q 다", clip(action, 32))}
 	}

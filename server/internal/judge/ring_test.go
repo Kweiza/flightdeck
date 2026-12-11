@@ -22,7 +22,7 @@ func TestRingByEntry(t *testing.T) {
 		other = "other"
 	)
 	paths := []struct{ path, cls string }{
-		{"/ui/drop", ui}, {"/ui/act", ui}, {"/ui/items/p/x/close", ui}, {"/ui/", ui},
+		{"/ui/drop", ui}, {"/ui/act", ui}, {"/ui/items/p/x/close", ui}, {"/ui/", ui}, {"/api/v1/handoffs", api},
 		{"/api/v1", api}, {"/api/v1/", api}, {"/api/v1/items", api}, {"/api/v1/projects/p/items/x/act", api},
 		{"/api/v1x", other}, {"/api/v2/items", other}, {"/ui", other}, {"/healthz", other}, {"/", other}, {"", other},
 		{"/board/ui/drop", other},
@@ -421,6 +421,12 @@ func TestAttemptTransition(t *testing.T) {
 		f(&it)
 		return it
 	}
+	withWhy := func(why string) AttemptLease {
+		c := cur(model.OutcomeExpired)
+		c.Why = why
+		return c
+	}
+	reassigned := func() AttemptLease { return withWhy(model.WhyReassigned) }
 	for _, c := range []struct {
 		name string
 		cur  AttemptLease
@@ -438,6 +444,11 @@ func TestAttemptTransition(t *testing.T) {
 		{"planned → delivered", cur(""), item(3, 2, model.OutcomeDelivered), TransitionSettled},
 		{"planned → failed", cur(""), item(3, 2, model.OutcomeFailed), TransitionSettled},
 		{"expired 늦은 보고 받음", cur(model.OutcomeExpired), item(3, 2, model.OutcomeUnknown), TransitionSettled},
+		// 넘기기가 다른 대화로 옮긴 임대(expired · reassigned)의 늦은 보고는 받지 않는다 - 옛 대화가 받았다는 보고로 새 대화의 답을 닫지 않게.
+		{"reassigned 늦은 보고는 stale", reassigned(), item(3, 2, model.OutcomeDelivered), TransitionStale},
+		{"reassigned 늦은 failed 도 stale", reassigned(), item(3, 2, model.OutcomeFailed), TransitionStale},
+		{"lease 로 끝난 expired 는 받는다", withWhy(model.WhyLease), item(3, 2, model.OutcomeDelivered), TransitionSettled},
+		{"withdrawn 으로 끝난 expired 는 받는다", withWhy(model.WhyWithdrawn), item(3, 2, model.OutcomeDelivered), TransitionSettled},
 		{"같은 임대 같은 값 unchanged", cur(model.OutcomeDelivered), item(3, 2, model.OutcomeDelivered), TransitionUnchanged},
 		{"failed 같은 값 unchanged", cur(model.OutcomeFailed), item(3, 2, model.OutcomeFailed), TransitionUnchanged},
 		{"다른 값 409", cur(model.OutcomeDelivered), item(3, 2, model.OutcomeUnknown), TransitionConflict},

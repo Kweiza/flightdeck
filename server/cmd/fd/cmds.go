@@ -584,6 +584,7 @@ func (a *App) runFinish(ctx context.Context, args []string, out io.Writer) int {
 	closeSession := fs.Bool("close", false, "항목을 끝낸 뒤 이 세션도 닫는다")
 	session := fs.String("cc-session", "", "Claude Code 세션 id")
 	expectTurn := fs.Int64("expect-turn", 0, "(fd hook worker-replay 전용) 카드의 물은 차례가 이 id 일 때만 닫는다")
+	expectMark := fs.Int64("expect-mark", 0, "(fd hook worker-replay 전용) 카드의 물은 세션 세대가 이 id 일 때만 닫는다(넘김 · 이동 뒤 옛 보고를 막는다)")
 	itemID, rest := TakeFirstPositional(args)
 	if err := fs.Parse(rest); err != nil {
 		return 2
@@ -612,13 +613,21 @@ func (a *App) runFinish(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintln(out, "항목은 닫지 않았다 — 고쳐서 다시 불러라.")
 		return 2
 	}
-	// ★ 차례 조건은 그것을 아는 서버(관문 표지)에만 싣는다 - 옛 서버는 모르는 칸을 버리고 조건 없이 닫는다. 세션 열기(쓰기)보다 먼저 잰다.
+	// ★ 차례 · 세대 조건은 그것을 아는 서버(관문 · 넘기기 표지)에만 싣는다 - 옛 서버는 모르는 칸을 버리고 조건 없이 닫는다. 세션 열기
+	//   (쓰기)보다 먼저 잰다.
 	switch {
 	case *expectTurn < 0:
 		fmt.Fprintln(out, "--expect-turn 은 물은 차례의 처음 진입 id(양수)다")
 		return 2
-	case *expectTurn > 0:
-		if err := a.requireAskerGate(ctx); err != nil {
+	case *expectMark < 0:
+		fmt.Fprintln(out, "--expect-mark 는 물은 세션을 정한 기록 id(양수)다")
+		return 2
+	case *expectTurn > 0 || *expectMark > 0:
+		h, err := a.requireAskerGate(ctx)
+		if err == nil && *expectMark > 0 && !h.AskerHandoff {
+			err = errors.New("서버가 세대 조건(expect_mark)을 모른다(넘기기 표지 없음)")
+		}
+		if err != nil {
 			fmt.Fprintf(out, "마무리하지 않았다(쓰기 0): %v\n", err)
 			return 1
 		}
@@ -631,7 +640,7 @@ func (a *App) runFinish(ctx context.Context, args []string, out io.Writer) int {
 	a.cli.Session = sess
 	res, err := a.cli.Write(ctx, "finish", "/api/v1/items/"+urlPath(itemID)+"/finish", finishReq{
 		Project: a.TargetProject(*project), SessionID: sess, Outcome: *outcome,
-		Title: *title, Body: text, CloseReason: *closeReason, Followups: ups, ExpectTurn: *expectTurn,
+		Title: *title, Body: text, CloseReason: *closeReason, Followups: ups, ExpectTurn: *expectTurn, ExpectMark: *expectMark,
 	})
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("마무리하지 못했다", err, nil))

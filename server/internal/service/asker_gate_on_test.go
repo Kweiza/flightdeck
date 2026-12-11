@@ -126,14 +126,17 @@ func TestAskerGateRefusesAnotherConversationsFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"k-other", "k-self", "k-holder", "k-row2", "k-revoked"} {
+	for _, id := range []string{"k-other", "k-self", "k-revoked"} {
 		f.card(t, id, proj, true)
 	}
-	f.clk.add(judge.AskerGrace) // 물은 대화가 조용한 사이 far 가 둘을 집는다(열린 쪽)
+	// far 가 차례 밖에서 둘을 쥔 뒤 물은 대화가 묻는다(조용한 물은 대화의 차례를 집으면 대기열로 far 가 물은 세션이 된다 - 선점 행이 남인
+	// 차례는 이 길로만 난다).
 	for _, id := range []string{"k-holder", "k-row2"} {
+		f.card(t, id, proj, false)
 		if _, err := f.s.Pick(ctx(), PickInput{Project: "p", SessionID: far, ItemID: id}); err != nil {
 			t.Fatal(err)
 		}
+		f.label(t, proj, id, []string{judge.StatusHuman}, nil)
 	}
 	f.beat(t, proj)
 

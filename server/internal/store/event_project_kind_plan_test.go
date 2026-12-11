@@ -49,6 +49,12 @@ const (
 	// 옛 회수 행(project IS NULL)의 회수 종류 범위다(종류 없는 (project) 범위 · 다른 인덱스 · 표 훑기가 아니다). 선점 이력(claimHistorySQL -
 	// ClaimHolderAt · 타임라인이 같은 문장 - 타임라인은 기간 끝까지 읽고 Go 가 기간 시작으로 가른다)이다.
 	planClaimHistory
+	// planHandoffByItem: event 를 event_asker_handoff_by_item(증분 039 - kind 'item.asker_handoff' 부분 색인)의 (project, 항목) 범위로만
+	// 읽고 id 순서를 인덱스에서 받는다. 물은 차례의 셋째 읽기(넘기기 - humanTurnHandoffSQL)다.
+	planHandoffByItem
+	// planAskedTurnByItem: 물은 차례 일괄(askedTurnsSQL)이다 - 진입 · 경계는 planHumanTurnByItem 의 범위, 넘기기는 planHandoffByItem 의
+	// 범위로만 읽는다(카드 묶음의 열 t.item).
+	planAskedTurnByItem
 )
 
 // eventPlanStatement 는 잴 문장 하나다. pgArgs 는 EXECUTE 에 넣는 SQL 상수 목록이다. built 는 실행 중에 잇는 문장이다 - 소스에
@@ -72,7 +78,8 @@ var eventPlanStatements = []eventPlanStatement{
 	{"사람 차례 진입(humanTurnOf)", humanTurnEntrySQL, "'p03', 'i63'", planHumanTurnByItem, false},
 	{"사람 차례 동작(humanTurnOf)", humanTurnActSQL, "'p03', 'i63', 1", planHumanTurnByItem, false},
 	{"물은 차례 경계(askedTurnOf)", humanTurnBoundarySQL, "'p03', 'i63', 1", planHumanTurnByItem, false},
-	{"물은 차례 일괄(askedTurnsIn)", askedTurnsSQL, "ARRAY['i63','i64'], 'p03', 'p03'", planHumanTurnByItem, false},
+	{"물은 차례 넘기기(askedTurnOf)", humanTurnHandoffSQL, "'p03', 'i63', 1", planHandoffByItem, false},
+	{"물은 차례 일괄(askedTurnsIn)", askedTurnsSQL, "ARRAY['i63','i64'], 'p03', 'p03', 'p03'", planAskedTurnByItem, false},
 	{"마지막 사람 차례 진입 · 동작(칸반 turn_at · back_at)", lastHumanTurnsSQL, "ARRAY['i63','i64'], 'p03', 'p03'", planHumanTurnByItem, false},
 	{"AckReach", ackReachSQL, "chr(31), 'p03'" + strings.Repeat(", "+planWindowStart, 4), planProjectKindOrWindow, false},
 	{"ConversationLifecycle 카드 하나", convFinishesSQL("?"), "'p03', 's3', " + planWindowStart, planWindow, true},
@@ -102,6 +109,10 @@ const seedProjectKindEventsPG = `
 	       'p' || lpad((i % 20)::text, 2, '0'), CASE WHEN i % 3 = 0 THEN 'item.human_act' ELSE 'item.human_turn' END,
 	       '{"item":"i' || (i % 400) || '","mode":"choose"}'
 	FROM generate_series(1, 20000) AS i;
+	INSERT INTO event(at, project, kind, payload)
+	SELECT to_char(timestamp '2026-01-01' + i * interval '30 second', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+	       'p' || lpad((i % 20)::text, 2, '0'), 'item.asker_handoff', '{"item":"i' || (i % 400) || '","turn":1,"via":"board"}'
+	FROM generate_series(1, 2000) AS i;
 	INSERT INTO event(at, project, session_id, kind, payload)
 	SELECT to_char(timestamp '2026-01-01' + i * interval '37 second', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
 	       CASE WHEN i % 50 = 1 THEN NULL ELSE 'p' || lpad((i % 20)::text, 2, '0') END, 's' || (i % 900),
@@ -184,13 +195,10 @@ func pgPlanFault(root planNode, want eventPlan) string {
 		if !windowed {
 			bad = append(bad, "at 하한으로 자른 인덱스 범위가 없다 - 그 프로젝트의 그 종류 이력을 다 읽고 거른다")
 		}
-	case planHumanTurnByItem:
+	case planHumanTurnByItem, planHandoffByItem, planAskedTurnByItem:
 		for _, n := range idx {
-			if n.Index != "event_human_turn_by_item" {
-				bad = append(bad, n.Type+" "+n.Index+" 로도 읽는다")
-			} else if !strings.Contains(n.IndexCond, "(project = $") || !strings.Contains(n.IndexCond, "(kind = 'item.human_") ||
-				!strings.Contains(n.IndexCond, "->> 'item'::text) = $") && !strings.Contains(n.IndexCond, "->> 'item'::text) = t.item)") {
-				bad = append(bad, "범위 조건이 project · kind · 항목 셋 다가 아니다: "+n.IndexCond)
+			if why := itemRangeFault(n, want); why != "" {
+				bad = append(bad, why)
 			}
 		}
 		if sorted {
@@ -217,6 +225,26 @@ func pgPlanFault(root planNode, want eventPlan) string {
 		}
 	}
 	return strings.Join(bad, "; ")
+}
+
+// itemRangeFault 는 항목 범위 계획(planHumanTurnByItem · planHandoffByItem · planAskedTurnByItem)의 마디 하나가 어긋난 까닭이다(맞으면 "").
+// 사람 차례 색인은 (project, kind 'item.human_*', 항목), 넘기기 색인(부분 색인 - kind 는 색인의 조건)은 (project, 항목) 범위여야 한다.
+func itemRangeFault(n planNode, want eventPlan) string {
+	item := strings.Contains(n.IndexCond, "->> 'item'::text) = $") || strings.Contains(n.IndexCond, "->> 'item'::text) = t.item)")
+	project := strings.Contains(n.IndexCond, "(project = $")
+	switch {
+	case n.Index == "event_human_turn_by_item" && want != planHandoffByItem:
+		if !project || !strings.Contains(n.IndexCond, "(kind = 'item.human_") || !item {
+			return "범위 조건이 project · kind · 항목 셋 다가 아니다: " + n.IndexCond
+		}
+	case n.Index == "event_asker_handoff_by_item" && want != planHumanTurnByItem:
+		if !project || !item {
+			return "넘기기 범위 조건이 project · 항목 둘 다가 아니다: " + n.IndexCond
+		}
+	default:
+		return n.Type + " " + n.Index + " 로도 읽는다"
+	}
+	return ""
 }
 
 // pgProjectKindRange 는 마디가 event_by_project_kind 의 (project, kind) 범위인가다.
@@ -282,6 +310,13 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 		planProjectKindFromID: heap(pk("((project = $1) AND (kind = 'item.add'::text) AND (id >= $2))")),
 		planHumanTurnByItem: {Type: "Limit", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
 			IndexCond: "((project = $1) AND (kind = 'item.human_act'::text) AND (((payload)::json ->> 'item'::text) = $2) AND (id > $3))"}}},
+		planHandoffByItem: {Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_asker_handoff_by_item",
+			IndexCond: "((project = $1) AND (((payload)::json ->> 'item'::text) = $2) AND (id > $3))"}}},
+		planAskedTurnByItem: {Type: "Nested Loop", Plans: []planNode{
+			{Type: "Index Scan", Index: "event_human_turn_by_item",
+				IndexCond: "((project = $2) AND (kind = 'item.human_turn'::text) AND (((payload)::json ->> 'item'::text) = t.item))"},
+			{Type: "Index Scan", Index: "event_asker_handoff_by_item",
+				IndexCond: "((project = $4) AND (((payload)::json ->> 'item'::text) = t.item) AND (id > GREATEST(COALESCE(e.id, 0))))"}}},
 		planClaimHistory: {Type: "Sort", Plans: []planNode{heap(planNode{Type: "BitmapOr", Plans: []planNode{
 			pk("((project = $1) AND (kind = ANY ('{item.claim,item.finish}'::text[])))"),
 			pk("((project IS NULL) AND (kind = ANY ('{claim.reclaim,web.claim.reclaim}'::text[])))"),
@@ -325,6 +360,16 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 			planWindowOnly},
 		{"창 없이 (project, kind, id) 차례", planNode{Type: "Limit", Plans: []planNode{{Type: "Index Scan", Index: "event_by_project_kind",
 			IndexCond: "((project = $1) AND (kind = 'item.human_turn'::text))"}}}, planWindowOnly},
+		{"넘기기를 (project, kind) 범위로", heap(pk("((project = $1) AND (kind = 'item.asker_handoff'::text))")), planHandoffByItem},
+		{"넘기기를 사람 차례 색인으로", planNode{Type: "Index Scan", Index: "event_human_turn_by_item",
+			IndexCond: "((project = $1) AND (kind = 'item.human_turn'::text) AND (((payload)::json ->> 'item'::text) = $2))"}, planHandoffByItem},
+		{"넘기기 항목을 사후 거름", planNode{Type: "Index Scan", Index: "event_asker_handoff_by_item", IndexCond: "(project = $1)"},
+			planHandoffByItem},
+		{"사람 차례 읽기가 넘기기 색인을 탐", planNode{Type: "Index Scan", Index: "event_asker_handoff_by_item",
+			IndexCond: "((project = $1) AND (((payload)::json ->> 'item'::text) = $2))"}, planHumanTurnByItem},
+		{"일괄의 넘기기를 표 훑기로", planNode{Type: "Nested Loop", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
+			IndexCond: "((project = $2) AND (kind = 'item.human_turn'::text) AND (((payload)::json ->> 'item'::text) = t.item))"},
+			{Type: "Seq Scan", Relation: "event"}}}, planAskedTurnByItem},
 		{"항목 범위를 다시 정렬", planNode{Type: "Sort", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
 			IndexCond: "((project = $1) AND (kind = 'item.human_act'::text) AND (((payload)::json ->> 'item'::text) = $2))"}}},
 			planHumanTurnByItem},

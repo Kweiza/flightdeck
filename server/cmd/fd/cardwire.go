@@ -191,23 +191,33 @@ func (r *writeRecord) definitelyRefused() bool {
 	return errors.As(r.Err, &ae) && ae.Status >= 400 && ae.Status < 500
 }
 
-// refusalTurn 은 거절 본문 current 의 차례(turn - 물은 차례 관문의 409 asker_only 가 싣는 처음 진입 id)다. 없으면 0 이다.
-func (r *writeRecord) refusalTurn() int64 {
+// refusalTurn 은 거절 본문 current 의 차례(turn - 물은 차례 관문의 409 asker_only · handed_off 가 싣는 처음 진입 id)다. 없으면 0 이다.
+func (r *writeRecord) refusalTurn() int64 { return r.refusalCurrent().Turn }
+
+// refusalMark 는 거절 본문 current 의 세대(mark - 물은 세션을 정한 기록 id)다. 없으면(옛 서버) 0 이다.
+func (r *writeRecord) refusalMark() int64 { return r.refusalCurrent().Mark }
+
+// refusalCurrentTurn 은 물은 차례 관문 409 의 current 가운데 다시 태우기가 읽는 칸이다.
+type refusalCurrentTurn struct {
+	Turn int64 `json:"turn"`
+	Mark int64 `json:"mark"`
+}
+
+// refusalCurrent 는 거절 본문 current 의 차례 · 세대다(못 읽으면 빈 값).
+func (r *writeRecord) refusalCurrent() refusalCurrentTurn {
 	var ae *APIError
 	if r == nil || !errors.As(r.Err, &ae) {
-		return 0
+		return refusalCurrentTurn{}
 	}
 	var body struct {
 		Error struct {
-			Current struct {
-				Turn int64 `json:"turn"`
-			} `json:"current"`
+			Current refusalCurrentTurn `json:"current"`
 		} `json:"error"`
 	}
 	if json.Unmarshal([]byte(ae.Raw), &body) != nil {
-		return 0
+		return refusalCurrentTurn{}
 	}
-	return body.Error.Current.Turn
+	return body.Error.Current
 }
 
 // refusalCodes 는 거절의 코드와 하위 코드들이다(로그용 - 서버가 정한 식별자 꼴만, 글은 안 싣는다).

@@ -283,7 +283,7 @@ func (s *Service) AckNotification(ctx context.Context, in NotifyAckInput) (Notif
 				return err
 			}
 			if judge.TurnBoundAck(ref.Turn, asked) {
-				if _, _, err := s.askerGate(ctx, t, judge.GateAck, ref.Project, ref.Item, in.SessionID, 0); err != nil {
+				if _, _, err := s.askerGate(ctx, t, judge.GateAck, ref.Project, ref.Item, in.SessionID, gateWant{}); err != nil {
 					return err
 				}
 			}

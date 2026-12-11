@@ -36,7 +36,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 38
+const SchemaVersion = 39
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -1544,6 +1544,13 @@ var attachmentLoss = downLoss{What: "첨부 · 첨부 참조 기록을",
 	Way: "첨부만 지우는 길은 없다. 되돌리려면 판올림 전 덤프로 `fd migrate --rollback`(덤프 자리 FD_BACKUP_DIR · --backup-dir, " +
 		"그 덤프 뒤의 쓰기를 잃는다) - 디스크의 첨부 바이트는 그대로 남는다"}
 
+// downIndexGuards 는 인덱스를 지우기 전에 원장의 뜻을 재는 관문이다(더한 인덱스 이름 → 관문, 잠근 뒤 내림 Tx 에서 돈다). 인덱스만 더한
+// 증분은 기록을 잃지 않지만, 그 판이 새로 읽기 시작한 기록을 아래 판이 안 읽으면 뜻이 바뀐다 - 그런 증분은 뜻이 바뀌는 행이 없을 때만
+// 내린다. 관문은 빈 글이면 통과, 아니면 거절 사유다.
+var downIndexGuards = map[string]func(context.Context, Reader) (string, error){
+	"event_asker_handoff_by_item": handoffDownRefusal,
+}
+
 // downLoss 는 내림이 잃는 것(What)과 되돌리는 길(Way)이다.
 type downLoss struct{ What, Way string }
 
@@ -1570,6 +1577,19 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 		}
 		if w != "" {
 			why = append(why, w)
+		}
+	}
+	for _, name := range d.add.Indexes {
+		guard, ok := downIndexGuards[name]
+		if !ok {
+			continue
+		}
+		w, err := guard(ctx, tx)
+		if err != nil {
+			return "", err
+		}
+		if w != "" {
+			why = append(why, fmt.Sprintf("증분 %d(%s)를 내리면 %s", d.m.To, d.m.Name, w))
 		}
 	}
 	var busy []string

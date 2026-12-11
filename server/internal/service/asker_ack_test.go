@@ -166,13 +166,16 @@ func fmtTurn(p *int64) string {
 func TestCloseAcksTheOpenTurnOnlyForTheAskingConversation(t *testing.T) {
 	f := newAckFixture(t)
 	proj, far, sub := f.id["proj"], f.id["far"], f.id["sub"]
-	for _, id := range []string{"k-holder", "k-asker", "k-refuse", "k-nosess", "k-gone"} {
+	for _, id := range []string{"k-asker", "k-refuse", "k-nosess", "k-gone"} {
 		f.card(t, id, proj, true)
 	}
-	// 선점은 알림을 심기 전에, 물은 대화가 신호를 내기 전에 쥔다 - 선점 자체가 확인 · 처리됨을 쓰고, 산 물은 대화 앞의 남의 선점은 409 다.
+	// 선점은 알림을 심기 전에 쥔다 - 선점 자체가 확인 · 처리됨을 쓴다. 남이 쥔 채 물은 차례가 되려면 차례 밖에서 쥔 뒤 물은 대화가 묻는다(산
+	// 물은 대화 앞의 남의 선점은 409, 조용한 물은 대화의 차례를 집으면 대기열로 집은 대화가 물은 세션이 된다).
+	f.card(t, "k-holder", proj, false)
 	if _, err := f.s.Pick(farDevice(), PickInput{Project: "p", SessionID: far, ItemID: "k-holder"}); err != nil {
 		t.Fatal(err)
 	}
+	f.label(t, proj, "k-holder", []string{judge.StatusHuman}, nil)
 	if err := f.s.Beat(ctx(), proj, model.SignalPrompt, nil); err != nil {
 		t.Fatal(err)
 	}

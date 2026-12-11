@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -347,6 +348,8 @@ func KeepIdemResponse(rule replayRule, status int, code string) bool {
 		return false
 	case status >= http.StatusBadRequest && (IsNotReadyCode(code) || judge.IsParentCode(code)):
 		return false
+	case status == http.StatusConflict && slices.Contains(service.HandoffCurrentCodes, code):
+		return false // 넘겨받은 물은 세션 · 세대의 409 는 지금 상태를 싣는다 - 되넘기면 같은 요청이 선다(다시 태우기는 인계한다)
 	}
 	return true
 }
@@ -362,6 +365,8 @@ var notReadyCodes = map[string]bool{
 	// 물은 차례 관문의 409 도 같다: 아무것도 안 쓴 거절이고 물은 대화가 조용해지면(유예 뒤) 같은 요청이 선다 - 남기면 그 뒤 같은 키의
 	// 재시도가 옛 409 와 옛 current(살아 있는 끝)를 재생한다.
 	service.CodeAskerOnly: true,
+	// pick 대기열의 받을 대화 없음(409 asker_unfit)도 같다: 선점 앞의 거절이고 받을 대화(조정 대화)가 서면 같은 요청이 선다.
+	service.CodeAskerUnfit: true,
 }
 
 // IsNotReadyCode 는 code 가 「아직 준비 안 됨」 거절(notReadyCodes)인가다. 순수 함수다. CLI 의 다시 태우기가 같은 표를 읽는다 - 이
@@ -502,7 +507,7 @@ type idemRoute struct {
 // idemRouteOf 는 미들웨어가 고른 라우트 종류와 영속 판정에서 idemRoute 를 짓는다(begin 의 입력).
 func idemRouteOf(pv PersistVerdict, rule replayRule) idemRoute {
 	return idemRoute{persist: pv.Persist, revision: rule == replaySubprojectWrite, txLedger: txLedgerRule(rule),
-		boardNS: rule == replayUIRecover || rule == replayUIParent || rule == replayUIView}
+		boardNS: rule == replayUIRecover || rule == replayUIParent || rule == replayUIView || rule == replayHandoff}
 }
 
 // BoardIdemKey 는 보드 이름 공간 화면 쓰기(회수 셋 /ui/reclaim · /ui/lane-release · /ui/drop, 부모 묶기 /ui/parent, 저장된 보기 /ui/views ·
@@ -523,7 +528,7 @@ func BoardIdemKey(scoped string) string { return "rc " + scoped }
 // (KeepIdemResponse)과 begin 의 재생 넘김(idemRouteOf)이 이 하나를 본다.
 func txLedgerRule(rule replayRule) bool {
 	return rule == replaySubprojectPin || rule == replayItemParent || rule == replayNeedsHumanAct || rule == replayUIAdd || rule == replayItemAdd ||
-		rule == replayUIRecover || rule == replayUIParent || rule == replayUIView || rule == replayNeedsAssign
+		rule == replayUIRecover || rule == replayUIParent || rule == replayUIView || rule == replayNeedsAssign || rule == replayHandoff
 }
 
 // errIdemLookup 은 키 이름 공간의 조회(영속 공통 원장 · 개정 원장)가 실패했다는 표식이다. 「키 없음」과 다른 반환이다 - 없음으로

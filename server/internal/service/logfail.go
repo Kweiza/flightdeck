@@ -86,6 +86,9 @@ const (
 	// CauseAskerOnly 는 살아 있는 다른 대화가 물은 차례의 카드를 집으려다 물은 차례 관문에 끊긴 것이다(AskerOnlyError). 고칠 자리는 없다 -
 	// 물은 대화가 처리하거나 조용해지면(유예 뒤) 선다. finish · 꼬리표 · 손 확인의 같은 거절은 자국 0 이라 이 갈래로 안 남는다.
 	CauseAskerOnly FailCause = "asker-only"
+	// CauseAskerUnfit 은 받을 세션이 없거나 조용한 차례의 답을 pick 으로 맡으려다 받을 대화를 정하지 못해 끊긴 것이다(AskerUnfitError). 고칠
+	// 자리는 조정 대화에서 집거나 사람이 보드에서 넘기는 것이다.
+	CauseAskerUnfit FailCause = "asker-unfit"
 )
 
 // followupWriteError 는 **후속 등록 단계에서** 난 실패다. 나르는 것은 오류가 아니라 단계다.
@@ -130,6 +133,7 @@ func failCause(err error) FailCause {
 	var children *OpenChildrenError
 	var closed *store.ItemClosedError
 	var askerOnly *AskerOnlyError
+	var unfit *AskerUnfitError
 	switch {
 	case err == nil:
 		return ""
@@ -137,6 +141,8 @@ func failCause(err error) FailCause {
 		return CauseOpenChildren
 	case errors.As(err, &askerOnly):
 		return CauseAskerOnly
+	case errors.As(err, &unfit):
+		return CauseAskerUnfit
 	case errors.As(err, &closed):
 		return CauseItemClosed
 	case errors.As(err, &write):

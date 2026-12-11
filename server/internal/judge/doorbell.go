@@ -255,13 +255,23 @@ type TurnSession struct {
 // 제 자신을 물은 세션으로 남긴다. 대화 단위로 재는 까닭: 조정 세션의 하위 작업자(Agent)는 같은 cc 의 다른 워크트리 행으로 쓰고 그 행에는
 // 띄움 관측이 없다 - 그 쓰기도 같은 조정 대화의 물음이다. 기계 · cc 가 빈 세션은 나중에 같은 대화를 찾을 열쇠가 없어 치지 않는다.
 func AskerOf(writer, dispatcher *TurnSession, authMachine string) *CardSession {
+	s := AskerSessionOf(writer, dispatcher, authMachine)
+	if s == nil {
+		return nil
+	}
+	out := s.CardSession
+	return &out
+}
+
+// AskerSessionOf 는 AskerOf 가 고른 재료 그 자체다(writer · dispatcher 가운데 하나, 없으면 nil) - 띄움 관측까지 실어 받을 대상 판정
+// (HandoffFit)의 재료로 쓴다(pick 대기열). 규칙은 AskerOf 와 하나다. 순수 함수다.
+func AskerSessionOf(writer, dispatcher *TurnSession, authMachine string) *TurnSession {
 	if writer == nil || authMachine != "" && writer.Machine != authMachine {
 		return nil
 	}
 	for _, s := range []*TurnSession{writer, dispatcher} {
 		if s != nil && s.ID != "" && s.Machine != "" && s.CC != "" && LaunchedCoordinator(s.Harness, s.Launched) {
-			out := s.CardSession
-			return &out
+			return s
 		}
 	}
 	return nil

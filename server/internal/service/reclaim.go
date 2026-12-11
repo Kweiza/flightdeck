@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -195,33 +196,17 @@ func (s *Service) Reclaim(ctx context.Context, in ReclaimInput) (TxOutcome[Claim
 			if err := s.authorizeReclaimTx(ctx, t, who, holder, "claim release"); err != nil {
 				return err
 			}
-			// 시도를 회수보다 먼저 예약한다 — 롤백돼도 남는다(성공만 세면 "회수가 안 되는데 아무도 모른다"가 다음 조사에서 안 보인다).
-			// holder 는 트랜잭션 안 정체다: 살아 있는 선점이 없으면 **빈 값** — 반납된 옛 점유자를 실으면 실패 시도가 옛 세션의 것으로 읽힌다.
-			t.LogEvent("claim.reclaim", project, "", store.ActorPayload(who, claimed, map[string]any{
-				"item": itemID, "holder": clip(holder, 64), "bytes": len(reason),
-			}))
+			w := reclaimWrite{Project: project, Item: itemID, Holder: holder, Reason: reason, Who: who, Claimed: claimed}
+			reserveReclaim(t, w)
 			if lerr != nil {
 				return lerr
 			}
 			if refuse := judgeReclaimIdentity(obsHolder, holder); refuse != nil {
 				return refuse
 			}
-			if err := t.ForceReleaseClaim(project, itemID, reason); err != nil {
-				return err
-			}
-
-			// 정체(점유자·선점 시각)는 트랜잭션 안 값으로 적는다 — 위 대조를 지나
-			// obsSignal 의 신호 관측도 같은 세션의 것임이 확정된 상태다.
-			body := fmt.Sprintf("사람이 선점을 회수했다.\n항목: %s\n점유자: %s\n선점 시각: %s (나이 %s)\n%s\n사유: %s\n%s\n"+
-				"★ 회수는 자동 만료가 아니다 — 사람이 위 관측을 보고 판정한 것이다.",
-				itemID, holder, live.At.Format(time.RFC3339), now.Sub(live.At).Round(time.Second),
-				obsSignal, OneLine(reason), ActorLine(who, claimed))
-
-			j, err := t.AddJudgment(model.Judgment{
-				Project: project, Kind: model.JudgmentDecision, At: now,
-				Title: "선점 회수: " + itemID, Body: body,
-				Links: []model.JudgmentLink{{TargetKind: "item", TargetID: itemID}},
-			})
+			// 위 대조를 지나 obsSignal 의 신호 관측도 같은 세션의 것임이 확정된 상태다.
+			w.Since, w.Signal, w.Now = live.At, obsSignal, now
+			j, err := reclaimTx(t, w)
 			if err != nil {
 				return err
 			}
@@ -243,6 +228,44 @@ func (s *Service) Reclaim(ctx context.Context, in ReclaimInput) (TxOutcome[Claim
 		"project", clip(project, 64), "item", clip(itemID, 64),
 		"holder", clip(out.Result.Holder, 64), "actor", clip(principalOf(ctx).Label(), 120), "replayed", out.Replayed)
 	return out, nil
+}
+
+// reclaimWrite 는 선점 회수 하나의 쓰기 재료다(이 Tx 에서 확정한 정체 · 인가를 지난 값).
+//   - Holder · Since: 트랜잭션 안의 점유 세션 · 선점 시각(살아 있는 선점이 없으면 Holder 가 빈 글 - 시도 예약만 한다).
+//   - Signal: 판단 본문의 신호 관측 줄. Who · Claimed: 지금 주체와 자기 신고 이름. Now: 잠금 뒤 시계.
+type reclaimWrite struct {
+	Project, Item, Holder, Reason string
+	Since                         time.Time
+	Signal                        string
+	Who                           auth.Principal
+	Claimed                       string
+	Now                           time.Time
+}
+
+// reserveReclaim 은 회수 시도를 예약한다 - 롤백돼도 남는다(성공만 세면 "회수가 안 되는데 아무도 모른다"가 다음 조사에서 안 보인다).
+// holder 는 트랜잭션 안 정체다: 살아 있는 선점이 없으면 **빈 값** — 반납된 옛 점유자를 실으면 실패 시도가 옛 세션의 것으로 읽힌다.
+// 회수(Reclaim)와 넘기기(Handoff)가 같이 부른다.
+func reserveReclaim(t *store.Tx, w reclaimWrite) {
+	t.LogEvent("claim.reclaim", w.Project, "", store.ActorPayload(w.Who, w.Claimed, map[string]any{
+		"item": w.Item, "holder": clip(w.Holder, 64), "bytes": len(w.Reason),
+	}))
+}
+
+// reclaimTx 는 선점 회수의 쓰기다: 강제 반납과 「선점 회수」 판단(kind decision) 한 줄. 회수(Reclaim)와 넘기기(Handoff - 쥔 카드를 넘기며
+// 쥠을 푼다)가 이 하나를 부른다 - 회수가 남기는 기록이 길마다 갈리지 않게. 정체(점유자 · 선점 시각)는 트랜잭션 안 값으로 적는다.
+func reclaimTx(t *store.Tx, w reclaimWrite) (model.Judgment, error) {
+	if err := t.ForceReleaseClaim(w.Project, w.Item, w.Reason); err != nil {
+		return model.Judgment{}, err
+	}
+	body := fmt.Sprintf("사람이 선점을 회수했다.\n항목: %s\n점유자: %s\n선점 시각: %s (나이 %s)\n%s\n사유: %s\n%s\n"+
+		"★ 회수는 자동 만료가 아니다 — 사람이 위 관측을 보고 판정한 것이다.",
+		w.Item, w.Holder, w.Since.Format(time.RFC3339), w.Now.Sub(w.Since).Round(time.Second),
+		w.Signal, OneLine(w.Reason), ActorLine(w.Who, w.Claimed))
+	return t.AddJudgment(model.Judgment{
+		Project: w.Project, Kind: model.JudgmentDecision, At: w.Now,
+		Title: "선점 회수: " + w.Item, Body: body,
+		Links: []model.JudgmentLink{{TargetKind: "item", TargetID: w.Item}},
+	})
 }
 
 // LeaveInput 은 자기 선점 반납의 입력이다. Backend 이음매가 이 꼴을 요구한다

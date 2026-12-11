@@ -868,7 +868,7 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 		}
 		project := a.TargetProject("")
 		sink, _ := a.env("FD_FOLLOWUP_SINK")
-		r := a.runWorkerFinish(ctx, item, project, w, sess, 0)
+		r := a.runWorkerFinish(ctx, item, project, w, sess, workerExpect{})
 		if r.OK {
 			add(item+": finish "+outcome+" 완료"+r.LabelNote, true)
 			if line, ok := a.workerCloseDone(call, p.SessionID, launch.ToolUseID, item, deferred, sink); line != "" {

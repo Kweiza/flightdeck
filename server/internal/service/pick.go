@@ -489,6 +489,8 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 	// 겹침이다(살아 있는 세션 목록은 잠금 밖 관측 그대로 - 순수 함수라 잠금 안에서 I/O 가 없다).
 	var locked model.Item
 	var overlaps []judge.Overlap
+	// queue 는 pick 대기열의 넘기기 재료다(관문 판정이 대기열일 때만 - pickQueue). ClaimItem 뒤 같은 잠금 안에서 HandAsker 로 쓴다.
+	var queue *store.HandoffWrite
 	// 포함 축이 버린 경로. Tx 안에서 세션의 워크트리를 읽어야 나오므로 여기 담아
 	// Tx 뒤의 경고 로그가 읽는다(Beat 와 같은 모양).
 	var outside []string
@@ -535,11 +537,17 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 			}
 			// ★ 물은 차례 관문 - 열린 물은 차례 카드의 새 선점(재개 아님)만 잰다. 시도 이벤트 예약 · 선점 쓰기 앞이고, 이 잠금 안에서 주체 ·
 			//   세션을 다시 잰 **뒤**다(requireWriterAs - 철회된 주체는 물은 대화의 current 대신 401 · 403 을 받는다, asker_gate.go).
+			//   판정이 대기열(받을 세션 없음 · 물은 대화 조용)이면 이 pick 의 받을 대화를 여기서(ClaimItem 앞) 정한다 - 못 정하면 409
+			//   asker_unfit 이고 선점 · 답 확인 · 시도 이벤트가 없다(handoff.go 의 pickQueue).
 			if !fresh.State.Closed() && judge.AskedTurnOpen(fresh.Labels) {
 				if _, err := s.requireWriterAs(ctx, t, writeProbe{sessionID: in.SessionID}, "pick"); err != nil {
 					return err
 				}
-				if _, _, err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID, 0); err != nil {
+				gateIn, gateV, err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID, gateWant{})
+				if err != nil {
+					return err
+				}
+				if queue, err = s.pickQueue(ctx, t, proj.ID, fresh.ID, in.SessionID, gateIn, gateV); err != nil {
 					return err
 				}
 			}
@@ -591,6 +599,12 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 			return err
 		}
 		claim = c
+		// 대기열이면 이 pick 한 대화(무인 작업자면 띄운 조정 대화)가 그 차례의 새 물은 세션이다 - 선점과 같은 Tx 다(한쪽만 남지 않는다).
+		if queue != nil {
+			if _, err := t.HandAsker(*queue); err != nil {
+				return err
+			}
+		}
 		// 항목이 선언한 경로를 이 세션의 발자국으로 남긴다(origin=claimed).
 		// 착수 직후 구간은 브랜치 diff 가 정의상 비어 있어 이 축이 그 구간을 덮는다.
 		for _, p := range inside {
@@ -1060,11 +1074,15 @@ func rejectionOf(id string, err error) *model.Rejection {
 	var children *OpenChildrenError
 	var unread *OpenChildrenUnreadError
 	var askerOnly *AskerOnlyError
+	var unfit *AskerUnfitError
 	switch {
 	case errors.As(err, &askerOnly):
 		// 물은 차례 관문 거절은 추천 경로의 탈락 코드(asker-only)와 같은 코드다 - 상세는 서버 문구(살아 있는 끝)다. 유예 뒤 그 카드는 새
 		// 요청으로 집는다(이 200 은 저장 · 재생된다).
 		return &model.Rejection{Item: id, Reason: judge.RejectAskerOnly, Detail: clip(askerOnly.Message(), 200)}
+	case errors.As(err, &unfit):
+		// pick 대기열이 받을 대화를 못 정했다 - 이 대화가 맡을 수 없는 답이다(조정 대화에서 집거나 사람이 넘긴다).
+		return &model.Rejection{Item: id, Reason: judge.RejectAskerUnfit, Detail: clip(unfit.Message(), 200)}
 	case errors.As(err, &children):
 		// 열린 자식 거절은 판정이 낸 줄 그대로다(코드 · 상세 · 명령) - 추천 경로의 탈락 줄과 같은 꼴이다.
 		r := children.Rejection

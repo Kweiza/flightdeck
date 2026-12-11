@@ -70,6 +70,10 @@ type FinishInput struct {
 	// ExpectTurn 은 그 카드의 물은 차례(처음 진입 id)가 이것일 때만 닫으라는 조건이다(0 이면 없음). 작업자 닫기의 다시 태우기만 싣는다 -
 	// 어긋나면 409 turn_changed(TurnChangedError, 쓰기 0).
 	ExpectTurn int64
+	// ExpectMark 는 그 카드의 물은 세션 세대(물은 세션을 정한 기록 id - 진입 · 이동 경계 · 넘기기)가 이것일 때만 닫으라는 조건이다(0 이면
+	// 없음). 다시 태우기만 싣는다 - 어긋나면 409 receiver_changed(ReceiverChangedError, 쓰기 0): 넘기기 앞에 막혔던 옛 보고로 넘겨진 카드를
+	// 닫지 않는다.
+	ExpectMark int64
 }
 
 // FinishResult 는 마무리 결과다.
@@ -394,9 +398,10 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			return err
 		}
 		// ★ 물은 차례 관문 - 재인가 뒤 · 예약 이벤트 앞이다(asker_gate.go). 열린 물은 차례가 아닌 카드는 카드 한 줄 읽고 지난다. 차례
-		//   조건(ExpectTurn - 다시 태우기만 싣는다)도 여기서 잰다. 그 판정이 닫기 흔적이 확인하지 않을 차례(heldTurn)를 정한다 - 닫은 뒤에는
+		//   · 세대 조건(ExpectTurn · ExpectMark - 다시 태우기만 싣는다)도 여기서 잰다. 그 판정이 닫기 흔적이 확인하지 않을 차례(heldTurn)를 정한다 - 닫은 뒤에는
 		//   카드의 열린 차례를 다시 읽을 수 없다.
-		gateIn, gateV, err := s.askerGate(ctx, t, judge.GateFinish, in.Project, in.ItemID, in.SessionID, in.ExpectTurn)
+		gateIn, gateV, err := s.askerGate(ctx, t, judge.GateFinish, in.Project, in.ItemID, in.SessionID,
+			gateWant{Turn: in.ExpectTurn, Mark: in.ExpectMark})
 		if err != nil {
 			return err
 		}

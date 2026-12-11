@@ -67,9 +67,11 @@ func DoorbellCardIn(ctx context.Context, q Reader, project, itemID string) (Door
 	if err != nil {
 		return DoorbellCard{}, fmt.Errorf("카드 생성 시각 해석 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}
-	if out.Asked, out.Turn, err = cardAsked(ctx, q, project, itemID, labels, state, bornAt); err != nil {
+	open, err := cardAsked(ctx, q, project, itemID, labels, state, bornAt)
+	if err != nil {
 		return DoorbellCard{}, err
 	}
+	out.Asked, out.Turn = open.Asked, open.Turn
 	c, err := liveClaim(ctx, q, project, itemID)
 	switch {
 	case err == nil:

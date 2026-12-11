@@ -63,16 +63,23 @@ func (s *Store) TryLogEvent(ctx context.Context, kind, project, sessionID string
 	return nil
 }
 
-// insertEvent 는 event 에 한 줄을 넣는다. event 에 넣는 자리는 이것 하나다(TryLogEvent · CloseSessionWhoseWorktreeIsGone) - 키
-// 칸의 상한(eventKeyRefusal)을 여기서 잰다.
+// insertEvent 는 event 에 한 줄을 넣는다(insertEventID - 번호를 안 쓰는 자리).
 func (t *Tx) insertEvent(at time.Time, project, sessionID, kind, body string) error {
-	if err := eventKeyRefusal(project, kind); err != nil {
-		return err
-	}
-	_, err := t.tx.ExecContext(t.ctx,
-		`INSERT INTO event(at, project, session_id, kind, payload) VALUES (?, ?, ?, ?, ?)`,
-		fmtTime(at), nullStr(project), nullStr(sessionID), kind, body)
+	_, err := t.insertEventID(at, project, sessionID, kind, body)
 	return err
+}
+
+// insertEventID 는 event 에 한 줄을 넣고 그 번호를 돌려준다. event 에 넣는 자리는 이것 하나다(TryLogEvent · CloseSessionWhoseWorktreeIsGone ·
+// HandAsker - 넘기기는 번호가 세대다) - 키 칸의 상한(eventKeyRefusal)을 여기서 잰다.
+func (t *Tx) insertEventID(at time.Time, project, sessionID, kind, body string) (int64, error) {
+	if err := eventKeyRefusal(project, kind); err != nil {
+		return 0, err
+	}
+	var id int64
+	err := t.tx.QueryRowContext(t.ctx,
+		`INSERT INTO event(at, project, session_id, kind, payload) VALUES (?, ?, ?, ?, ?) RETURNING id`,
+		fmtTime(at), nullStr(project), nullStr(sessionID), kind, body).Scan(&id)
+	return id, err
 }
 
 // insertCommittedEvent 는 업무 쓰기와 **같은 Tx 안에** 이벤트 한 줄을 넣는다 - 업무와 원자적이어야 하는 기록(부트스트랩의 소유자 확정 ·

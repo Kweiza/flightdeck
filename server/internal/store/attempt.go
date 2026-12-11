@@ -44,14 +44,16 @@ func PlanAttemptsOf(rows []AttemptRow) []judge.PlanAttempt {
 	return out
 }
 
-// attemptCols 는 시도 행의 칸이다(scanAttempt 의 차례 - 별칭 a).
-const attemptCols = `a.id, a.notification_id, a.account_id, a.round, a.rung, a.session_id, a.machine_id, a.chosen_at, a.lease, a.holder_gen,
+// attemptCols 는 시도 행의 칸이다(scanAttempt 의 차례 - 별칭 a). 고정된 대화의 cc 는 시도 행의 cc, 비었으면(제한 없는 사다리) 그 세션 행의
+// 지금 cc 다(judge.PinnedElsewhere 의 재료 - 세션 행이 없으면 빈 글).
+const attemptCols = `a.id, a.notification_id, a.account_id, a.round, a.rung, a.session_id, a.machine_id,
+	coalesce(a.cc_session_id, (SELECT cc_session_id FROM session WHERE id = a.session_id), ''), a.chosen_at, a.lease, a.holder_gen,
 	a.leased_at, a.expires_at, coalesce(a.outcome, ''), coalesce(a.why, ''), coalesce(a.settled_at, '')`
 
 func scanAttempt(sc interface{ Scan(...any) error }) (AttemptRow, error) {
 	var a AttemptRow
 	var chosen, leased, expires, settled string
-	if err := sc.Scan(&a.ID, &a.Notification, &a.Account, &a.Round, &a.Rung, &a.Session, &a.Machine, &chosen, &a.Lease, &a.HolderGen,
+	if err := sc.Scan(&a.ID, &a.Notification, &a.Account, &a.Round, &a.Rung, &a.Session, &a.Machine, &a.CC, &chosen, &a.Lease, &a.HolderGen,
 		&leased, &expires, &a.Outcome, &a.Why, &settled); err != nil {
 		return a, err
 	}
@@ -418,12 +420,12 @@ func (t *Tx) SettleAttempts(w AttemptSettle) (model.AttemptReportResults, error)
 	}
 	ph, args := inList(ids)
 	if err := eachRow(t.ctx, t.tx, `SELECT a.id, a.notification_id, a.account_id, a.machine_id, a.holder_gen, a.lease, n.created_at,
-		a.round, a.session_id, coalesce(a.outcome, '') FROM notification_attempt a JOIN notification n ON n.id = a.notification_id
+		a.round, a.session_id, coalesce(a.outcome, ''), coalesce(a.why, '') FROM notification_attempt a JOIN notification n ON n.id = a.notification_id
 		WHERE a.id IN `+ph, args, "보고한 시도", func(rs *rowSet) error {
 		var id int64
 		row := judge.ReportedRow{ReportedAttempt: judge.ReportedAttempt{Found: true}}
 		if err := rs.Scan(&id, &row.Notification, &row.Account, &row.Machine, &row.Lease.HolderGen, &row.Lease.Lease, &row.Lease.Key.CreatedAt,
-			&row.Lease.Key.Round, &row.Lease.Key.Session, &row.Lease.Outcome); err != nil {
+			&row.Lease.Key.Round, &row.Lease.Key.Session, &row.Lease.Outcome, &row.Lease.Why); err != nil {
 			return err
 		}
 		in.Rows[id] = row

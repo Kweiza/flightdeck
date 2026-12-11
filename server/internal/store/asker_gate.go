@@ -137,11 +137,7 @@ func askedOpenOf(ctx context.Context, q Reader, project, item, labels, state, bo
 	if err != nil {
 		return judge.AskedOpen{}, fmt.Errorf("물은 차례 카드 생성 시각 해석 실패(project=%q item=%q): %w", clip(project, 64), clip(item, 64), err)
 	}
-	lim, turn, err := cardAsked(ctx, q, project, item, labels, state, bornAt)
-	if err != nil {
-		return judge.AskedOpen{}, err
-	}
-	return judge.AskedOpen{Turn: turn, Asked: lim}, nil
+	return cardAsked(ctx, q, project, item, labels, state, bornAt)
 }
 
 // AskerGateInput 은 쓰기 op 의 관문 재료다: 카드의 물은 차례, 쓴 세션 행(writerSession - 빈 글 · 원장에 없는 id 는 세션 없는 쓰기)의 지금
@@ -150,12 +146,11 @@ func askedOpenOf(ctx context.Context, q Reader, project, item, labels, state, bo
 //
 // ★ 이 Tx(전역 쓰기 잠금) 안에서 다시 읽은 값만 쓴다. 읽기 오류는 「없음」이 아니라 오류다 - 부른 쓰기 전체가 되감긴다(닫힌 쪽 실패).
 func (t *Tx) AskerGateInput(op judge.GateOp, project, item, writerSession string, p auth.Principal, now time.Time) (judge.GateInput, error) {
-	in := judge.GateInput{Op: op, Now: now, AuthMachine: AuthMachineOf(p)}
 	open, err := t.AskedTurn(project, item)
 	if err != nil {
-		return in, err
+		return judge.GateInput{Op: op, Now: now, AuthMachine: AuthMachineOf(p)}, err
 	}
-	in.Asked, in.Turn = open.Asked, open.Turn
+	in := open.Gate(op, nil, AuthMachineOf(p), now)
 	if !in.Asked.Only {
 		return in, nil
 	}
@@ -304,9 +299,8 @@ func AskerGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.I
 		}
 		for item := range turnBorn[p] {
 			k := model.ItemRef{Project: p, Item: item}
-			lim, origin := turns[item].limit()
-			open := judge.AskedOpen{Turn: origin, Asked: lim}
-			in := judge.GateInput{Op: op, Asked: open.Asked, Turn: open.Turn, Writer: writer, AuthMachine: authMachine, Now: now}
+			open := turns[item].open()
+			in := open.Gate(op, writer, authMachine, now)
 			if in, err = fillGate(ctx, q, k.Project, k.Item, in, seenOf); err != nil {
 				return nil, err
 			}

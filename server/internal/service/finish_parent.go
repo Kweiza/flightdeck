@@ -186,14 +186,15 @@ func finishWriterRefused(err error) bool {
 }
 
 // finishLeavesNoTrace 는 마무리 트랜잭션의 실패 err 가 원장에 아무 자국도 안 남길 거절인가다: 쓰기 전의 거절(finishWriterRefused), 이미
-// 닫힌 항목의 다시 닫기(store.ItemClosedError.Reclose - 앞 관문 뒤 · 잠금 전에 닫힌 경합), 물은 차례 관문의 거절(asker_only ·
-// turn_changed - 판단 · 후속 · 닫힘 · 자원 반납 앞이다)이다. 예약 이벤트를 버리고 실패 계측도 안 남긴다.
+// 닫힌 항목의 다시 닫기(store.ItemClosedError.Reclose - 앞 관문 뒤 · 잠금 전에 닫힌 경합), 물은 차례 관문의 거절(asker_only · handed_off ·
+// turn_changed · receiver_changed - 판단 · 후속 · 닫힘 · 자원 반납 앞이다)이다. 예약 이벤트를 버리고 실패 계측도 안 남긴다.
 func finishLeavesNoTrace(err error) bool {
 	var closed *store.ItemClosedError
 	var askerOnly *AskerOnlyError
 	var turnChanged *TurnChangedError
+	var receiverChanged *ReceiverChangedError
 	return finishWriterRefused(err) || (errors.As(err, &closed) && closed.Reclose()) || errors.As(err, &askerOnly) ||
-		errors.As(err, &turnChanged)
+		errors.As(err, &turnChanged) || errors.As(err, &receiverChanged)
 }
 
 // refuseClosedFinish 는 이미 닫힌 항목 in.ItemID 의 마무리를 트랜잭션 앞에서 끊는다(409 item_closed - 쓰기 · 이벤트 0). 상태 칸 하나만
@@ -203,13 +204,15 @@ func finishLeavesNoTrace(err error) bool {
 //
 // ★ 차례 조건(ExpectTurn)을 실은 마무리는 닫힌 카드에서 409 turn_changed 다 - 닫힌 카드에는 열린 물은 차례가 없다(지금 차례 0). 잠금
 // 안에서는 관문이 같은 판정(judge.TurnGone(expect, 0))을 종료 술어보다 먼저 내므로, 남이 잠금 전에 닫았든 이 읽기 전에 닫았든 다시 태우기는
-// 같은 인계(「차례가 바뀌었다」)를 받는다.
+// 같은 인계(「차례가 바뀌었다」)를 받는다. 세대 조건(ExpectMark)만 실은 마무리도 같다(judge.MarkGone(expect, 0) - 409 receiver_changed).
 func (s *Service) refuseClosedFinish(ctx context.Context, in FinishInput) error {
 	err := s.st.ClosedItemRefusal(ctx, in.Project, in.ItemID, in.Outcome)
 	var closed *store.ItemClosedError
 	switch {
 	case errors.As(err, &closed) && judge.TurnGone(in.ExpectTurn, 0):
 		return &TurnChangedError{Project: in.Project, Item: in.ItemID, Expect: in.ExpectTurn}
+	case errors.As(err, &closed) && judge.MarkGone(in.ExpectMark, 0):
+		return &ReceiverChangedError{Project: in.Project, Item: in.ItemID, Expect: in.ExpectMark}
 	case errors.As(err, &closed):
 		return err
 	case err != nil && !errors.Is(err, store.ErrNotFound):
