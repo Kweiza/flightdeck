@@ -734,6 +734,124 @@
      "reason": "bare"
     }
    ]
+  },
+  {
+   "name": "report_list_before_decision_number_is_candidate",
+   "text": "이번에 한 일:\n\n1. 로그인 오류를 고쳤다.\n2. 결제 시험을 더했다.\n\n배포는 어느 쪽으로 할까요?\n\n1. 바로 배포 (추천)\n2. 내일 배포\n",
+   "decisions": [
+    {
+     "question": "배포는 어느 쪽으로 할까요?",
+     "options": [
+      "바로 배포",
+      "내일 배포"
+     ],
+     "recommend": "바로 배포"
+    }
+   ],
+   "problems": false,
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "candidate",
+     "reason": "list"
+    },
+    {
+     "prompt": "2",
+     "kind": "candidate",
+     "reason": "list"
+    },
+    {
+     "prompt": "첫째로 해",
+     "kind": "candidate",
+     "reason": "list"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "exact",
+     "choice": "바로 배포 (추천)"
+    },
+    {
+     "prompt": "내일 배포로 해",
+     "kind": "exact",
+     "choice": "내일 배포"
+    }
+   ]
+  },
+  {
+   "name": "todo_list_after_decision_number_is_candidate",
+   "text": "배포는 어느 쪽으로 할까요?\n\n1. 바로 배포 (추천)\n2. 내일 배포\n\n남은 일:\n\n1. 문서 고치기\n2. 판 올리기\n",
+   "decisions": [
+    {
+     "question": "배포는 어느 쪽으로 할까요?",
+     "options": [
+      "바로 배포",
+      "내일 배포"
+     ],
+     "recommend": "바로 배포"
+    }
+   ],
+   "problems": false,
+   "answers": [
+    {
+     "prompt": "1번으로 해",
+     "kind": "candidate",
+     "reason": "list"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "exact",
+     "choice": "바로 배포 (추천)"
+    }
+   ]
+  },
+  {
+   "name": "report_list_with_lettered_decision_letter_stays_exact",
+   "text": "이번에 한 일:\n\n1. 로그인 오류를 고쳤다.\n2. 결제 시험을 더했다.\n\n배포는 어느 쪽으로 할까요?\n\n- A. 바로 배포 (추천)\n- B. 내일 배포\n",
+   "decisions": [
+    {
+     "question": "배포는 어느 쪽으로 할까요?",
+     "options": [
+      "A. 바로 배포",
+      "B. 내일 배포"
+     ],
+     "recommend": "A. 바로 배포"
+    }
+   ],
+   "problems": false,
+   "answers": [
+    {
+     "prompt": "B로 해",
+     "kind": "exact",
+     "choice": "B. 내일 배포"
+    },
+    {
+     "prompt": "1번",
+     "kind": "candidate",
+     "reason": "list"
+    }
+   ]
+  },
+  {
+   "name": "decision_alone_number_stays_exact",
+   "text": "시험은 다 지났다.\n\n배포는 어느 쪽으로 할까요?\n\n1. 바로 배포 (추천)\n2. 내일 배포\n",
+   "decisions": [
+    {
+     "question": "배포는 어느 쪽으로 할까요?",
+     "options": [
+      "바로 배포",
+      "내일 배포"
+     ],
+     "recommend": "바로 배포"
+    }
+   ],
+   "problems": false,
+   "answers": [
+    {
+     "prompt": "2번",
+     "kind": "exact",
+     "choice": "내일 배포"
+    }
+   ]
   }
  ]
 }

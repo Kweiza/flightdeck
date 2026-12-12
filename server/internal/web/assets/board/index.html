@@ -1678,6 +1678,17 @@ var FDPure = (function () {
     return adoptCurrent(seen, got) && code !== "item_closed" && got.column !== "done" ? "adopt" : "reload";
   }
 
+  // chooseSay 는 고르기 성공 응답(2xx 본문 body)의 알림 { text, bad } 다. 고른 차례에 이미 답이 있으면 서버는 409 가 아니라 200 과 outcome 을
+  // 낸다: conflict 는 다른 답이 먼저 확정돼 이번 보기는 엇갈림 기록만 남았다(확정 값 view.chosen · 그 출처 chosen_via 는 그대로) - 경고로 알린다.
+  // same 은 이미 같은 보기로 확정돼 있어 아무것도 안 썼다. 그 밖(chosen · outcome 없는 옛 서버)은 okText 다.
+  function chooseSay(body, choice, okText) {
+    var outcome = body && body.outcome, kept = body && body.view ? String(body.view.chosen || "") : "";
+    var via = body && body.chosen_via === "chat" ? "채팅" : "보드";
+    if (outcome === "conflict") return { text: "이미 「" + kept + "」(" + via + ")로 확정됨 - 엇갈림만 기록했다. 「" + choice + "」 는 적지 않았다.", bad: true };
+    if (outcome === "same") return { text: "이미 「" + kept + "」(" + via + ")로 확정돼 있다 - 다시 적지 않았다.", bad: false };
+    return { text: okText, bad: false };
+  }
+
   // isSubmitKey 는 댓글을 보내는 키인가다: ⌘(맥) 또는 Ctrl 과 Enter.
   function isSubmitKey(e) { return e.key === "Enter" && !!(e.metaKey || e.ctrlKey) && !e.isComposing; }
 
@@ -3745,7 +3756,7 @@ var FDPure = (function () {
            requestJSON: requestJSON, moveTargets: moveTargets, canAct: canAct, slotsOf: slotsOf, choicesOf: choicesOf, keyChoice: keyChoice, barChoice: barChoice, judgeSay: judgeSay, cardKey: cardKey, isOpenCard: isOpenCard, detailKey: detailKey, confirmShown: confirmShown,
            repeatPress: repeatPress, pickBarView: pickBarView,
            dragOf: dragOf, canDrop: canDrop, resetForProject: resetForProject, pickValue: pickValue, draftAfterSend: draftAfterSend,
-           newKey: newKey, makeKeyBook: makeKeyBook, outcome: outcome, adoptCurrent: adoptCurrent, nextView: nextView,
+           newKey: newKey, makeKeyBook: makeKeyBook, outcome: outcome, adoptCurrent: adoptCurrent, nextView: nextView, chooseSay: chooseSay,
            isSubmitKey: isSubmitKey, pageOf: pageOf, pickProject: pickProject, openFor: openFor, pendingOf: pendingOf, pendingPut: pendingPut,
            pendingDrop: pendingDrop, pendingLabel: pendingLabel, writeSig: writeSig, forgetSent: forgetSent, placeOnce: placeOnce, closeDeclCount: closeDeclCount, sentChip: sentChip, sentHead: sentHead,
            receiverQueued: receiverQueued, receiverChip: receiverChip, waitText: waitText, receiverHead: receiverHead, receiverLines: receiverLines,
@@ -6562,7 +6573,8 @@ var FDPure = (function () {
           if (P.nextView(d.view, r.body.view, "") === "adopt") { d.view = r.body.view; renderDetail(d); } // 응답의 표지가 곧 다음 기대값이다
           else staleDetail(d); // 그사이 본문이 고쳐졌다 - 새 본문을 읽을 때까지 상태 단추를 막는다
         }
-        say(okText, false);
+        var told = action === "choose" ? P.chooseSay(r.body, extra.choice, okText) : { text: okText, bad: false }; // 고른 차례의 200 엇갈림 · 같음
+        say(told.text, told.bad);
         R.reload(); // 판단 목록 · 칸반 자리는 한 번 다시 읽는다
         return;
       }

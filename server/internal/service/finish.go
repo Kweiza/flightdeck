@@ -1095,6 +1095,9 @@ func (s *Service) Note(ctx context.Context, in NoteInput) (NoteResult, error) {
 		if err := authorizeTurnNote(t, principalOf(ctx), s.now(), draft); err != nil {
 			return err
 		}
+		if err := refuseSpentTurnNote(t, draft); err != nil {
+			return err
+		}
 		var err error
 		j, _, err = s.addNoteTx(t, principalOf(ctx).AccountID, in.ItemID, draft)
 		if err != nil {
@@ -1257,6 +1260,45 @@ func authorizeTurnNote(t *store.Tx, p auth.Principal, at time.Time, j model.Judg
 		}
 		if err := authorizeHumanAct(now, owner, assignee, act); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// refuseSpentTurnNote 는 옛 길(Note - /judgments)의 사람 차례 꼴 노트(board.TurnAct - 고르기 · 했어)가 이미 끝난 차례를 덮지 않게 한다: 걸린
+// 카드 가운데 지금 차례에 고르기 · 했어가 이미 남았거나(model.HumanTurn.Acted) 닫힌 카드가 있으면 409 다(쓰기 0). 새 길(/act)은 이 자리를
+// judgeAnswer · judgeHumanAct 가 잰다(엇갈림 기록 · 정정 · 닫힘) - 옛 길은 화면이 본 표지도 출처도 없어 그 갈래를 못 가르므로, 아직 안 끝난 열린
+// 차례에만 적는다. 걸린 항목이 원장에 없으면 건너뛴다(인가가 이미 그 꼴을 잰다). 인가(authorizeTurnNote) 뒤에 불러 남의 카드 상태를 403 앞에서
+// 알려 주지 않는다.
+func refuseSpentTurnNote(t *store.Tx, j model.Judgment) error {
+	act := board.TurnAct(j)
+	if act == "" {
+		return nil
+	}
+	for _, ref := range noteCards(j) {
+		it, err := t.GetItem(ref.Project, ref.Item)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			continue
+		case err != nil:
+			return err
+		}
+		if it.State.Closed() {
+			return &HumanActConflictError{Code: CodeItemClosed, Reason: fmt.Sprintf("항목 %s 는 이미 %s 다 - 닫힌 카드의 차례는 안 바꾼다",
+				clip(ref.Item, 64), it.State), Guidance: "남길 것이 있으면 댓글을 달아라."}
+		}
+		turn, err := t.HumanTurn(ref.Project, ref.Item)
+		if err != nil {
+			return err
+		}
+		switch turn.Acted {
+		case "":
+		case board.ActChoose:
+			return &HumanActConflictError{Code: CodeAlreadyChosen, Reason: fmt.Sprintf("항목 %s 의 이 차례에 이미 고른 보기가 있다", clip(ref.Item, 64)),
+				Guidance: "바꾸려면 보드 · /act 의 정정(correct)을 쓴다."}
+		default:
+			return &HumanActConflictError{Code: CodeTurnChanged, Reason: fmt.Sprintf("항목 %s 의 이 차례는 이미 「했어」로 끝났다", clip(ref.Item, 64)),
+				Guidance: "조정자가 다시 물은 뒤 답하라."}
 		}
 	}
 	return nil

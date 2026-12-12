@@ -220,8 +220,8 @@ func (a *asksRead) openAndQueue(ctx context.Context) error {
 
 // recentChosen 은 recent_chosen 을 채운다. 후보는 창(judge.AskChosenWindow) 안에 고르기 기록이 남은 카드(열림 · 닫힘 무관 - 채팅으로 확정하며
 // 같은 Tx 에 닫히는 카드도 정정 대상이다) 최근 AskCandidateReadMax 장이다. 몫은 카드의 마지막 물은 차례에 묻는 같은 관문(이 대화가 그 차례의
-// 물은 대화인가 - InboxShare 의 mine)이고, 그 차례의 마지막 동작이 아직 그 고르기이며 그 노트가 창 안일 때만 싣는다. 창은 SQL 이, 몫 ·
-// 상한은 카드 읽기 앞에서 거른다 - 카드 · 표지 읽기는 실릴 수 있는 카드만 한다.
+// 물은 대화인가 - InboxShare 의 mine)이고, 그 차례의 마지막 동작이 아직 그 고르기이며 그 노트가 창 안일 때만 싣는다. 창은 SQL 이, 몫은
+// 카드 읽기 앞에서 거르고, 상한(judge.AsksCap)은 실릴 카드에만 잰다(잘림 표지가 실릴 카드가 넘쳤다는 뜻이게).
 func (a *asksRead) recentChosen(ctx context.Context) error {
 	r := a.t.Reader()
 	keys, err := store.RecentChoiceCardsIn(ctx, r, a.now.Add(-judge.AskChosenWindow), judge.AskCandidateReadMax+1)
@@ -243,10 +243,6 @@ func (a *asksRead) recentChosen(ctx context.Context) error {
 		if judge.InboxShare(g.Verdict) != judge.ShareMine {
 			continue
 		}
-		if len(a.out.RecentChosen) >= judge.AsksCap {
-			a.out.RecentTruncated = true
-			return nil
-		}
 		card, turn, err := askCardOf(a.t, k, g.Open)
 		if err != nil {
 			return err
@@ -256,7 +252,13 @@ func (a *asksRead) recentChosen(ctx context.Context) error {
 			at = turn.Note.At
 		}
 		if !judge.ChosenRecent(card.View.Chosen, at, a.now) {
-			continue
+			continue // 그 차례의 마지막 동작이 이제 그 고르기가 아니다(다시 묻기 · 했어) - 실릴 카드가 아니라 잘림도 아니다
+		}
+		if len(a.out.RecentChosen) >= judge.AsksCap {
+			// 상한은 실릴 카드에만 잰다 - 창 밖 · 다시 물은 카드가 상한 뒤에 있다고 잘림을 세우면 다른 카드의 자동 확정을 헛되이 막는다.
+			// 비용은 상한을 넘는 첫 카드 하나의 읽기다.
+			a.out.RecentTruncated = true
+			return nil
 		}
 		a.out.RecentChosen = append(a.out.RecentChosen, AskChosen{AskCard: card, ChosenAt: at, Via: turn.Via, ViaCC: turn.ViaCC})
 	}

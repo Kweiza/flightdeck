@@ -88,6 +88,9 @@ type HumanActResult struct {
 	// 닫지 못한 까닭이다(남이 쥔 카드 - 답은 그대로 적는다).
 	Outcome      string `json:"outcome,omitempty"`
 	CloseSkipped string `json:"close_skipped,omitempty"`
+	// ChosenVia 는 same · outran · conflict 일 때 이미 확정된 답(View.Chosen)의 출처다(board · chat) - 화면이 「이미 'A'(채팅)로 확정됨」을
+	// 그린다. 다른 결과면 빈 글이다.
+	ChosenVia string `json:"chosen_via,omitempty"`
 }
 
 // 고르기 · 정정 · 후보의 결과(HumanActResult.Outcome)다.
@@ -141,12 +144,10 @@ const (
 	CodeOptsChanged       = "opts_changed"    // 정산이 본 보기 지문이 지금 본문과 다르다
 	CodeCandidateStale    = "candidate_stale" // 요청의 후보 토큰이 카드의 지금 후보가 아니다(덮어쓴 · 없는 후보)
 	CodeBadVia            = "bad_via"
+	CodeBadQuote          = "bad_quote" // 인용 원문이 받는 상한(answerQuoteMaxBytes)을 넘는다
 	CodeBindingMissing    = "binding_missing"
 	CodeBadCandidate      = "bad_candidate"
 )
-
-// AnswerQuoteRunes 는 원장에 남기는 채팅 답 인용의 룬 상한이다(가린 뒤 자른다 - answerQuote).
-const AnswerQuoteRunes = 60
 
 // answerQuoteMaxBytes 는 받는 인용 원문의 바이트 상한이다(넘으면 400 - 가리기 전 원문이 끝없이 크지 않게).
 const answerQuoteMaxBytes = 8 << 10
@@ -289,7 +290,8 @@ func checkChatBinding(in HumanActInput) error {
 		return bad(CodeBadVia, fmt.Sprintf("모르는 해석 갈래 %q 다", clip(in.Interp, 32)), "interp 는 exact · batch · confirmed · tool 중 하나다.")
 	}
 	if len(in.Quote) > answerQuoteMaxBytes {
-		return bad(CodeBadVia, "인용이 너무 길다", "quote 는 원문 앞부분만 싣는다(서버가 가린 뒤 60자로 자른다).")
+		return bad(CodeBadQuote, fmt.Sprintf("인용이 너무 길다(%d 바이트 넘음)", answerQuoteMaxBytes),
+			"quote 는 원문 앞부분만 싣는다(서버가 가린 뒤 60자로 자른다).")
 	}
 	if in.Session == "" || in.SessionCC == "" || in.Seq <= 0 || in.ExpectMark == nil || *in.ExpectMark <= 0 || in.OptsHash == "" {
 		return bad(CodeBindingMissing, "채팅 답은 결박 칸(session · session_cc · seq · expect_mark · opts_hash)을 다 싣는다",
@@ -298,19 +300,18 @@ func checkChatBinding(in HumanActInput) error {
 	if in.Action == board.ActCandidate && in.Candidate == "" {
 		return bad(CodeBadCandidate, "후보는 토큰을 싣는다", "candidate 에 확인 줄의 토큰을 실어라.")
 	}
+	if in.Action == board.ActCandidate && in.TakeQueue {
+		// 후보는 답이 아니라 넘기기를 쓰지 않는다 - 대기열을 맡는 것은 확정(choose · correct)과 같은 Tx 에서만이다.
+		return bad(CodeBadCandidate, "후보는 대기열을 맡지 않는다(take_queue)", "대기열 카드의 답은 확정할 때 take_queue 를 실어라.")
+	}
 	return nil
 }
 
-// answerQuote 는 원장에 남길 채팅 답 인용이다: 깨진 UTF-8 · 제어 문자를 걷고, 비밀 꼴을 **가린 뒤** AnswerQuoteRunes 로 자른다(자른 뒤 가리면
-// 경계에 걸친 비밀의 앞부분이 남는다). 순수 함수다. 클라이언트가 가려 보내도 서버가 다시 태운다. 가림 함수를 넓힐 자리는 여기 하나다.
+// answerQuote 는 원장에 남길 채팅 답 인용이다: 인용 조각(judge.QuoteSnippet - auth.RedactSecrets 로 전부 **가린 뒤** 제어 문자 · 공백을 한 줄로
+// 접고 judge.QuoteRunes 로 자른다 - 자른 뒤 가리면 경계에 걸친 비밀의 앞부분이 남는다). 순수 함수다. 클라이언트가 가려 보내도 서버가 다시
+// 태운다. 질문 표지 · 세션 카드 머리와 같은 함수라 가림을 넓힐 자리는 judge · auth 하나다.
 func answerQuote(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
-			return ' '
-		}
-		return r
-	}, strings.ToValidUTF8(s, "\uFFFD"))
-	return board.ClipRunes(auth.RedactTokens(s), AnswerQuoteRunes)
+	return judge.QuoteSnippet(s, judge.Span{}, judge.QuoteRunes)
 }
 
 // humanActConflict 는 지금 표지 now 를 싣는 409 다. current 를 싣는 거절은 모두 이 함수로 만든다 - 코드가 HumanActCurrentCodes 밖이면
@@ -361,7 +362,7 @@ func judgeHumanAct(in HumanActInput, now board.View, acted string) error {
 //   - View · Turn: 지금 표지와 그 세대(humanActView). Closed: 카드가 닫혔나.
 //   - Mark: 카드의 마지막 물은 차례의 세대(store 의 LastAskedTurn - 닫힌 카드도). OptsHash: 지금 본문 보기의 지문.
 //   - Candidate: 그 차례의 지금 후보 토큰(요청이 토큰을 실었을 때만 읽는다 - 아니면 빈 글).
-//   - Writer: 채팅 답을 쓴 대화(증명이 선 세션 행의 기계와 요청의 cc - 보드면 빈 값).
+//   - Writer: 채팅 답을 쓴 대화(증명이 선 세션 행의 기계와 요청의 cc - 보드면 빈 값). Now: 잠금을 얻은 뒤의 지금(정정 창 대조).
 type answerNow struct {
 	View      board.View
 	Turn      model.HumanTurn
@@ -370,6 +371,15 @@ type answerNow struct {
 	OptsHash  string
 	Candidate string
 	Writer    judge.CardSession
+	Now       time.Time
+}
+
+// chosenAt 은 이 차례의 고르기 노트의 때다(노트가 없으면 0 - judge.ChosenRecent 가 창 밖으로 본다).
+func (n answerNow) chosenAt() time.Time {
+	if n.Turn.Note == nil {
+		return time.Time{}
+	}
+	return n.Turn.Note.At
 }
 
 // answerVerdict 는 judgeAnswer 의 결과 갈래다(쓰기는 부르는 쪽이 한다).
@@ -389,8 +399,10 @@ const (
 //
 //  1. 낡은 요청: 화면 · 정산이 본 차례(expected_turn) · 세대(expect_mark) · 보기 지문(opts_hash) · 후보 토큰이 지금과 다르면 409(쓰기 0).
 //  2. 이 차례에 이미 고른 답이 있으면 - 카드가 **닫혔어도** 여기서 가른다(닫힘 검사는 그 뒤다. 채팅 답으로 확정돼 닫힌 카드를 이미 열려
-//     있던 보드가 누르면 item_closed 가 아니라 엇갈림이다): 같은 답 → same, 후보 → 후보 기록, 정정 → correct, 같은 대화(기계, cc)의
-//     채팅끼리면 순번이 더 늦은 답 → correct · 앞선 답 → outran, 그 밖(보드 · 다른 대화가 끼면) → conflict(먼저 값 유지).
+//     있던 보드가 누르면 item_closed 가 아니라 엇갈림이다): 같은 답 → same, 후보 → 후보 기록, 채팅 답인데 고른 때가 정정 창
+//     (judge.ChosenRecent - notices 의 recent_chosen 과 같은 함수) 밖 → conflict, 정정 → correct, 같은 대화(기계, cc)의 채팅끼리면
+//     순번이 엄격히 더 늦은 답 → correct · 엄격히 앞선 답 → outran(쓰기 0), 그 밖(같은 순번 · 보드 · 다른 대화가 끼면) → conflict(먼저 값
+//     유지 + 엇갈림 기록). 같은 순번의 다른 답은 한 말을 두 번 다르게 읽은 것이라 조용히 버리지 않는다.
 //  3. 이 차례가 「했어」로 끝났으면: 닫혔으면 item_closed, 아니면 turn_changed.
 //  4. 고름 없이 닫힌 카드 → item_closed.
 //  5. 지금 길의 표지 대조: 개정 · 열 · 사람 상태 · 사람 차례(todo).
@@ -412,18 +424,20 @@ func judgeAnswer(in HumanActInput, key string, now answerNow) (answerVerdict, er
 	switch now.Turn.Acted {
 	case "":
 	case board.ActChoose:
+		sameConv := in.chat() && now.Turn.Via == model.HumanActViaChat && now.Turn.ViaMachine == now.Writer.Machine &&
+			now.Turn.ViaCC == now.Writer.CC && now.Writer.Machine != "" && now.Writer.CC != ""
 		switch chosen := board.ChosenOf(now.Turn); {
 		case key == chosen:
 			return verdictSame, nil
 		case in.Action == board.ActCandidate:
 			return verdictCandidate, nil
+		case in.chat() && !judge.ChosenRecent(chosen, now.chosenAt(), now.Now):
+			return verdictConflict, nil // 정정 창 밖의 고름은 채팅이 바꾸지 않는다 - 보드 정정만
 		case in.Action == board.ActCorrect:
 			return verdictCorrect, nil
-		case in.chat() && now.Turn.Via == model.HumanActViaChat && now.Turn.ViaMachine == now.Writer.Machine &&
-			now.Turn.ViaCC == now.Writer.CC && now.Writer.Machine != "" && now.Writer.CC != "":
-			if in.Seq > now.Turn.ViaSeq {
-				return verdictCorrect, nil
-			}
+		case sameConv && in.Seq > now.Turn.ViaSeq:
+			return verdictCorrect, nil
+		case sameConv && in.Seq < now.Turn.ViaSeq:
 			return verdictOutran, nil
 		}
 		return verdictConflict, nil
@@ -666,7 +680,7 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 		options = []string{}
 	}
 	key := board.ChoiceKey(in.picked(), options)
-	an := answerNow{View: view, Turn: turn, Closed: cur.State.Closed(), OptsHash: judge.OptsHash(options), Writer: az.chat.writer}
+	an := answerNow{View: view, Turn: turn, Closed: cur.State.Closed(), OptsHash: judge.OptsHash(options), Writer: az.chat.writer, Now: s.now()}
 	if in.ExpectMark != nil || in.Action == board.ActCandidate {
 		open, err := t.LastAskedTurn(cur.Project, cur.ID)
 		if err != nil {
@@ -692,7 +706,11 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 	if in.chat() {
 		quote = answerQuote(in.Quote)
 	}
-	at := s.now()
+	at := an.Now
+	switch verdict {
+	case verdictSame, verdictOutran, verdictConflict:
+		res.ChosenVia = model.HumanActVia(turn.Via)
+	}
 	switch verdict {
 	case verdictSame, verdictOutran:
 		res.Unchanged = true
@@ -755,10 +773,19 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 }
 
 // checkPickedIn 은 고른 보기가 본문 보기 options 안에 있는가다(400 bad_choice). 여럿(choices)은 본문에 여럿 고름 줄이 있는 카드만 받는다.
+//
+// 여럿 고름 카드는 고른 보기 이름에 묶음 가름(board.ChoiceSep)이 들면 400 이다 - 고른 답의 열쇠(board.ChoiceKey)가 보기를 그 가름으로 이어,
+// 보기 「a, b」 하나와 묶음 {a, b} 가 같은 답으로 읽힌다(same 이 다른 답을 삼키고, 고른 값이 바뀐다).
 func checkPickedIn(in HumanActInput, body string, options []string) error {
-	if len(in.Choices) > 0 && !board.MultiChoice(body) {
+	multi := board.MultiChoice(body)
+	if len(in.Choices) > 0 && !multi {
 		return &HumanActBadRequestError{Code: CodeBadChoice, Reason: "여럿 고름 카드가 아니다 - choices 는 본문에 「여럿 고름」 줄이 있는 카드만 받는다",
 			Guidance: "보기 하나를 choice 에 실어라."}
+	}
+	if multi && slices.ContainsFunc(in.picked(), func(c string) bool { return strings.Contains(c, board.ChoiceSep) }) {
+		return &HumanActBadRequestError{Code: CodeBadChoice,
+			Reason:   fmt.Sprintf("여럿 고름 카드의 보기 이름에 묶음 가름 %q 이 들었다 - 묶음과 한 보기를 가를 수 없다", board.ChoiceSep),
+			Guidance: "조정자가 보기 이름에서 가름을 빼고 다시 물어야 한다."}
 	}
 	for _, c := range in.picked() {
 		if !slices.Contains(options, c) {

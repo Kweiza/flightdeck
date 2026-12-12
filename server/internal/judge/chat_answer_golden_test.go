@@ -54,6 +54,7 @@ type goldenChat struct {
 		Cards  []string `json:"cards"`
 		Tokens []string `json:"tokens"`
 		Other  string   `json:"other"`
+		List   bool     `json:"other_list"`
 		Stale  []string `json:"stale"`
 	} `json:"presented"`
 	Want struct {
@@ -103,7 +104,8 @@ func (g goldenChat) inputs() (judge.ChatPrompt, judge.ChatAsks, judge.Presented)
 		s.Recent = append(s.Recent, judge.ChatChosen{ChatCard: c.card(), Chosen: c.Chosen, Via: c.Via, ViaCC: c.ViaCC})
 		byItem[c.Item] = c.card()
 	}
-	pr := judge.Presented{Known: g.Presented.Known, Tokens: g.Presented.Tokens, OtherAsk: judge.AskShapeKind(g.Presented.Other)}
+	pr := judge.Presented{Known: g.Presented.Known, Tokens: g.Presented.Tokens, OtherAsk: judge.AskShapeKind(g.Presented.Other),
+		OtherList: g.Presented.List}
 	for _, it := range g.Presented.Cards {
 		c := byItem[it]
 		pc := judge.PresentedCard{Project: "p", Item: it, AskedTurn: c.AskedTurn, AskedMark: c.AskedMark, OptsHash: c.OptsHash}

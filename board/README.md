@@ -294,12 +294,18 @@ screens choose on the same card at once exactly one wins.
 - **Refusals come before any write.** Under the write lock the server re-reads the current marks and compares rev → column → generation →
   this turn's action → human state → whether it is the human turn. A 409 carries the current marks in `error.current`; the screen redraws
   the detail from it and asks the person again.
+- **Choosing on a turn that already has a choice is a 200, not a 409.** With the same generation and a choice already in this turn (even
+  on a closed card - this is decided before the closed check) the response's `outcome` says which: `same` means the same option, nothing
+  written; `conflict` means another option was settled first, it stays, and only a mismatch record (`item.answer_conflict`) is added. In
+  both, `view.chosen` is the settled value and `chosen_via` (`board` · `chat`) its source. The board shows `conflict` as a warning
+  (「already settled as 'A' (chat) - only the mismatch was recorded」), never as success. To change it, use correct (`correct`). 「했어」
+  on a chosen turn is still 409 `already_chosen`.
 
 | Code | Meaning |
 | --- | --- |
 | 409 `rev_mismatch` · `column_mismatch` | the body or options were edited after the screen read them / the column changed |
 | 409 `turn_changed` | the card entered the human turn again in between (asked again · moved), or this turn already ended with 「했어」 |
-| 409 `already_chosen` | this turn already has a choice (written on the new or the old path; `current.chosen` is that option). For choose and done alike |
+| 409 `already_chosen` | this turn already has a choice and 「했어」 was sent (`current.chosen` is that option). Choose gets 200 `same` · `conflict` instead (above). A choose or done note on the old path (`/judgments`) gets this code too when the turn is already chosen (`turn_changed` when it ended with 「했어」, `item_closed` on a closed card) |
 | 409 `human_state_mismatch` | same generation, but the human state differs from what the screen saw (the label changed without a note) |
 | 409 `not_human_turn` | the card the screen saw was already not `status:human` |
 | 409 `item_closed` · `done_by_coordinator` | a closed card's turn and column do not change (comments do) / nothing moves to done |

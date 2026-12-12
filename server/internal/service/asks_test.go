@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -337,5 +338,38 @@ func TestNoticeAsksAreUnknownPastTheBudget(t *testing.T) {
 	f.s.asksBudget = 0
 	if got := f.s.NoticeAsks(ownerDevice(), proj, "cc-p"); got.Unknown || got.ForCC != AsksForCCOK || len(got.Open) != 1 {
 		t.Fatalf("대조군: %+v", got)
+	}
+}
+
+// 다시 물은 카드(그 차례의 마지막 동작이 이제 그 고르기가 아니다)는 고르기 기록이 창 안이어도 recent_chosen 에 안 실리고, 상한은 실릴 카드에만
+// 잰다 - 상한 뒤에 다시 물은 카드가 있어도 잘림이 아니다(그 카드는 열린 물음으로 돌아간다).
+func TestNoticeAsksSkipAReaskedChoiceBeforeTheCap(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "r-old", proj)
+	f.chooseOn(t, "p", "r-old", "가")
+	for i := range judge.AsksCap {
+		id := "a-" + string(rune('a'+i))
+		f.askCard(t, "p", id, proj)
+		f.chooseOn(t, "p", id, "가")
+	}
+	if got := f.s.NoticeAsks(ownerDevice(), proj, "cc-p"); !got.RecentTruncated {
+		t.Fatalf("상한 + 1 장을 고르면 recent_chosen 잘림이어야 한다(시험 재료): %d", len(got.RecentChosen))
+	}
+	if _, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", ItemID: "r-old", Add: []string{judge.StatusHuman}}); err != nil {
+		t.Fatal(err)
+	}
+	if v := f.shownView(t, "r-old"); v.Chosen != "" || v.HumanState != board.HumanTodo {
+		t.Fatalf("다시 물은 뒤 표지 %+v", v)
+	}
+	got := f.s.NoticeAsks(ownerDevice(), proj, "cc-p")
+	if slices.Contains(askKeys(got.RecentChosen, chosenKey), "p/r-old") || len(got.RecentChosen) != judge.AsksCap {
+		t.Errorf("다시 물은 카드가 recent_chosen 에 실렸다: %v", askKeys(got.RecentChosen, chosenKey))
+	}
+	if got.RecentTruncated {
+		t.Errorf("상한 뒤의 다시 물은 카드가 recent_chosen 잘림을 세웠다")
+	}
+	if len(got.Open) != 1 || got.Open[0].Item != "r-old" {
+		t.Errorf("다시 물은 카드는 열린 물음이어야 한다: %+v", got.Open)
 	}
 }

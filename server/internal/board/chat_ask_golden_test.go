@@ -86,7 +86,7 @@ func TestChatAskOfGolden(t *testing.T) {
 // 다른 질문(a.Other)이다 - 응답을 읽은 그대로 사람에게 내놓은 경우다.
 func chatAnswerOf(a ChatAsk, prompt string) judge.ChatMatch {
 	var s judge.ChatAsks
-	pr := judge.Presented{Known: true, OtherAsk: a.Other}
+	pr := judge.Presented{Known: true, OtherAsk: a.Other, OtherList: a.OtherList}
 	for i, d := range a.Decisions {
 		var choices []string
 		rec := ""

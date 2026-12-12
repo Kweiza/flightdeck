@@ -71,12 +71,15 @@ type PresentedCard struct {
 }
 
 // Presented 는 직전 응답의 제시 기록이다. Known 이 거짓이면 기록이 없다(직전 Stop 이 안 돎). Cards 는 그 Stop 이 연 카드와 응답 글에 글자
-// 그대로 나온 카드, Tokens 는 응답 글에 글자 그대로 나온 확인 줄 토큰, OtherAsk 는 결정 덩이 밖 응답의 묻기 꼴(AskShape)이다.
+// 그대로 나온 카드, Tokens 는 응답 글에 글자 그대로 나온 확인 줄 토큰, OtherAsk 는 결정 덩이 밖 응답의 묻기 꼴(AskShape)이다. OtherList 는
+// 결정 덩이 밖 응답에 번호 머리 목록(보고 · 할 일 - board.ChatAsk.OtherList)이 있었다는 것이다 - 그러면 맨 번호 지시어(「1번」 · 「2」)는 어느
+// 목록의 번호인지 몰라 후보까지만이다. 칸이 없는 옛 기록은 거짓(지금 판정 그대로)이다.
 type Presented struct {
-	Known    bool            `json:"known"`
-	Cards    []PresentedCard `json:"cards"`
-	Tokens   []string        `json:"tokens"`
-	OtherAsk AskShapeKind    `json:"other_ask"`
+	Known     bool            `json:"known"`
+	Cards     []PresentedCard `json:"cards"`
+	Tokens    []string        `json:"tokens"`
+	OtherAsk  AskShapeKind    `json:"other_ask"`
+	OtherList bool            `json:"other_list,omitempty"`
 }
 
 // PendingCandidate 는 이 대화에 확인 줄로 내놓은 후보 하나다(로컬 기록).
@@ -133,6 +136,7 @@ const (
 	ReasonSame      = "same"      // 이미 같은 보기로 고른 카드다
 	ReasonAsk       = "ask"       // 프롬프트가 물음표로 끝난다 - 되물음이다
 	ReasonBare      = "bare"      // 맨 한 글자 한글(「가」 · 「나」)이다 - 일상어와 겹쳐 확정하지 않는다
+	ReasonList      = "list"      // 응답에 결정 밖 번호 목록이 있는데 맨 번호 지시어(「1번」)로 가리켰다 - 어느 목록의 번호인지 모른다
 )
 
 // ChatTarget 은 판정이 가리킨 카드 하나와 보기다. Choice 가 비면 보기가 안 정해졌다(동률 · 버림). Queue 는 대기열 인수 후보 카드(쓰기에
@@ -261,10 +265,11 @@ func asksComplete(s ChatAsks) bool {
 
 // hit 은 지시어가 가리킨 (카드, 보기) 하나다. self 는 자기 식별 지시어(카드 id · 하나뿐인 서술형 이름)로 가리켰다. wide 는 일반 지시어를
 // 맞춘 카드가 둘 이상이었다 - 맞은 카드가 하나여도 사람이 어느 카드를 말했는지 모른다(multi). bare 는 맨 한 글자 한글 줄기로 가리켰다
-// (koBareStem - 후보까지만).
+// (koBareStem - 후보까지만). num 은 줄기 전체가 번호 지시어(numberStem - 「1번」 · 「2」 · 「첫째」)였다 - 카드 id 를 붙인 꼴(「q1 2번」)은
+// 줄기가 번호가 아니라 들지 않는다(응답에 다른 번호 목록이 있으면 후보까지만 - otherList).
 type hit struct {
-	ref, opt         int
-	self, wide, bare bool
+	ref, opt              int
+	self, wide, bare, num bool
 }
 
 // matcher 는 한 번의 판정 재료다.
@@ -277,6 +282,9 @@ type matcher struct {
 
 // otherAsk 는 직전 응답에 결정 밖 다른 질문이 있었나다(제시 기록이 없으면 모른다 - 거짓).
 func (m matcher) otherAsk() bool { return m.pr.Known && m.pr.OtherAsk != ShapeNone }
+
+// otherList 는 직전 응답에 결정 밖 번호 목록이 있었나다(제시 기록이 없으면 모른다 - 거짓).
+func (m matcher) otherList() bool { return m.pr.Known && m.pr.OtherList }
 
 // presentedCard 는 제시 기록에서 카드 r 의 줄이다.
 func (m matcher) presentedCard(r cardRef) (PresentedCard, bool) {
@@ -331,7 +339,7 @@ func (m matcher) resolve(s string, withRecent bool) []hit {
 			continue
 		}
 		for _, h := range m.resolveStem(st.text, general) {
-			h.bare = koBareStem(st)
+			h.bare, h.num = koBareStem(st), numberStem(st.text)
 			hits = append(hits, h)
 		}
 	}
@@ -403,6 +411,7 @@ func mergeHits(hits []hit) []hit {
 		out[j].self = out[j].self && h.self
 		out[j].wide = out[j].wide || h.wide
 		out[j].bare = out[j].bare || h.bare
+		out[j].num = out[j].num || h.num
 	}
 	slices.SortFunc(out, func(a, b hit) int { return a.ref - b.ref })
 	return out
@@ -437,7 +446,8 @@ func (m matcher) sameQuestion(refs []int) bool {
 
 // exactBlock 은 exact 조건 여섯 가운데 처음 어긋난 것의 까닭이다(다 맞으면 빈 글). 조건 3(개수)은 꼴마다 달라 부른 쪽이 잰 까닭
 // count 로 받는다(한 카드 꼴은 singleCount, 묶음은 batch 가 잰 것).
-//  1. 프롬프트 전체가 한 지시 꼴(leftover 없음)이고 맨 한 글자 한글이 아니며, 원문이 잘리지 않고 온전하다
+//  1. 프롬프트 전체가 한 지시 꼴(leftover 없음)이고 맨 한 글자 한글이 아니며, 응답에 결정 밖 번호 목록이 있으면 번호 지시어가 아니고,
+//     원문이 잘리지 않고 온전하다
 //  2. 자기 식별 지시어이거나, 일반 지시어이고 「제시」 근거가 선다(응답에 다른 질문이 있으면 자기 식별도 제시 근거가 있어야 한다)
 //  3. 가리킨 카드 하나 · 보기 하나(동률 없음) - 묶음이면 말한 수 = 제시 카드 수 = 대상 수, 카드마다 보기 하나
 //  4. 사람이 본 물음과 스냅숏의 차례 · 세대 · 보기 지문이 같다
@@ -445,10 +455,10 @@ func (m matcher) sameQuestion(refs []int) bool {
 //  6. 출처가 사람이고(앞에서 거름) 세션 사람 손이 「예」다
 func (m matcher) exactBlock(hits []hit, leftover bool, count string) string {
 	refs := make([]int, len(hits))
-	self, bare := len(hits) > 0, false
+	self, bare, num := len(hits) > 0, false, false
 	for i, h := range hits {
 		refs[i] = h.ref
-		self, bare = self && h.self, bare || h.bare
+		self, bare, num = self && h.self, bare || h.bare, num || h.num
 	}
 	presented := m.presentedAll(refs)
 	switch {
@@ -456,6 +466,8 @@ func (m matcher) exactBlock(hits []hit, leftover bool, count string) string {
 		return ReasonCond
 	case bare:
 		return ReasonBare
+	case num && m.otherList():
+		return ReasonList
 	case m.promptBlock() != "":
 		return m.promptBlock()
 	case !presented && !self:
@@ -577,7 +589,7 @@ func (m matcher) batch(count int, sub string) ChatMatch {
 			continue
 		}
 		for _, i := range m.generalRefs(false) {
-			hits = append(hits, hit{ref: i, opt: pickGeneral(m.refs[i].c, st.text), bare: koBareStem(st)})
+			hits = append(hits, hit{ref: i, opt: pickGeneral(m.refs[i].c, st.text), bare: koBareStem(st), num: numberStem(st.text)})
 		}
 	}
 	hits = mergeHits(hits)

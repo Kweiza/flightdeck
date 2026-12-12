@@ -32,10 +32,13 @@ type ChatDecision struct {
 //   - Problems: 결정으로 읽힌 덩이가 카드 쓰기 판정에 걸린 까닭 - 보기를 못 읽은 고르는 질문이다.
 //   - Other: 결정 덩이(질문 · 보기 · 바로 뒤 되물은 고르는 물음)를 뺀 나머지 글의 묻기 꼴(judge.AskShape) - 제시 기록의 「다른 질문」이다.
 //     결정의 질문이 다른 질문으로 세어지면 그 카드의 일반 지시어 답이 늘 막힌다.
+//   - OtherList: 결정 덩이 밖에 번호 머리 목록 줄(「1.」 · 「2)」 · 「①」 - 코드 덩이 · 규약 줄 밖)이 있다 - 제시 기록의 「다른 번호 목록」이다.
+//     있으면 맨 번호 지시어(「1번」)는 결정의 보기인지 그 목록의 항목인지 몰라 후보까지만이다(judge.Presented.OtherList).
 type ChatAsk struct {
 	Decisions []ChatDecision
 	Problems  []Problem
 	Other     judge.AskShapeKind
+	OtherList bool
 }
 
 // Shape 는 응답의 묻기 꼴 하나다: 결정이 있으면 choose, 결정으로 읽혔는데 못 쓰면 prose, 아니면 나머지 글의 꼴.
@@ -79,6 +82,7 @@ func ChatAskOf(text string) ChatAsk {
 	for li := range bl.spans {
 		if !drawn[li] {
 			rest = append(rest, bl.text(li))
+			a.OtherList = a.OtherList || lr.usable(li) && numberedLine(lr.lines[li])
 		}
 	}
 	a.Other = judge.AskShape(strings.Join(rest, "\n"))
@@ -225,6 +229,11 @@ func parseListLine(line string) listLine {
 		l.kind, l.idx = labelCircled, int(r-'①')
 	}
 	return l
+}
+
+// numberedLine 은 줄 l 이 번호 머리 목록 줄(숫자 · 원 숫자)인가다.
+func numberedLine(l listLine) bool {
+	return l.label && (l.kind == labelNum || l.kind == labelCircled)
 }
 
 func koLabelIndex(s string) int {

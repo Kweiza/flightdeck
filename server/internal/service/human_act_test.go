@@ -1078,3 +1078,67 @@ func TestTxIdemKeyTakenReplaysTheWinnerForActAndAsk(t *testing.T) {
 		t.Fatalf("새 카드: 되감긴 시도가 원장을 바꿨다(이벤트 %d → %d)\n  %s\n→ %s", ev, events(), before, after)
 	}
 }
+
+// 옛 길(/judgments)의 사람 차례 꼴 노트는 아직 안 끝난 열린 차례에만 적는다: 이미 고른 차례는 409 already_chosen, 「했어」로 끝난 차례는
+// 409 turn_changed, 닫힌 카드는 409 item_closed 이고 원장을 안 쓴다(새 길의 엇갈림 · 정정 갈래를 옛 길이 우회해 고른 값을 덮지 않게).
+// 다시 물은 뒤에는 다시 적는다.
+func TestOldPathTurnNoteRefusesASpentTurn(t *testing.T) {
+	f := newActFixture(t)
+	alice := asAccount("alice", auth.RoleMember)
+	oldBoardChoose(t, f, alice, "d", "A")
+	if v := f.seen(t, "d"); !v.Acted || v.Chosen != "A" {
+		t.Fatalf("옛 길 첫 고르기 뒤 표지 %+v", v)
+	}
+	for _, c := range []struct {
+		name string
+		in   NoteInput
+		code string
+	}{
+		{"고른 차례의 다른 고르기", oldChoiceNote("d", "B"), CodeAlreadyChosen},
+		{"고른 차례의 같은 고르기", oldChoiceNote("d", "A"), CodeAlreadyChosen},
+		{"고른 차례의 했어", NoteInput{Project: "p", ItemID: "d", Kind: model.JudgmentDecision, Title: board.NoteTitle(board.DoneText),
+			Body: board.DoneText}, CodeAlreadyChosen},
+	} {
+		before := f.noteLedger(t)
+		_, err := f.s.Note(alice, c.in)
+		if code := conflictCodeOnly(err); code != c.code {
+			t.Fatalf("%s = %q %v, want %s", c.name, code, err, c.code)
+		}
+		if f.noteLedger(t) != before {
+			t.Fatalf("%s 거절이 원장을 썼다", c.name)
+		}
+	}
+	if v := f.seen(t, "d"); v.Chosen != "A" {
+		t.Fatalf("거절 뒤 고른 값 %q - A 그대로여야 한다", v.Chosen)
+	}
+	// 댓글은 차례 꼴이 아니라 그대로 남는다.
+	if _, err := f.s.Note(alice, NoteInput{Project: "p", ItemID: "d", Kind: model.JudgmentDecision, Title: board.NoteTitle(board.CommentTitle),
+		Body: "참고"}); err != nil {
+		t.Fatalf("고른 차례의 댓글 = %v", err)
+	}
+	reask(t, f, "d")
+	oldBoardChoose(t, f, alice, "d", "B")
+	if v := f.seen(t, "d"); v.Chosen != "B" {
+		t.Fatalf("다시 물은 뒤 옛 길 고르기 = %q", v.Chosen)
+	}
+
+	addActItem(t, f, "e")
+	if _, err := actResult(f.s.HumanAct(alice, actIn("e", board.ActDone, f.seen(t, "e")))); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.s.Note(alice, oldChoiceNote("e", "A"))
+	if code := conflictCodeOnly(err); code != CodeTurnChanged {
+		t.Fatalf("했어로 끝난 차례의 옛 길 고르기 = %q %v", code, err)
+	}
+
+	addActItem(t, f, "g")
+	rawExec(t, f.st, `UPDATE item SET state = 'done' WHERE project = 'p' AND id = 'g'`)
+	before := f.noteLedger(t)
+	_, err = f.s.Note(alice, oldChoiceNote("g", "A"))
+	if code := conflictCodeOnly(err); code != CodeItemClosed {
+		t.Fatalf("닫힌 카드의 옛 길 고르기 = %q %v", code, err)
+	}
+	if f.noteLedger(t) != before {
+		t.Fatal("닫힌 카드 거절이 원장을 썼다")
+	}
+}

@@ -3658,6 +3658,175 @@
      }
     ]
    }
+  },
+  {
+   "name": "number_with_other_list_is_candidate",
+   "prompt": {
+    "text": "2번"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "바로 배포 (추천)",
+       "내일 배포"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ],
+    "other_list": true
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "list",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "내일 배포"
+     }
+    ]
+   }
+  },
+  {
+   "name": "circled_number_with_other_list_is_candidate",
+   "prompt": {
+    "text": "①"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "바로 배포 (추천)",
+       "내일 배포"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ],
+    "other_list": true
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "list",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "바로 배포 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "card_id_number_with_other_list_stays_exact",
+   "prompt": {
+    "text": "q1 2번"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "바로 배포 (추천)",
+       "내일 배포"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ],
+    "other_list": true
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "내일 배포"
+     }
+    ]
+   }
+  },
+  {
+   "name": "recommend_with_other_list_stays_exact",
+   "prompt": {
+    "text": "추천대로"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "바로 배포 (추천)",
+       "내일 배포"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ],
+    "other_list": true
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "바로 배포 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "number_without_other_list_stays_exact",
+   "prompt": {
+    "text": "2번"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "바로 배포 (추천)",
+       "내일 배포"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "내일 배포"
+     }
+    ]
+   }
   }
  ]
 }

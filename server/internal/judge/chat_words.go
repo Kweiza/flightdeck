@@ -212,6 +212,19 @@ func koBareStem(st answerStem) bool {
 	return ok && o.ko && st.bare && utf8.RuneCountInString(st.text) == 1
 }
 
+// numberStem 은 s 가 번호 지시어인가다: 숫자(「1」 · 「2번」 · 「3번째」) · 원 숫자(「①」) · 한글 서수 낱말(「첫째」 · 「두 번째」). 글자
+// 순번(「A」 · 「가」)은 아니다 - 응답의 다른 번호 목록(보고 · 할 일)과 겹치는 것은 번호다.
+func numberStem(s string) bool {
+	if numOrdRE.MatchString(s) {
+		return true
+	}
+	if _, ok := koOrdinals[s]; ok {
+		return true
+	}
+	rs := []rune(s)
+	return len(rs) == 1 && rs[0] >= '①' && rs[0] <= '⑳'
+}
+
 // recommendWord 는 「추천」 지시어다.
 const recommendWord = "추천"
 
