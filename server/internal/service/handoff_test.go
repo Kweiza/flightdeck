@@ -663,6 +663,7 @@ func TestHandoffAcrossClearEndsTheOldCC(t *testing.T) {
 	if _, err := f.st.Rekey(ctx(), f.sb2, "ccb2-new"); err != nil {
 		t.Fatal(err)
 	}
+	markLaunched(t, f.st, f.sb2) // /clear 의 SessionStart 가 새 cc 의 띄움 관측을 남긴다(자격은 그 cc 의 관측으로 잰다)
 	if err := f.s.Beat(ctx(), f.sb2, model.SignalPrompt, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -856,6 +857,7 @@ func TestHandoffToTheSameRowAfterClearRefusesTheOldConversation(t *testing.T) {
 	if _, err := f.st.Rekey(ctx(), proj, "cc-p2"); err != nil {
 		t.Fatal(err)
 	}
+	markLaunched(t, f.st, proj) // /clear 의 SessionStart 가 새 cc 의 띄움 관측을 남긴다(자격은 그 cc 의 관측으로 잰다)
 	f.beat(t, proj)
 	out, err := f.hand(ctx(), proj, "cc-p2", "", handCard(t, f.st, "c1"))
 	if err != nil {

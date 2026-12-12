@@ -52,8 +52,9 @@ func TestDoorbellLadderAskerTable(t *testing.T) {
 	}
 }
 
-// 물은 세션 판정 표: 쓴 세션의 대화가 띄움 관측으로 조정 세션이면 그 세션, 아니면 띄운 조정 세션으로 접고, 세션 없는 쓰기 · 다른 기계
-// 토큰의 쓰기는 없음. 띄움 관측이 없는(미상) 세션은 조정 세션이 아니다 - 받는 곳 소켓 분류의 호환 예외를 여기 쓰지 않는다.
+// 물은 세션 판정 표: 쓴 세션의 대화가 띄움 관측으로 조정 세션이면 그 세션, 아니면 띄운 조정 세션으로 접고, 다른 기계 토큰의 쓰기는
+// 없음. 띄움 관측이 없는(미상) 세션은 조정 세션이 아니다 - 받는 곳 소켓 분류의 호환 예외를 여기 쓰지 않는다. 두 사다리(진입 · 대기열)에서
+// 같은 값이어야 하는 줄이다(앞 차례 · 만든 대화 칸이 빈 재료).
 func TestAskerOfTable(t *testing.T) {
 	ts := func(id, cc, harness string, launched *bool) *TurnSession {
 		return &TurnSession{CardSession: CardSession{ID: id, Machine: "m", CC: cc}, Harness: harness, Launched: launched}
@@ -80,18 +81,64 @@ func TestAskerOfTable(t *testing.T) {
 		{"cc 없는 세션 → 띄운 세션", nocc, disp, "", "d"},
 		{"무인 작업자 · 띄운 세션 없음", worker, nil, "", ""},
 		{"무인 작업자 · 띄운 세션도 작업자", worker, dispWorker, "", ""},
-		{"세션 없는 쓰기는 띄운 세션이 있어도 없음", nil, disp, "", ""},
 		{"기기 토큰의 기계 = 쓴 세션의 기계", coord, disp, "m", "w"},
 		{"기기 토큰의 기계 ≠ 쓴 세션의 기계 - 없음(띄운 세션으로도 안 접는다)", coord, disp, "m2", ""},
 		{"기기 토큰의 기계 ≠ 작업자의 기계 - 없음", worker, disp, "m2", ""},
 	}
 	for _, c := range cases {
-		got := ""
-		if a := AskerOf(c.writer, c.dispatcher, c.auth); a != nil {
-			got = a.ID
+		for _, l := range []Ladder{LadderEntry, LadderQueue} {
+			got := ""
+			if a := AskerOf(AskerMaterial{Writer: c.writer, Dispatcher: c.dispatcher, AuthMachine: c.auth}, l); a != nil {
+				got = a.ID
+			}
+			if got != c.want {
+				t.Errorf("%s(사다리 %d): 물은 세션 = %q, want %q", c.name, l, got, c.want)
+			}
 		}
-		if got != c.want {
-			t.Errorf("%s: 물은 세션 = %q, want %q", c.name, got, c.want)
+	}
+}
+
+// 진입 사다리 표: 쓴 대화 → 앞 차례의 물은 대화 → 띄운 대화 → 만든 대화 가운데 위에서 처음 조정 대화. 세션 없는 쓰기(writer nil)는 첫
+// 칸만 건너뛰고, 결박할 수 없는 기기 토큰 쓰기는 사다리 전체가 없음이다 - 둘이 다른 값이다. 대기열 사다리는 쓴 대화 → 띄운 대화뿐이고
+// 세션 없는 쓰기는 없음이다 - 앞 차례 · 만든 대화 칸이 이미 대기열에 있는 답을 누가 집을 수 있는지 바꾸지 않는다.
+func TestAskerLadderEntryAndQueue(t *testing.T) {
+	ts := func(id, cc string, launched *bool) *TurnSession {
+		return &TurnSession{CardSession: CardSession{ID: id, Machine: "m", CC: cc}, Harness: model.HarnessClaude, Launched: launched}
+	}
+	coord := ts("w", "cc-w", bp(true))
+	worker := ts("w", "cc-w", bp(false))
+	prev := ts("p", "cc-p", bp(true))
+	prevGone := ts("p", "cc-p", nil) // 앞 차례의 물은 대화의 그 cc 관측이 없다
+	disp := ts("d", "cc-d", bp(true))
+	made := ts("c", "cc-c", bp(true))
+	madeWorker := ts("c", "cc-c", bp(false))
+	cases := []struct {
+		name         string
+		m            AskerMaterial
+		entry, queue string
+	}{
+		{"쓴 대화가 먼저", AskerMaterial{Writer: coord, Previous: prev, Dispatcher: disp, Creator: made}, "w", "w"},
+		{"작업자 쓰기 → 앞 차례의 물은 대화(띄운 대화보다 먼저)", AskerMaterial{Writer: worker, Previous: prev, Dispatcher: disp, Creator: made}, "p", "d"},
+		{"앞 차례가 부적격 → 띄운 대화", AskerMaterial{Writer: worker, Previous: prevGone, Dispatcher: disp, Creator: made}, "d", "d"},
+		{"작업자 쓰기 · 띄운 대화 없음 → 만든 대화(대기열은 없음)", AskerMaterial{Writer: worker, Creator: made}, "c", ""},
+		{"보드 쓰기(writer nil) → 첫 칸만 건너뛴다", AskerMaterial{Previous: prev, Dispatcher: disp, Creator: made}, "p", ""},
+		{"보드 쓰기 · 앞 차례 · 띄운 대화 없음 → 만든 대화", AskerMaterial{Creator: made}, "c", ""},
+		{"보드 쓰기 · 만든 대화가 작업자 → 없음", AskerMaterial{Creator: madeWorker}, "", ""},
+		{"보드 쓰기 · 기기 토큰이어도 쓴 세션이 없으면 결박할 것이 없다 → 만든 대화", AskerMaterial{Creator: made, AuthMachine: "m2"}, "c", ""},
+		{"다른 기계 기기 토큰 쓰기 → 사다리 전체 없음(만든 대화로도 안 접는다)", AskerMaterial{Writer: worker, Previous: prev, Dispatcher: disp, Creator: made, AuthMachine: "m2"}, "", ""},
+	}
+	for _, c := range cases {
+		for _, x := range []struct {
+			l    Ladder
+			want string
+		}{{LadderEntry, c.entry}, {LadderQueue, c.queue}} {
+			got := ""
+			if s := AskerSessionOf(c.m, x.l); s != nil {
+				got = s.ID
+			}
+			if got != x.want {
+				t.Errorf("%s(사다리 %d): 물은 대화 = %q, want %q", c.name, x.l, got, x.want)
+			}
 		}
 	}
 }

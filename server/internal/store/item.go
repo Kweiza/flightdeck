@@ -215,8 +215,13 @@ func (t *Tx) AddItem(it model.Item) error {
 		}, "항목 등록 실패(project=%q id=%q)", clip(it.Project, 64), clip(it.ID, 64))
 	}
 
+	if createdSession != nil {
+		if err := t.markCreated(it.Project, it.ID, it.CreatedSession); err != nil {
+			return err
+		}
+	}
 	if it.DispatchedBy != "" {
-		if err := t.markDispatched(it.Project, it.ID, it.DispatchedBy); err != nil {
+		if err := t.markDispatchedAt(it.Project, it.ID, it.DispatchedBy, it.DispatchedCC); err != nil {
 			return err
 		}
 	}

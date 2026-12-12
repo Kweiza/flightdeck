@@ -441,6 +441,13 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		// ★ 건너뛰는 것은 뜻이 정해진 오류뿐이다. 저장점 안에서 받았어도 store.Unabsorbable(잠금 · 직렬화 · 교착 ·
 		//   문맥 끝 · 스키마 어긋남 같은 저장층 실패)이면 판단과 함께 올린다. 건너뛰면 「이 후속은 못 만들었다 ·
 		//   못 이었다」가 원인 없이 추가 전용 원장에 굳는데, 그 실패는 같은 요청을 다시 보내면 풀리는 것이다.
+		// ★ 후속은 원래 카드(마무리하는 항목)를 띄운 대화를 그대로 물려받는다(띄운 세션 · 띄운 순간의 cc) - 독립 cc 무인 작업자의 후속은
+		//   쓴 대화 · 만든 대화가 모두 그 작업자라, 물려받지 않으면 후속이 사람 차례에 들어갈 때 물은 대화가 없다(DESIGN 「받는 세션
+		//   사다리」). 후속 자신의 꼬리표가 이 쓰기로 status:running 을 새로 달면 그 띄움이 이긴다(labelItem).
+		inherit, err := finishDispatchOf(t, in)
+		if err != nil {
+			return err
+		}
 		creates := make([]model.Item, 0, len(plan.Create))
 		for _, c := range plan.Create {
 			// ★ **c.Project 로 본다 — in.Project 가 아니다.** 후속이 멤버 레포로 갈 수
@@ -554,6 +561,9 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 				})
 				refused[[2]string{it.Project, it.ID}] = true
 				continue
+			}
+			if it.DispatchedBy == "" {
+				it.DispatchedBy, it.DispatchedCC = inherit.By, inherit.CC
 			}
 			labeled = append(labeled, it)
 		}
@@ -1301,4 +1311,13 @@ func dropFollowupsAfter(items []model.Item, gone map[[2]string]bool) (kept []mod
 			return kept, dropped
 		}
 	}
+}
+
+// finishDispatchOf 는 마무리하는 항목의 띄운 대화다(후속이 물려받는다). 항목 없는 마무리 · 띄운 세션이 없는 항목은 빈 값이다. 같은 Tx 에서
+// 읽는다.
+func finishDispatchOf(t *store.Tx, in FinishInput) (store.Dispatch, error) {
+	if strings.TrimSpace(in.ItemID) == "" {
+		return store.Dispatch{}, nil
+	}
+	return t.DispatchOf(in.Project, in.ItemID)
 }

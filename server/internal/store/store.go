@@ -36,7 +36,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 39
+const SchemaVersion = 40
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -1494,9 +1494,14 @@ var downVolatileColumns = map[string]string{
 	"item.dispatched_cc":                 askerBindingVolatile,
 	"notification.turn":                  askerBindingVolatile,
 	"notification_attempt.cc_session_id": askerBindingVolatile,
+	"item.created_cc":                    createdCCVolatile,
 }
 
 const askerBindingVolatile = "물은 대화의 묶음 - 비우면 지금 값으로 짓는다(이 판 앞의 동작)"
+
+// createdCCVolatile 은 만든 대화(증분 040)의 까닭이다 - 39 는 그 칸을 읽지 않는다(사람 차례 진입 사다리에 만든 대화 칸이 없다). 이미 적힌
+// 진입 기록의 물은 세션은 기록 payload 에 있어 비워도 바뀌지 않는다.
+const createdCCVolatile = "만든 대화의 묶음 - 39 는 읽지 않는다(진입 사다리에 만든 대화 칸이 없다)"
 
 const launchVolatile = "24시간 창의 띄움 기록 - 다음 세션 열기가 다시 적는다"
 

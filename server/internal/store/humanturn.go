@@ -55,59 +55,75 @@ func humanTurnPayload(itemID string, extra map[string]any) (string, error) {
 // logHumanTurnEntry 는 꼬리표가 before 에서 after 로 바뀌며 사람 차례에 들어가면(judge.EntersHumanTurn) 같은 트랜잭션에 진입 기록을
 // 넣는다. 들어가지 않으면 아무것도 안 한다. 꼬리표를 쓰는 store 의 자리(AddItem · SetLabels · WriteConvention)가 모두 부른다.
 //
-// writer 는 그 쓰기의 세션 id 다(세션 없는 쓰기면 빈 글). 진입 기록 payload 의 asker 칸에 그 차례의 물은 세션(judge.AskerOf - 무인
-// 작업자가 물었으면 카드를 띄운 조정 세션으로, 그 대화는 띄운 순간의 cc(item.dispatched_cc))을 **늘** 싣는다 - 정하지 못하면 null 이다
-// (「물은 세션 없음」 - 빈 사다리). 칸이 없는 진입은 이 판 앞의 옛 차례뿐이라 셋(옛 · 없음 · 세션)이 원장에서 갈린다. 이벤트 세션 칸에는
-// 원장에 있는 쓴 세션을 적는다. 세션 행 · 카드의 띄운 세션은 이 Tx(전역 쓰기 잠금) 안에서 읽은 값이다(같은 쓰기가 띄운 것 포함). 원장에
-// 없는 id 는 세션 없는 쓰기와 같다 - 클라이언트가 댄 id 로 물은 세션을 짓지 않는다. 기기 토큰 쓰기는 쓴 세션이 인증된 기계의 것일 때만
-// 물은 세션으로 친다(judge.AskerOf 의 결박).
+// writer 는 그 쓰기의 세션 id 다(세션 없는 쓰기면 빈 글). 진입 기록 payload 의 asker 칸에 그 차례의 물은 세션(judge.AskerOf 의 진입
+// 사다리 - 쓴 대화 → 같은 카드 앞 차례의 물은 대화 → 띄운 대화(띄운 순간의 cc, item.dispatched_cc) → 만든 대화(만든 순간의 cc,
+// item.created_cc))을 **늘** 싣는다 - 정하지 못하면 null 이다(「물은 세션 없음」 - 빈 사다리). 칸이 없는 진입은 이 판 앞의 옛 차례뿐이라
+// 셋(옛 · 없음 · 세션)이 원장에서 갈린다. 이벤트 세션 칸에는 원장에 있는 쓴 세션을 적는다. 세션 행 · 카드 칸 · 앞 차례는 이 Tx(전역 쓰기
+// 잠금) 안에서 읽은 값이다(같은 쓰기가 띄운 것 포함). 원장에 없는 id 는 세션 없는 쓰기와 같다 - 클라이언트가 댄 id 로 물은 세션을 짓지
+// 않는다. 기기 토큰 쓰기는 쓴 세션이 인증된 기계의 것이 아니면 사다리 전체가 없음이다(judge.AskerSessionOf 의 결박).
 func (t *Tx) logHumanTurnEntry(project, itemID string, before, after []string, writer string) error {
 	if !judge.EntersHumanTurn(before, after) {
 		return nil
 	}
-	m, err := t.askerMaterial(project, itemID, writer)
+	m, err := t.askerMaterial(project, itemID, writer, judge.LadderEntry)
 	if err != nil {
 		return err
 	}
 	sess := ""
-	if m.writer != nil {
-		sess = m.writer.ID
+	if m.Writer != nil {
+		sess = m.Writer.ID
 	}
-	return t.insertHumanTurnEntry(project, itemID, sess, turnMark{known: true, asker: turnAskerOfSession(m.asker())})
+	return t.insertHumanTurnEntry(project, itemID, sess, turnMark{known: true, asker: turnAskerOfSession(judge.AskerOf(m, judge.LadderEntry))})
 }
 
-// askerRead 는 쓴 세션이 카드에 사람 차례 쓰기를 한다면의 물은 세션 재료다(judge.AskerOf 의 입력): 쓴 세션 · 카드를 띄운 세션(띄운 순간의
-// cc) · 토큰 기계.
-type askerRead struct {
-	writer, dispatcher *judge.TurnSession
-	authMachine        string
-}
-
-// asker 는 그 재료의 물은 세션이다(judge.AskerOf).
-func (m askerRead) asker() *judge.CardSession {
-	return judge.AskerOf(m.writer, m.dispatcher, m.authMachine)
-}
-
-// askerMaterial 은 쓴 세션 writer 의 물은 세션 재료를 이 Tx 에서 읽는다. 진입 기록(logHumanTurnEntry)과 pick 대기열의 받을 대화
-// (QueueTarget)가 같은 규칙으로 읽는다.
-func (t *Tx) askerMaterial(project, itemID, writer string) (askerRead, error) {
-	var out askerRead
+// askerMaterial 은 쓴 세션 writer 가 카드 (project, itemID)에 사람 차례 쓰기를 한다면의 물은 대화 사다리 재료(judge.AskerMaterial)를 이
+// Tx 에서 읽는다. 진입 기록(logHumanTurnEntry - LadderEntry)과 pick 대기열의 받을 대화(QueueTarget - LadderQueue)가 같은 읽기를 지난다.
+// 대기열 사다리는 앞 차례 · 만든 대화 칸을 안 쓰므로 읽지 않는다.
+func (t *Tx) askerMaterial(project, itemID, writer string, ladder judge.Ladder) (judge.AskerMaterial, error) {
+	var out judge.AskerMaterial
 	ws, err := t.turnSession(writer, "")
 	if err != nil {
 		return out, err
 	}
-	var disp, dispCC sql.NullString
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT dispatched_by, dispatched_cc FROM item WHERE project = ? AND id = ?`, project, itemID).
-		Scan(&disp, &dispCC); err != nil {
-		return out, fmt.Errorf("사람 차례 띄운 세션 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	var disp, dispCC, made, madeCC sql.NullString
+	var born string
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT dispatched_by, dispatched_cc, created_session, created_cc, created_at FROM item
+		WHERE project = ? AND id = ?`, project, itemID).Scan(&disp, &dispCC, &made, &madeCC, &born); err != nil {
+		return out, fmt.Errorf("사람 차례 사다리 재료 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}
 	ds, err := t.turnSession(str(disp), str(dispCC))
 	if err != nil {
 		return out, err
 	}
-	out.writer, out.dispatcher = ws, ds
+	out.Writer, out.Dispatcher = ws, ds
 	if p := t.principal(); p.Kind == auth.KindDevice {
-		out.authMachine = p.MachineID
+		out.AuthMachine = p.MachineID
+	}
+	if ladder != judge.LadderEntry {
+		return out, nil
+	}
+	// 만든 대화: created_cc 가 없는 행(이 판 앞에 만든 카드)은 칸을 건너뛴다 - 지금 cc 로 짓지 않는다.
+	if madeCC.Valid && madeCC.String != "" {
+		if out.Creator, err = t.turnSession(str(made), madeCC.String); err != nil {
+			return out, err
+		}
+	}
+	bornAt, err := parseTime(born)
+	if err != nil {
+		return out, fmt.Errorf("사람 차례 카드 생성 시각 해석 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	}
+	prev, err := askedTurnOf(t.ctx, t.tx, project, itemID, bornAt)
+	if err != nil {
+		return out, err
+	}
+	if prev.Known && prev.Asker != nil {
+		ps, err := t.turnSession(prev.Asker.Session, prev.Asker.CC)
+		if err != nil {
+			return out, err
+		}
+		if ps != nil && ps.Machine == prev.Asker.Machine { // 세션 행의 기계는 안 바뀐다 - 어긋나면 그 기록을 그 행으로 짓지 않는다
+			out.Previous = ps
+		}
 	}
 	return out, nil
 }
@@ -123,15 +139,37 @@ func (t *Tx) insertHumanTurnEntry(project, itemID, sess string, mark turnMark) e
 	return t.insertEvent(time.Now(), project, sess, EventItemHumanTurn, body)
 }
 
-// turnLaunchedQuery 는 한 대화(기계, cc)에서 마지막으로 띄운 원장 행의 띄움 관측이다. 전역 쓰기 잠금 안에서 돌아 색인
-// session_by_conversation(증분 037)을 탄다 - 3중키 UNIQUE(machine_id, worktree, cc_session_id)는 worktree 를 건너뛰지 못해 기계의 행을
-// 다 훑는다(TestConversationQueriesUseTheConversationIndex).
-const turnLaunchedQuery = `SELECT harness, launched_attended FROM session
-	WHERE machine_id = ? AND cc_session_id = ? AND launched_at IS NOT NULL ORDER BY launched_at DESC, id DESC LIMIT 1`
+// EventSessionLaunched 는 세션 행 하나의 띄움 관측이다(MarkLaunched 와 같은 Tx - insertEvent). payload 는 그 순간 그 행의 대화 cc 와
+// 띄움 관측(attended)이다. 세션 행의 띄움 칸(증분 030)은 행마다 마지막 하나라 /clear 의 rekey 뒤에는 어느 대화의 관측인지 잃는다 - 물은
+// 대화의 자격은 이 기록으로 그 cc 의 관측을 읽는다(turnSession).
+const EventSessionLaunched = "session.launched"
+
+// 띄움 관측 기록 payload 의 칸이다.
+const (
+	launchedCCKey       = "cc"
+	launchedAttendedKey = "attended"
+)
+
+// turnLaunchedQuery 는 한 대화(기계, cc)의 마지막 띄움 관측 기록이다: 그 기계의 원장 행 가운데 지금 그 cc 인 행이나 고정 행(그 cc 를
+// 묶은 쓰기의 세션 행 - /clear 로 rekey 돼 지금 cc 가 달라도 그 cc 때 남긴 관측이 그 행에 있다)에 남은, 그 cc 의 띄움 관측 기록 가운데
+// 마지막 것(event.id - 커밋 순서). 행은 색인 session_by_conversation(증분 037) · 기본 키로, 기록은 event_by_session 으로 찾는다
+// (TestConversationQueriesUseTheConversationIndex).
+const turnLaunchedQuery = `SELECT s.harness, e.payload FROM session s JOIN event e ON e.session_id = s.id
+	WHERE s.machine_id = ? AND (s.cc_session_id = ? OR s.id = ?) AND e.kind = 'session.launched' AND (e.payload::json ->> 'cc') = ?
+	ORDER BY e.id DESC LIMIT 1`
+
+// turnLaunchedLegacyQuery 는 띄움 관측 기록이 없던 판(이 판 앞)의 띄움 칸이다: 지금 그 cc 인 행 가운데 띄움 칸이 있고 그 행에 띄움 관측
+// 기록이 하나도 없는 것(칸을 이 판 앞에 썼다 - 이 판의 띄움은 칸과 기록을 같은 Tx 에 쓴다)의 마지막 띄움. 배포 뒤 다음 SessionStart
+// 전까지 떠 있는 조정 세션이 자격을 잃지 않게 한다.
+const turnLaunchedLegacyQuery = `SELECT harness, launched_attended FROM session s
+	WHERE machine_id = ? AND cc_session_id = ? AND launched_at IS NOT NULL
+	AND NOT EXISTS (SELECT 1 FROM event e WHERE e.session_id = s.id AND e.kind = 'session.launched')
+	ORDER BY launched_at DESC, id DESC LIMIT 1`
 
 // turnSession 은 세션 id 의 물은 세션 판정 재료다(judge.TurnSession). 빈 id · 원장에 없는 id 는 nil 이다(오류가 아니다). cc 가 비지 않으면
-// 물은 대화의 cc 를 그것으로 둔다(띄운 순간의 부모 대화 - item.dispatched_cc). 조정 세션인가는 그 행의 **지금** 대화(기계 · 지금 cc)에서
-// 마지막으로 띄운 원장 행의 띄움 관측으로 잰다 - 띄운 뒤 /clear 한 부모 행도 같은 행이 다시 띄움 관측을 남겨 조정 세션으로 선다.
+// 물은 대화의 cc 를 그것으로 둔다(묶은 순간의 대화 - item.dispatched_cc · item.created_cc · 앞 차례의 asker), 비면 그 행의 지금 cc 다.
+// 조정 세션인가는 **그 cc** 의 마지막 띄움 관측으로 잰다(turnLaunchedQuery) - 묶은 뒤 /clear 로 rekey 된 행의 새 cc 관측으로 옛 대화를
+// 판정하지 않는다. 그 cc 의 관측이 없으면 Launched 가 nil 이다(부적격 - 추측하지 않는다).
 func (t *Tx) turnSession(id, cc string) (*judge.TurnSession, error) {
 	if id == "" {
 		return nil, nil
@@ -140,32 +178,117 @@ func (t *Tx) turnSession(id, cc string) (*judge.TurnSession, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
-	machine, cur := conv.Machine, conv.CC
-	var harness sql.NullString
-	var launched sql.NullBool
-	if err := t.tx.QueryRowContext(t.ctx, turnLaunchedQuery, machine, cur).Scan(&harness, &launched); err != nil &&
-		!errors.Is(err, sql.ErrNoRows) {
+	if cc == "" {
+		cc = conv.CC
+	}
+	out := &judge.TurnSession{CardSession: judge.CardSession{ID: id, Machine: conv.Machine, CC: cc}}
+	if cc == "" {
+		return out, nil
+	}
+	var harness, payload sql.NullString
+	switch err := t.tx.QueryRowContext(t.ctx, turnLaunchedQuery, conv.Machine, cc, id, cc).Scan(&harness, &payload); {
+	case err == nil:
+		out.Harness, out.Launched = str(harness), launchedAttendedOf(payload.String)
+		return out, nil
+	case !errors.Is(err, sql.ErrNoRows):
 		return nil, fmt.Errorf("사람 차례 세션의 띄움 관측 조회 실패(session=%q): %w", clip(id, 64), err)
 	}
-	if cc == "" {
-		cc = cur
+	var launched sql.NullBool
+	switch err := t.tx.QueryRowContext(t.ctx, turnLaunchedLegacyQuery, conv.Machine, cc).Scan(&harness, &launched); {
+	case err == nil:
+		out.Harness, out.Launched = str(harness), boolPtrOf(launched)
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, fmt.Errorf("사람 차례 세션의 옛 띄움 칸 조회 실패(session=%q): %w", clip(id, 64), err)
 	}
-	return &judge.TurnSession{CardSession: judge.CardSession{ID: id, Machine: machine, CC: cc},
-		Harness: str(harness), Launched: boolPtrOf(launched)}, nil
+	return out, nil
+}
+
+// launchedAttendedOf 는 띄움 관측 기록 payload 의 attended 다. 못 읽으면 nil 이다(모름 - 조정 세션으로 치지 않는다). 순수 함수다.
+func launchedAttendedOf(payload string) *bool {
+	raw, ok, err := payloadTopRaw(payload, launchedAttendedKey)
+	if err != nil || !ok {
+		return nil
+	}
+	var v bool
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	return &v
+}
+
+// logLaunched 는 세션 행 id 의 띄움 관측 기록(EventSessionLaunched)을 같은 Tx 에 넣는다 - 그 순간 그 행의 대화 cc 와 attended 다.
+// cc 가 빈 행(CLI)은 나중에 그 대화를 찾을 열쇠가 없어 남기지 않는다.
+func (t *Tx) logLaunched(id string, attended bool, at time.Time) error {
+	var project, cc string
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT project, cc_session_id FROM session WHERE id = ?`, id).Scan(&project, &cc); err != nil {
+		return fmt.Errorf("띄움 관측 기록의 세션 조회 실패(id=%q): %w", clip(id, 64), err)
+	}
+	if cc == "" {
+		return nil
+	}
+	buf, err := json.Marshal(markTxOutcome(map[string]any{launchedCCKey: cc, launchedAttendedKey: attended}, true))
+	if err != nil {
+		return fmt.Errorf("띄움 관측 기록 직렬화 실패: %w", err)
+	}
+	return t.insertEvent(at, project, id, EventSessionLaunched, string(buf))
 }
 
 // markDispatched 는 카드의 띄운 세션이 session 으로 정해진 쓰기와 같은 Tx 에서 그 세션 행의 지금 cc 를 item.dispatched_cc 에 남긴다(증분
 // 035) - 그 카드의 작업자가 나중에 물으면 물은 대화는 띄운 순간의 이 대화다(부모가 그 사이 /clear 로 rekey 돼도 바뀌지 않는다).
 func (t *Tx) markDispatched(project, itemID, session string) error {
-	conv, _, err := t.sessionConversation(session)
-	if err != nil {
-		return err
+	return t.markDispatchedAt(project, itemID, session, "")
+}
+
+// markDispatchedAt 은 markDispatched 에 물려줄 cc 를 더한 것이다: cc 가 비지 않으면 그 값(후속 카드가 원래 카드의 띄운 대화를 그대로
+// 물려받는다), 비면 띄운 세션 행의 지금 cc 다.
+func (t *Tx) markDispatchedAt(project, itemID, session, cc string) error {
+	if cc == "" {
+		conv, _, err := t.sessionConversation(session)
+		if err != nil {
+			return err
+		}
+		cc = conv.CC
 	}
-	if _, err := t.tx.ExecContext(t.ctx, `UPDATE item SET dispatched_cc = ? WHERE project = ? AND id = ?`, nullStr(conv.CC), project,
+	if _, err := t.tx.ExecContext(t.ctx, `UPDATE item SET dispatched_cc = ? WHERE project = ? AND id = ?`, nullStr(cc), project,
 		itemID); err != nil {
 		return fmt.Errorf("띄운 대화 기록 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}
 	return nil
+}
+
+// markCreated 는 카드를 만든 세션 session(원장에 있는 세션)의 지금 cc 를 같은 Tx 에서 item.created_cc 에 남긴다(증분 040) - 사람 차례 진입
+// 사다리의 만든 대화 칸이다. 만든 순간의 대화로 고정한다(그 뒤 /clear 로 rekey 돼도 바뀌지 않는다). cc 가 빈 세션(CLI)은 칸을 비워 둔다.
+func (t *Tx) markCreated(project, itemID, session string) error {
+	conv, _, err := t.sessionConversation(session)
+	if err != nil || conv.CC == "" {
+		return err
+	}
+	if _, err := t.tx.ExecContext(t.ctx, `UPDATE item SET created_cc = ? WHERE project = ? AND id = ?`, conv.CC, project, itemID); err != nil {
+		return fmt.Errorf("만든 대화 기록 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	}
+	return nil
+}
+
+// Dispatch 는 카드의 띄운 대화다: 띄운 세션(item.dispatched_by)과 띄운 순간의 cc(item.dispatched_cc). 비면 모른다.
+type Dispatch struct {
+	By, CC string
+}
+
+// DispatchOf 는 카드 (project, itemID)의 띄운 대화를 이 Tx 에서 읽는다. 원장에 없는 카드는 빈 값이다(오류가 아니다). 띄운 세션이 없으면
+// cc 도 싣지 않는다(짝으로만 뜻이 있다).
+func (t *Tx) DispatchOf(project, itemID string) (Dispatch, error) {
+	var by, cc sql.NullString
+	switch err := t.tx.QueryRowContext(t.ctx, `SELECT dispatched_by, dispatched_cc FROM item WHERE project = ? AND id = ?`, project, itemID).
+		Scan(&by, &cc); {
+	case errors.Is(err, sql.ErrNoRows):
+		return Dispatch{}, nil
+	case err != nil:
+		return Dispatch{}, fmt.Errorf("띄운 대화 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	}
+	if str(by) == "" {
+		return Dispatch{}, nil
+	}
+	return Dispatch{By: str(by), CC: str(cc)}, nil
 }
 
 // 진입 기록 · 이동이 이어 남긴 기록 payload 의 칸이다: 물은 세션(asker), 이동이 이어 남긴 경계 표지(carried_turn - 그 차례의 처음 진입 id),

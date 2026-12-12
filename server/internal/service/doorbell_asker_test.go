@@ -146,8 +146,9 @@ func (f bellFixture) launchWorker(t *testing.T, name, project, cc, harness strin
 }
 
 // 진입 기록의 물은 세션: 조정 세션(그 대화의 띄움 관측)이 쓰면 그 세션, 무인 작업자 · 띄움 관측 없는 세션 · 다른 하네스가 쓰면 카드를 띄운
-// 조정 세션, 세션 없는 쓰기 · 원장에 없는 세션은 「없음」. 조정 세션의 하위 작업자(같은 cc 의 다른 워크트리 행 - 띄움 관측 없음)는 그 조정
-// 대화다. 이벤트 세션 칸은 원장에 있는 쓴 세션이다. 다시 물으면 새 차례 · 새 물은 세션이다.
+// 조정 세션, 세션 없는 쓰기 · 원장에 없는 세션은 첫 칸만 건너뛰어 띄운 대화로, 아래 칸이 다 없으면 「없음」. 조정 세션의 하위 작업자(같은
+// cc 의 다른 워크트리 행 - 띄움 관측 없음)는 그 조정 대화다. 이벤트 세션 칸은 원장에 있는 쓴 세션이다. 다시 물으면 새 차례이고, 조정 세션이
+// 아닌 쓰기가 다시 들이면 앞 차례의 물은 대화를 잇는다. 앞 차례가 없는 갈래는 카드마다 새로 만든다(fresh - 원래 카드처럼 띄운 세션 origin).
 func TestHumanTurnEntryRecordsTheAsker(t *testing.T) {
 	f := newBellFixture(t)
 	var origin string
@@ -164,20 +165,31 @@ func TestHumanTurnEntryRecordsTheAsker(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.id["proj-agent"] = agent.ID
+	fresh := func(project, id, dispatcher string) string {
+		t.Helper()
+		if err := f.st.AddItem(context.Background(), model.Item{Project: project, ID: id, Title: "t", Body: "b", DispatchedBy: dispatcher,
+			CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
 	cases := []struct {
 		name, project, item, writer string
 		want                        string
 		eventSess                   string
 	}{
 		{"조정 세션이 묻는다", "p", "card", f.id["proj"], "proj@m/cc-p", f.id["proj"]},
-		{"무인 작업자(claude -p - attended=false)는 띄운 세션으로 접는다", "p", "card", worker, "origin@m/cc-d", worker},
-		{"띄움 관측 없는 세션(MCP 열기)도 띄운 세션으로 접는다", "p", "card", mcp, "origin@m/cc-d", mcp},
-		{"다른 하네스도 띄운 세션으로 접는다", "p", "card", codex, "origin@m/cc-d", codex},
+		{"무인 작업자(claude -p - attended=false)는 띄운 세션으로 접는다", "p", fresh("p", "f-worker", origin), worker, "origin@m/cc-d", worker},
+		{"띄움 관측 없는 세션(MCP 열기)도 띄운 세션으로 접는다", "p", fresh("p", "f-mcp", origin), mcp, "origin@m/cc-d", mcp},
+		{"다른 하네스도 띄운 세션으로 접는다", "p", fresh("p", "f-codex", origin), codex, "origin@m/cc-d", codex},
 		{"띄운 세션 없는 카드의 작업자는 「없음」", "q", "card", worker, "없음", worker},
 		{"조정 세션의 하위 작업자(같은 cc 의 워크트리 행)는 그 조정 대화", "q", "card", agent.ID, "proj-agent@m/cc-p", agent.ID},
-		{"세션 없는 쓰기(보드의 옮기기)는 「없음」", "p", "card", "", "없음", ""},
-		{"원장에 없는 세션 id 는 「없음」", "p", "card", "01NOPE00000000000000000000", "없음", ""},
+		{"세션 없는 쓰기(보드의 옮기기)는 첫 칸만 건너뛰어 띄운 대화로", "p", fresh("p", "f-board", origin), "", "origin@m/cc-d", ""},
+		{"원장에 없는 세션 id 는 세션 없는 쓰기와 같다", "p", fresh("p", "f-nope", origin), "01NOPE00000000000000000000", "origin@m/cc-d", ""},
+		{"세션 없는 쓰기 · 아래 칸이 다 없으면 「없음」", "q", fresh("q", "f-none", ""), "", "없음", ""},
 		{"다시 물으면 새 물은 세션", "p", "card", f.id["sub"], "sub@m/cc-s", f.id["sub"]},
+		{"작업자가 다시 들이면 앞 차례의 물은 대화를 잇는다(띄운 대화보다 먼저)", "p", "card", worker, "sub@m/cc-s", worker},
+		{"보드가 다시 들여도 앞 차례의 물은 대화를 잇는다", "p", "card", "", "sub@m/cc-s", ""},
 	}
 	prev := int64(0)
 	for _, c := range cases {
@@ -188,7 +200,7 @@ func TestHumanTurnEntryRecordsTheAsker(t *testing.T) {
 		if got := lastEntrySession(t, f.st, c.project, c.item); got != c.eventSess {
 			t.Errorf("%s: 진입 기록의 세션 칸 = %q, want %q", c.name, got, c.eventSess)
 		}
-		if c.project == "p" {
+		if c.project == "p" && c.item == "card" {
 			turn := turnOf(t, f.st, c.project, c.item)
 			if turn.Turn <= prev {
 				t.Errorf("%s: 차례 세대 %d 가 앞 %d 보다 커야 한다", c.name, turn.Turn, prev)
@@ -254,7 +266,12 @@ func TestAskedLadderGoesOnlyToTheAsker(t *testing.T) {
 		do   func()
 		want string
 	}{
-		{"세션 없는 쓰기가 연 차례 - 물은 세션 「없음」, 빈 사다리", func() { ask(t, f.st, "p", "card", "", "owner") }, ""},
+		{"결박할 수 없는 쓰기(다른 기계의 기기 토큰)가 연 차례 - 물은 세션 「없음」, 빈 사다리", func() {
+			far := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindDevice, AccountID: store.OwnerAccountID,
+				Role: auth.RoleAdmin, MachineID: "m2", DeviceToken: "th-m2"})
+			relabelAs(t, f.st, far, "p", "card", f.id["proj"], "owner", judge.StatusRunning)
+			relabelAs(t, f.st, far, "p", "card", f.id["proj"], "owner", judge.StatusHuman)
+		}, ""},
 		{"이 판 앞의 옛 차례(물은 세션 칸 없음) - 예전 사다리", func() { legacyTurn(t, f.st, "p", "card") }, legacy},
 		{"proj 가 묻는다", func() { ask(t, f.st, "p", "card", f.id["proj"], "owner") }, "1:proj"},
 		{"사람이 답했다(human-done)", func() { relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone) }, "1:proj"},

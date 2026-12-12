@@ -95,6 +95,10 @@ type HealthzBody struct {
 	// 409 receiver_changed)가 있는가다 - 능력 표지라 늘 참이다. 작업자 닫기의 다시 태우기는 이 칸이 참인 서버에서만 세대(mark) 없는 옛
 	// asker_only 묶음을 인계한다(그 묶음은 넘기기 앞 세대를 증명하지 못한다) - 표지 없는 서버에는 넘기기가 없다.
 	AskerHandoff bool `json:"asker_handoff"`
+	// CreatedCC 는 이 서버의 사람 차례 진입이 물은 대화 사다리를 「쓴 대화 → 앞 차례의 물은 대화 → 띄운 대화 → 만든 대화」로 고르는가다
+	// (item.created_cc - 증분 040, 후속은 원래 카드의 띄운 대화를 물려받는다) - 능력 표지라 늘 참이다. 옛 서버는 세션 없는 쓰기가 들인
+	// 차례를 「받을 세션 없음」으로 둔다. 훅이 그 차이에 기대는 기능은 이 칸이 참인 서버에서만 켠다.
+	CreatedCC bool `json:"created_cc"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -231,6 +235,7 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		PickOpenChildren: true,
 		AskerGate:        true,
 		AskerHandoff:     true,
+		CreatedCC:        true,
 		DeviceStreamV:    streamVersion,
 		Observations:     true,
 	}

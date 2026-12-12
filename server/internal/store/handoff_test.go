@@ -158,10 +158,9 @@ func TestMigrate039DownRefusesAHandedOpenTurn(t *testing.T) {
 	addAccount(t, s, "owner", "admin")
 	pgExec(t, s, `INSERT INTO project(id, path, default_branch, created_at) VALUES ('p', '/r/p', 'main', '2026-01-01T00:00:00.000000Z')`)
 	for _, id := range []string{"handed", "back"} {
-		if err := s.AddItem(ctx, model.Item{Project: "p", ID: id, Title: "t", Body: "b", Labels: []string{judge.StatusHuman},
-			Assignee: "owner", CreatedAt: time.Now()}); err != nil {
-			t.Fatal(err)
-		}
+		// 판 39 원장이라 행으로 넣는다 - 지금 판의 등록(AddItem)은 사람 차례 진입 사다리가 판 40 의 칸(item.created_cc)을 읽는다.
+		pgExec(t, s, `INSERT INTO item(project, id, title, body, paths, labels, state, created_at, assignee)
+			VALUES ('p', ?, 't', 'b', '[]', ?, 'open', ?, 'owner')`, id, `["`+judge.StatusHuman+`"]`, fmtTime(time.Now()))
 		a := handoffConv(1)
 		if err := s.Tx(ctx, func(tx *Tx) error {
 			return tx.insertHumanTurnEntry("p", id, "", turnMark{known: true, asker: turnAskerOfSession(&a)})

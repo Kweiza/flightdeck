@@ -48,15 +48,15 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 	wantCols := []string{"item.subproject_pin", "project_subproject_revision.pinned_open", "project_subproject_revision.pinned_closed",
 		"session.launch_rel", "session.attended", "item.parent_project", "item.parent_id",
 		"session.launched_at", "session.launched_rel", "session.launched_attended",
-		"item.dispatched_cc", "notification.turn", "notification_attempt.cc_session_id"}
+		"item.dispatched_cc", "notification.turn", "notification_attempt.cc_session_id", "item.created_cc"}
 	wantTables := []string{"project_subproject", "project_subproject_revision", "board_view", "board_view_pref", "notification", "notification_target",
 		"device_report", "device_session", "notification_attempt", "attachment", "attachment_ref",
 		"observation_repo", "observation_worktree", "observation_want", "observation_answer", "server_secret",
 		"conversation_seen"}
-	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39}) || !slices.Equal(index, wantIdx) ||
+	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}) || !slices.Equal(index, wantIdx) ||
 		!slices.Equal(tables, wantTables) || !slices.Equal(cols, wantCols) || !slices.Equal(retired, []string{"38 session_inbox"}) ||
-		SchemaVersion != 39 {
-		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 폐기 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39] · %v · "+
+		SchemaVersion != 40 {
+		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 폐기 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40] · %v · "+
 			"%v · [38 session_inbox]) - 내림 · 이관 판 범위가 바뀐다", downable, index, tables, cols, retired, SchemaVersion, wantIdx, wantCols)
 	}
 

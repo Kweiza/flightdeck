@@ -75,7 +75,7 @@ func floorOf(steps []Step, top, base int) int {
 // (AdditionOf - 인덱스만 · 이관 밖의 새 표만 · 기존 표에 NULL 칸만)과 명시 폐기 규칙의 표 하나를 지운 증분(RetiredOf)을 빈칸 없이
 // 따라 닿는 판이다(ShapeOf) - SQLite 판이 멈춘 뒤 Postgres 에만 오른 증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 ·
 // 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과 정의 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸,
-// 027 - 항목의 부모 칸, 028 · 029 · 031 · 032 · 033 · 034 · 036 - 이관 밖 새 표, 030 · 035 - 기존 표의 NULL 칸, 037 - 인덱스, 038 - 옛 보드의
+// 027 - 항목의 부모 칸, 028 · 029 · 031 · 032 · 033 · 034 · 036 - 이관 밖 새 표, 030 · 035 · 040 - 기존 표의 NULL 칸, 037 - 인덱스, 038 - 옛 보드의
 // 받는 곳 표를 걷는다, 039 - 인덱스)이 그것이다.
 //
 // ★ ImportFloor 와 같은 규칙의 위쪽이다: 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 판의 원장도 옮길 것(Tables)이 같다.
@@ -343,7 +343,7 @@ func PGOnlyColumnsAt(v int) []AddedColumn {
 }
 
 // pgOnlyColumns 는 이관 판 위 증분이 더한 칸이다. 칸 뜻은 증분 SQL(025_item_subproject_pin.sql · 026_session_launch.sql ·
-// 027_item_parent.sql · 030_session_launched.sql · 035_asker_binding.sql)이 정본이다. subproject_pin 은 정의 이름을, launch_rel · launched_rel 은 저장소 안 자리를, parent_project · parent_id 는 부모
+// 027_item_parent.sql · 030_session_launched.sql · 035_asker_binding.sql · 040_item_created_cc.sql)이 정본이다. subproject_pin 은 정의 이름을, launch_rel · launched_rel 은 저장소 안 자리를, parent_project · parent_id 는 부모
 // 항목 좌표를 가리키는 칸이라 식별자다(NUL 을 바꿔 넣지 않고 거절한다 - Column.Identifier). 바꿔 넣은 `\x00` 은 다른 경로 · 다른
 // 항목과 같아진다.
 // ★ 이 목록은 칸 관문(TableOf) · 이관 · 대조의 「이관 밖 칸」 판정만 쓴다. SQLite 이관이 옮기는 item 칸 목록(tables)에는 넣지 않는다 -
@@ -369,6 +369,7 @@ var pgOnlyColumns = []AddedColumn{
 	{Table: "notification", Col: num("turn"), Since: 35, Check: "notification_turn_shape",
 		CheckDef: `CHECK (((turn IS NULL) OR (turn >= 0)))`},
 	{Table: "notification_attempt", Col: ref(txt("cc_session_id")), Since: 35},
+	{Table: "item", Col: ref(txt("created_cc")), Since: 40},
 }
 
 // AddedIndex 는 내릴 수 있는 증분(AdditionOf)이 더한 인덱스 하나다: 그 인덱스가 걸린 표와 Postgres 가 그것을 되읽는 꼴

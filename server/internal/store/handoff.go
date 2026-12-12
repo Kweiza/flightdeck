@@ -158,15 +158,17 @@ func (t *Tx) HandoffTargetOf(sessionID string) (HandoffTargetRow, bool, error) {
 	return out, err == nil, err
 }
 
-// QueueTarget 은 pick 대기열의 받을 대화 재료다: 쓴 세션 writer 가 카드 (project, item)에 사람 차례 쓰기를 한다면의 물은 세션(judge.AskerSessionOf
-// - 진입 기록과 같은 규칙, 무인 작업자는 카드를 띄운 조정 대화로 접는다)과 그 재료. 정하지 못하면 nil 이다. 받을 대화가 쓴 대화 자신이면
-// Target.Self 다(지금 쓰고 있다 - 경계 · 생존은 재지 않는다).
+// QueueTarget 은 pick 대기열의 받을 대화 재료다: 쓴 세션 writer 가 카드 (project, item)를 대기열에서 집는다면의 받을 대화
+// (judge.AskerSessionOf 의 대기열 사다리 - 쓴 대화 → 카드를 띄운 조정 대화, 무인 작업자는 띄운 대화로 접는다)와 그 재료. 정하지 못하면
+// nil 이다. 받을 대화가 쓴 대화 자신이면 Target.Self 다(지금 쓰고 있다 - 경계 · 생존은 재지 않는다).
+// ★ 진입 사다리의 앞 차례 · 만든 대화 칸은 안 쓴다(LadderQueue) - 그 칸이 새 차례의 배달 주소를 정해도, 이미 대기열에 있는 답을 누가
+// 집을 수 있는지는 바뀌지 않는다.
 func (t *Tx) QueueTarget(project, item, writer string) (*HandoffTargetRow, error) {
-	m, err := t.askerMaterial(project, item, writer)
+	m, err := t.askerMaterial(project, item, writer, judge.LadderQueue)
 	if err != nil {
 		return nil, err
 	}
-	ts := judge.AskerSessionOf(m.writer, m.dispatcher, m.authMachine)
+	ts := judge.AskerSessionOf(m, judge.LadderQueue)
 	if ts == nil {
 		return nil, nil
 	}
@@ -174,7 +176,7 @@ func (t *Tx) QueueTarget(project, item, writer string) (*HandoffTargetRow, error
 	if err != nil {
 		return nil, err
 	}
-	out.Target.Self = ts == m.writer
+	out.Target.Self = ts == m.Writer
 	return &out, nil
 }
 

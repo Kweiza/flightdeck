@@ -178,7 +178,16 @@ func TestConversationQueriesUseTheConversationIndex(t *testing.T) {
 		SELECT 's' || i, 'p', CASE WHEN i % 10 = 0 THEN 'm-b' ELSE 'm-a' END, '/w/' || (i / 7000), 'cc-' || (i % 7000),
 		       '2026-01-01T00:00:00.000000Z', CASE WHEN i % 3 = 0 THEN '2026-01-01T00:00:00.000000Z' END
 		FROM generate_series(1, 10000) AS i`)
+	// 띄움 관측 기록(띄운 행마다 하나)과 그보다 많은 다른 세션 기록(행마다 다섯) - 기록은 세션 색인(event_by_session)으로 찾아야 한다.
+	pgExec(t, s, `INSERT INTO event(at, project, session_id, kind, payload)
+		SELECT '2026-01-01T00:00:00.000000Z', 'p', 's' || i, 'session.launched',
+		       json_build_object('cc', 'cc-' || (i % 7000), 'attended', true, 'tx', 'committed')::text
+		FROM generate_series(1, 10000) AS i WHERE i % 3 = 0`)
+	pgExec(t, s, `INSERT INTO event(at, project, session_id, kind, payload)
+		SELECT '2026-01-01T00:00:00.000000Z', 'p', 's' || i, 'session.beat', '{}'
+		FROM generate_series(1, 10000) AS i, generate_series(1, 5) AS k`)
 	pgExec(t, s, `ANALYZE session`)
+	pgExec(t, s, `ANALYZE event`)
 
 	c, err := s.db.raw.Conn(ctx)
 	if err != nil {
@@ -190,7 +199,8 @@ func TestConversationQueriesUseTheConversationIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, st := range []struct{ name, sql, args string }{
-		{"turnSession 의 띄움 관측", turnLaunchedQuery, "'m-a', 'cc-12'"},
+		{"turnSession 의 띄움 관측 기록", turnLaunchedQuery, "'m-a', 'cc-12', 's12', 'cc-12'"},
+		{"turnSession 의 옛 띄움 칸", turnLaunchedLegacyQuery, "'m-a', 'cc-12'"},
 		{"수신함 for_cc 의 대화 확인", conversationKnownQuery, "'m-a', 'cc-12'"},
 	} {
 		t.Run(st.name, func(t *testing.T) {
@@ -229,6 +239,11 @@ func TestConversationQueriesUseTheConversationIndex(t *testing.T) {
 					t.Fatalf("session 을 Seq Scan 으로 읽는다(%q):\n%s", used, raw)
 				}
 			}
+			plans[0].Plan.walk(func(n planNode) {
+				if n.Relation == "event" && n.Type == "Seq Scan" {
+					t.Fatalf("event 를 Seq Scan 으로 읽는다:\n%s", raw)
+				}
+			})
 		})
 	}
 }

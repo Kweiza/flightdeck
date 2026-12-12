@@ -231,31 +231,39 @@ func NotificationAsked(bound *int64, turn int64, card AskedLimit) (limit AskedLi
 	return AskedLimit{}, true
 }
 
-// TurnSession 은 사람 차례에 들어가는 쓰기에 걸린 세션 하나의 판정 재료다: 원장 세션 id 와 물은 대화의 열쇠(기계 · cc), 그 대화의 마지막
-// 띄움 관측(하네스 · launched_attended - 같은 (기계, cc) 의 원장 행 가운데 마지막으로 띄운 것).
+// TurnSession 은 사람 차례에 들어가는 쓰기에 걸린 세션 하나의 판정 재료다: 원장 세션 id 와 물은 대화의 열쇠(기계 · cc), 그 대화(그 cc)의
+// 마지막 띄움 관측(하네스 · attended - 그 cc 로 남은 띄움 기록 가운데 마지막 것, 없으면 Launched nil).
 type TurnSession struct {
 	CardSession
 	Harness  string
 	Launched *bool
 }
 
-// AskerOf 는 사람 차례에 들어가는 쓰기의 물은 세션이다. 순수 함수다. writer 는 쓴 세션(원장에 없거나 세션 없는 쓰기면 nil), dispatcher
-// 는 쓴 뒤 카드를 띄운 세션(그 열쇠의 cc 는 띄운 순간의 대화 - 없으면 nil)이다. authMachine 은 기기 토큰 쓰기의 인증된 기계다(그 밖의
-// 주체는 빈 글).
-//
-//   - 쓴 세션의 대화가 조정 세션이면 그 세션이다.
-//   - 아니면(무인 작업자 · 다른 하네스 · 띄움 관측 없음) 카드를 띄운 조정 세션으로 접는다 - 작업자가 물은 것의 답은 그 작업자를 띄운
-//     대화가 받는다. 띄운 세션도 조정 세션이 아니거나 없으면 물은 세션이 없다.
-//   - 세션 없는 쓰기(보드의 사람 동작 · 원장에 없는 세션)는 물은 세션이 없다.
-//   - 기기 토큰 쓰기의 쓴 세션이 인증된 기계의 것이 아니면 물은 세션이 없다 - 쓴 세션을 그 쓰기에 결박할 수 없다(띄운 세션으로도 접지
-//     않는다). 공용 토큰 · 무인증 · 서버 안 호출은 단일 소유자 신뢰 경로라 기계를 가르지 않는다.
-//
-// ★ 조정 판정은 받는 계정 고르기와 같은 띄움 관측 하나(LaunchedCoordinator - 하네스 claude · attended 가 참으로 관측된 띄움)다. 받는 곳
-// 소켓 분류의 호환 규칙(CoordinatorWhy 의 CoordRegistered - 미상을 통과시킨다)을 쓰면 받는 곳을 적지 않는 무인 작업자(attended 미상)가
-// 제 자신을 물은 세션으로 남긴다. 대화 단위로 재는 까닭: 조정 세션의 하위 작업자(Agent)는 같은 cc 의 다른 워크트리 행으로 쓰고 그 행에는
-// 띄움 관측이 없다 - 그 쓰기도 같은 조정 대화의 물음이다. 기계 · cc 가 빈 세션은 나중에 같은 대화를 찾을 열쇠가 없어 치지 않는다.
-func AskerOf(writer, dispatcher *TurnSession, authMachine string) *CardSession {
-	s := AskerSessionOf(writer, dispatcher, authMachine)
+// Ladder 는 물은 대화 사다리의 꼴이다(AskerSessionOf).
+//   - LadderEntry: 새 차례 진입 기록(쓴 대화 → 앞 차례의 물은 대화 → 띄운 대화 → 만든 대화).
+//   - LadderQueue: pick 대기열의 받을 대화(쓴 대화 → 띄운 대화) - 이미 대기열에 있는 답을 누가 집을 수 있는지는 진입 사다리의 새 칸으로
+//     바뀌지 않는다.
+type Ladder int
+
+const (
+	LadderEntry Ladder = iota + 1
+	LadderQueue
+)
+
+// AskerMaterial 은 물은 대화 사다리의 재료다(칸마다 그 대화의 판정 재료, 없으면 nil).
+//   - Writer: 사람 차례로 들인 쓰기의 세션(세션 없는 쓰기 · 원장에 없는 세션이면 nil).
+//   - Previous: 같은 카드의 바로 앞 차례의 물은 대화(넘기기로 바뀐 값 포함 - 앞 차례가 없거나 「없음」이면 nil).
+//   - Dispatcher: 카드를 띄운 세션(그 열쇠의 cc 는 띄운 순간의 대화 - item.dispatched_cc).
+//   - Creator: 카드를 만든 세션(그 열쇠의 cc 는 만든 순간의 대화 - item.created_cc, 없으면 nil).
+//   - AuthMachine: 기기 토큰 쓰기의 인증된 기계(그 밖의 주체는 빈 글).
+type AskerMaterial struct {
+	Writer, Previous, Dispatcher, Creator *TurnSession
+	AuthMachine                           string
+}
+
+// AskerOf 는 사람 차례에 들어가는 쓰기의 물은 세션이다(AskerSessionOf 가 고른 대화의 열쇠). 순수 함수다.
+func AskerOf(m AskerMaterial, ladder Ladder) *CardSession {
+	s := AskerSessionOf(m, ladder)
 	if s == nil {
 		return nil
 	}
@@ -263,18 +271,47 @@ func AskerOf(writer, dispatcher *TurnSession, authMachine string) *CardSession {
 	return &out
 }
 
-// AskerSessionOf 는 AskerOf 가 고른 재료 그 자체다(writer · dispatcher 가운데 하나, 없으면 nil) - 띄움 관측까지 실어 받을 대상 판정
-// (HandoffFit)의 재료로 쓴다(pick 대기열). 규칙은 AskerOf 와 하나다. 순수 함수다.
-func AskerSessionOf(writer, dispatcher *TurnSession, authMachine string) *TurnSession {
-	if writer == nil || authMachine != "" && writer.Machine != authMachine {
+// AskerSessionOf 는 사다리 ladder 의 칸 가운데 위에서 처음 조정 대화(AskerFit)인 칸의 재료 그 자체다(없으면 nil) - 띄움 관측까지 실어
+// 받을 대상 판정(HandoffFit)의 재료로도 쓴다(pick 대기열). 순수 함수다.
+//
+//   - 진입(LadderEntry): 쓴 대화 → 같은 카드 앞 차례의 물은 대화 → 띄운 대화 → 만든 대화. 무인 작업자가 물은 것의 답은 그 작업자를
+//     띄운 대화가, 보드 · 세션 없는 쓰기가 들인 차례의 답은 앞 차례에 물은 대화나 카드를 만든 대화가 받는다. 세션 없는 쓰기(Writer nil)는
+//     첫 칸만 건너뛴다.
+//   - 대기열(LadderQueue): 쓴 대화 → 띄운 대화. 세션 없는 쓰기는 받을 대화가 없다(nil).
+//   - 기기 토큰 쓰기의 쓴 세션이 인증된 기계의 것이 아니면 사다리 전체가 nil 이다 - 쓴 세션을 그 쓰기에 결박할 수 없다(아래 칸으로도
+//     접지 않는다). 공용 토큰 · 무인증 · 서버 안 호출은 단일 소유자 신뢰 경로라 기계를 가르지 않는다.
+//
+// ★ 세션 없는 쓰기(nil - 첫 칸만 건너뜀)와 결박할 수 없는 쓰기(사다리 전체 nil)는 다른 값이다.
+// ★ 조정 판정은 받는 계정 고르기와 같은 띄움 관측 하나(LaunchedCoordinator - 하네스 claude · attended 가 참으로 관측된 띄움)다. 받는 곳
+// 소켓 분류의 호환 규칙(CoordinatorWhy 의 CoordRegistered - 미상을 통과시킨다)을 쓰면 받는 곳을 적지 않는 무인 작업자(attended 미상)가
+// 제 자신을 물은 세션으로 남긴다. 대화 단위로 재는 까닭: 조정 세션의 하위 작업자(Agent)는 같은 cc 의 다른 워크트리 행으로 쓰고 그 행에는
+// 띄움 관측이 없다 - 그 쓰기도 같은 조정 대화의 물음이다. 기계 · cc 가 빈 세션은 나중에 같은 대화를 찾을 열쇠가 없어 치지 않는다.
+func AskerSessionOf(m AskerMaterial, ladder Ladder) *TurnSession {
+	if m.Writer != nil && m.AuthMachine != "" && m.Writer.Machine != m.AuthMachine {
 		return nil
 	}
-	for _, s := range []*TurnSession{writer, dispatcher} {
-		if s != nil && s.ID != "" && s.Machine != "" && s.CC != "" && LaunchedCoordinator(s.Harness, s.Launched) {
+	var rungs []*TurnSession
+	switch ladder {
+	case LadderEntry:
+		rungs = []*TurnSession{m.Writer, m.Previous, m.Dispatcher, m.Creator}
+	case LadderQueue:
+		if m.Writer == nil {
+			return nil
+		}
+		rungs = []*TurnSession{m.Writer, m.Dispatcher}
+	}
+	for _, s := range rungs {
+		if AskerFit(s) {
 			return s
 		}
 	}
 	return nil
+}
+
+// AskerFit 은 대화 하나가 물은 대화가 될 수 있나다: 원장 세션 id · 기계 · cc 가 다 있고, 그 대화의 띄움 관측이 조정 세션
+// (LaunchedCoordinator)이다. 순수 함수다.
+func AskerFit(s *TurnSession) bool {
+	return s != nil && s.ID != "" && s.Machine != "" && s.CC != "" && LaunchedCoordinator(s.Harness, s.Launched)
 }
 
 // cardRung 은 ① 에 서는 후보 세션 id 다(cands 는 이미 조정 판정을 통과한 유효 후보). 카드 세션마다 따로 고른다: 직접 키(원장 세션 id)의

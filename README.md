@@ -357,6 +357,15 @@ claim, a close without a session) they are "handled". While anything is unacknow
 person launched (Claude Code opened in a terminal - the launch record the SessionStart hook writes); unattended sessions such as
 `claude -p` or SDK workers never get it, and neither does a reply served from the cache while the server is unreachable.
 
+**The asking conversation.** When a card enters the human turn, the conversation that receives that turn's answer (the asking
+conversation) is the first of these that is a coordinator a person launched: the conversation of the write that opened the turn → the
+asking conversation of the same card's previous turn (the one it was handed to, if handed off on the board) → the conversation that
+dispatched the card → the conversation that created the card. A turn opened without a session, such as the board's "move to human turn",
+goes to the conversation that dispatched or created the card. A worker's followup card inherits the conversation that dispatched the
+original card. A conversation is (device, conversation id): `--resume` and compaction stay the same conversation, `/clear` starts a new one,
+and a pinned conversation qualifies by the launch observation recorded under that conversation id. Turns that entered as "no receiving
+session" before this version stay that way - move them with a board handoff.
+
 **The asked-turn gate.** While the card has an open asked turn and the asking conversation is alive (last observation + 15 minutes - a
 device observation gets 120 more seconds), only the asking conversation handles the card: a new claim (not a resume), `finish`, a label
 write that changes the human state, ends the turn or asks again, and the manual ack of that turn's answer. Another session's write is

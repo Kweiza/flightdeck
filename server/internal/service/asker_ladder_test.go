@@ -1,0 +1,214 @@
+package service
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 물은 대화 사다리(진입): 쓴 대화 → 같은 카드 앞 차례의 물은 대화 → 띄운 대화 → 만든 대화. 대기열 사다리(pick)는 쓴 대화 → 띄운 대화
+// 그대로다. 원장에서 잰다 - 만든 대화의 고정(item.created_cc) · 후속의 띄운 대화 물려받기 · 고정 cc 의 관측으로 자격.
+
+// createdCCOf 는 카드의 만든 대화 칸이다(NULL 이면 빈 글).
+func createdCCOf(t *testing.T, st *store.Store, project, item string) string {
+	t.Helper()
+	var cc *string
+	if err := st.DB().QueryRow(`SELECT created_cc FROM item WHERE project = $1 AND id = $2`, project, item).Scan(&cc); err != nil {
+		t.Fatal(err)
+	}
+	if cc == nil {
+		return ""
+	}
+	return *cc
+}
+
+// relaunch 는 세션 행 id 를 cc 로 rekey 하고(/clear) 새 cc 의 띄움 관측(attended)을 남긴다(/clear 의 SessionStart).
+func relaunch(t *testing.T, st *store.Store, id, cc string, attended bool) {
+	t.Helper()
+	if _, err := st.Rekey(context.Background(), id, cc); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Tx(context.Background(), func(tx *store.Tx) error { return tx.MarkLaunched(id, nil, attended, time.Now()) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 사건 재현: 래퍼로 띄운 사람 세션(사람 손으로 판정돼 attended=true 로 관측된 조정 대화)이 결정 카드를 만들고, 소유자가 보드에서 사람 차례로
+// 옮겼다(세션 없는 쓰기). 그 차례의 물은 대화는 「없음」이 아니라 카드를 만든 대화다 - 만든 순간의 cc 가 카드에 고정된다. 같은 카드
+// 꼴을 다른 기계의 기기 토큰이 그 세션 id 로 들이면(결박할 수 없는 쓰기) 사다리 전체가 「없음」이다 - 두 꼴이 다른 값이다.
+func TestBoardMoveOfAWrapperCardGoesToItsCreator(t *testing.T) {
+	f := newBellFixture(t)
+	f.coord(t, "maker", "q", "m", "cc-k", strp(""))
+	maker := f.id["maker"]
+	for _, id := range []string{"dec", "dec-far"} {
+		if _, err := f.s.AddItem(ctx(), AddItemInput{Project: "q", SessionID: maker, ID: id, Title: "고를 일", Body: "b"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := createdCCOf(t, f.st, "q", id); got != "cc-k" {
+			t.Fatalf("%s 의 만든 대화 칸 = %q, want cc-k", id, got)
+		}
+	}
+	if _, err := f.s.SetLabels(ctx(), LabelInput{Project: "q", ItemID: "dec", Add: []string{judge.StatusHuman}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := shown(askedOf(t, f.st, "q", "dec"), f.names()); got != "maker@m/cc-k" {
+		t.Fatalf("보드 옮기기로 든 차례의 물은 대화 = %s, want maker@m/cc-k", got)
+	}
+	if got := lastEntrySession(t, f.st, "q", "dec"); got != "" {
+		t.Fatalf("진입 기록의 세션 칸 = %q - 세션 없는 쓰기다", got)
+	}
+	far := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindDevice, AccountID: store.OwnerAccountID,
+		Role: auth.RoleAdmin, MachineID: "m2", DeviceToken: "th-m2"})
+	relabelAs(t, f.st, far, "q", "dec-far", maker, "owner", judge.StatusHuman)
+	if got := shown(askedOf(t, f.st, "q", "dec-far"), f.names()); got != "없음" {
+		t.Fatalf("다른 기계 기기 토큰 쓰기의 물은 대화 = %s, want 없음", got)
+	}
+
+	// 같은 cc 의 다른 원장 행(재개 · 다른 워크트리)은 같은 대화다: 수신함 몫이 그 대화의 것이고 pick 이 지난다.
+	resumed, _, err := f.st.OpenSessionAs(ctx(), "q", "m", "/w/maker-resume", "cc-k", "", model.HarnessClaude, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := model.ItemRef{Project: "q", Item: "dec"}
+	var gates map[model.ItemRef]store.CardGate
+	if err := f.st.ReadTx(ctx(), func(r store.Reader) error {
+		var err error
+		gates, err = store.AskerGatesIn(ctx(), r, judge.GatePick, []model.ItemRef{key},
+			judge.GateWriter{Conv: &judge.CardSession{ID: resumed.ID, Machine: "m", CC: "cc-k"}}, "", time.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if sh := judge.InboxShare(gates[key].Verdict); sh != judge.ShareMine {
+		t.Fatalf("재개 행의 수신함 몫 = %v(%+v), want 이 대화 몫", sh, gates[key].Verdict)
+	}
+	if _, err := f.s.Pick(ctx(), PickInput{Project: "q", SessionID: resumed.ID, ItemID: "dec"}); err != nil {
+		t.Fatalf("재개 행의 pick: %v", err)
+	}
+}
+
+// 앞 차례 잇기: 물은 차례를 사람이 다른 조정 대화로 넘긴 뒤 답하고, 그 카드가 다시 사람 차례에 들면(보드 정정 · 작업자 재진입) 새 차례의
+// 물은 대화는 넘겨받은 대화다 - 띄운 대화 · 만든 대화로 다시 계산하지 않는다.
+func TestReentryKeepsTheHandedAsker(t *testing.T) {
+	f := newBellFixture(t)
+	ask(t, f.st, "p", "card", f.id["proj"], "owner")
+	if err := f.st.Tx(ctx(), func(tx *store.Tx) error {
+		open, err := tx.AskedTurn("p", "card")
+		if err != nil {
+			return err
+		}
+		_, err = tx.HandAsker(store.HandoffWrite{Project: "p", Item: "card", From: open,
+			To: judge.CardSession{ID: f.id["sub"], Machine: "m", CC: "cc-s"}, Via: judge.HandedBoard, By: "owner"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := shown(askedOf(t, f.st, "p", "card"), f.names()); got != "sub@m/cc-s" {
+		t.Fatalf("전제: 넘긴 뒤 물은 대화 = %s", got)
+	}
+	relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone)
+	relabel(t, f.st, "p", "card", "", "owner", judge.StatusHuman) // 보드 정정
+	if got := shown(askedOf(t, f.st, "p", "card"), f.names()); got != "sub@m/cc-s" {
+		t.Fatalf("보드 재진입의 물은 대화 = %s, want 넘겨받은 sub@m/cc-s(띄운 disp 가 아니라)", got)
+	}
+	no := false
+	worker := f.launchWorker(t, "worker", "p", "cc-w", model.HarnessClaude, &no)
+	ask(t, f.st, "p", "card", worker, "owner")
+	if got := shown(askedOf(t, f.st, "p", "card"), f.names()); got != "sub@m/cc-s" {
+		t.Fatalf("작업자 재진입의 물은 대화 = %s, want sub@m/cc-s", got)
+	}
+}
+
+// 독립 cc 무인 작업자의 후속: 쓴 대화 · 만든 대화가 모두 작업자라도 후속은 원래 카드를 띄운 대화(띄운 세션 · 띄운 순간의 cc)를 그대로
+// 물려받는다 - 그 뒤 띄운 세션이 /clear 로 rekey 돼도 후속의 띄운 cc 는 원래 카드의 것이다. 작업자가 그 후속을 사람 차례로 들이면 물은
+// 대화는 원래 카드를 띄운 대화다.
+func TestFollowupInheritsTheDispatchingConversation(t *testing.T) {
+	f := newBellFixture(t)
+	proj := f.id["proj"]
+	if err := f.st.AddItem(ctx(), model.Item{Project: "p", ID: "w1", Title: "t", Body: "b", DispatchedBy: proj, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	worker := f.launchWorker(t, "worker", "p", "cc-w", model.HarnessClaude, &no)
+	if _, err := f.s.Pick(ctx(), PickInput{Project: "p", SessionID: worker, ItemID: "w1"}); err != nil {
+		t.Fatal(err)
+	}
+	relaunch(t, f.st, proj, "cc-p2", true) // 원래 카드를 띄운 대화가 그 사이 /clear - 후속은 띄운 순간의 cc 를 물려받는다
+	if _, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: worker, ItemID: "w1", Outcome: model.ItemDone, Title: "t", Body: "끝",
+		Followups: []FollowupInput{{ID: "w1-next", Title: "다음", Body: "고를 일"}}}); err != nil {
+		t.Fatal(err)
+	}
+	var by, cc, made string
+	if err := f.st.DB().QueryRow(`SELECT COALESCE(dispatched_by, ''), COALESCE(dispatched_cc, ''), COALESCE(created_cc, '') FROM item
+		WHERE project = 'p' AND id = 'w1-next'`).
+		Scan(&by, &cc, &made); err != nil {
+		t.Fatal(err)
+	}
+	if by != proj || cc != "cc-p" || made != "cc-w" {
+		t.Fatalf("후속의 띄운 대화 %s/%s · 만든 대화 %s, want proj/cc-p · cc-w", f.names()[by], cc, made)
+	}
+	relabel(t, f.st, "p", "w1-next", worker, "owner", judge.StatusHuman)
+	if got := shown(askedOf(t, f.st, "p", "w1-next"), f.names()); got != "proj@m/cc-p" {
+		t.Fatalf("작업자가 들인 후속의 물은 대화 = %s, want 원래 카드를 띄운 proj@m/cc-p", got)
+	}
+}
+
+// 자격은 고정 cc 의 관측으로 잰다: 카드를 만든 뒤 만든 세션 행이 /clear 로 rekey 되고 새 cc 의 관측이 반대로 나도, 만든 대화 칸의 자격은
+// 만든 순간 cc 의 관측이다 - 옛 cc 가 조정 대화였으면 그 대화가 받고(새 cc 가 무인이어도), 옛 cc 가 무인이었으면 없음이다(새 cc 가 조정
+// 대화여도).
+func TestCreatorRungJudgesThePinnedCC(t *testing.T) {
+	f := newBellFixture(t)
+	f.coord(t, "maker", "q", "m", "cc-k", strp(""))
+	no := false
+	flip := f.launchWorker(t, "flip", "q", "cc-f1", model.HarnessClaude, &no)
+	for _, c := range []struct{ item, sess string }{{"pin-coord", f.id["maker"]}, {"pin-worker", flip}} {
+		if err := f.st.AddItem(ctx(), model.Item{Project: "q", ID: c.item, Title: "t", Body: "b", CreatedSession: c.sess,
+			CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relaunch(t, f.st, f.id["maker"], "cc-k2", false)
+	relaunch(t, f.st, flip, "cc-f2", true)
+	for _, c := range []struct{ item, want string }{{"pin-coord", "maker@m/cc-k"}, {"pin-worker", "없음"}} {
+		relabel(t, f.st, "q", c.item, "", "owner", judge.StatusHuman)
+		if got := shown(askedOf(t, f.st, "q", c.item), f.names()); got != c.want {
+			t.Errorf("%s: 물은 대화 = %s, want %s", c.item, got, c.want)
+		}
+	}
+}
+
+// 대기열 사다리는 진입 사다리의 새 칸(앞 차례 · 만든 대화)을 안 쓴다: 카드를 만든 대화가 조정 대화여도, 띄운 대화가 없는 카드를 무인 작업자 ·
+// 세션 없는 부름이 대기열에서 집는다면의 받을 대화는 없다(지금 그대로) - 이미 대기열에 있는 답을 누가 집을 수 있는지가 바뀌지 않는다. 같은
+// 카드의 진입 사다리는 만든 대화를 고른다(두 사다리가 다른 값).
+func TestQueueTargetIgnoresTheEntryOnlyRungs(t *testing.T) {
+	f := newBellFixture(t)
+	f.coord(t, "maker", "q", "m", "cc-k", strp(""))
+	if err := f.st.AddItem(ctx(), model.Item{Project: "q", ID: "queued", Title: "t", Body: "b", CreatedSession: f.id["maker"],
+		CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	worker := f.launchWorker(t, "worker", "q", "cc-w", model.HarnessClaude, &no)
+	relabel(t, f.st, "q", "queued", worker, "owner", judge.StatusHuman)
+	if got := shown(askedOf(t, f.st, "q", "queued"), f.names()); got != "maker@m/cc-k" {
+		t.Fatalf("진입 사다리의 물은 대화 = %s, want 만든 대화 maker@m/cc-k", got)
+	}
+	for _, writer := range []string{worker, ""} {
+		var row *store.HandoffTargetRow
+		if err := f.st.Tx(ctx(), func(tx *store.Tx) error {
+			var err error
+			row, err = tx.QueueTarget("q", "queued", writer)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if row != nil {
+			t.Errorf("쓴 세션 %q 의 대기열 받을 대화 = %s - 만든 대화 칸이 대기열 자격으로 샜다", f.names()[writer], f.names()[row.Target.Session.ID])
+		}
+	}
+}

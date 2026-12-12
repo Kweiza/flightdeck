@@ -103,7 +103,7 @@ type HandoffCard struct {
 
 // HandoffFit 은 대상 t 가 카드 c 의 답을 받을 수 있나다. 순수 함수다. 층(위에서 처음 맞는 것):
 //
-//  1. 조정 대화가 아니다(AskerOf(t.Session, nil, "") 가 nil) - 물은 세션을 정하는 규칙은 진입 기록과 같은 이것 하나다(넘기기도 기록이다).
+//  1. 조정 대화가 아니다(AskerFit 거짓) - 물은 세션을 정하는 칸 판정은 진입 기록과 같은 이것 하나다(넘기기도 기록이다).
 //  2. 경계 밖(InBounds 거짓) - 닫힌 세션 · 철회된 기기는 마지막 관측만으로 통과하지 않는다.
 //  3. 받는 계정 없음.
 //  4. 대상 계정이 받는 계정 밖. 공용 토큰 · 무인증 원장도 세션 행 계정과 받는 계정으로 잰다(같은 계정 하나라 통과한다).
@@ -111,7 +111,7 @@ type HandoffCard struct {
 //  6. 대상 대화가 살아 있지 않다(AliveAt - 관문과 같은 생존).
 func HandoffFit(t HandoffTarget, c HandoffCard, now time.Time) FitWhy {
 	switch {
-	case AskerOf(t.Session, nil, "") == nil:
+	case !AskerFit(t.Session):
 		return FitNotCoordinator
 	case !t.Self && !t.InBounds:
 		return FitOutOfBounds
