@@ -118,3 +118,53 @@ func TestMetricsExposesDerivationCost(t *testing.T) {
 		t.Errorf("지표 문서에 꼬리 표면의 라우트 라벨이 없다 — 화면 트래픽과 한 덩어리로 남는다:\n%s", out)
 	}
 }
+
+// notices 의 asks 칸은 대화를 밝힌 부름(session · session_cc)에만 실린다. 안 밝히면 칸이 없고(옛 fd · MCP 의 바이트), 두 값은 원값
+// 그대로라 두 번 · 빈 값 · 앞뒤 공백 · session 없는 session_cc · 해석 못 한 질의는 400 bad_query 다. 기기 토큰이 아닌 주체(여기는 무인증)는
+// 대화의 기계를 몰라 거절 표지 no_device 와 빈 목록이다. /healthz 는 능력 표지 asks 를 늘 참으로 낸다.
+func TestNoticesCarryAsksOnlyForAProvenConversation(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-asks-1")
+	base := "/api/v1/notices?project=" + testProject + "&limit=20"
+
+	plain := e.do(http.MethodGet, base+"&session="+sess, nil)
+	if plain.Code != http.StatusOK {
+		t.Fatalf("밝히지 않은 부름이 %d 다: %s", plain.Code, plain.Body.String())
+	}
+	if _, has := decodeBody(t, plain)["asks"]; has {
+		t.Errorf("session_cc 없는 부름에 asks 칸이 있다: %s", plain.Body.String())
+	}
+
+	asked := e.do(http.MethodGet, base+"&session="+sess+"&session_cc=cc-asks-1", nil)
+	if asked.Code != http.StatusOK {
+		t.Fatalf("밝힌 부름이 %d 다: %s", asked.Code, asked.Body.String())
+	}
+	asks, ok := decodeBody(t, asked)["asks"].(map[string]any)
+	if !ok || asks["for_cc"] != "refused" || asks["refused"] != "no_device" || asks["asks_truncated"] != false {
+		t.Fatalf("무인증 주체의 asks: %s", asked.Body.String())
+	}
+	for _, k := range []string{"open", "queue_takeable", "recent_chosen"} {
+		if v, ok := asks[k].([]any); !ok || len(v) != 0 {
+			t.Errorf("거절된 asks 의 %s 가 빈 배열이 아니다: %s", k, asked.Body.String())
+		}
+	}
+
+	for _, bad := range []string{
+		"&session=" + sess + "&session_cc=",
+		"&session=" + sess + "&session_cc=%20cc-asks-1",
+		"&session=" + sess + "&session_cc=cc-asks-1&session_cc=cc-asks-1",
+		"&session_cc=cc-asks-1",
+		"&session=%20" + sess + "&session_cc=cc-asks-1",
+		"&session=" + sess + "&session_cc=cc-asks-1&x=%zz",
+	} {
+		w := e.do(http.MethodGet, base+bad, nil)
+		if ev, _ := decodeBody(t, w)["error"].(map[string]any); w.Code != http.StatusBadRequest || ev["code"] != "bad_query" {
+			t.Errorf("%q: %d %s, want 400 bad_query", bad, w.Code, w.Body.String())
+		}
+	}
+
+	h := e.do(http.MethodGet, "/healthz", nil)
+	if v, ok := decodeBody(t, h)["asks"].(bool); !ok || !v {
+		t.Fatalf("healthz asks: %s", h.Body.String())
+	}
+}

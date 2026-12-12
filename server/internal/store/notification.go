@@ -669,11 +669,31 @@ func HumanNotesOfCard(ctx context.Context, r Reader, project, item, mark string,
 // ReturnedCardsIn 은 범위 projects 의 열린 카드 가운데 사람 상태 꼬리표(labels - 두 철자, 원소 비교 fd_labels_have)가 있는 것의 최근
 // (만든 때 내림, 같으면 id 내림) limit 장이다. 제목은 NotifyTitleRunes 로 자른다. projects 가 비면 빈 결과다.
 func ReturnedCardsIn(ctx context.Context, r Reader, projects, labels []string, limit int) ([]ReturnedCard, error) {
+	if len(projects) == 0 {
+		return []ReturnedCard{}, nil
+	}
+	return labeledOpenCardsIn(ctx, r, projects, labels, limit, "돌아온 카드")
+}
+
+// AskCardsIn 은 원장 **모든** 프로젝트의 열린 카드 가운데 사람 상태 꼬리표(labels - 두 철자)가 있는 것의 최근 limit 장이다(정렬 · 제목은
+// ReturnedCardsIn 과 같다). notices 의 「이 대화 몫」 물음(service.NoticeAsks)이 후보로 읽는다 - 한 대화가 여러 프로젝트에 카드를 만들므로
+// 경계는 프로젝트가 아니라 원장이고, 몫은 부르는 쪽이 카드마다 물은 차례 관문으로 가른다.
+func AskCardsIn(ctx context.Context, r Reader, labels []string, limit int) ([]ReturnedCard, error) {
+	return labeledOpenCardsIn(ctx, r, nil, labels, limit, "물음 후보 카드")
+}
+
+// labeledOpenCardsIn 은 ReturnedCardsIn · AskCardsIn 의 몸이다. projects 가 nil 이면 프로젝트를 거르지 않는다.
+func labeledOpenCardsIn(ctx context.Context, r Reader, projects, labels []string, limit int, what string) ([]ReturnedCard, error) {
 	out := []ReturnedCard{}
-	if len(projects) == 0 || len(labels) == 0 {
+	if len(labels) == 0 {
 		return out, nil
 	}
-	in, args := inList(projects)
+	where, args := "", []any{}
+	if projects != nil {
+		var in string
+		in, args = inList(projects)
+		where = `i.project IN ` + in + ` AND `
+	}
 	has := make([]string, len(labels))
 	for i, l := range labels {
 		has[i] = `fd_labels_have(i.labels, ?)`
@@ -681,8 +701,8 @@ func ReturnedCardsIn(ctx context.Context, r Reader, projects, labels []string, l
 	}
 	args = append(args, limit)
 	err := eachRow(ctx, r, `SELECT i.project, i.id, left(i.title, `+fmt.Sprint(NotifyTitleRunes)+`), i.labels FROM item i
-		WHERE i.project IN `+in+` AND i.state IN ('open', 'claimed') AND (`+strings.Join(has, ` OR `)+`)
-		ORDER BY i.created_at DESC, i.id DESC LIMIT ?`, args, "돌아온 카드", func(rs *rowSet) error {
+		WHERE `+where+`i.state IN ('open', 'claimed') AND (`+strings.Join(has, ` OR `)+`)
+		ORDER BY i.created_at DESC, i.id DESC LIMIT ?`, args, what, func(rs *rowSet) error {
 		var c ReturnedCard
 		var raw string
 		if err := rs.Scan(&c.Project, &c.Item, &c.Title, &raw); err != nil {

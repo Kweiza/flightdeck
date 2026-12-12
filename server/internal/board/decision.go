@@ -190,6 +190,25 @@ func DecisionOf(body string, choices []string) *Decision {
 	return d
 }
 
+// RecommendedChoice 는 보기 choices(본문 선택: 줄의 원문) 가운데 추천 보기의 원문이다. 순수 함수다. 결정 꼴이 있으면 그 묶음에서 추천으로
+// 읽힌 첫 보기(머리나 선택: 줄의 「(추천)」 - DecisionOf 와 같은 판정)의 선택 값, 결정 꼴이 없거나 추천 보기에 맞는 선택 값이 없으면
+// 「(추천)」으로 끝나는 첫 선택 보기다. 없으면 빈 글이다 - 추천을 지어내지 않는다.
+func RecommendedChoice(body string, choices []string) string {
+	if d := DecisionOf(body, choices); d != nil {
+		for _, o := range d.Options {
+			if o.Recommended && o.Choice != "" {
+				return o.Choice
+			}
+		}
+	}
+	for _, c := range choices {
+		if strings.HasSuffix(strip(c), RecommendMark) {
+			return c
+		}
+	}
+	return ""
+}
+
 // decisionOf 는 DecisionOf 에 더해 그 묶음이 **실제로 그린** 절(질문 · 배경 · 추천은 종류마다 첫 절, 보기는 모두)이 가져간 줄 번호를 낸다 -
 // 본문 나머지(parse.rest)가 그 줄만 뺀다. 그린 것과 뺄 것이 한 판정에서 나온다(둘째 질문 · 배경 · 추천 절은 안 그려지니 본문에 남는다).
 // 셋째 값은 카드 요약 한 줄이다(질문 절의 firstLine - 코드 덩이 밖).

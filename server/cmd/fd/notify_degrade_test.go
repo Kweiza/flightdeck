@@ -56,3 +56,39 @@ func TestDegradedReadsDropTheNotifyCount(t *testing.T) {
 		t.Fatalf("캐시 공지: %+v %v", n, err)
 	}
 }
+
+// 캐시에서 꺼낸 notices 응답에는 이 대화 몫 물음(asks)이 없다: CLI 꼬리(App.recentNotes) · MCP 백엔드(RecentNotes) 둘 다(decodeNotices 한
+// 함수). 낡은 물음으로 채팅 답을 확정하면 넘겨진 · 끝난 차례에 쓴다. 살아 있는 응답은 칸 그대로다.
+func TestCachedNoticesDropTheAsks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v1/notices" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"notes":[{"item":"x","body":"노트"}],"asks":{"for_cc":"ok","open":[{"project":"p","item":"a","turn":7,"mark":9}],`+
+			`"queue_takeable":[],"recent_chosen":[],"asks_truncated":false}}`)
+	}))
+	home := t.TempDir()
+	env := map[string]string{"FD_URL": srv.URL, "FD_STATE_DIR": home + "/state", "FD_PROJECT": "p", "FD_LOG": "error", "HOME": home}
+	app := newApp(envOf(env), quietLogger(), t.TempDir(), strings.NewReader(""))
+	b := newMCPBackend(app)
+	ctx := context.Background()
+	live, err := app.recentNotes(ctx)
+	if err != nil || live.Asks == nil || len(live.Asks.Open) != 1 || live.Asks.Open[0].Mark != 9 {
+		t.Fatalf("살아 있는 CLI 꼬리: %+v %v", live.Asks, err)
+	}
+	if n, err := b.RecentNotes(ctx, "p", "", 20); err != nil || n.Asks == nil {
+		t.Fatalf("살아 있는 MCP 공지: %+v %v", n.Asks, err)
+	}
+	srv.Close()
+	cached, err := app.recentNotes(ctx)
+	if err != nil || len(cached.Notes) != 1 || cached.Asks != nil {
+		t.Fatalf("캐시 CLI 꼬리: notes=%d asks=%+v err=%v", len(cached.Notes), cached.Asks, err)
+	}
+	n, err := b.RecentNotes(ctx, "p", "", 20)
+	var deg *mcpsrv.Degraded
+	if !errors.As(err, &deg) || len(n.Notes) != 1 || n.Asks != nil {
+		t.Fatalf("캐시 MCP 공지: notes=%d asks=%+v err=%v", len(n.Notes), n.Asks, err)
+	}
+}

@@ -300,14 +300,25 @@ func (a *App) recentNotes(ctx context.Context) (service.Notices, error) {
 	if err != nil {
 		return service.Notices{}, err
 	}
-	var v service.Notices // 옛 서버는 notify 칸이 없다 - 꼬리 줄도 없다
-	if uerr := json.Unmarshal(rr.Body, &v); uerr != nil {
-		return service.Notices{}, fmt.Errorf("알림 응답 해석 실패: %w", uerr)
-	}
-	if !rr.Fresh { // 캐시된 셈은 낡은 「미확인 n」이다
-		v.Notify = nil
+	v, err := decodeNotices(rr.Body, rr.Fresh)
+	if err != nil {
+		return service.Notices{}, err
 	}
 	v.Notes = mcpsrv.FilterNotes(v.Notes, a.cli.Session, mcpsrv.TailNoteLimit)
+	return v, nil
+}
+
+// decodeNotices 는 notices 응답 바이트를 읽는다(CLI 꼬리 · MCP 백엔드가 같은 함수). fresh 가 거짓(캐시에서 꺼낸 응답)이면 지금 원장의 사실인
+// 칸을 걷는다: 미확인 셈(notify - 낡은 「미확인 n」)과 이 대화 몫 물음(asks - 낡은 물음으로 채팅 답을 확정하면 넘겨진 · 끝난 차례에 쓴다).
+// 노트만 남는다. 옛 서버는 두 칸이 없다 - 칸이 없으면 꼬리 줄도 물음도 없다.
+func decodeNotices(raw []byte, fresh bool) (service.Notices, error) {
+	var v service.Notices
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return service.Notices{}, fmt.Errorf("알림 응답 해석 실패: %w", err)
+	}
+	if !fresh {
+		v.Notify, v.Asks = nil, nil
+	}
 	return v, nil
 }
 

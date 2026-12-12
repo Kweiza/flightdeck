@@ -620,16 +620,19 @@ func (s *Service) splitInbox(ctx context.Context, r store.Reader, writer *judge.
 }
 
 // returnedLabels 는 돌아온 카드를 SQL 에서 고르는 사람 상태 꼬리표다(새 이름과 옛 철자 - board.HumanState 가 HumanBack 으로 읽는 것 전부).
-var returnedLabels = func() []string {
+var returnedLabels = statusSpellings(judge.StatusHumanDone, judge.StatusHumanAsk)
+
+// statusSpellings 는 상태 꼬리표 names 와 그 옛 철자(judge.WireName - 다르면)를 SQL 거름용으로 늘어놓는다.
+func statusSpellings(names ...string) []string {
 	var out []string
-	for _, n := range []string{judge.StatusHumanDone, judge.StatusHumanAsk} {
+	for _, n := range names {
 		out = append(out, n)
 		if old := judge.WireName(n); old != n {
 			out = append(out, old)
 		}
 	}
 	return out
-}()
+}
 
 // inboxReturnedOf 는 돌아온 카드 c(board.HumanState == HumanBack - 보드의 사람 상태 판정 한 벌)의 수신함 줄과 카드의 최근 사람 노트다.
 func inboxReturnedOf(ctx context.Context, r store.Reader, c store.ReturnedCard) (InboxReturned, error) {

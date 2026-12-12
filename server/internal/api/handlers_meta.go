@@ -3,6 +3,7 @@ package api
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -103,6 +104,10 @@ type HealthzBody struct {
 	// 표지라 늘 참이다. 옛 서버는 꼬리표를 요청 그대로 둔다(결정 카드인데 사람 차례가 아닐 수 있다). 훅이 그 차이에 기대는 기능은 이 칸이
 	// 참인 서버에서만 켠다.
 	DecisionTurn bool `json:"decision_turn"`
+	// Asks 는 이 서버가 notices(GET /api/v1/notices)에 대화를 밝힌 부름(session · session_cc)이면 그 대화 몫 물음 칸(asks - 열린 물음 ·
+	// 대기열 인수 후보 · 최근 고름, 대화 증명 for_cc)을 싣는가다 - 능력 표지라 늘 참이다. 옛 서버는 모르는 질의 인자를 버리고 칸 없이 낸다
+	// (칸 없음을 「물음 없음」으로 읽지 않는다). 훅이 그 칸에 기대는 기능은 이 칸이 참인 서버에서만 켠다.
+	Asks bool `json:"asks"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -241,6 +246,7 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		AskerHandoff:     true,
 		CreatedCC:        true,
 		DecisionTurn:     true,
+		Asks:             true,
 		DeviceStreamV:    streamVersion,
 		Observations:     true,
 	}
@@ -406,12 +412,42 @@ func (s *server) handleNotices(w http.ResponseWriter, r *http.Request) {
 	// (mcpsrv.FilterNotes), 그 축을 여기서 접으면 같은 목록을 다른 '나'로 다시 볼 수 없다.
 	// session 은 노트를 거르지 않는다 - 알림 원장의 꼬리 셈(notify 칸)을 실을지만 가른다(부른 세션이 사람이 띄운 조정 세션일 때만,
 	// service.NotifyTailOf). 안 실으면 그 칸이 없다(옛 fd · MCP 의 바이트 그대로).
-	out, err := s.svc.RecentNotes(r.Context(), project, r.URL.Query().Get("session"), limit)
+	session, cc, asks, ok := s.noticesConversation(w, r)
+	if !ok {
+		return
+	}
+	out, err := s.svc.RecentNotes(r.Context(), project, session, limit)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	if asks {
+		out.Asks = s.svc.NoticeAsks(r.Context(), session, cc)
+	}
 	s.writeJSON(w, r, http.StatusOK, out)
+}
+
+// noticesConversation 은 notices 의 부른 세션(session)과 밝힌 대화(session_cc)를 읽는다. session_cc 가 없으면 지금처럼 session 만(다듬어서)
+// 쓰고 asks 를 싣지 않는다(옛 fd · MCP 의 바이트 그대로). session_cc 가 있으면 asks 를 싣고, 둘 다 원값 그대로다 - 둘 중 하나라도 두 번 ·
+// 빈 값 · 앞뒤 공백이면 400 bad_query 다(다듬으면 다른 대화의 몫을 읽는다). 질의 원문을 해석하지 못해도 400 이다 - r.URL.Query() 는
+// 깨진 쌍을 조용히 버려 session_cc 를 실은 요청을 asks 없는 응답으로 바꾼다(그래서 해석 실패는 session_cc 유무와 무관하게 400).
+func (s *server) noticesConversation(w http.ResponseWriter, r *http.Request) (session, cc string, asks, ok bool) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_query", "질의 문자열을 해석할 수 없다(깨진 퍼센트 인코딩 · ';' 등)",
+			"값을 퍼센트 인코딩해 다시 보내라. 해석 못 한 인자를 빼고 읽지 않는다."))
+		return "", "", false, false
+	}
+	if !query.Has("session_cc") {
+		return strings.TrimSpace(query.Get("session")), "", false, true
+	}
+	raw := func(v []string) bool { return len(v) == 1 && v[0] != "" && strings.TrimSpace(v[0]) == v[0] }
+	if !raw(query["session_cc"]) || !raw(query["session"]) {
+		s.writeError(w, r, badRequest("bad_query", "질의 인자 session · session_cc 는 앞뒤 공백 없는 값 하나씩이어야 한다",
+			"이 대화 몫 물음(asks)은 세션 행 id 와 그 행을 방금 읽은 순간의 cc 를 함께 그대로 한 번씩 적는다. 물음이 필요 없으면 session_cc 를 빼라."))
+		return "", "", false, false
+	}
+	return query["session"][0], query["session_cc"][0], true, true
 }
 
 // handleEvents 는 SSE 구독이다.

@@ -568,10 +568,11 @@ func (s *Service) recentNotes(ctx context.Context, project string, limit int) ([
 }
 
 // Notices 는 응답 꼬리의 재료다(GET /api/v1/notices 의 응답 꼴): 최근 ask · blocked 노트와 주체 계정의 미확인 알림 셈(알림 표면을
-// 못 쓰는 주체면 칸이 없다 - 꼬리 줄도 없다).
+// 못 쓰는 주체면 칸이 없다 - 꼬리 줄도 없다), 대화를 밝힌 부름(session_cc)이면 그 대화 몫 물음(NoticeAsks - 안 밝히면 칸이 없다).
 type Notices struct {
 	Notes  []model.Judgment `json:"notes"`
 	Notify *NotifyTail      `json:"notify,omitempty"`
+	Asks   *NoticeAsks      `json:"asks,omitempty"`
 }
 
 // RecentNotes 는 꼬리의 재료를 한 번에 읽는다: 최근 ask · blocked(종류별 limit 건)와, 새 왕복 없이 같은 응답에 싣는 미확인 알림 셈

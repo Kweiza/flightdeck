@@ -497,12 +497,11 @@ func (b *mcpBackend) RecentNotes(ctx context.Context, project, session string, l
 	if err != nil {
 		return service.Notices{}, err
 	}
-	var v service.Notices // 옛 서버는 notify 칸이 없다 - 꼬리 줄도 없다
-	if uerr := json.Unmarshal(raw, &v); uerr != nil {
-		return service.Notices{}, fmt.Errorf("알림 응답 해석 실패: %w", uerr)
+	v, err := decodeNotices(raw, deg == nil) // 캐시된 응답(deg)은 노트만 쓴다
+	if err != nil {
+		return service.Notices{}, err
 	}
 	if deg != nil {
-		v.Notify = nil // 캐시된 셈은 낡은 「미확인 n」이다 - 노트만 쓴다
 		return v, deg
 	}
 	return v, nil
