@@ -95,6 +95,9 @@ type AskCard struct {
 	Options   []string   `json:"options"`
 	Recommend string     `json:"recommend"`
 	View      board.View `json:"view"`
+	// Candidate 는 이 차례(View.Turn)의 지금 후보 토큰이다(채팅 답 후보 - store.CurrentCandidate, 없으면 빈 글). 확인 줄 「예」의 승격은 이
+	// 값이 확인 줄의 토큰과 같을 때만 선다(judge.MatchChatAnswer) - 새 후보가 덮은 옛 확인 줄을 승인하지 않는다.
+	Candidate string `json:"candidate,omitempty"`
 }
 
 // AskChosen 은 최근 고른 물음 카드다(고른 보기는 View.Chosen). ChosenAt 은 그 고르기 노트의 때, Via 는 고른 출처(model.HumanActVia -
@@ -340,7 +343,11 @@ func askCardOf(t *store.Tx, k model.ItemRef, open judge.AskedOpen) (AskCard, mod
 	if choices == nil {
 		choices = []string{}
 	}
+	cand, err := t.CurrentCandidate(k.Project, k.Item, view.Turn)
+	if err != nil {
+		return AskCard{}, model.HumanTurn{}, err
+	}
 	return AskCard{Project: k.Project, Item: k.Item, Title: board.ClipRunes(it.Title, store.NotifyTitleRunes), AskedTurn: open.Turn,
 		AskedMark: open.Mark, OptsHash: judge.OptsHash(choices), Options: choices, Recommend: board.RecommendedChoice(it.Body, choices),
-		View: view}, turn, nil
+		View: view, Candidate: cand}, turn, nil
 }

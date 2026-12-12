@@ -124,3 +124,12 @@ func removeAt(d *privDir, name string) error {
 	}
 	return nil
 }
+
+// linkAt 은 d 안에서 from 을 to 로도 잇는다(한 폴더 안의 원자 만들기 - to 가 있으면 EEXIST, 덮지 않는다).
+func linkAt(d *privDir, from, to string) error {
+	err := dirAt(d, func(fd int) error { return unix.Linkat(fd, from, fd, to, 0) })
+	if err != nil {
+		return &os.LinkError{Op: "link", Old: d.join(from), New: d.join(to), Err: err}
+	}
+	return nil
+}

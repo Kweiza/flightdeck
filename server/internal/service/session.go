@@ -595,8 +595,32 @@ func (s *Service) Beat(ctx context.Context, sessionID string, kind model.SignalK
 	if err := s.actOnSession(ctx, sessionID, "beat"); err != nil {
 		return err
 	}
+	return s.beat(ctx, sessionID, kind, paths, nil)
+}
+
+// PromptHead 는 prompt 신호에 함께 실은 사람 프롬프트 앞부분이다(훅이 사람 출처 · 사람 손 「예」일 때만 싣는다). Seq 는 그 대화의 접수
+// 순번, Head 는 훅이 가린 뒤 자른 조각이다 - 서버가 같은 함수(answerQuote)로 다시 가리고 자른다.
+type PromptHead struct {
+	Seq  int64
+	Head string
+}
+
+// BeatPrompt 는 Beat 에 프롬프트 앞부분(head - prompt 신호만)을 더한 것이다. 앞부분은 신호와 같은 Tx 의 사건 한 줄
+// (store.EventSessionPromptHead)이고 대화는 세션 행의 지금 cc 다(요청이 대지 않는다). 가린 뒤 빈 글이면 사건을 안 쓴다.
+func (s *Service) BeatPrompt(ctx context.Context, sessionID string, kind model.SignalKind, paths []string, head *PromptHead) error {
+	if err := s.actOnSession(ctx, sessionID, "beat"); err != nil {
+		return err
+	}
+	return s.beat(ctx, sessionID, kind, paths, head)
+}
+
+// beat 는 Beat · BeatPrompt 의 본문이다(인가는 부른 쪽이 먼저 했다).
+func (s *Service) beat(ctx context.Context, sessionID string, kind model.SignalKind, paths []string, head *PromptHead) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return &RefusedError{What: "beat", Reason: "session_id 가 비었다"}
+	}
+	if head != nil && (kind != model.SignalPrompt || head.Seq <= 0 || len(head.Head) > answerQuoteMaxBytes) {
+		return &RefusedError{What: "beat", Reason: "프롬프트 머리(head)는 prompt 신호에만, 접수 순번(seq)과 함께, 원문 앞부분만 싣는다"}
 	}
 	switch kind {
 	case model.SignalPrompt, model.SignalTool, model.SignalMCP, model.SignalCommit, model.SignalPush:
@@ -706,6 +730,13 @@ func (s *Service) Beat(ctx context.Context, sessionID string, kind model.SignalK
 		})
 		if err := t.Beat(sessionID, kind, now); err != nil {
 			return err
+		}
+		if head != nil {
+			if h := answerQuote(head.Head); h != "" {
+				if err := t.RecordPromptHead(sess.Project, sessionID, sess.CCSessionID, head.Seq, h, now); err != nil {
+					return err
+				}
+			}
 		}
 		for _, rel := range inside {
 			// origin=observed. "선언했으나 안 건드림"과 "선언 없이 건드림"을 뭉개지 않는다.

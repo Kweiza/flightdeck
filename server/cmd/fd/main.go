@@ -235,6 +235,10 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 		if isWorkerReplay(args) {
 			return app.runWorkerReplay(ctx, args[2:], stdout)
 		}
+		// settle 은 훅이 아니라 UserPromptSubmit 이 띄우는 분리 자식이다(숨은 하위 명령 - 채팅 답 정산, settle.go). 늘 0 이다.
+		if args[1] == "settle" {
+			return app.runSettle(ctx, args[2:])
+		}
 		return app.runHook(ctx, args[1], stdin, stdout)
 	case "attach":
 		return app.runAttach(ctx, args[1:], stdout)

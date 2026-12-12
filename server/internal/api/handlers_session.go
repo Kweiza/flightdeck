@@ -207,6 +207,9 @@ func (s *server) handleRekey(w http.ResponseWriter, r *http.Request) {
 type signalRequest struct {
 	Kind  string   `json:"kind"`
 	Paths []string `json:"paths"`
+	// Head · Seq 는 prompt 신호의 사람 프롬프트 앞부분과 그 대화의 접수 순번이다(service.PromptHead - 능력 표지 chat_answers). 비면 신호만이다.
+	Head string `json:"prompt_head" nul:"text"`
+	Seq  int64  `json:"seq"`
 }
 
 // handleSignal 은 생존 신호 하나와(있으면) 미커밋 발자국을 기록한다.
@@ -219,7 +222,11 @@ func (s *server) handleSignal(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	if err := s.svc.Beat(r.Context(), id, model.SignalKind(req.Kind), req.Paths); err != nil {
+	var head *service.PromptHead
+	if req.Head != "" || req.Seq != 0 {
+		head = &service.PromptHead{Seq: req.Seq, Head: req.Head}
+	}
+	if err := s.svc.BeatPrompt(r.Context(), id, model.SignalKind(req.Kind), req.Paths, head); err != nil {
 		s.fail(w, r, err)
 		return
 	}

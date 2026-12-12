@@ -11,3 +11,8 @@ const obsAutoPlatform = false
 func spawnObserveChild([]string) error {
 	return errors.New("이 플랫폼은 관측 자식을 분리 실행하지 않는다")
 }
+
+// spawnDetached 는 이 플랫폼에서 분리 자식을 띄우지 않는다(채팅 답 정산 자식도 - 원문 접수는 남고 정산은 하지 않는다).
+func spawnDetached([]string, string) error {
+	return errors.New("이 플랫폼은 분리 자식을 띄우지 않는다")
+}

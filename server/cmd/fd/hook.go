@@ -627,7 +627,11 @@ func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) 
 	a.bindHookCWD(p)
 	turn := a.receiverTurn(p) // 받는 곳 차례는 네트워크 전에 받는다
 	defer turn.close()
-	sess, fresh := a.beatFromHook(ctx, p, model.SignalPrompt, nil)
+	// ★ 원문 접수는 **네트워크 전**이다 - 서버가 끊겨 아래에서 일찍 돌아가도 접수는 남는다(정산 · 복구의 재료, chat_turn.go).
+	ct := a.intakePrompt(p)
+	defer ct.close()
+	ct.loadCaps(ctx, a)
+	sess, fresh := a.beatFromHook(ctx, p, model.SignalPrompt, nil, ct.promptHead())
 	if sess == "" {
 		return
 	}
@@ -639,19 +643,40 @@ func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) 
 		mode := a.modeOnce(ctx, p)
 		defer a.registerReceiver(ctx, turn, regEventPrompt, sess, mode)
 	}
-	notes, err := a.recentNotes(ctx)
+	askCC := ""
+	if fresh && ct.wantsAsks() {
+		askCC = ct.rec.CC
+	}
+	notes, err := a.recentNotes(ctx, askCC)
 	if err != nil {
 		a.log.Warn("프롬프트 훅에서 미확인 조회 실패", "error", err.Error())
 		return
 	}
+	var parts []string
 	var b strings.Builder
 	for _, j := range notes.Notes {
 		fmt.Fprintf(&b, "[%s] %s\n", j.Kind, clip(firstLine(j.Title, j.Body), 200))
 	}
-	if b.Len() == 0 {
+	if b.Len() > 0 {
+		parts = append(parts, "flightdeck 미확인:\n"+strings.TrimRight(b.String(), "\n"))
+	}
+	var plan chatPlan
+	if askCC != "" {
+		plan = ct.plan(a, sess, notes.Asks)
+		parts = append(parts, plan.lines...)
+	}
+	// ★ 예산을 넘겼으면 주입만 생략한다(접수 · 보강 · 정산 자식은 그대로) - 출력하지 않은 보드 답은 출력 시도로 적지 않는다.
+	if ctx.Err() != nil {
+		a.log.Warn("프롬프트 훅이 예산을 넘겨 주입을 생략했다", "reason", "budget")
+		parts = nil
+	} else {
+		plan.commitEmits(a)
+	}
+	plan.spawn(a, p.CWD)
+	if len(parts) == 0 {
 		return
 	}
-	emitContext(out, "UserPromptSubmit", a.lang.Text("flightdeck 미확인:\n"+strings.TrimRight(b.String(), "\n")))
+	emitContext(out, "UserPromptSubmit", a.lang.Text(strings.Join(parts, "\n")))
 }
 
 // hookPostTool 은 tool 신호와 **미커밋 발자국**을 남긴다.
@@ -663,7 +688,7 @@ func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) 
 // 그 트리를 아는 것은 서버가 아니라 이 프로세스다.
 func (a *App) hookPostTool(ctx context.Context, p HookPayload) {
 	a.bindHookCWD(p)
-	_, _ = a.beatFromHook(ctx, p, model.SignalTool, DropIgnoredPaths(a.log, EditedPaths(p.ToolInput, p.CWD)))
+	_, _ = a.beatFromHook(ctx, p, model.SignalTool, DropIgnoredPaths(a.log, EditedPaths(p.ToolInput, p.CWD)), nil)
 	a.pokeObserve("hook:post-tool")
 }
 
@@ -855,7 +880,9 @@ func liveWorkName(p HookPayload) string {
 
 // beatFromHook 은 신호 하나를 남기고 세션 id 를 돌려준다(부르는 쪽이 bindHookCWD 를 먼저 한다). 실패하면 빈 문자열이다. fresh 는 그 세션 행을 이번 호출에서 서버가 새로
 // 확인했는가다(거짓이면 미도달이라 캐시에서 꺼낸 행 - cc 하나로 찾은 것이라 지금 cwd 의 행이 아닐 수 있다).
-func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.SignalKind, paths []string) (id string, fresh bool) {
+//
+// head 는 prompt 신호에 함께 실을 사람 프롬프트 앞부분이다(없으면 nil - chatTurn.promptHead).
+func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.SignalKind, paths []string, head *beatReq) (id string, fresh bool) {
 	cc := a.ccSessionID(p.SessionID)
 	if cc == "" {
 		a.log.Warn("훅에 세션 id 가 없다", "mode", string(kind))
@@ -872,7 +899,7 @@ func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.Signal
 	// 채택 여부와 무관하다.
 	if _, werr := a.cli.Write(ctx, "beat",
 		"/api/v1/sessions/"+urlPath(res.Session.ID)+"/signals",
-		beatReq{Kind: string(kind), Paths: paths}); werr != nil {
+		beatOf(kind, paths, head)); werr != nil {
 		a.log.Warn("신호 기록 실패", "mode", string(kind), "error", werr.Error())
 	}
 	return res.Session.ID, !stale
@@ -937,4 +964,13 @@ func (a *App) bindHookCWD(p HookPayload) {
 	if strings.TrimSpace(p.CWD) != "" {
 		a.bindProject(resolveProject(a.env, p.CWD))
 	}
+}
+
+// beatOf 는 신호 요청 본문이다(head 가 있으면 그 앞부분 · 순번을 싣는다).
+func beatOf(kind model.SignalKind, paths []string, head *beatReq) beatReq {
+	r := beatReq{Kind: string(kind), Paths: paths}
+	if head != nil {
+		r.Head, r.Seq = head.Head, head.Seq
+	}
+	return r
 }

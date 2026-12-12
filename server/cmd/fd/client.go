@@ -820,6 +820,12 @@ type healthzResponse struct {
 	// AskerHandoff 는 서버에 물은 세션 넘기기가 있는가다(능력 표지 - 409 handed_off · finish 의 expect_mark 조건 · 409 receiver_changed).
 	// 옛 서버는 칸이 없어 거짓으로 온다 - 다시 태우기가 그때 세대 조건을 싣지 않고, 세대 없는 옛 묶음도 인계하지 않는다(넘기기가 없다).
 	AskerHandoff bool `json:"asker_handoff"`
+	// Asks · ActBinding · Deliveries · ChatAnswers 는 채팅 답 정산 · 보드 답 전달의 능력 표지다(notices 의 이 대화 몫 물음 · /act 결박 칸 ·
+	// 전달 보고 · 프롬프트 앞부분과 후보 토큰). 옛 서버는 칸이 없어 거짓이다 - 훅은 표지가 선 기능만 켠다(chatCaps).
+	Asks        bool `json:"asks"`
+	ActBinding  bool `json:"act_binding"`
+	Deliveries  bool `json:"deliveries"`
+	ChatAnswers bool `json:"chat_answers"`
 	// SelfUpdate 는 서버의 자동 갱신 축이다(internal/api.SelfUpdateStatus 와 같은 모양).
 	// 이 축을 안 내는 옛 서버면 전부 제로값이다 — Watching=false·Reason="" 이 되고,
 	// 그 침묵은 "안 보고 있다"가 아니라 "이 축을 아직 모른다"다. 옛 서버 대조는

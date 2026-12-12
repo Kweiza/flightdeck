@@ -708,3 +708,20 @@ func TestScreenCookiePassesScreenOnly(t *testing.T) {
 		t.Fatalf("REST 에서 쿠키가 통했다 (상태 %d) — 범위가 안 닫혔다", rec.Code)
 	}
 }
+
+// prompt 신호의 prompt_head · seq 는 session.prompt_head 사건 하나로 남고(가림은 service 가 잰다), prompt 가 아닌 신호에 실린 prompt_head 는 400 이다.
+func TestSignalsCarryThePromptHead(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-1")
+	if w := e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/signals", map[string]any{"kind": "prompt", "prompt_head": "이 카드 먼저", "seq": 3}); w.Code != http.StatusAccepted {
+		t.Fatalf("head 실은 prompt 신호가 %d 다: %s", w.Code, w.Body.String())
+	}
+	if w := e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/signals", map[string]any{"kind": "tool", "prompt_head": "x", "seq": 4}); w.Code != http.StatusBadRequest {
+		t.Fatalf("tool 신호의 head 가 %d 다: %s", w.Code, w.Body.String())
+	}
+	var n int
+	if err := e.st.DB().QueryRow(`SELECT count(*) FROM event WHERE kind = 'session.prompt_head' AND (payload::json ->> 'head') = '이 카드 먼저'
+		AND (payload::json ->> 'seq') = '3'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("prompt_head 사건 %d (%v), want 1", n, err)
+	}
+}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -87,4 +88,18 @@ func (t *Tx) CurrentCandidate(project, itemID string, turn int64) (string, error
 		return "", nil
 	}
 	return tok, nil
+}
+
+// EventSessionPromptHead 는 사람이 친 프롬프트 앞부분 한 줄이다(보드 세션 카드의 「최근 소유자 지시」). 세션 신호(session.beat - 같은 종류의
+// 마지막 시각만 덮는다)와 따로 둔 사건이라 재개 · /clear 뒤에도 대화(cc)마다 섞이지 않는다.
+const EventSessionPromptHead = "session.prompt_head"
+
+// RecordPromptHead 는 프롬프트 앞부분 한 줄을 이 Tx 에 넣는다(prompt 신호와 같은 Tx). cc 는 세션 행의 지금 대화, seq 는 그 대화의 접수
+// 순번, head 는 부른 쪽이 가린 뒤 자른 조각이다.
+func (t *Tx) RecordPromptHead(project, session, cc string, seq int64, head string, at time.Time) error {
+	body, err := json.Marshal(map[string]any{"cc": cc, "seq": seq, "head": head})
+	if err != nil {
+		return fmt.Errorf("프롬프트 머리 직렬화 실패: %w", err)
+	}
+	return t.insertEvent(at, project, session, EventSessionPromptHead, string(body))
 }

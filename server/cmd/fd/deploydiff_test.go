@@ -25,6 +25,9 @@ func TestMain(m *testing.M) {
 		procNetRoute, procNetIPv6Route = os.Getenv("FDT_PROC_NET_ROUTE"), os.Getenv("FDT_PROC_NET_IPV6_ROUTE")
 		os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdin, os.Stdout, os.Stderr))
 	}
+	// 시험 프로세스 안에서 도는 훅은 정산 자식을 띄우지 않는다 - 이 시험 바이너리가 FDT_RUN_AS_FD 없이 다시 떠 시험 전체를 돈다. 자식을
+	// 재는 시험은 settleSpawn 을 바꾸거나 실제 바이너리(FDT_RUN_AS_FD=1)로 훅을 돌린다.
+	settleSpawn = func([]string, string) error { return nil }
 	code := m.Run()
 	// 절차 시험의 공용 대역 실행 파일(sharedTool)을 지운다. 패닉 · -timeout 으로 끝나면 여기 안 와 $TMPDIR/fd-fake-tools-* 가 남는다.
 	removeSharedTools()

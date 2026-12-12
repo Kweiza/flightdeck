@@ -1,0 +1,528 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/judge"
+)
+
+// 채팅 답의 UPS 몫(chat_turn.go · turnrec.go)과 정산 자식(settle.go · delivery.go)을 가짜 서버로 잰다. 시험 서버는 이름 있는 항목(main)이고
+// 훅은 사람 손 「예」(ATTENDED=1) · claude 하네스로 돈다.
+
+const chatCC = "cc-chat-1"
+
+var chatOptions = []string{"A안: 빠른 길로 간다", "B안: 느린 길로 간다"}
+
+type rigReq struct {
+	method, path, key string
+	body              []byte
+}
+
+type chatRig struct {
+	t          *testing.T
+	srv        *httptest.Server
+	mu         sync.Mutex
+	reqs       []rigReq
+	hz         string
+	notices    string
+	actStatus  int
+	hzGate     chan struct{} // 있으면 /healthz 가 닫힐 때까지 선다
+	hzHit      chan struct{}
+	state      string
+	home       string
+	cwd        string
+	spawned    [][]string
+	attended   string
+	deliveries string
+}
+
+func newChatRig(t *testing.T) *chatRig {
+	r := &chatRig{t: t, state: t.TempDir(), home: t.TempDir(), cwd: t.TempDir(), actStatus: http.StatusOK, attended: "1",
+		hz: `{"ok":true,"asks":true,"act_binding":true,"deliveries":true,"chat_answers":true}`, deliveries: `[]`, hzHit: make(chan struct{}, 8)}
+	r.srv = httptest.NewServer(http.HandlerFunc(r.serve))
+	t.Cleanup(r.srv.Close)
+	if err := SaveConfig(filepath.Join(r.state, "config.json"), Config{Servers: []ServerEntry{{Name: agentTestServer, URL: r.srv.URL}}}); err != nil {
+		t.Fatal(err)
+	}
+	r.setOpen(`[` + askCardJSON("q1") + `]`)
+	return r
+}
+
+func askCardJSON(item string) string {
+	opts, _ := json.Marshal(chatOptions)
+	return fmt.Sprintf(`{"project":"testproj","item":%q,"title":"고를 것","asked_turn":10,"asked_mark":20,"opts_hash":%q,"options":%s,`+
+		`"recommend":%q,"view":{"rev":3,"column":"owner","human_state":"todo","turn":11}}`, item, judge.OptsHash(chatOptions), opts, chatOptions[0])
+}
+
+func (r *chatRig) setOpen(open string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notices = `{"notes":[],"asks":{"for_cc":"ok","open":` + open + `,"queue_takeable":[],"recent_chosen":[],"deliveries":DELIV}}`
+}
+
+func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
+	body, _ := io.ReadAll(q.Body)
+	r.mu.Lock()
+	r.reqs = append(r.reqs, rigReq{q.Method, q.URL.Path, q.Header.Get("Idempotency-Key"), body})
+	hz, notices, st, gate := r.hz, strings.Replace(r.notices, "DELIV", r.deliveries, 1), r.actStatus, r.hzGate
+	r.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	switch p := q.URL.Path; {
+	case p == "/healthz":
+		r.hzHit <- struct{}{}
+		if gate != nil {
+			<-gate
+		}
+		fmt.Fprint(w, hz)
+	case p == "/api/v1/sessions":
+		fmt.Fprintf(w, `{"session":{"id":"S1","cc_session_id":%q},"created":false,"project":{"id":"testproj"}}`, chatCC)
+	case strings.HasSuffix(p, "/signals"):
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, `{}`)
+	case p == "/api/v1/notices":
+		fmt.Fprint(w, notices)
+	case strings.HasSuffix(p, "/act"):
+		w.WriteHeader(st)
+		if st == http.StatusOK {
+			fmt.Fprint(w, `{"action":"choose","outcome":"chosen"}`)
+		} else {
+			fmt.Fprint(w, `{"error":{"code":"human_act_forbidden","message":"x"}}`)
+		}
+	case strings.HasPrefix(p, "/api/v1/deliveries/"):
+		fmt.Fprint(w, `{"delivery":{"id":"x","state":"emitted"},"unchanged":false}`)
+	case strings.HasPrefix(p, "/api/v1/items/"):
+		fmt.Fprint(w, `{"item":{},"view":{"rev":4,"column":"owner","human_state":"todo","turn":11}}`)
+	default:
+		http.NotFound(w, q)
+	}
+}
+
+func (r *chatRig) env() map[string]string {
+	m := map[string]string{"FD_STATE_DIR": r.state, "HOME": r.home, "FD_PROJECT": "testproj", "FD_LOG": "error",
+		"CLAUDE_CODE_SESSION_ID": chatCC}
+	if r.attended != "" {
+		m["CLAUDE_CODE_SESSION_ATTENDED"] = r.attended
+	}
+	return m
+}
+
+// prompt 는 UPS 훅 한 번이다(시험 프로세스 안 - 정산 자식은 띄우지 않고 인자를 모은다).
+func (r *chatRig) prompt(text string) string {
+	r.t.Helper()
+	prev := settleSpawn
+	settleSpawn = func(args []string, dir string) error { r.spawned = append(r.spawned, args); return nil }
+	defer func() { settleSpawn = prev }()
+	payload, _ := json.Marshal(map[string]string{"session_id": chatCC, "cwd": r.cwd, "hook_event_name": "UserPromptSubmit", "prompt": text})
+	var out, errb bytes.Buffer
+	run([]string{"hook", "user-prompt", "--harness", "claude"}, envOf(r.env()), bytes.NewReader(payload), &out, &errb)
+	return out.String()
+}
+
+// settleLast 는 마지막으로 모은 정산 자식을 시험 프로세스 안에서 돌린다.
+func (r *chatRig) settleLast() {
+	r.t.Helper()
+	if len(r.spawned) == 0 {
+		r.t.Fatal("정산 자식을 안 띄웠다")
+	}
+	var out, errb bytes.Buffer
+	run(r.spawned[len(r.spawned)-1], envOf(r.env()), strings.NewReader(""), &out, &errb)
+}
+
+func (r *chatRig) count(method, suffix string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, q := range r.reqs {
+		if q.method == method && strings.HasSuffix(q.path, suffix) {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *chatRig) last(method, suffix string) rigReq {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.reqs) - 1; i >= 0; i-- {
+		if q := r.reqs[i]; q.method == method && strings.HasSuffix(q.path, suffix) {
+			return q
+		}
+	}
+	return rigReq{}
+}
+
+func (r *chatRig) ccDir() string {
+	return filepath.Join(r.state, turnsDirName, agentTestServer, chatCC)
+}
+
+func (r *chatRig) files(suffix string) []string {
+	ents, _ := os.ReadDir(r.ccDir())
+	var out []string
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), suffix) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// 접수는 네트워크 전이다: 서버가 끊겨 훅이 세션 좌표를 못 얻고 일찍 돌아가도 .in.json 이 남고(0600 · 폴더 0700), 원문 · 출처가 실린다.
+func TestPromptIntakeSurvivesADeadServer(t *testing.T) {
+	r := newChatRig(t)
+	r.srv.Close()
+	r.prompt("q1 A안")
+	ins := r.files(".in.json")
+	if len(ins) != 1 {
+		t.Fatalf("끊긴 서버에서 접수 기록 = %v, 하나여야 한다(접수가 네트워크 뒤로 갔다)", ins)
+	}
+	fi, err := os.Stat(filepath.Join(r.ccDir(), ins[0]))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("접수 파일 권한 %v (%v) - 0600 이어야 한다", fi.Mode().Perm(), err)
+	}
+	if di, _ := os.Stat(r.ccDir()); di.Mode().Perm() != 0o700 {
+		t.Fatalf("접수 폴더 권한 %v - 0700 이어야 한다", di.Mode().Perm())
+	}
+	var rec turnIntake
+	b, _ := os.ReadFile(filepath.Join(r.ccDir(), ins[0]))
+	if json.Unmarshal(b, &rec) != nil || rec.Text != "q1 A안" || rec.Origin != judge.OriginHuman || rec.Human != judge.HumanYes || rec.Seq+".in.json" != ins[0] {
+		t.Fatalf("접수 기록 = %+v", rec)
+	}
+	if left := r.files(".tmp"); len(left) != 0 {
+		t.Fatalf("임시 파일이 남았다: %v", left)
+	}
+}
+
+// 사람 손 아니오(-p 작업자 꼴)는 접수하지 않는다.
+func TestPromptIntakeSkipsPrintWorkers(t *testing.T) {
+	r := newChatRig(t)
+	r.attended = "0"
+	var out, errb bytes.Buffer
+	env := r.env()
+	env["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"
+	env["FD_HUMAN_DRIVEN"] = humanDrivenLegacy // 옛 규칙: ATTENDED=0 이면 아니오
+	payload := `{"session_id":"` + chatCC + `","cwd":"` + r.cwd + `","prompt":"q1 A안"}`
+	run([]string{"hook", "user-prompt", "--harness", "claude"}, envOf(env), strings.NewReader(payload), &out, &errb)
+	if got := r.files(".in.json"); len(got) != 0 {
+		t.Fatalf("사람 손 아니오 세션이 접수했다: %v", got)
+	}
+}
+
+// 심볼릭은 따라가지 않는다: 접수 폴더 마디가 다른 곳을 가리키면 거기에 아무것도 안 쓴다.
+func TestPromptIntakeRefusesASymlinkedFolder(t *testing.T) {
+	r := newChatRig(t)
+	elsewhere := t.TempDir()
+	if err := os.Symlink(elsewhere, filepath.Join(r.state, turnsDirName)); err != nil {
+		t.Fatal(err)
+	}
+	r.prompt("q1 A안")
+	ents, _ := os.ReadDir(elsewhere)
+	if len(ents) != 0 {
+		t.Fatalf("심볼릭이 가리킨 폴더에 %d 개를 썼다", len(ents))
+	}
+}
+
+// 같은 시각 · 같은 무작위 몫이 겹쳐도 접수는 O_EXCL 로 둘 다 선다(진 쪽은 새 번호). 동시 접수 16 개도 번호가 안 겹친다.
+func TestIntakeSeqNeverCollides(t *testing.T) {
+	d, err := turnDir(t.TempDir(), agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	at := time.Unix(1_800_000_000, 0)
+	prev := turnRand
+	t.Cleanup(func() { turnRand = prev })
+	turnRand = io.MultiReader(bytes.NewReader([]byte{1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 5}))
+	a, err1 := writeIntake(d, newIntake("첫째", chatCC, agentTestServer, at, judge.OriginHuman, judge.HumanYes, ""))
+	b, err2 := writeIntake(d, newIntake("둘째", chatCC, agentTestServer, at, judge.OriginHuman, judge.HumanYes, ""))
+	if err1 != nil || err2 != nil || a == b {
+		t.Fatalf("겹친 번호 = %q %q (%v %v) - 둘째는 새 번호여야 한다", a, b, err1, err2)
+	}
+	var first turnIntake
+	if readTurnJSON(d, a+".in.json", &first) != nil || first.Text != "첫째" {
+		t.Fatalf("첫 접수가 덮였다: %+v", first)
+	}
+	turnRand = prev
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := writeIntake(d, newIntake(fmt.Sprint(i), chatCC, agentTestServer, at, judge.OriginHuman, judge.HumanYes, "")); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if seqs, _ := turnSeqs(d); len(seqs) != 18 {
+		t.Fatalf("접수 수 %d, 18 이어야 한다", len(seqs))
+	}
+}
+
+// UPS 의 원장 쓰기는 prompt 신호뿐이다: 확정 꼴(카드 id + 보기)이고 보드 답이 있어도 /act · 전달 보고는 0, 신호에 프롬프트 앞부분 · 순번이
+// 실리고, 정산 자식을 이번 접수로 띄운다.
+func TestPromptWritesOnlyTheSignal(t *testing.T) {
+	r := newChatRig(t)
+	r.deliveries = `[{"id":"0123456789ab","project":"testproj","item":"q9","title":"보드에서 고름","choice":"예","state":"pending","chosen_at":"2026-01-01T00:00:00Z","closes":true}]`
+	out := r.prompt("q1 A안")
+	for _, path := range []string{"/act", "/emitted", "/received"} {
+		if n := r.count("POST", path); n != 0 {
+			t.Fatalf("UPS 가 %s 에 %d 번 썼다 - 쓰기는 정산 자식의 몫이다", path, n)
+		}
+	}
+	if !strings.Contains(out, "#d0123456789ab") {
+		t.Fatalf("보드 답이 주입되지 않았다: %q", out)
+	}
+	sig := r.last("POST", "/signals")
+	var b beatReq
+	if json.Unmarshal(sig.body, &b) != nil || b.Kind != "prompt" || b.Head != "q1 A안" || b.Seq <= 0 {
+		t.Fatalf("prompt 신호 = %s, 앞부분 · 순번이 실려야 한다", sig.body)
+	}
+	if len(r.spawned) != 1 || !strings.Contains(strings.Join(r.spawned[0], " "), "settle --background --server main --cc "+chatCC+" --seq ") {
+		t.Fatalf("정산 자식 = %v", r.spawned)
+	}
+	if got := r.files(".emit"); len(got) != 1 {
+		t.Fatalf("출력 시도 기록 = %v", got)
+	}
+}
+
+// exact → 자식이 /act 를 한 번(결박 칸: 스냅숏의 차례 · 세대 · 보기 지문, 다시 읽은 개정) 보내고, 다시 돌아도 안 보낸다. 보드 답 출력 시도도
+// 보고한다(한 번).
+func TestSettleChildActsOnceForExact(t *testing.T) {
+	r := newChatRig(t)
+	r.deliveries = `[{"id":"0123456789ab","project":"testproj","item":"q9","title":"t","choice":"예","state":"pending","chosen_at":"2026-01-01T00:00:00Z","closes":true}]`
+	r.prompt("q1 A안")
+	r.settleLast()
+	r.settleLast()
+	if n := r.count("POST", "/act"); n != 1 {
+		t.Fatalf("/act %d 번 - 한 번이어야 한다", n)
+	}
+	act := r.last("POST", "/act")
+	var body map[string]any
+	_ = json.Unmarshal(act.body, &body)
+	if body["action"] != "choose" || body["via"] != "chat" || body["interp"] != "exact" || body["choice"] != chatOptions[0] ||
+		body["expected_turn"] != 11.0 || body["expect_mark"] != 20.0 || body["expected_rev"] != 4.0 || body["opts_hash"] != judge.OptsHash(chatOptions) ||
+		body["session"] != "S1" || body["session_cc"] != chatCC || body["seq"].(float64) <= 0 || !strings.HasPrefix(act.key, "fd-chat-") {
+		t.Fatalf("/act 본문 = %s (키 %q)", act.body, act.key)
+	}
+	if n := r.count("POST", "/emitted"); n != 1 {
+		t.Fatalf("출력 시도 보고 %d 번", n)
+	}
+	if got := r.files(".settled.json"); len(got) != 1 {
+		t.Fatalf("정산 결과 = %v", got)
+	}
+}
+
+// 후보 → 같은 UPS 에 확인 줄, 하네스 출처(기상 턴)에는 다시 싣고, 다음 사람 출처 프롬프트에서 거둔다. 자식은 후보를 /act candidate 로 쓴다.
+func TestCandidateConfirmLineLastsUntilTheNextHumanPrompt(t *testing.T) {
+	r := newChatRig(t)
+	out := r.prompt("A안으로 해")
+	if !strings.Contains(out, "[fd 확인 #c") {
+		t.Fatalf("후보인데 확인 줄이 없다: %q", out)
+	}
+	r.settleLast()
+	var body map[string]any
+	_ = json.Unmarshal(r.last("POST", "/act").body, &body)
+	if body["action"] != "candidate" || !judge.CandidateTokenOK(fmt.Sprint(body["candidate"])) {
+		t.Fatalf("후보 쓰기 = %v", body)
+	}
+	if out := r.prompt("<task-notification>\n<task-id>x</task-id>\n</task-notification>"); !strings.Contains(out, "[fd 확인 #c") {
+		t.Fatalf("기상 턴이 확인 줄을 먹었다: %q", out)
+	}
+	if out := r.prompt("고마워"); strings.Contains(out, "[fd 확인") {
+		t.Fatalf("다음 사람 프롬프트 뒤에도 확인 줄이 남았다: %q", out)
+	}
+}
+
+// 보드 답 주입은 기상 턴(하네스 출처)에도 싣는다.
+func TestDeliveryInjectedOnAWakeTurn(t *testing.T) {
+	r := newChatRig(t)
+	r.deliveries = `[{"id":"0123456789ab","project":"testproj","item":"q9","title":"t","choice":"예","state":"pending","chosen_at":"2026-01-01T00:00:00Z","closes":false}]`
+	out := r.prompt("<task-notification>\n<task-id>x</task-id>\n</task-notification>")
+	if !strings.Contains(out, "#d0123456789ab") || !strings.Contains(out, "fd pick q9") {
+		t.Fatalf("기상 턴에 보드 답이 없다: %q", out)
+	}
+}
+
+// 프롬프트 앞부분은 사람 출처 · 사람 손 「예」만, 가린 뒤 60자다.
+func TestPromptHeadOnlyForHumanTurns(t *testing.T) {
+	secret := "password: " + strings.Repeat("s3cr3t", 6)
+	cases := []struct {
+		name, attended, text string
+		want                 bool
+	}{
+		{"사람 · 예", "1", "이 카드를 먼저 봐 " + secret + strings.Repeat(" 덧붙임", 20), true},
+		{"기상 턴", "1", "<task-notification>\n</task-notification>", false},
+		{"사람 손 모름", "", "이 카드를 먼저 봐", false},
+	}
+	for _, c := range cases {
+		r := newChatRig(t)
+		r.attended = c.attended
+		r.prompt(c.text)
+		var b beatReq
+		_ = json.Unmarshal(r.last("POST", "/signals").body, &b)
+		if (b.Head != "") != c.want {
+			t.Fatalf("%s: 앞부분 %q", c.name, b.Head)
+		}
+		if c.want && (strings.Contains(b.Head, "s3cr3t") || len([]rune(b.Head)) > judge.QuoteRunes) {
+			t.Fatalf("%s: 앞부분이 가려지지 · 잘리지 않았다: %q", c.name, b.Head)
+		}
+	}
+}
+
+// 서버가 능력 표지를 안 내면(옛 서버) 새 기능을 안 켠다: 앞부분 · 물음 · 자식 0, 접수는 남는다.
+func TestPromptLeavesOldServersAlone(t *testing.T) {
+	r := newChatRig(t)
+	r.hz = `{"ok":true}`
+	r.prompt("q1 A안")
+	var b beatReq
+	_ = json.Unmarshal(r.last("POST", "/signals").body, &b)
+	if b.Head != "" || len(r.spawned) != 0 || strings.Contains(r.last("GET", "/notices").path, "x") {
+		t.Fatalf("옛 서버에 새 기능을 켰다: head=%q spawned=%v", b.Head, r.spawned)
+	}
+	if len(r.files(".in.json")) != 1 {
+		t.Fatal("접수는 남아야 한다")
+	}
+}
+
+// 403 이면 그 대화의 채팅 답을 끈다(다음 UPS 는 판정 · 확인 줄을 안 낸다). 한 번 보낸 같은 키 재시도의 403 은 끄지 않고 결과 모름이다.
+func TestForbiddenTurnsChatAnswersOff(t *testing.T) {
+	r := newChatRig(t)
+	r.actStatus = http.StatusForbidden
+	r.prompt("q1 A안")
+	r.settleLast()
+	if _, err := os.Stat(filepath.Join(r.ccDir(), "chat.off")); err != nil {
+		t.Fatalf("403 뒤 chat.off 가 없다: %v", err)
+	}
+	if out := r.prompt("A안으로 해"); strings.Contains(out, "[fd 확인") {
+		t.Fatalf("꺼진 대화에 확인 줄을 냈다: %q", out)
+	}
+
+	r2 := newChatRig(t)
+	r2.prompt("q1 A안")
+	seq := strings.TrimSuffix(r2.files(".in.json")[0], ".in.json")
+	if err := os.WriteFile(filepath.Join(r2.ccDir(), seq+".try"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r2.actStatus = http.StatusForbidden
+	r2.settleLast()
+	var st turnSettled
+	b, _ := os.ReadFile(filepath.Join(r2.ccDir(), seq+".settled.json"))
+	if json.Unmarshal(b, &st) != nil || st.Result != settledUnknown {
+		t.Fatalf("재시도 403 의 정산 = %+v, unknown 이어야 한다", st)
+	}
+	if _, err := os.Stat(filepath.Join(r2.ccDir(), "chat.off")); err == nil {
+		t.Fatal("재시도 403 이 채팅 답을 껐다")
+	}
+}
+
+// 같은 카드 · 같은 차례의 미정산 둘이면 마지막만 적는다(앞 것은 superseded).
+func TestSettleKeepsOnlyTheLastAnswer(t *testing.T) {
+	r := newChatRig(t)
+	r.prompt("q1 A안")
+	if len(r.spawned) != 1 {
+		t.Fatalf("정산 자식 = %v", r.spawned)
+	}
+	first := r.spawned[0]
+	r.prompt("q1 B안")
+	var out, errb bytes.Buffer
+	run(first, envOf(r.env()), strings.NewReader(""), &out, &errb)
+	if n := r.count("POST", "/act"); n != 0 {
+		t.Fatalf("앞 답이 /act 를 %d 번 보냈다", n)
+	}
+	r.settleLast()
+	var body map[string]any
+	_ = json.Unmarshal(r.last("POST", "/act").body, &body)
+	if r.count("POST", "/act") != 1 || body["choice"] != chatOptions[1] {
+		t.Fatalf("마지막 답 쓰기 = %v", body)
+	}
+}
+
+// 수령 표지는 주입 기록(hook_additional_context)에서 글자 경계까지 맞을 때만 찾는다.
+func TestFindDeliveryMarkers(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	lines := `{"type":"user","message":"#d0123456789ab"}` + "\n" +
+		`{"attachment":{"type":"hook_additional_context","content":["[fd 보드 답 #d0123456789abc] x"]}}` + "\n" +
+		`{"attachment":{"type":"hook_additional_context","content":["[fd 보드 답 #dfedcba987654] y"]}}` + "\n"
+	if err := os.WriteFile(p, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := findDeliveryMarkers(p, 0, []string{"0123456789ab", "fedcba987654"})
+	if err != nil || got["0123456789ab"] || !got["fedcba987654"] {
+		t.Fatalf("찾은 표지 = %v (%v)", got, err)
+	}
+}
+
+// 분리 자식은 부모 훅의 프로세스 묶음이 SIGKILL 로 죽어도 정산을 끝낸다: 실제 바이너리로 훅을 돌리고, 자식이 능력 표지를 묻는 동안
+// (서버가 붙잡아 둔다) 훅의 묶음 전체를 죽인 뒤 풀어 /act 가 오는지 본다.
+func TestSettleChildSurvivesParentSIGKILL(t *testing.T) {
+	r := newChatRig(t)
+	root, err := turnRoot(r.state, agentTestServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// UPS 는 캐시로 능력을 읽는다 - 붙잡는 /healthz 는 자식만 친다.
+	if err := writeTurnJSON(root, "caps.json", chatCaps{At: time.Now().UTC(), Asks: true, ActBinding: true, Deliveries: true, ChatAnswers: true}); err != nil {
+		t.Fatal(err)
+	}
+	root.close()
+	gate := make(chan struct{})
+	r.mu.Lock()
+	r.hzGate = gate
+	r.mu.Unlock()
+	released := false
+	defer func() {
+		if !released {
+			close(gate)
+		}
+	}()
+	payload, _ := json.Marshal(map[string]string{"session_id": chatCC, "cwd": r.cwd, "prompt": "q1 A안"})
+	cmd := exec.Command(testBinary(t), "hook", "user-prompt", "--harness", "claude")
+	cmd.Env = []string{"FDT_RUN_AS_FD=1", "PATH=" + os.Getenv("PATH")}
+	for k, v := range r.env() {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	cmd.Dir = r.cwd
+	cmd.Stdin = bytes.NewReader(payload)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pgid := cmd.Process.Pid
+	select {
+	case <-r.hzHit:
+	case <-time.After(15 * time.Second):
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		_ = cmd.Wait()
+		t.Fatal("정산 자식이 능력 표지를 묻지 않았다(자식을 안 띄웠다)")
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	_ = cmd.Wait()
+	close(gate)
+	released = true
+	deadline := time.Now().Add(15 * time.Second)
+	for r.count("POST", "/act") == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := r.count("POST", "/act"); n != 1 {
+		t.Fatalf("부모 묶음 SIGKILL 뒤 /act %d 번 - 자식이 정산을 끝내야 한다", n)
+	}
+	// 자식이 결과 파일을 쓰고 끝날 때까지 기다린다(임시 폴더 정리 전에).
+	for len(r.files(".settled.json")) == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+}

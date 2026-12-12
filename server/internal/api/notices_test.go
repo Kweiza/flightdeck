@@ -175,6 +175,9 @@ func TestNoticesCarryAsksOnlyForAProvenConversation(t *testing.T) {
 	if v, ok := decodeBody(t, h)["deliveries"].(bool); !ok || !v {
 		t.Fatalf("healthz deliveries: %s", h.Body.String())
 	}
+	if v, ok := decodeBody(t, h)["chat_answers"].(bool); !ok || !v {
+		t.Fatalf("healthz chat_answers: %s", h.Body.String())
+	}
 }
 
 // 보드 답 전달 보고(POST /api/v1/deliveries/{id}/emitted · /received)는 대화 칸이 없으면 400 bad_delivery, 대화 증명이 안 서는 주체(여기서는

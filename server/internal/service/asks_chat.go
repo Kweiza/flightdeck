@@ -30,8 +30,8 @@ func ChatAsksOf(a *NoticeAsks) judge.ChatAsks {
 	return out
 }
 
-// chatCardOf 는 물음 카드 한 장의 판정 꼴이다. 지금 후보 토큰은 asks 칸에 아직 없다(빈 글 - 「예」 승격은 서지 않는다).
+// chatCardOf 는 물음 카드 한 장의 판정 꼴이다. 지금 후보 토큰은 칸 그대로다(옛 서버는 칸이 없어 빈 글 - 「예」 승격이 서지 않는다).
 func chatCardOf(c AskCard) judge.ChatCard {
 	return judge.ChatCard{Project: c.Project, Item: c.Item, AskedTurn: c.AskedTurn, AskedMark: c.AskedMark, OptsHash: c.OptsHash,
-		Options: board.ChatOptions(c.Options, c.Recommend)}
+		Options: board.ChatOptions(c.Options, c.Recommend), Candidate: c.Candidate}
 }

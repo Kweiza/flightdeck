@@ -162,7 +162,8 @@ func TestChatAnswersGolden(t *testing.T) {
 			}
 			allChosen = allChosen && tg[i].Choice != ""
 		}
-		wantToken := got.Kind == judge.MatchCandidate && allChosen
+		// 후보는 새 토큰을 내고, 승격 확정(confirmed)은 승격한 후보의 토큰을 돌려준다(/act choose 에 candidate 로 싣는다).
+		wantToken := (got.Kind == judge.MatchCandidate || got.Interp == judge.InterpConfirmed) && allChosen
 		if (got.Token != "") != wantToken || wantToken && !regexp.MustCompile(`^c[0-9a-f]{8}$`).MatchString(got.Token) {
 			t.Errorf("%s: 토큰 %q (있어야 함 %v)", g.Name, got.Token, wantToken)
 		}

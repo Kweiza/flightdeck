@@ -271,6 +271,23 @@ func (d *privDir) open(name string, flag int, perm os.FileMode) (*os.File, error
 
 // writeAtomic 은 d 안의 name 을 data 로 바꾼다 - 같은 폴더에 호출마다 다른 임시 이름(0600, 없을 때만 만든다)으로 쓰고 rename 한다.
 func (d *privDir) writeAtomic(name string, data []byte) error {
+	return d.writeTemp(name, data, false, renameAt)
+}
+
+// writeDurable 은 writeAtomic 에 fsync 를 더한 것이다(내용을 디스크에 내린 뒤 rename) - 훅이 죽어도 남아야 할 기록(채팅 답 접수 · 보강)의 꼴.
+func (d *privDir) writeDurable(name string, data []byte) error {
+	return d.writeTemp(name, data, true, renameAt)
+}
+
+// writeExclusive 는 name 이 없을 때만 data 로 만든다(fsync 한 임시 파일을 link 로 잇는다 - 있으면 os.ErrExist 로 풀리고 아무것도 안
+// 바꾼다). 같은 이름을 두 쓰기가 동시에 골라도 하나만 서고 진 쪽은 새 이름으로 다시 고른다(채팅 답 접수 번호의 O_EXCL).
+func (d *privDir) writeExclusive(name string, data []byte) error {
+	return d.writeTemp(name, data, true, linkAt)
+}
+
+// writeTemp 는 세 쓰기의 몸이다: 호출마다 다른 임시 이름(0600, O_EXCL)에 쓰고(durable 이면 fsync), place(rename · link)로 놓고, 임시 이름을
+// 지운다(link 는 임시 이름이 남는다 - rename 은 이미 없다).
+func (d *privDir) writeTemp(name string, data []byte, durable bool, place func(*privDir, string, string) error) error {
 	var raw [8]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return err
@@ -284,14 +301,20 @@ func (d *privDir) writeAtomic(name string, data []byte) error {
 	if werr == nil {
 		werr = f.Chmod(0o600)
 	}
+	if werr == nil && durable {
+		werr = f.Sync()
+	}
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = renameAt(d, tmp, name)
+		werr = place(d, tmp, name)
 	}
+	_ = removeAt(d, tmp) // rename 뒤에는 이미 없다(없음은 무시)
 	if werr != nil {
-		_ = removeAt(d, tmp)
+		if errors.Is(werr, os.ErrExist) {
+			return fmt.Errorf("이미 있다(%s): %w", clip(d.join(name), 200), os.ErrExist)
+		}
 		return fmt.Errorf("못 썼다(%s): %w", clip(d.join(name), 200), werr)
 	}
 	return nil

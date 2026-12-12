@@ -259,7 +259,7 @@ func (a *App) sessionEnvName() string {
 func (a *App) tail(ctx context.Context, ov mcpsrv.OverlapTail) string {
 	in := mcpsrv.TailInput{Banner: a.notice, Now: a.now()}
 	ov.Apply(&in)
-	n, err := a.recentNotes(ctx)
+	n, err := a.recentNotes(ctx, "")
 	if err != nil {
 		// 못 읽었으면 **못 읽었다고 한다.** 조용히 비우면 "알림 없음"과 구별되지 않는다.
 		in.NotesError = clip(err.Error(), 300)
@@ -288,13 +288,18 @@ func (a *App) printTailWith(ctx context.Context, out io.Writer, ov mcpsrv.Overla
 // 저장 계층을 직접 안 읽는다 — 클라이언트는 서버 머신이 아닐 수 있다(설계 원칙 ③).
 // 자기 세션 것을 빼는 것과 상한은 mcpsrv.FilterNotes 가 쥔다: 같은 판정을 여기 다시
 // 쓰면 두 벌이 표류한다.
-func (a *App) recentNotes(ctx context.Context) (service.Notices, error) {
+//
+// askCC 가 있으면 이 대화(세션 행 a.cli.Session 을 그 cc 로 방금 연 대화) 몫 물음(asks)도 함께 읽는다 - 채팅 답 정산 · 보드 답 전달의 재료.
+func (a *App) recentNotes(ctx context.Context, askCC string) (service.Notices, error) {
 	if strings.TrimSpace(a.proj.ID) == "" {
 		return service.Notices{}, nil
 	}
 	path := fmt.Sprintf("/api/v1/notices?project=%s&limit=20", urlValue(a.proj.ID))
 	if s := strings.TrimSpace(a.cli.Session); s != "" { // 꼬리 셈은 부른 세션이 조정 세션일 때만 실린다(service.NotifyTailOf)
 		path += "&session=" + urlValue(s)
+		if askCC != "" {
+			path += "&session_cc=" + urlValue(askCC)
+		}
 	}
 	rr, err := a.cli.Read(ctx, path)
 	if err != nil {

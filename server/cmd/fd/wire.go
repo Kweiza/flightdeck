@@ -56,6 +56,9 @@ type openReq struct {
 type beatReq struct {
 	Kind  string   `json:"kind"`
 	Paths []string `json:"paths,omitempty"`
+	// Head · Seq 는 prompt 신호의 사람 프롬프트 앞부분(가린 뒤 자른 조각)과 접수 순번이다 - 서버 표지 chat_answers 가 있을 때만 싣는다.
+	Head string `json:"prompt_head,omitempty"`
+	Seq  int64  `json:"seq,omitempty"`
 }
 
 type addReq struct {

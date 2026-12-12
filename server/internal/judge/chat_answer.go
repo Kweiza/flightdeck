@@ -152,7 +152,8 @@ type ChatTarget struct {
 	Prior     string `json:"prior,omitempty"`
 }
 
-// ChatMatch 는 채팅 답 판정 결과다. Token 은 후보이고 모든 대상의 보기가 정해졌을 때만 있다(확인 줄 · 서버 후보 표지의 열쇠). Span 은
+// ChatMatch 는 채팅 답 판정 결과다. Token 은 후보이고 모든 대상의 보기가 정해졌을 때(확인 줄 · 서버 후보 표지의 열쇠), 또는 「예」 승격
+// (InterpConfirmed)일 때 승격한 확인 줄의 토큰이다(쓰기가 카드의 지금 후보와 다시 대조한다). Span 은
 // 판정에 쓴 원문 범위다(인용 자리).
 type ChatMatch struct {
 	Kind    MatchKind    `json:"kind"`
@@ -647,7 +648,7 @@ func (m matcher) promote() (ChatMatch, bool) {
 			return ChatMatch{}, false
 		}
 	}
-	return ChatMatch{Kind: MatchExact, Interp: InterpConfirmed, Targets: slices.Clone(hit.Targets)}, true
+	return ChatMatch{Kind: MatchExact, Interp: InterpConfirmed, Targets: slices.Clone(hit.Targets), Token: hit.Token}, true
 }
 
 // yes 는 승격이 아닌 「응」 류다: 응답에 다른 질문이 있었으면 none, 제시 카드가 하나이고 추천이 하나면 그 추천의 후보, 아니면 none.

@@ -499,7 +499,7 @@ type cliDoException struct {
 }
 
 // knownCliDoWrites 는 지금 정당화된 a.cli.do 호출 셋이다(키 = 감싸는 함수 이름).
-// 다섯째가 생기면 아래 TestCliDoWriteCallsAreKnownAndJustified 가 그 자리에서 빨개진다 —
+// 새 호출이 생기면 아래 TestCliDoWriteCallsAreKnownAndJustified 가 그 자리에서 빨개진다 —
 // judgeOfflineGhostExceptions 와 같은 어법으로 reason 을 필수 필드로 둔다.
 var knownCliDoWrites = map[string]cliDoException{
 	"openSession": {"세션 열기는 고정 키를 쓰지 않는다 — 응답에 지금 상태(신규 여부·선점 " +
@@ -518,6 +518,11 @@ var knownCliDoWrites = map[string]cliDoException{
 		"Client.Write 의 멱등 키는 아무 뜻이 없고, 오프라인 큐에 쌓으면 재생 때 코드가 아무도 안 보는 응답으로 사라진다. " +
 		"부트스트랩은 사람이 한 번 손으로 부르는 일이라 미도달이면 그 자리에서 실패를 보이는 것이 맞다. " +
 		"그리고 정책표(JudgeOffline)는 이 명령을 몰라 거절한다."},
+	"postAct": {"채팅 답 정산 자식의 /act 다. 멱등 키는 (대화 · 접수 순번 · 카드 · 물은 차례 · 동작)에서 낸 고정 값이라(actKey) 프로세스가 " +
+		"바뀌어도 같은 키로 다시 보내야 한다 - Client.Write 의 키 정책(IdempotencyStable)은 본문에서 키를 내 이 값을 못 싣는다. 오프라인 큐도 " +
+		"안 쓴다: 다시 보내기는 로컬 접수 기록(settled 없음 · 훑기)이 맡고, 큐로 재생하면 그 사이 바뀐 카드에 낡은 기대값을 민다."},
+	"postDelivery": {"보드 답 전달 보고(emitted · received)다. postAct 와 같은 까닭이다 - 키가 (전달 id · 접수 순번)에서 낸 고정 값이고, " +
+		"다시 보내기는 로컬 출력 기록(.emit)이 맡는다."},
 }
 
 // TestCliDoWriteCallsAreKnownAndJustified 는 I-4 를 잰다: a.cli.do 로 직접 나가는 서버

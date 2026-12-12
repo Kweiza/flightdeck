@@ -75,7 +75,7 @@ func TestCachedNoticesDropTheAsks(t *testing.T) {
 	app := newApp(envOf(env), quietLogger(), t.TempDir(), strings.NewReader(""))
 	b := newMCPBackend(app)
 	ctx := context.Background()
-	live, err := app.recentNotes(ctx)
+	live, err := app.recentNotes(ctx, "")
 	if err != nil || live.Asks == nil || len(live.Asks.Open) != 1 || live.Asks.Open[0].AskedMark != 9 {
 		t.Fatalf("살아 있는 CLI 꼬리: %+v %v", live.Asks, err)
 	}
@@ -83,7 +83,7 @@ func TestCachedNoticesDropTheAsks(t *testing.T) {
 		t.Fatalf("살아 있는 MCP 공지: %+v %v", n.Asks, err)
 	}
 	srv.Close()
-	cached, err := app.recentNotes(ctx)
+	cached, err := app.recentNotes(ctx, "")
 	if err != nil || len(cached.Notes) != 1 || cached.Asks != nil {
 		t.Fatalf("캐시 CLI 꼬리: notes=%d asks=%+v err=%v", len(cached.Notes), cached.Asks, err)
 	}
