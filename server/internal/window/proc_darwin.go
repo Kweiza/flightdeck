@@ -28,24 +28,33 @@ func PPidOf(pid int) (int, error) {
 
 // ExecPathOf 는 그 프로세스를 띄운 실행 파일 경로다(kern.procargs2 의 첫 문자열 - 실행할 때 쓴 경로 그대로, 심볼릭 링크를 안 푼다).
 // ps comm 은 쓰지 않는다 - 16자에서 잘린다.
+// ★ argv 꼴(빈 argv[0] · argc 모자람)에 안 묶는다 - 실행 경로는 첫 NUL 까지면 선다(ProcArgs2Exec). 묶으면 argv 가 이상한 사이
+// 프로세스 하나가 이름 비교를 모름으로 만든다.
 func ExecPathOf(pid int) (string, error) {
-	exec, _, err := procArgs(pid)
-	return exec, err
+	raw, err := procArgs2Raw(pid)
+	if err != nil {
+		return "", err
+	}
+	return ProcArgs2Exec(raw)
 }
 
 // ArgvOf 는 그 프로세스의 구조화된 argv 다(kern.procargs2 의 argv 배열). 공백으로 이은 ps args 는 낱말 경계를 잃는다.
 func ArgvOf(pid int) ([]string, error) {
-	_, argv, err := procArgs(pid)
+	raw, err := procArgs2Raw(pid)
+	if err != nil {
+		return nil, err
+	}
+	_, argv, err := ParseProcArgs2(raw)
 	return argv, err
 }
 
-func procArgs(pid int) (string, []string, error) {
+func procArgs2Raw(pid int) ([]byte, error) {
 	if pid <= 0 {
-		return "", nil, fmt.Errorf("pid %d 는 프로세스가 아니다", pid)
+		return nil, fmt.Errorf("pid %d 는 프로세스가 아니다", pid)
 	}
 	raw, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil {
-		return "", nil, fmt.Errorf("pid %d 의 procargs2 를 못 읽었다: %w", pid, err)
+		return nil, fmt.Errorf("pid %d 의 procargs2 를 못 읽었다: %w", pid, err)
 	}
-	return ParseProcArgs2(raw)
+	return raw, nil
 }

@@ -2,6 +2,7 @@ package judge
 
 import (
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -146,7 +147,8 @@ const (
 	PrintUnsure                   // 그 낱말이 있는데 옵션인지 앞 옵션의 값인지 못 가른다
 )
 
-// claudeValueOpts 는 하네스(claude) 명령줄에서 값을 **반드시** 받는 옵션이다(`claude --help` 의 `<값>` · `<값...>`). 명령줄 해석기는 이
+// claudeValueOpts 는 하네스(claude) 명령줄에서 값을 **반드시** 받는 옵션이다(`claude --help` 의 `<값>` · `<값...>`, 그리고 도움말에는
+// 안 나오지만 CLI 문서 · SDK 가 쓰는 것 - 둘째 줄). 명령줄 해석기는 이
 // 옵션 뒤 낱말을 「-」로 시작해도 값으로 먹는다 - `--append-system-prompt -p` 의 -p 는 시스템 프롬프트 글이다. 여러 값(`<값...>`)은 첫 값만
 // 이렇게 먹고 그 뒤로는 「-」로 시작하는 낱말에서 멈추므로 첫 값 하나만 건너뛰면 된다.
 var claudeValueOpts = setOf(
@@ -155,6 +157,7 @@ var claudeValueOpts = setOf(
 	"--input-format", "--json-schema", "--max-budget-usd", "--mcp-config", "--model", "-n", "--name", "--output-format",
 	"--permission-mode", "--permission-prompts", "--plugin-dir", "--plugin-url", "--remote-control-session-name-prefix",
 	"--session-id", "--setting-sources", "--settings", "--system-prompt", "--system-prompt-snapshot", "--tools",
+	"--max-turns", "--permission-prompt-tool", "--system-prompt-file", "--append-system-prompt-file", "--max-thinking-tokens", "--resume-session-at",
 )
 
 // claudeNoValueOpts 는 값을 안 먹는 옵션이다: 값이 없는 옵션과, 값이 있어도 「-」로 시작하는 다음 낱말은 안 먹는 옵션(`[값]`)이다.
@@ -192,6 +195,10 @@ func PrintMode(argv []string) PrintSense {
 		a := args[i]
 		switch {
 		case a == "--":
+			// 앞에 모르는 옵션이 있었으면 그 옵션이 「--」를 값으로 먹었을 수 있다 - 그 뒤에 후보가 있으면 못 가른다.
+			if unsure && (slices.Contains(args[i+1:], "-p") || slices.Contains(args[i+1:], "--print")) {
+				return PrintUnsure
+			}
 			return PrintNo
 		case a == "-p" || a == "--print":
 			if unsure {

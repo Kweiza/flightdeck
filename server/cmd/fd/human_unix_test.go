@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -202,6 +204,20 @@ func TestLegacyKnobRetiresARegisteredWrapperSession(t *testing.T) {
 				t.Fatalf("전제: 손잡이 전 훑기 = %v, 래퍼 세션 %s 하나여야 한다", got, r.FdSession)
 			}
 
+			// 대조: 같은 cc 를 다시 쓰는 다른 프로세스(`claude -p -r <cc>` - 제 소켓 · 아니오(print))의 훅은 남의 산 등록을 내리지 않는다.
+			printObs := wrapperObs()
+			printObs.Argv = []string{"claude", "-p", "-r", "cc-r", "hi"}
+			withProbe(t, printObs)
+			other := newFakeSock(t, filepath.Join(shortDir(t), "p.sock"))
+			penv := maps.Clone(env)
+			penv[EnvMessagingSocket] = other.path
+			if code, out := h.runEnv(penv, hookPayload("UserPromptSubmit", "cc-r", "/tmp"), "hook", "user-prompt", "--harness", "claude"); code != 0 {
+				t.Fatalf("같은 cc 다른 프로세스 user-prompt %d: %s", code, out)
+			}
+			if r2, ok := h.receiver("cc-r"); !ok || r2.ended() {
+				t.Fatalf("같은 cc 다른 프로세스의 훅 뒤 받는 곳 = %s, 산 등록 그대로여야 한다", regLine(r2, ok))
+			}
+
 			// 대조: 모름(관측 실패)인 프롬프트는 산 등록을 내리지 않는다.
 			withProbe(t, window.ClaudeObs{Why: window.ClaudeBudget})
 			if code, out := h.runEnv(env, hookPayload("UserPromptSubmit", "cc-r", "/tmp"), "hook", "user-prompt", "--harness", "claude"); code != 0 {
@@ -227,6 +243,27 @@ func TestLegacyKnobRetiresARegisteredWrapperSession(t *testing.T) {
 				t.Fatalf("끈 뒤 훑기 = %v, 래퍼 세션이 후보에서 빠져야 한다", got)
 			}
 		})
+	}
+}
+
+// 등록이 없는 조정 세션 아닌 훅(-p 작업자)은 받는 곳 폴더를 만들지도 차례를 받지도 않는다 - 작업자마다 파일을 남기지 않는다.
+func TestPrintWorkerLeavesNoReceiverFolder(t *testing.T) {
+	h := newHarness(t)
+	h.nameServer()
+	o := wrapperObs()
+	o.Argv = []string{"claude", "-p", "hi"}
+	withProbe(t, o)
+	s := newFakeSock(t, filepath.Join(shortDir(t), "w.sock"))
+	env := inboxEnv(h, map[string]string{"CLAUDE_CODE_SESSION_ATTENDED": "0", "CLAUDE_CODE_ENTRYPOINT": "orca", EnvMessagingSocket: s.path})
+	if code, out := h.runEnv(env, sessionStartPayload("cc-w", "/tmp"), "hook", "session-start", "--harness", "claude"); code != 0 {
+		t.Fatalf("session-start %d: %s", code, out)
+	}
+	if code, out := h.runEnv(env, hookPayload("UserPromptSubmit", "cc-w", "/tmp"), "hook", "user-prompt", "--harness", "claude"); code != 0 {
+		t.Fatalf("user-prompt %d: %s", code, out)
+	}
+	dir := filepath.Join(agentRoot(envOf(h.env), h.home), sessionsDirName, agentTestServer)
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("-p 작업자 훅 뒤 받는 곳 폴더 %v, 없어야 한다", err)
 	}
 }
 

@@ -129,4 +129,8 @@ func TestArgvOfEmptyArgv0RealProcess(t *testing.T) {
 			t.Fatalf("darwin 빈 argv[0] = %q, 오류여야 한다(채움과 못 가른다)", argv)
 		}
 	}
+	// 실행 경로는 argv 꼴과 따로 읽힌다(사이 프로세스 이름 비교가 argv 꼴 때문에 모름이 되지 않는다).
+	if ex, err := ExecPathOf(cmd.Process.Pid); err != nil || filepath.Base(ex) != filepath.Base(os.Args[0]) {
+		t.Fatalf("빈 argv[0] 프로세스의 실행 경로 = %q (%v)", ex, err)
+	}
 }

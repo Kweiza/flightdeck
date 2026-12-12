@@ -116,6 +116,12 @@ func TestPrintMode(t *testing.T) {
 		{[]string{"claude", "--hidden-flag", "x", "--verbose", "-p"}, PrintUnsure},
 		{[]string{"claude", "-pp"}, PrintUnsure},
 		{[]string{"claude", "-cp"}, PrintUnsure},
+		// 도움말에 없는 값 옵션도 값을 먹는다(SDK 꼴: 옵션들 · --print · -- · 프롬프트).
+		{[]string{"claude", "--max-turns", "5", "--permission-prompt-tool", "stdio", "--print", "--", "hi"}, PrintYes},
+		{[]string{"claude", "--system-prompt-file", "-p"}, PrintNo},
+		// 모르는 옵션 뒤 「--」는 그 옵션의 값일 수 있다 - 뒤의 후보는 못 가른다. 대조: 모르는 옵션이 없으면 「--」 뒤는 위치 인자다.
+		{[]string{"claude", "--hidden-flag", "--", "-p"}, PrintUnsure},
+		{[]string{"claude", "--hidden-flag", "--", "hi"}, PrintNo},
 		// 후보가 없으면 모르는 옵션이 있어도 없음이다.
 		{[]string{"claude", "--hidden-flag", "x"}, PrintNo},
 		{[]string{"claude", "-cv"}, PrintNo},

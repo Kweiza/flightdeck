@@ -350,13 +350,11 @@ const (
 
 // receiverTurn 은 이 훅의 받는 곳 차례다. 적을 세션이 아니면(조정 세션 아님 · cc 꼴 · 서버 항목 없음) 빈 값이고, 적을 세션인데 폴더 ·
 // 차례를 못 받았으면 failed 만 참이다. dir 은 차례를 받은 받는 곳 폴더의 핸들이다(고치기도 그 폴더에 한다) - 훅이 끝날 때 close 한다.
-// retire 는 「이제 조정 세션이 아니라고 확정됐는데 이 cc 의 산 등록이 남았다」다 - 어느 이벤트든 끝 표지로 내린다(registerReceiver).
 type receiverTurn struct {
 	dir        *privDir
 	cc, socket string
 	k          int64
 	failed     bool
-	retire     bool
 }
 
 func (t receiverTurn) close() { t.dir.close() }
@@ -372,7 +370,8 @@ func (a *App) receiverTurn(p HookPayload) receiverTurn {
 		return receiverTurn{}
 	}
 	if why != "" {
-		return a.retireTurn(why, cc, server)
+		a.retireReceiver(why, cc, server)
+		return receiverTurn{}
 	}
 	dir, err := regFolder(agentRoot(a.env, homeDir(a.env)), server)
 	if err != nil {
@@ -388,35 +387,46 @@ func (a *App) receiverTurn(p HookPayload) receiverTurn {
 	return receiverTurn{dir: dir, cc: cc, socket: sock, k: k}
 }
 
-// retireTurn 은 조정 세션이 아닌 훅(why)의 차례다: 사람 손 판정이 **확정된 아니오**(끄는 손잡이 · -p · 옛 규칙의 아니오)이고 이 cc 의 산
-// 등록이 남아 있을 때만 끝 표지를 쓸 차례를 받는다. 그 밖은 빈 값이다.
+// retireReceiver 는 조정 세션이 아닌 훅(why)이 **자기** 산 받는 곳을 끝 표지로 내린다: 사람 손 판정이 확정된 아니오(끄는 손잡이 · -p ·
+// 옛 규칙의 아니오)이고, 이 cc 의 산 등록이 이 프로세스의 받는 소켓(그 경로의 소켓 객체)에 묶여 있을 때만이다.
 //
 // ★ 등록은 fd agent 가 다시 판정하지 않고 서버 사다리 후보로 올린다(scanSessions) - 판정이 바뀐 세션(래퍼 세션을 등록한 뒤 끄는 손잡이를
 // 켬)의 등록을 두면 소켓이 살아 있는 동안 옛 attended=참이 계속 올라간다. 그래서 다음 훅이 내린다.
+// ★ 같은 cc 를 다른 프로세스가 쓸 수 있다(`claude -p -r <cc>` 는 그 대화 id 를 다시 쓴다). 그 프로세스의 아니오가 산 조정 세션의 등록을
+// 지우지 않게, 등록의 소켓이 이 프로세스의 것일 때만 내린다.
 // ★ 모름은 내리지 않는다 - 관측이 한 번 늦거나 실패했다고 산 조정 세션의 받는 곳을 지우지 않는다(원장의 모름 규율과 같다).
 // ★ 등록이 없으면 폴더를 만들지도 차례를 받지도 않는다 - 조정 세션이 아닌 훅(-p 작업자)마다 파일을 남기지 않는다.
-func (a *App) retireTurn(why, cc, server string) receiverTurn {
+// ★ 차례를 받은 그 자리에서 내린다(서버 응답을 기다리지 않는다) - 끝 표지에는 원장 세션 좌표가 필요 없고, 서버가 느리면 등록이 남는다.
+func (a *App) retireReceiver(why, cc, server string) {
 	if why != judge.CoordUnattended || a.harness != model.HarnessClaude || a.human().Verdict.Verdict == judge.HumanUnknown {
-		return receiverTurn{}
+		return
 	}
-	if JudgeServerName(server) != nil {
-		return receiverTurn{}
+	sock, _ := a.env(EnvMessagingSocket)
+	sock = strings.TrimSpace(sock)
+	if sock == "" || JudgeServerName(server) != nil {
+		return
 	}
 	dir, err := openPrivDirExisting(agentRoot(a.env, homeDir(a.env)), sessionsDirName, server)
 	if err != nil {
-		return receiverTurn{}
+		return
 	}
-	if r, err := readReg(dir, cc); err != nil || r.ended() {
-		dir.close()
-		return receiverTurn{}
+	defer dir.close()
+	r, err := readReg(dir, cc)
+	if err != nil || r.ended() {
+		return
+	}
+	if id, ok := sockIDAt(sock); !ok || !sameSockID(r.SockID, &id) {
+		return
 	}
 	k, err := regTakeTick(dir)
-	if err != nil {
-		dir.close()
-		a.log.Warn("받는 곳 차례를 못 받았다 - 판정이 바뀐 세션의 받는 곳을 이 훅은 못 내린다", "error", err.Error())
-		return receiverTurn{failed: true}
+	if err == nil {
+		_, err = regApply(dir, regEventEnd, k, sessionReg{CC: cc}, a.now())
 	}
-	return receiverTurn{dir: dir, cc: cc, k: k, retire: true}
+	if err != nil {
+		a.log.Warn("판정이 바뀐 세션의 받는 곳을 못 내렸다", "error", err.Error())
+		return
+	}
+	a.log.Debug("받는 곳을 내렸다(사람 손 판정이 아니오로 바뀜)", "tick", k, "via", a.human().Verdict.Via)
 }
 
 // registerReceiver 는 차례 t 로 받는 곳을 고치고 결과(recv…)를 낸다(event: regEventStart · regEventPrompt · regEventEnd). fdSession 은 원장
@@ -429,9 +439,6 @@ func (a *App) registerReceiver(ctx context.Context, t receiverTurn, event, fdSes
 		return recvSkipped
 	}
 	reg := sessionReg{CC: t.cc}
-	if t.retire {
-		event = regEventEnd // 판정이 바뀐 세션의 산 등록을 내린다(retireTurn)
-	}
 	if event != regEventEnd {
 		if fdSession == "" {
 			a.log.Debug("받는 곳을 등록하지 않는다", "why", "no_session")
@@ -455,10 +462,7 @@ func (a *App) registerReceiver(ctx context.Context, t receiverTurn, event, fdSes
 		a.log.Warn("받는 곳을 못 고쳤다", "error", err.Error())
 		return recvFailed
 	}
-	a.log.Debug("받는 곳", "result", res, "tick", t.k, "retire", t.retire)
-	if t.retire {
-		return recvSkipped // 이 세션은 받는 곳이 아니다(내렸다)
-	}
+	a.log.Debug("받는 곳", "result", res, "tick", t.k)
 	return recvOf(res)
 }
 

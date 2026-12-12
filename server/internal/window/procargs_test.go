@@ -36,6 +36,10 @@ func TestParseProcArgs2(t *testing.T) {
 			t.Fatalf("실행 경로 %q: %q %v", ex, argv, err)
 		}
 	}
+	// 실행 경로는 argv 꼴과 따로 선다: 빈 argv[0] 버퍼도 실행 경로는 읽힌다(ExecPathOf 가 이것만 쓴다).
+	if ex, err := ProcArgs2Exec(procArgsBuf(2, "/u/bin/claude", "", "-p", "E=1")); err != nil || ex != "/u/bin/claude" {
+		t.Fatalf("빈 argv[0] 버퍼의 실행 경로 = %q %v", ex, err)
+	}
 	for name, b := range map[string][]byte{
 		"짧음":        {1, 0},
 		"argc 음수":   procArgsBuf(-1, "x"),

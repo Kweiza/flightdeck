@@ -24,19 +24,16 @@ const procArgsAlign = 8
 // argv[0] 인지 더 긴 채움인지 못 가르므로 오류다 - 다 건너뛰면 argv 가 한 칸씩 밀려 첫 옵션이 argv[0] 자리(판정이 안 보는 칸)로 간다.
 // ★ argc 개를 다 못 읽으면 오류다 - 반쯤 읽은 argv 로 「-p 없음」을 판정하지 않는다.
 func ParseProcArgs2(b []byte) (exec string, argv []string, err error) {
-	if len(b) < 4 {
-		return "", nil, errors.New("procargs2 가 argc 보다 짧다")
+	exec, err = ProcArgs2Exec(b)
+	if err != nil {
+		return "", nil, err
 	}
 	argc := int(int32(binary.LittleEndian.Uint32(b[:4])))
 	if argc < 0 || argc > procArgsMaxArgc {
 		return "", nil, errors.New("procargs2 의 argc 가 믿을 범위 밖이다")
 	}
 	rest := b[4:]
-	i := bytes.IndexByte(rest, 0)
-	if i <= 0 {
-		return "", nil, errors.New("procargs2 에 실행 경로가 없다")
-	}
-	exec = string(rest[:i])
+	i := len(exec)
 	run := i
 	for run < len(rest) && rest[run] == 0 {
 		run++
@@ -55,6 +52,18 @@ func ParseProcArgs2(b []byte) (exec string, argv []string, err error) {
 		rest = rest[j+1:]
 	}
 	return exec, argv, nil
+}
+
+// ProcArgs2Exec 는 procargs2 버퍼의 실행 경로만 푼다(argc 뒤 첫 NUL 까지). argv 꼴은 안 본다. 순수 함수다.
+func ProcArgs2Exec(b []byte) (string, error) {
+	if len(b) < 4 {
+		return "", errors.New("procargs2 가 argc 보다 짧다")
+	}
+	i := bytes.IndexByte(b[4:], 0)
+	if i <= 0 {
+		return "", errors.New("procargs2 에 실행 경로가 없다")
+	}
+	return string(b[4 : 4+i]), nil
 }
 
 // ParseCmdline 은 리눅스 /proc/<pid>/cmdline 을 NUL 로 가른 argv 다. 순수 함수다(플랫폼 꼬리표 없이 어디서나 시험한다).
