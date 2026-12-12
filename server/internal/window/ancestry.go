@@ -2,6 +2,7 @@ package window
 
 import (
 	"errors"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,6 +61,7 @@ func OSProcs() ProcSeal { return ProcSeal{PPid: PPidOf, Exec: ExecPathOf, Argv: 
 const (
 	ClaudeNoPID       = "no_claude_pid"       // 환경에 CLAUDE_PID 가 없거나 pid 꼴이 아니다
 	ClaudeNotAncestor = "claude_not_ancestor" // 그 pid 가 이 프로세스의 조상 사슬에 없다(물려받은 남의 환경 · 미지원 플랫폼)
+	ClaudeNested      = "claude_nested"       // 이 프로세스와 그 pid 사이에 같은 이름의 하네스가 또 있다(안쪽 하네스가 물려받은 바깥 값)
 	ClaudeNoParent    = "no_parent"           // 하네스의 부모 pid · 실행 경로를 못 읽었다(권한 · 사라짐)
 	ClaudeAdopted     = "adopted"             // 하네스의 부모가 pid 1 이다(부모가 죽어 입양됐다)
 	ClaudeBudget      = "budget"              // 예산 안에 못 끝냈다
@@ -93,6 +95,16 @@ func ObserveClaude(self int, claudeEnv string, seal ProcSeal, maxDepth int) Clau
 	if at < 0 {
 		return ClaudeObs{Why: ClaudeNotAncestor}
 	}
+	// ★ 사이에 같은 이름의 하네스가 또 있으면 CLAUDE_PID 는 안쪽 하네스가 물려받은 바깥 하네스의 값이다 - 그대로 쓰면 바깥 세션의
+	// argv · 부모로 안쪽(대개 -p 작업자)을 판정한다. 하네스는 자기 훅에 자기 pid 를 주므로(실측) 지금은 안 나오는 꼴이지만, 그 약속이
+	// 바뀌어도 조용한 거짓 양성 대신 모름이 되게 막는다. 이름 비교는 모름 쪽으로만 쓴다.
+	if name := execBase(seal, pid); name != "" {
+		for _, mid := range chain[1:at] {
+			if execBase(seal, mid) == name {
+				return ClaudeObs{Why: ClaudeNested}
+			}
+		}
+	}
 	o := ClaudeObs{PID: pid, Chain: chain[:at+1]}
 	if argv, err := seal.Argv(pid); err == nil && len(argv) > 0 {
 		o.Argv = argv
@@ -113,6 +125,15 @@ func ObserveClaude(self int, claudeEnv string, seal ProcSeal, maxDepth int) Clau
 	}
 	o.Host = host
 	return o
+}
+
+// execBase 는 pid 의 실행 파일 basename 이다(못 읽으면 빈 글).
+func execBase(seal ProcSeal, pid int) string {
+	p, err := seal.Exec(pid)
+	if err != nil || strings.TrimSpace(p) == "" {
+		return ""
+	}
+	return filepath.Base(p)
 }
 
 // ObserveClaudeWithin 은 ObserveClaude 를 예산 budget 안에서만 기다린다. 넘으면 Why 가 ClaudeBudget 인 빈 관측이다(훅은 짧게 사는

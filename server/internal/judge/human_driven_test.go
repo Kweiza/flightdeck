@@ -26,6 +26,7 @@ func TestHumanDrivenGolden(t *testing.T) {
 		// 규칙 3: 부모를 못 쟀거나 입양 뿌리 → 모름.
 		{"관측 실패(부모 없음)", 3, HumanObs{Attended: strp("0"), Entrypoint: "orca", Argv: []string{"claude"}}, Human{HumanUnknown, HumanViaUnobserved}},
 		{"관측 실패(argv 도 없음)", 3, HumanObs{Attended: strp("0"), Entrypoint: "cli"}, Human{HumanUnknown, HumanViaUnobserved}},
+		{"argv 못 읽음 · 래퍼 부모", 3, HumanObs{Attended: strp("0"), Entrypoint: "orca", Host: wrapperHost}, Human{HumanUnknown, HumanViaUnobserved}},
 		{"입양 launchd", 3, HumanObs{Attended: strp("0"), Entrypoint: "orca", Argv: []string{"claude"}, Host: "/sbin/launchd"}, Human{HumanUnknown, HumanViaUnobserved}},
 		{"입양 systemd", 3, HumanObs{Entrypoint: "orca", Argv: []string{"claude"}, Host: "/usr/lib/systemd/systemd"}, Human{HumanUnknown, HumanViaUnobserved}},
 		{"입양 init", 3, HumanObs{Entrypoint: "orca", Argv: []string{"claude"}, Host: "/sbin/init"}, Human{HumanUnknown, HumanViaUnobserved}},

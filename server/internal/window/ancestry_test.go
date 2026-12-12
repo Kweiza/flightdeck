@@ -153,3 +153,18 @@ func TestObserveClaudeWithinBudget(t *testing.T) {
 		t.Fatalf("예산 안 = %+v", o)
 	}
 }
+
+// 이 프로세스와 CLAUDE_PID 사이에 같은 이름의 하네스가 또 있으면(안쪽 하네스가 바깥 값을 물려받음) 바깥 하네스를 쓰지 않는다 - 모름.
+// 대조: 사이가 셸뿐이면 그대로 쓴다.
+func TestObserveClaudeRefusesAnInheritedOuterPID(t *testing.T) {
+	// 훅(100) → sh(200) → 안쪽 claude(300) → zsh(400) → 바깥 claude(500) → 래퍼(600)
+	pp := map[int]int{100: 200, 200: 300, 300: 400, 400: 500, 500: 600, 600: 1}
+	exec := map[int]string{100: "/x/fd", 200: "/bin/sh", 300: "/u/bin/claude", 400: "/bin/zsh", 500: "/u/bin/claude", 600: "/opt/w/wrapper-exec"}
+	argv := map[int][]string{300: {"claude", "-p", "x"}, 500: {"claude"}}
+	if o := ObserveClaude(100, "500", fakeProcs(pp, exec, argv), 24); o.Why != ClaudeNested || o.PID != 0 || o.Argv != nil || o.Host != "" {
+		t.Fatalf("물려받은 바깥 CLAUDE_PID → %+v, 모름이어야 한다", o)
+	}
+	if o := ObserveClaude(100, "300", fakeProcs(pp, exec, argv), 24); o.Why != "" || o.PID != 300 || o.Host != "/bin/zsh" {
+		t.Fatalf("제 하네스 CLAUDE_PID → %+v", o)
+	}
+}

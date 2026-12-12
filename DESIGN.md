@@ -6388,7 +6388,9 @@ reachability) 어디에도 훅이 없다(전량 확인). codex 를 호출해서 
 
 **관측(훅 프로세스 하나에 한 번 - `App.human`).** 훅은 환경의 `CLAUDE_PID` 가 **자기 조상 사슬에 있을 때만** 그 pid 를 하네스로 믿고
 (`window.ObserveClaude` - 이름으로 「처음 만나는 claude」를 찾지 않는다, 깊이 24 · 예산 50ms), 그 하네스의 **구조화된 argv** 와 **부모의
-실행 파일 경로**를 읽는다. darwin 은 `sysctl kern.proc.pid` · `kern.procargs2`(첫 칸이 실행 경로 - `ps comm` 은 16자에서 잘린다), 리눅스는
+실행 파일 경로**를 읽는다. 자기와 그 pid 사이에 같은 이름의 실행 파일이 또 있으면(안쪽 하네스가 바깥 하네스의 값을 물려받은 꼴) 쓰지
+않고 모름이다 - 하네스는 자기 훅에 자기 pid 를 주지만, 그 약속이 바뀌어도 조용한 거짓 양성 대신 모름이 되게 한다(이름 비교는 모름
+쪽으로만 쓴다). darwin 은 `sysctl kern.proc.pid` · `kern.procargs2`(첫 칸이 실행 경로 - `ps comm` 은 16자에서 잘린다), 리눅스는
 `/proc/<pid>/stat` · `exe` · `cmdline`, 그 밖(윈도 등)은 `ErrUnsupported` 다. darwin 의 시작 시각(`StartedOf`)은 아직 안 읽는다 - 그 값이
 나오는 순간 창 비콘이 darwin 에서 심기기 시작하므로 따로 켤 일이다.
 
@@ -6398,7 +6400,8 @@ reachability) 어디에도 훅이 없다(전량 확인). codex 를 호출해서 
    새지 않으므로 좁히지 않는다.
 2. argv 의 옵션 토큰(`--` 앞, 낱말 하나가 정확히)에 `-p` · `--print` → 아니오(`print`). 프롬프트는 argv 한 칸에 통째로 오므로 글 속의
    `-p` 는 옵션이 아니다.
-3. 하네스 · 그 부모를 못 쟀거나 부모가 입양 뿌리(`launchd` · `init` · `systemd`) → 모름(`unobserved`).
+3. 하네스 argv · 그 부모를 못 쟀거나 부모가 입양 뿌리(`launchd` · `init` · `systemd`) → 모름(`unobserved`). argv 를 못 읽었으면 `-p`
+   인지 모르므로 래퍼 짝으로 예를 내지 않는다.
 4. entrypoint 와 부모 실행 파일의 basename 이 **같은 래퍼 짝**에 둘 다 맞음 → 예(`wrapper`). 기본 짝은 `orca` · `orca-provider-exec`
    하나이고, 셸로 띄운 claude 는 부모가 셸이라 안 맞는다(entrypoint 를 물려받아도).
 5. 그 밖 → 옛 규칙(`legacy` - `ATTENDED` 가 있으면 그 값, 없으면 entrypoint 가 `cli` 인가).

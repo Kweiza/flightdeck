@@ -77,13 +77,11 @@ func TestObserveClaudeRealProcessTree(t *testing.T) {
 		t.Fatalf("하네스 = 가운데 프로세스: %+v (argv 기대 %q, 부모 기대 %q)", o, argvA, selfExec)
 	}
 
-	// (2) 하네스 = T(잎의 조부모): 사슬 깊이 3, 부모는 이 시험을 띄운 프로세스.
+	// (2) 하네스 = T(잎의 조부모): 사이의 A 가 T 와 같은 실행 파일이다 - 안쪽 하네스가 바깥 값을 물려받은 꼴이라 모름이다(실제 프로세스로
+	// 잰 ClaudeNested).
 	o, _ = runObserve(t, strconv.Itoa(os.Getpid()))
-	if o.Why != "" || o.PID != os.Getpid() || !reflect.DeepEqual(o.Argv, os.Args) || len(o.Chain) != 3 {
-		t.Fatalf("하네스 = 시험 프로세스: %+v", o)
-	}
-	if want, err := ExecPathOf(os.Getppid()); err != nil || o.Host != want {
-		t.Fatalf("부모 실행 경로 = %q, 기대 %q (%v)", o.Host, want, err)
+	if o.Why != ClaudeNested || o.PID != 0 || o.Argv != nil || o.Host != "" {
+		t.Fatalf("사이에 같은 실행 파일이 낀 CLAUDE_PID → %+v, 모름이어야 한다", o)
 	}
 
 	// (3) 사슬 밖의 산 프로세스(형제)는 하네스로 안 쓴다.

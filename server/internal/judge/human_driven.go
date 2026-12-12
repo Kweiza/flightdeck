@@ -27,7 +27,7 @@ const (
 const (
 	HumanViaEnv        = "env"        // 규칙 1: 하네스가 스스로 대화형이라 했다(ATTENDED=1)
 	HumanViaPrint      = "print"      // 규칙 2: 구조화된 argv 의 옵션 토큰에 -p · --print
-	HumanViaUnobserved = "unobserved" // 규칙 3: 하네스 · 그 부모를 못 쟀다(또는 부모가 입양 뿌리)
+	HumanViaUnobserved = "unobserved" // 규칙 3: 하네스 argv · 그 부모를 못 쟀다(또는 부모가 입양 뿌리)
 	HumanViaWrapper    = "wrapper"    // 규칙 4: 알려진 래퍼 짝(entrypoint + 부모 실행 파일 basename)
 	HumanViaLegacy     = "legacy"     // 규칙 5: 옛 규칙(ATTENDED 값, 없으면 entrypoint == cli) - 끄는 손잡이도 이것 하나
 )
@@ -68,7 +68,8 @@ type Human struct {
 //
 //  1. ATTENDED == "1" → 예(env). 하네스는 자기 ATTENDED 를 스스로 정해 -p 자식에게 1 이 새지 않는다(실측) - 그래서 좁히지 않는다.
 //  2. argv 의 옵션 토큰에 -p · --print → 아니오(print).
-//  3. 하네스 부모를 못 쟀다 · 부모가 입양 뿌리(launchd · init · systemd) → 모름(unobserved).
+//  3. 하네스 argv · 부모를 못 쟀다 · 부모가 입양 뿌리(launchd · init · systemd) → 모름(unobserved). argv 를 못 읽었으면 -p 인지 모르므로
+//     래퍼 짝으로 예를 내지 않는다.
 //  4. entrypoint 와 부모 basename 이 같은 래퍼 짝 → 예(wrapper).
 //  5. 그 밖 → 옛 규칙(legacy).
 //
@@ -85,7 +86,7 @@ func HumanDriven(o HumanObs) Human {
 		return Human{Verdict: HumanNo, Via: HumanViaPrint}
 	}
 	host := hostBase(o.Host)
-	if host == "" || humanAdoptRoots[host] {
+	if o.Argv == nil || host == "" || humanAdoptRoots[host] {
 		return Human{Verdict: HumanUnknown, Via: HumanViaUnobserved}
 	}
 	entry := strings.TrimSpace(o.Entrypoint)
