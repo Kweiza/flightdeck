@@ -26,7 +26,10 @@ import (
 //	<상태>/turns/<서버 이름>/<cc>/<seq>.asks.json    보강(UserPromptSubmit, notices 뒤) - 물음 스냅숏 · 제시 · 판정 · 그 UPS 의 출력
 //	<상태>/turns/<서버 이름>/<cc>/<seq>.settled.json 정산 결과(분리 자식 · Stop · SessionStart 훑기)
 //	<상태>/turns/<서버 이름>/<cc>/<seq>.lock · .try  정산 잠금(O_EXCL) · 쓰기를 한 번 보냈다는 표지(같은 키 재시도의 403 을 가른다)
-//	<상태>/turns/<서버 이름>/<cc>/p-<seq>.json       제시 기록(Stop - C9 가 쓴다)
+//	<상태>/turns/<서버 이름>/<cc>/p-<seq>.json       제시 기록(Stop 이 쓰고 그 자식이 카드를 채운다 - stop_turn.go)
+//	<상태>/turns/<서버 이름>/<cc>/s-<seq>.json       Stop 이 자식에게 넘긴 일(연 결정 · 응답 글 - 자식이 끝에 지운다)
+//	<상태>/turns/<서버 이름>/<cc>/<seq>.s4           그 접수의 사람 턴에서 S4 로 이미 한 번 막았다(O_EXCL)
+//	<상태>/turns/<서버 이름>/<cc>/ask.json           질문 표지(계측 - 덮어씀, 다음 사람 출처 프롬프트가 지운다)
 //	<상태>/turns/<서버 이름>/<cc>/confirm.json       아직 확정 안 된 확인 줄(다음 사람 출처 프롬프트까지 매 UPS 에 싣는다)
 //	<상태>/turns/<서버 이름>/<cc>/n-<seq>.json       정산이 대화에 알릴 한 줄(엇갈림 - 다음 UPS 가 한 번 싣고 지운다)
 //	<상태>/turns/<서버 이름>/<cc>/<id>.emit          보드 답 출력 시도(delivery.go)
@@ -262,14 +265,11 @@ func presentedFor(d *privDir, seq string) (judge.Presented, string) {
 	return p.Presented, last
 }
 
-// writePresented 는 제시 기록 하나를 새 번호로 쓴다(Stop 이 직전 응답을 적는 자리 - C9).
-func writePresented(d *privDir, at time.Time, pr judge.Presented) (string, error) {
-	seq, err := newTurnSeq(at)
-	if err != nil {
-		return "", err
-	}
+// writePresented 는 제시 기록 seq 를 쓴다(Stop 이 직전 응답을 적고, 그 Stop 의 자식이 같은 번호에 카드를 채운다 - stop_turn.go). 번호는
+// Stop 이 그 응답을 받은 때라 다음 접수보다 앞이다(presentedFor 가 그 순서로 고른다).
+func writePresented(d *privDir, seq string, pr judge.Presented) error {
 	pr.Known = true
-	return seq, writeTurnJSON(d, "p-"+seq+".json", turnPresented{V: turnRecordV, Seq: seq, Presented: pr})
+	return writeTurnJSON(d, "p-"+seq+".json", turnPresented{V: turnRecordV, Seq: seq, Presented: pr})
 }
 
 // readConfirm 은 내놓아 있는 확인 줄이다(없거나 못 읽으면 빈 값).

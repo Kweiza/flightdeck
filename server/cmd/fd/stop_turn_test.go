@@ -1,0 +1,333 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
+)
+
+// Stop 의 채팅 답 몫(stop_turn.go)과 그 자식(settleStop)을 chatRig 가짜 서버로 잰다.
+
+// 응답 꼴 셋: 읽히는 결정(추천 있음) · 결정으로 읽혔는데 추천이 없어 못 쓰는 산문 고르는 질문 · 예/아니오 질문.
+const (
+	stopDecisionText = "어느 쪽으로 할까요?\n\n1. 빠른 길 (추천): 오늘 끝난다\n2. 느린 길: 다음 주에 끝난다"
+	stopOtherQText   = "어떤 길로 갈까요?\n\n1. 빠른 길 (추천): 오늘 끝난다\n2. 느린 길: 다음 주에 끝난다"
+	stopProseText    = "어느 쪽으로 할까요?\n\n1. 빠른 길: 오늘 끝난다\n2. 느린 길: 다음 주에 끝난다"
+	stopYesNoText    = "고쳤다. 지금 배포할까요?"
+)
+
+// stop 은 Stop 훅 한 번이다(시험 프로세스 안 - 자식은 띄우지 않고 인자를 모은다). kind 는 normal · wait · reentry.
+func (r *chatRig) stop(text, kind string) string {
+	r.t.Helper()
+	prev := settleSpawn
+	settleSpawn = func(args []string, dir string) error { r.spawned = append(r.spawned, args); return nil }
+	defer func() { settleSpawn = prev }()
+	p := map[string]any{"session_id": chatCC, "cwd": r.cwd, "hook_event_name": "Stop", "last_assistant_message": text,
+		"transcript_path": r.transcript}
+	switch kind {
+	case stopTurnWait:
+		p["background_tasks"] = []map[string]string{{"id": "b1", "type": "shell"}}
+	case stopTurnReentry:
+		p["stop_hook_active"] = true
+	}
+	payload, _ := json.Marshal(p)
+	var out, errb bytes.Buffer
+	run([]string{"hook", "stop", "--harness", "claude"}, envOf(r.env()), bytes.NewReader(payload), &out, &errb)
+	return out.String()
+}
+
+// lastStopChild 는 마지막으로 모은 Stop 자식 인자다(없으면 시험 실패).
+func (r *chatRig) lastStopChild() []string {
+	r.t.Helper()
+	for i := len(r.spawned) - 1; i >= 0; i-- {
+		if slices.Contains(r.spawned[i], "--stop") {
+			return r.spawned[i]
+		}
+	}
+	r.t.Fatal("Stop 이 정산 자식을 안 띄웠다")
+	return nil
+}
+
+func (r *chatRig) runChild(args []string) {
+	var out, errb bytes.Buffer
+	run(args, envOf(r.env()), strings.NewReader(""), &out, &errb)
+}
+
+func (r *chatRig) mark() (askMark, bool) {
+	var m askMark
+	b, err := os.ReadFile(filepath.Join(r.ccDir(), askMarkFile))
+	return m, err == nil && json.Unmarshal(b, &m) == nil
+}
+
+func (r *chatRig) cardIDs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for id := range r.cards {
+		out = append(out, id)
+	}
+	return out
+}
+
+// 정산은 가드 앞이다: 재진입 · 대기 턴 Stop 도 남은 기록의 정산 자식을 띄우고(그 자식이 /act 를 한 번), 그 갈래의 stdout 은 0바이트 ·
+// /prescriptions 0회다. 같은 기록을 두 번 정산해도 /act 는 한 번이다.
+func TestStopSettlesBeforeTheGuards(t *testing.T) {
+	for _, kind := range []string{stopTurnReentry, stopTurnWait} {
+		r := newChatRig(t)
+		r.prompt("q1 A안")
+		if out := r.stop("끝냈다.", kind); out != "" {
+			t.Fatalf("%s: stdout %q - 0바이트여야 한다", kind, out)
+		}
+		if n := r.count("POST", "/prescriptions"); n != 0 {
+			t.Fatalf("%s: /prescriptions %d 번 - 그 갈래는 부르지 않는다", kind, n)
+		}
+		child := r.lastStopChild()
+		r.runChild(child)
+		r.runChild(child)
+		if n := r.count("POST", "/act"); n != 1 {
+			t.Fatalf("%s: /act %d 번 - Stop 자식이 남은 기록을 한 번 정산해야 한다", kind, n)
+		}
+	}
+}
+
+// 같은 카드 · 같은 차례의 미정산 둘이면 Stop 자식도 마지막만 적는다(앞 것은 superseded).
+func TestStopKeepsOnlyTheLastAnswer(t *testing.T) {
+	r := newChatRig(t)
+	r.prompt("q1 A안")
+	first := strings.TrimSuffix(r.files(".in.json")[0], ".in.json")
+	r.prompt("q1 B안")
+	r.stop("알겠다.", stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	var body map[string]any
+	_ = json.Unmarshal(r.last("POST", "/act").body, &body)
+	if r.count("POST", "/act") != 1 || body["choice"] != chatOptions[1] {
+		t.Fatalf("/act %d 번, 마지막 쓰기 %v - B 하나여야 한다", r.count("POST", "/act"), body)
+	}
+	var st turnSettled
+	b, _ := os.ReadFile(filepath.Join(r.ccDir(), first+".settled.json"))
+	if json.Unmarshal(b, &st) != nil || st.Result != settledSuperseded {
+		t.Fatalf("앞 답의 정산 = %+v, superseded 여야 한다", st)
+	}
+}
+
+// 대기 턴의 산문 질문은 막음 0 · 카드 0 · 표지 1 이고, 되풀이되면 표지를 덮어쓴다(카드 0). 예/아니오 질문도 표지다.
+func TestStopWaitTurnProseQuestionOnlyMarks(t *testing.T) {
+	r := newChatRig(t)
+	r.prompt("시작해")
+	if out := r.stop(stopProseText, stopTurnWait); out != "" {
+		t.Fatalf("대기 턴 stdout %q - 막지 않는다", out)
+	}
+	m1, ok := r.mark()
+	if !ok || m1.Shape != judge.ShapeProse || m1.Turn != stopTurnWait || m1.Head == "" {
+		t.Fatalf("표지 = %+v (%v)", m1, ok)
+	}
+	r.stop(stopProseText, stopTurnWait)
+	m2, _ := r.mark()
+	if m2.Seq == m1.Seq || len(r.files(askMarkFile)) != 1 {
+		t.Fatalf("되풀이가 표지를 덮어쓰지 않았다: %+v → %+v", m1, m2)
+	}
+	for _, args := range r.spawned {
+		if slices.Contains(args, "--stop") {
+			r.runChild(args)
+		}
+	}
+	if n := r.count("POST", "/items/card"); n != 0 {
+		t.Fatalf("산문 질문에 카드 %d 장", n)
+	}
+	r.stop(stopYesNoText, stopTurnWait)
+	if m, _ := r.mark(); m.Shape != judge.ShapeYesNo {
+		t.Fatalf("예/아니오 표지 = %+v", m)
+	}
+}
+
+// 결정 꼴 → 카드(src:chat-ask). 질문 첫 줄이 같으면 되풀이돼도 카드 1, 보기 집합만 같은 다른 질문은 카드 2.
+func TestStopDecisionOpensOneCardPerQuestion(t *testing.T) {
+	r := newChatRig(t)
+	r.prompt("골라 줘")
+	for range 2 {
+		r.stop(stopDecisionText, stopTurnWait)
+		r.runChild(r.lastStopChild())
+	}
+	if ids := r.cardIDs(); len(ids) != 1 || !strings.HasPrefix(ids[0], "chat-ask-") {
+		t.Fatalf("같은 질문 둘의 카드 = %v - 하나여야 한다", ids)
+	}
+	var body struct {
+		Labels   []string             `json:"labels"`
+		Decision *board.DecisionInput `json:"decision"`
+		Session  string               `json:"session_id"`
+	}
+	_ = json.Unmarshal(r.last("POST", "/items/card").body, &body)
+	if !slices.Contains(body.Labels, board.SrcChatAsk) || body.Decision == nil || body.Decision.Recommend.Name != "빠른 길" || body.Session != "S1" {
+		t.Fatalf("카드 본문 = %+v", body)
+	}
+	r.stop(stopOtherQText, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	if ids := r.cardIDs(); len(ids) != 2 {
+		t.Fatalf("보기만 같은 두 질문의 카드 = %v - 둘이어야 한다", ids)
+	}
+	if chatAskID(chatCC, "어느 쪽으로  할까요?") != chatAskID(chatCC, "어느 쪽으로 할까요?\n덧붙임") {
+		t.Fatal("질문 첫 줄 정규화가 공백 · 둘째 줄에 흔들린다")
+	}
+}
+
+// S4: 보통 사람 턴의 산문 질문은 한 번만 막는다 - 재진입은 막지 않고 표지, 같은 사람 턴의 다음 보통 Stop 도 표지. 다음 사람 프롬프트가
+// 표지를 지우고, 하네스 출처(기상 턴)는 안 지운다.
+func TestStopS4BlocksOncePerHumanTurn(t *testing.T) {
+	r := newChatRig(t)
+	r.prompt("어떻게 할지 물어봐")
+	out := r.stop(stopProseText, stopTurnNormal)
+	if !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "[fd 질문 꼴]") {
+		t.Fatalf("첫 산문 질문이 안 막혔다: %q", out)
+	}
+	if _, ok := r.mark(); ok {
+		t.Fatal("막은 턴에 표지를 남겼다")
+	}
+	if out := r.stop(stopProseText, stopTurnReentry); out != "" {
+		t.Fatalf("재진입이 출력했다: %q", out)
+	}
+	if out := r.stop(stopProseText, stopTurnNormal); strings.Contains(out, "block") {
+		t.Fatalf("같은 사람 턴에 두 번 막았다: %q", out)
+	}
+	if m, ok := r.mark(); !ok || m.Shape != judge.ShapeProse {
+		t.Fatalf("막음 뒤 표지 = %+v (%v)", m, ok)
+	}
+	r.prompt("<task-notification>\n<task-id>x</task-id>\n</task-notification>")
+	if _, ok := r.mark(); !ok {
+		t.Fatal("기상 턴 프롬프트가 표지를 지웠다")
+	}
+	if out := r.stop(stopProseText, stopTurnNormal); strings.Contains(out, "block") {
+		t.Fatalf("기상 턴(하네스 출처) 뒤에 막았다: %q", out)
+	}
+	r.prompt("그냥 빠른 길로")
+	if _, ok := r.mark(); ok {
+		t.Fatal("사람 프롬프트 뒤에도 표지가 남았다")
+	}
+}
+
+// 제시 기록에는 이 Stop 이 연 카드 · 응답 글에 글자 그대로 나온 카드 id · 응답에 나온 확인 줄 토큰이 실린다(카드는 물음의 차례 · 세대 ·
+// 보기 지문과 함께). 응답 글에 없는 카드는 안 실린다.
+func TestStopPresentedRecord(t *testing.T) {
+	r := newChatRig(t)
+	r.prompt("A안으로 해") // 후보 → 확인 줄
+	var cf turnConfirm
+	b, _ := os.ReadFile(filepath.Join(r.ccDir(), "confirm.json"))
+	if json.Unmarshal(b, &cf) != nil || len(cf.Cands) != 1 {
+		t.Fatalf("확인 줄 = %s", b)
+	}
+	tok := cf.Cands[0].Token
+	askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
+	r.setOpen(`[` + askCardJSON("q1") + `,` + askCardJSON("q2") + `,` + askCardJSON(askID) + `]`)
+	r.stop("q1 은 [fd 확인 #"+tok+"] 대로 적을까요? 그리고 q2x 는 따로 본다.\n\n"+stopDecisionText, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	ps := r.files(".json")
+	var p turnPresented
+	for _, n := range ps {
+		if strings.HasPrefix(n, "p-") {
+			b, _ := os.ReadFile(filepath.Join(r.ccDir(), n))
+			_ = json.Unmarshal(b, &p)
+		}
+	}
+	var items []string
+	for _, c := range p.Cards {
+		items = append(items, c.Item)
+		if c.AskedTurn != 10 || c.AskedMark != 20 || c.OptsHash != judge.OptsHash(chatOptions) {
+			t.Fatalf("제시 카드의 차례 · 세대 · 지문 = %+v", c)
+		}
+	}
+	slices.Sort(items)
+	want := []string{askID, "q1"}
+	slices.Sort(want)
+	if !p.Known || !slices.Equal(items, want) || !slices.Equal(p.Tokens, []string{tok}) {
+		t.Fatalf("제시 기록 = %+v (카드 %v) - 카드 %v · 토큰 %s 여야 한다", p, items, want, tok)
+	}
+	if len(r.files(".json")) != len(ps) || len(filesWithPrefix(r, "s-")) != 0 {
+		t.Fatal("자식이 일 파일을 안 지웠다")
+	}
+}
+
+func filesWithPrefix(r *chatRig, prefix string) []string {
+	ents, _ := os.ReadDir(r.ccDir())
+	var out []string
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), prefix) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// 수령: 실은 보드 답의 표지가 대화 기록(주입 기록)에 있으면 Stop 자식이 received(근거 transcript)를 보고하고, 없으면 그대로 둔다.
+func TestStopReportsReceiptFromTheTranscript(t *testing.T) {
+	for _, seen := range []bool{true, false} {
+		r := newChatRig(t)
+		r.transcript = filepath.Join(t.TempDir(), "t.jsonl")
+		if err := os.WriteFile(r.transcript, []byte(`{"type":"user"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r.deliveries = `[{"id":"0123456789ab","project":"testproj","item":"q9","title":"t","choice":"예","state":"pending","chosen_at":"2026-01-01T00:00:00Z","closes":true}]`
+		r.prompt("고마워")
+		if seen {
+			f, _ := os.OpenFile(r.transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+			_, _ = f.WriteString(`{"attachment":{"type":"hook_additional_context","content":["[fd 보드 답 #d0123456789ab] q9"]}}` + "\n")
+			f.Close()
+		}
+		r.stop("확인했다.", stopTurnNormal)
+		r.runChild(r.lastStopChild())
+		n := r.count("POST", "/received")
+		if seen && (n != 1 || !strings.Contains(string(r.last("POST", "/received").body), `"receipt":"transcript"`)) {
+			t.Fatalf("표지가 있는데 수령 %d 번: %s", n, r.last("POST", "/received").body)
+		}
+		if !seen && n != 0 {
+			t.Fatalf("표지가 없는데 수령 %d 번", n)
+		}
+	}
+}
+
+// 이어 붙임: Stop 이 연 카드의 제시 기록이 다음 사람 프롬프트의 일반 지시어(「추천대로」)를 확정한다. 제시 기록이 없으면(Stop 이 안 돎)
+// 같은 프롬프트는 확정이 아니다.
+func TestStopPresentedCardLetsTheNextAnswerSettle(t *testing.T) {
+	for _, withStop := range []bool{true, false} {
+		r := newChatRig(t)
+		askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
+		r.setOpen(`[` + askCardJSON(askID) + `]`)
+		r.prompt("골라 줘")
+		if withStop {
+			r.stop(stopDecisionText, stopTurnNormal)
+			r.runChild(r.lastStopChild())
+		}
+		r.prompt("추천대로")
+		r.settleLast()
+		var body map[string]any
+		_ = json.Unmarshal(r.last("POST", "/act").body, &body)
+		exact := body["action"] == "choose" && body["interp"] == "exact"
+		if exact != withStop {
+			t.Fatalf("Stop %v: /act = %v", withStop, body)
+		}
+	}
+}
+
+// 할 일이 없으면(남은 기록 · 출력 시도 · 결정 · 물음 카드 언급 없음) Stop 은 자식을 안 띄운다. 제시 기록은 그래도 남는다. 응답이 물음 카드
+// id 를 담으면 띄운다.
+func TestStopSpawnsOnlyWithWork(t *testing.T) {
+	r := newChatRig(t)
+	r.prompt("q1 A안")
+	r.settleLast()
+	r.spawned = nil
+	r.stop("다 했다.", stopTurnNormal)
+	if len(r.spawned) != 0 || len(filesWithPrefix(r, "p-")) != 1 {
+		t.Fatalf("할 일 없는 Stop: 자식 %v, 제시 기록 %v", r.spawned, filesWithPrefix(r, "p-"))
+	}
+	r.stop("q1 은 끝났다.", stopTurnNormal)
+	if len(r.spawned) != 1 {
+		t.Fatalf("물음 카드를 가리킨 Stop 의 자식 = %v", r.spawned)
+	}
+}

@@ -50,6 +50,10 @@ func (a *App) intakePrompt(p HookPayload) *chatTurn {
 		a.log.Warn("원문을 접수하지 못했다", "reason", "intake_write")
 		return nil
 	}
+	// 질문 표지는 다음 사람 출처 프롬프트가 내용과 무관하게 지운다(기상 턴 · 모르는 출처는 안 지운다 - stop_turn.go).
+	if origin == judge.OriginHuman {
+		_ = d.remove(askMarkFile)
+	}
 	return &chatTurn{d: d, rec: rec, prompt: p.Prompt}
 }
 

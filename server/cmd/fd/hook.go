@@ -66,6 +66,8 @@ type HookPayload struct {
 	// 모르는 필드는 여기서도 무시된다(파일 머리말의 규율 그대로).
 	BackgroundTasks []hookLiveWork `json:"background_tasks"`
 	SessionCrons    []hookLiveWork `json:"session_crons"`
+	// LastAssistantMessage 는 Stop 이 싣는 직전 응답 전문이다(보통 · 대기 턴 모두 온다 - 실측). 제시 기록 · 묻기 꼴의 재료다(stop_turn.go).
+	LastAssistantMessage string `json:"last_assistant_message"`
 }
 
 // hookLiveWork 는 background_tasks·session_crons 원소 중 이 도구가 쓰는 축이다.
@@ -774,6 +776,10 @@ func (a *App) hookStop(ctx context.Context, p HookPayload, perr error, out io.Wr
 		a.log.Warn("stop: 페이로드 해석 실패 — 재진입 여부를 몰라 처방을 안 낸다", "error", perr.Error())
 		return
 	}
+	// ★ 채팅 답 몫(제시 기록 · 묻기 꼴 · 정산 자식)은 재진입 · 대기 가드 **앞**이다 - 그 턴의 응답도 사람이 보는 글이다. 이 몫은 출력도
+	//   네트워크도 없다(쓰기는 분리 자식). 막음(S4)의 까닭만 돌려주고, 그것은 아래 보통 갈래만 낸다.
+	a.bindHookCWD(p)
+	s4 := a.stopTurn(p)
 	if p.StopHookActive {
 		// 내가 만든 턴이다. 여기서 또 내면 그 턴이 또 턴을 만든다.
 		return
@@ -808,18 +814,40 @@ func (a *App) hookStop(ctx context.Context, p HookPayload, perr error, out io.Wr
 			"first", liveWorkName(p))
 		return
 	}
-	a.bindHookCWD(p)
-	// 관측 찌르기는 좌표를 확인한(bindHookCWD 를 지난) 이 갈래에서만 - 재진입 · 대기 갈래는 위에서 이미 돌아갔다.
+	// 관측 찌르기는 재진입 · 대기 가드를 지난 이 갈래에서만 - 그 갈래는 위에서 이미 돌아갔다.
 	defer a.pokeObserve("hook:stop")
+	// 처방을 못 받아도(서버 끊김) S4 막음은 낸다 - 그 접수의 막음 표지를 이미 쥐었으므로 안 내면 그 질문은 표지도 막음도 없이 사라진다.
+	text, lifecycle := a.stopPrescriptions(ctx, p)
+	var reasons []string
+	if lifecycle != "" {
+		reasons = append(reasons, lifecycle)
+	}
+	if s4 != "" {
+		reasons = append(reasons, s4)
+	}
+	if len(reasons) > 0 {
+		if text != "" {
+			reasons = append(reasons, text) // 처방을 잃지 않는다 — block 턴에서 additionalContext 는 안 나간다
+		}
+		emitBlock(out, a.lang.Text(strings.Join(reasons, "\n\n")))
+		return
+	}
+	if text != "" {
+		emitContext(out, "Stop", a.lang.Text(text))
+	}
+}
+
+// stopPrescriptions 는 보통 갈래의 처방 글과 수명 관문 까닭이다(못 받으면 둘 다 빈 글 - 사유는 로그).
+func (a *App) stopPrescriptions(ctx context.Context, p HookPayload) (text, lifecycle string) {
 	cc := a.ccSessionID(p.SessionID)
 	if cc == "" {
 		a.log.Warn("stop: 세션 id 를 못 읽어 처방을 못 냈다")
-		return
+		return "", ""
 	}
 	res, _, err := a.OpenSession(ctx, cc, "")
 	if err != nil {
 		a.log.Warn("stop: 세션 좌표를 못 얻었다", "error", err.Error())
-		return
+		return "", ""
 	}
 	a.cli.Session = res.Session.ID
 
@@ -834,7 +862,7 @@ func (a *App) hookStop(ctx context.Context, p HookPayload, perr error, out io.Wr
 		"/api/v1/sessions/"+urlPath(res.Session.ID)+"/prescriptions", struct{}{})
 	if err != nil {
 		a.log.Warn("stop: 처방 조회 실패", "error", err.Error())
-		return
+		return "", ""
 	}
 	var got struct {
 		Shown     []PrescriptionLine `json:"shown"`
@@ -846,21 +874,13 @@ func (a *App) hookStop(ctx context.Context, p HookPayload, perr error, out io.Wr
 	}
 	if err := json.Unmarshal(wr.Body, &got); err != nil {
 		a.log.Warn("stop: 처방 응답 해석 실패", "error", err.Error())
-		return
+		return "", ""
 	}
 
-	text := RenderPrescriptions(got.Shown, got.Folded)
 	if got.Lifecycle != nil && strings.TrimSpace(got.Lifecycle.Reason) != "" {
-		reason := got.Lifecycle.Reason
-		if text != "" {
-			reason += "\n\n" + text // 처방을 잃지 않는다 — block 턴에서 additionalContext 는 안 나간다
-		}
-		emitBlock(out, a.lang.Text(reason))
-		return
+		lifecycle = got.Lifecycle.Reason
 	}
-	if text != "" {
-		emitContext(out, "Stop", a.lang.Text(text))
-	}
+	return RenderPrescriptions(got.Shown, got.Folded), lifecycle
 }
 
 // liveWorkName 은 대기 로그에 실을 이름 하나다 — 무엇을 기다리다 조용했는지 모르면

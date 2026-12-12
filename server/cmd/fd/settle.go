@@ -21,7 +21,8 @@ import (
 )
 
 // 채팅 답 정산 - 접수 · 보강 기록(turnrec.go) 하나를 원장 쓰기(/act 의 고르기 · 정정 · 후보)로 옮긴다. 부르는 자리는 넷이고 함수는 하나다
-// (settleRecord): UserPromptSubmit 의 분리 자식(이번 접수를 곧바로 - 그 턴에 모델이 카드를 고치기 전에), 그 자식의 기기 훑기, Stop(C9),
+// (settleRecord): UserPromptSubmit 의 분리 자식(이번 접수를 곧바로 - 그 턴에 모델이 카드를 고치기 전에), 그 자식의 기기 훑기, Stop 의
+// 분리 자식(이 대화의 남은 기록 - stop_turn.go),
 // SessionStart 의 분리 자식 훑기(C10).
 //
 // ★ UPS 는 원장에 답 · 후보 · 전달을 쓰지 않는다. 쓰기는 모두 이 자식이다(`fd hook settle --background` - 새 세션이라 훅 부모가 SIGKILL 로
@@ -84,7 +85,8 @@ type settler struct {
 var settleSpawn = spawnDetached
 
 // runSettle 은 숨은 하위 명령 `fd hook settle --background --server <이름> --cc <cc> --seq <seq>` 다: 이번 접수를 정산하고, 이 대화의 보드
-// 답 출력 시도를 보고하고, 이 기기의 밀린 기록을 훑는다. 늘 0 으로 끝난다(훅의 자식 - 사유는 로그).
+// 답 출력 시도를 보고하고, 이 기기의 밀린 기록을 훑는다. `--seq` 대신 `--stop <번호>` 면 Stop 의 몫이다(settleStop - 이 대화만). 늘 0
+// 으로 끝난다(훅의 자식 - 사유는 로그).
 func (a *App) runSettle(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("settle", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -92,7 +94,9 @@ func (a *App) runSettle(ctx context.Context, args []string) int {
 	server := fs.String("server", "", "")
 	cc := fs.String("cc", "", "")
 	seq := fs.String("seq", "", "")
-	if err := fs.Parse(args); err != nil || !*bg || !ccShape.MatchString(*cc) || !turnSeqShape(*seq) || JudgeServerName(*server) != nil {
+	stop := fs.String("stop", "", "")
+	if err := fs.Parse(args); err != nil || !*bg || !ccShape.MatchString(*cc) || (*seq == "") == (*stop == "") ||
+		!turnSeqShape(*seq+*stop) || JudgeServerName(*server) != nil {
 		a.log.Warn("settle: 인자가 틀렸다", "reason", "bad_args")
 		return 0
 	}
@@ -112,6 +116,10 @@ func (a *App) runSettle(ctx context.Context, args []string) int {
 		return 0
 	}
 	defer d.close()
+	if *stop != "" {
+		s.settleStop(ctx, d, *cc, *stop) // Stop 의 몫은 이 대화만 - 기기 훑기는 UPS · SessionStart 의 몫이다
+		return 0
+	}
 	s.settleRecord(ctx, d, *seq)
 	if s.caps.delivery() {
 		s.reportDeliveries(ctx, d)
@@ -432,10 +440,15 @@ func (s *settler) sweep(ctx context.Context, skip string) {
 
 // spawnSettle 은 이번 접수의 정산 자식을 띄운다(기다리지 않는다). 자식은 같은 저장소 자리(dir)에서 떠 같은 서버를 고른다.
 func (a *App) spawnSettle(server, cc, seq, dir string) {
+	a.spawnSettleArgs([]string{"--server", server, "--cc", cc, "--seq", seq}, dir)
+}
+
+// spawnSettleArgs 는 정산 자식 하나를 띄운다(UPS · Stop 이 같은 한 자리 - 인자는 고르는 몫만).
+func (a *App) spawnSettleArgs(pick []string, dir string) {
 	if dir == "" {
 		dir, _ = os.Getwd()
 	}
-	args := []string{"hook", "settle", "--background", "--server", server, "--cc", cc, "--seq", seq}
+	args := append([]string{"hook", "settle", "--background"}, pick...)
 	if a.harness != "" {
 		args = append(args, "--harness", a.harness)
 	}

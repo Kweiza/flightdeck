@@ -49,6 +49,8 @@ type chatRig struct {
 	spawned    [][]string
 	attended   string
 	deliveries string
+	cards      map[string]bool // 열린 카드 id(같은 id 는 409 duplicate)
+	transcript string          // 있으면 UPS · Stop 페이로드의 transcript_path
 }
 
 func newChatRig(t *testing.T) *chatRig {
@@ -103,6 +105,27 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		} else {
 			fmt.Fprint(w, `{"error":{"code":"human_act_forbidden","message":"x"}}`)
 		}
+	case p == "/api/v1/items/card":
+		var in struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(body, &in)
+		r.mu.Lock()
+		dup := r.cards[in.ID]
+		if r.cards == nil {
+			r.cards = map[string]bool{}
+		}
+		r.cards[in.ID] = true
+		r.mu.Unlock()
+		if dup {
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"error":{"code":"duplicate","message":"x"}}`)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"item":{"id":%q}}`, in.ID)
+	case strings.HasSuffix(p, "/prescriptions"):
+		fmt.Fprint(w, `{"shown":[],"folded":0}`)
 	case strings.HasPrefix(p, "/api/v1/deliveries/"):
 		fmt.Fprint(w, `{"delivery":{"id":"x","state":"emitted"},"unchanged":false}`)
 	case strings.HasPrefix(p, "/api/v1/items/"):
@@ -127,7 +150,8 @@ func (r *chatRig) prompt(text string) string {
 	prev := settleSpawn
 	settleSpawn = func(args []string, dir string) error { r.spawned = append(r.spawned, args); return nil }
 	defer func() { settleSpawn = prev }()
-	payload, _ := json.Marshal(map[string]string{"session_id": chatCC, "cwd": r.cwd, "hook_event_name": "UserPromptSubmit", "prompt": text})
+	payload, _ := json.Marshal(map[string]string{"session_id": chatCC, "cwd": r.cwd, "hook_event_name": "UserPromptSubmit", "prompt": text,
+		"transcript_path": r.transcript})
 	var out, errb bytes.Buffer
 	run([]string{"hook", "user-prompt", "--harness", "claude"}, envOf(r.env()), bytes.NewReader(payload), &out, &errb)
 	return out.String()
