@@ -154,8 +154,9 @@ type obsShadow struct {
 	cutHook func()
 	// pickHook 은 pick 배경 계산의 첫머리에 부르는 시험 끼움이다 - T_cap 과 배경 계산 사이에 허브가 바뀌어도 판정이 T_cap 의 사실로 남음을 잰다.
 	pickHook func()
-	// pickMerged 는 pick 작업의 계수를 누계에 합친 직후 부르는 시험 끼움이다 - 누계에 보인 작업의 자리가 이미 비었음을 잰다.
-	pickMerged func()
+	// pickMerging · pickMerged 는 pick 작업의 계수를 누계에 합치기 직전 · 직후 부르는 시험 끼움이다 - 합치기에 들어설 때 자리가 이미 비었고,
+	// 누계에 보인 작업의 자리가 비었음을 잰다.
+	pickMerging, pickMerged func()
 
 	mu        sync.Mutex
 	rings     map[shadowKey]*shadowRing
@@ -274,17 +275,39 @@ func (sh *obsShadow) pairLoop() {
 // 부르는 쪽이 자리 반환을 스케줄 운에 기대지 않는다). 그사이 다음 pick 이 자리를 잡아도 그 작업은 대기열(1)에 서서 이 일꾼이 이벤트까지 쓴
 // 뒤에 돈다 - 자리 하나 · 대기열 하나라 endPick 의 넣기는 막히지 않는다. 패닉한 작업도 그때까지 센 계수는 합친다(합치기를 defer 로 두던 때와
 // 같다).
+//
+// ★ 종료(close - 바탕 문맥을 먼저 끊고 stop 을 닫는다)가 시작되면 접수한 작업을 돌리지 않고 cancelled 로 센다(자리 · idle 정리) - 버리면 계수에도
+// 없고 자리 · idle 이 새며, 끊긴 문맥에서 돌리면 read_failed 로 잘못 센다. 바퀴마다 종료를 먼저 보고(대기열과 함께 준비됐으면 운에 맡기지 않는다)
+// 남은 대기열을 비운다. 비우기는 endPick 의 넣기와 같은 잠금 안이라 그 뒤의 넣기는 없다(endPick 이 종료를 보고 취소로 센다). 막혀 있는 동안 둘이
+// 함께 준비돼 대기열 갈래로 깨면 그 작업도 종료를 보고 돌리지 않는다.
 func (sh *obsShadow) pickLoop() {
 	defer sh.workers.Done()
 	for {
 		select {
 		case <-sh.stop:
+			sh.drainPicks()
+			return
+		default:
+		}
+		select {
+		case <-sh.stop:
+			sh.drainPicks()
 			return
 		case c := <-sh.pickQ:
+			if sh.ctx.Err() != nil {
+				sh.mu.Lock()
+				sh.cancelPickLocked(c)
+				sh.mu.Unlock()
+				sh.idle.Done()
+				continue
+			}
 			out := &pickOut{t: judge.NewShadowTally()}
 			sh.guard(func() { sh.runPick(c, out) })
 			<-sh.pickSem
 			sh.guard(func() {
+				if sh.pickMerging != nil {
+					sh.pickMerging()
+				}
 				sh.merge(c.project, out.t)
 				if sh.pickMerged != nil {
 					sh.pickMerged()
@@ -294,6 +317,25 @@ func (sh *obsShadow) pickLoop() {
 			sh.idle.Done()
 		}
 	}
+}
+
+// drainPicks 는 종료 때 대기열에 남은 접수(자리 하나라 많아야 하나)를 cancelled 로 센다(sh.mu 안 - endPick 의 넣기와 같은 잠금).
+func (sh *obsShadow) drainPicks() {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	select {
+	case c := <-sh.pickQ:
+		sh.cancelPickLocked(c)
+		sh.idle.Done()
+	default:
+	}
+}
+
+// cancelPickLocked 는 접수했지만 돌리지 않을 pick 작업 하나를 cancelled 로 세고 그 자리를 돌려준다(sh.mu 안 - 자리 받기는 그 작업이 쥔 것이라
+// 막히지 않는다).
+func (sh *obsShadow) cancelPickLocked(c *pickCapture) {
+	sh.tallyLocked(c.project, func(t *judge.ShadowTally) { t.PickJobs["cancelled"]++ })
+	<-sh.pickSem
 }
 
 // pickOut 은 pick 배경 계산 하나가 채우는 계수 · 불일치 이벤트다(pickLoop 가 자리를 돌려준 뒤 합치고 쓴다).
@@ -1225,7 +1267,9 @@ func (sh *obsShadow) tryPick(project string) *pickCapture {
 	return nil
 }
 
-// endPick 은 pick 이 끝난 자리다: 성공이고 겹침 자리가 채워졌으면 배경 작업으로 넘기고, 아니면 자리만 돌려준다.
+// endPick 은 pick 이 끝난 자리다: 성공이고 겹침 자리가 채워졌으면 배경 작업으로 넘기고, 아니면 자리만 돌려준다. 넘기기는 일꾼의 종료 비우기와
+// 같은 잠금(sh.mu) 안이다 - 종료가 시작됐으면(바탕 문맥이 끊겼다) 넣지 않고 cancelled 로 센다. 그래서 일꾼이 비우고 선 뒤 아무도 안 돌릴 작업이
+// 대기열에 남지 않는다.
 func (sh *obsShadow) endPick(c *pickCapture, ok bool) {
 	if sh == nil || c == nil {
 		return
@@ -1234,8 +1278,14 @@ func (sh *obsShadow) endPick(c *pickCapture, ok bool) {
 		<-sh.pickSem
 		return
 	}
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.ctx.Err() != nil {
+		sh.cancelPickLocked(c)
+		return
+	}
 	sh.idle.Add(1)
-	sh.pickQ <- c // 자리 1 · 채널 1 - 막히지 않는다
+	sh.pickQ <- c // 자리 1 · 채널 1 - 잠금 안이어도 막히지 않는다
 }
 
 // runPick 은 pick 하나의 배경 계산이다(4.2). pick 일꾼이 pick 직후 돌린다(관측 쌍 작업 뒤에 줄 서지 않는다). 계수 · 이벤트는 out 에 채운다 -

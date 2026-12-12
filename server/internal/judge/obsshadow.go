@@ -25,8 +25,9 @@ const (
 	// 서버 줄 batches 가 차분이다. 4: 기기 몫 quiet 의 허브 재료(HubSeen)가 「마지막 관측 뒤 새로 붙음 · 지금 붙어 있음」만 본다 - 3 은
 	// 관측 뒤 떨어진 스트림도 봤음으로 세어 quiet 가 늘 0 이었다(정지 구간이 unknown 으로 갔다). 5: 허브가 240초 넘게 안 들린 기기의 스트림을
 	// 끊어(api 「안 들리는 기기」) 「지금 붙어 있음」 재료가 바뀌었다 - 앞단 프록시 뒤에서 잠든 기기는 4 에서 연결이 닫힐 때까지 slow_cadence ·
-	// stale 이던 것이 5 에서는 quiet 일 수 있고, REST 만 막힌 살아 있는 기기도 끊긴 뒤 다시 붙기 전에는 quiet 다. 허브의 붙은 시각은 큰 값으로만
-	// 오른다. 판정식(ObsDeviceState)은 그대로다. 판이 다른 줄은 합산 · 덮음에서 빠진다.
+	// stale 이던 것이 5 에서는 quiet 일 수 있고, REST 만 막힌 살아 있는 기기도 끊긴 뒤 다시 붙기 전에는 quiet 다. 허브의 붙은 시각은 승격을
+	// 확정한 순간의 찍기 시계 최대(큰 값으로만 오른다)이고 받은 시각과 같으면 모름이다(HubStreams.Seen). 판정식(ObsDeviceState)은 그대로다.
+	// pick 작업 결과에 cancelled(종료 때 접수했지만 안 돈 작업)가 있다. 판이 다른 줄은 합산 · 덮음에서 빠진다.
 	ShadowVersion = 5
 
 	ShadowSlot          = 120 * time.Second // 추출 칸: 열쇠마다 이 칸의 첫 커밋 관측이 예정이다
@@ -454,13 +455,17 @@ type HubStreams struct {
 // Seen 은 기기 machine 의 스트림이 since(마지막 관측의 받은 시각) 뒤에 **새로 붙었거나** 지금 붙어 있는가(seen)와 허브가 since 뒤를 아는가
 // (known)다. since 뒤에 **떨어진** 것은 seen 이 아니다: agent 는 스트림을 붙인 채 관측을 올리므로 since 때 붙어 있다 그 뒤 떨어진 스트림이
 // 곧 「관측 뒤 사라진 기기」이고, 그것이 조용함이다. known 은 허브가 since 앞에 섰고 · 드레인 전이고 · since 가 시계 역행으로 다시 찍혔을 수
-// 있는 구간(Replayed 이하) 밖일 때만 참이다 - 선후를 증명 못 하면 모른다.
+// 있는 구간(Replayed 이하) 밖일 때만 참이다 - 선후를 증명 못 하면 모른다. 붙은 시각이 since 와 **같으면** 선후를 증명 못 한다(붙은 시각은
+// 승격을 확정한 순간의 찍기 시계 최대라 바로 앞에 찍힌 받은 시각과 같을 수 있고, 같은 시계 읽기가 뒤에 찍힐 수도 있다) - 모름이다.
 func (h HubStreams) Seen(machine string, since time.Time) (seen, known bool) {
 	known = !h.Draining && !since.Before(h.Born) && since.After(h.Replayed)
 	if h.Live[machine] {
 		return true, known
 	}
 	at, ok := h.Attached[machine]
+	if ok && at.Equal(since) {
+		return false, false
+	}
 	return ok && at.After(since), known
 }
 
@@ -796,7 +801,7 @@ func (c *ShadowPickCount) Merge(o ShadowPickCount) {
 type ShadowTally struct {
 	Pairs   map[string]*ShadowAxisCount `json:"pairs"`
 	Precise ShadowAxisCount             `json:"precise"`
-	// PickJobs 는 pick 작업 수(done · busy).
+	// PickJobs 는 pick 작업 수(done · busy · read_failed · cancelled - 종료 때 접수했지만 안 돈 것).
 	PickJobs map[string]int64            `json:"pick_jobs"`
 	Pick     map[string]*ShadowPickCount `json:"pick"` // "<역할>/<시간대>"
 	Overlap  map[string]int64            `json:"overlap"`

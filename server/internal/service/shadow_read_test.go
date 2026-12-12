@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,5 +93,31 @@ func TestObsShadowSummaryTruncatesPastTheLineCap(t *testing.T) {
 		if r.Verdict != judge.VerdictNA && (r.Verdict != judge.VerdictUndecided || r.Why != judge.CritTruncated) {
 			t.Errorf("잘린 창의 %s 가 %s(%s) 다", r.ID, r.Verdict, r.Why)
 		}
+	}
+}
+
+// TestObsShadowSummaryRecentIsTheCurrentVersion 은 최근 불일치가 지금 판만이라는 것이다: 배포 직후 창에는 옛 판(합산 밖)의 obs.disagree 가 섞여
+// 있다 - 그 사례를 지금 판의 사례로 읽지 않게 응답의 recent 에 싣지 않는다. 못 읽는 본문도 싣지 않는다.
+func TestObsShadowSummaryRecentIsTheCurrentVersion(t *testing.T) {
+	s, st := newSvc(t)
+	base := time.Now().UTC().Add(-time.Hour)
+	for i, v := range []int{judge.ShadowVersion - 1, judge.ShadowVersion, judge.ShadowVersion - 1, judge.ShadowVersion} {
+		at := base.Add(time.Duration(i) * time.Minute).Format("2006-01-02T15:04:05.000000Z")
+		rawExec(t, st, `INSERT INTO event(at, project, kind, payload) VALUES ('`+at+`', 'p', '`+judge.EventObsDisagree+`', '{"v":1,"shadow_v":`+
+			strconv.Itoa(v)+`,"axis":"head","class":"c`+strconv.Itoa(i)+`"}')`)
+	}
+	sum, err := s.ObsShadowSummary(ctx(), ObsShadowQuery{Project: "p", Days: 1, Until: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range sum.Recent {
+		if r.ShadowV != judge.ShadowVersion {
+			t.Errorf("최근 불일치에 판 %d 사례 %+v", r.ShadowV, r)
+		}
+		got = append(got, r.Class)
+	}
+	if strings.Join(got, ",") != "c3,c1" {
+		t.Fatalf("최근 불일치 %v - 지금 판 둘(새것부터 c3 · c1)이어야 한다", got)
 	}
 }

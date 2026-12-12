@@ -204,7 +204,7 @@ type herdDevice struct {
 	gen             int64
 }
 
-// herd 는 다시 붙는 기기들과 그 응답 장부다.
+// herd 는 다시 붙는 기기들과 그 응답 장부 · 기기별 단계 성공 수다.
 type herd struct {
 	base          string
 	streams, rest *http.Client
@@ -213,7 +213,11 @@ type herd struct {
 	mu      sync.Mutex
 	replies []herdReply
 	opened  []*devStream
+	done    map[int]map[string]int // 기기 → 단계(herdSteps) → 성공 수
 }
+
+// herdSteps 는 다시 붙기 한 번에서 스트림이 선 뒤의 단계다 - 기기마다 붙은 판에서 각각 한 번씩 성공해야 한다(restored).
+var herdSteps = []string{"ready", "미확인", "세션 목록", "시도"}
 
 func (h *herd) note(r herdReply) {
 	h.mu.Lock()
@@ -221,8 +225,37 @@ func (h *herd) note(r herdReply) {
 	h.replies = append(h.replies, r)
 }
 
+// mark 는 기기 i 의 단계 step 하나가 성공했다는 것이다.
+func (h *herd) mark(i int, step string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.done == nil {
+		h.done = map[int]map[string]int{}
+	}
+	if h.done[i] == nil {
+		h.done[i] = map[string]int{}
+	}
+	h.done[i][step]++
+}
+
+// restored 는 기기마다 ready 뒤 세 REST(미확인 GET · 세션 목록 PUT · 시도 GET)가 각각 정확히 한 번 성공했는가다 - 응답 장부(check)는 받은 응답만
+// 재므로 다시 붙기에서 요청 하나를 통째로 빼도 통과한다. 기대 단계로 센다.
+func (h *herd) restored(t *testing.T) {
+	t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range h.devs {
+		for _, step := range herdSteps {
+			if n := h.done[i][step]; n != 1 {
+				t.Errorf("기기 %d: %s 성공 %d 번 - 붙은 판에서 한 번이어야 한다", i, step, n)
+			}
+		}
+	}
+}
+
 // attach 는 기기 i 의 agent 순서 다시 붙기 한 번이다: GET 스트림(Last-Event-ID 0) → ready → GET 미확인 · PUT 세션 목록(지금 gen · seq 2) →
-// GET 시도. 스트림이 서면 참이다. 거절된 기기는 Retry-After 를 기다리지 않고 다음 판에 곧 다시 부른다(실시간 대기 없음).
+// GET 시도. 스트림이 서면 참이다. 거절된 기기는 Retry-After 를 기다리지 않고 다음 판에 곧 다시 부른다(실시간 대기 없음). 성공한 단계는 mark 로
+// 센다(restored).
 func (h *herd) attach(i, round int, refused *atomic.Int32) bool {
 	dev, what := h.devs[i], fmt.Sprintf("기기 %d · %d판", i, round)
 	t0 := time.Now()
@@ -245,28 +278,37 @@ func (h *herd) attach(i, round int, refused *atomic.Int32) bool {
 		h.note(herdReply{what: what + " · ready", err: fmt.Errorf("%v 안에 ready 가 없다", streamWait)})
 		return true
 	}
-	h.call(what+" · 미확인", "", http.MethodGet, "/api/v1/notifications?state=unacked&limit=200", dev.tok, nil)
-	h.call(what+" · 세션 목록", fmt.Sprintf("herd-%d-%d", i, round), http.MethodPut, "/api/v1/devices/self/sessions", dev.tok, map[string]any{
+	h.mark(i, "ready")
+	h.step(i, what, "미확인", "", http.MethodGet, "/api/v1/notifications?state=unacked&limit=200", dev.tok, nil)
+	h.step(i, what, "세션 목록", fmt.Sprintf("herd-%d-%d", i, round), http.MethodPut, "/api/v1/devices/self/sessions", dev.tok, map[string]any{
 		"agent": dev.agent, "run": dev.run, "gen": dev.gen, "seq": round + 1, "sessions": []any{}})
-	h.call(what+" · 시도", "", http.MethodGet, fmt.Sprintf("/api/v1/devices/self/attempts?agent=%s&gen=%d", dev.agent, dev.gen), dev.tok, nil)
+	h.step(i, what, "시도", "", http.MethodGet, fmt.Sprintf("/api/v1/devices/self/attempts?agent=%s&gen=%d", dev.agent, dev.gen), dev.tok, nil)
 	return true
 }
 
-// call 은 REST 요청 하나를 클라이언트 기한(streamWait) 안에 보내 장부에 적는다. key 가 있으면 멱등 키로 싣는다(쓰기).
-func (h *herd) call(what, key, method, path, tok string, body any) {
+// step 은 기기 i 의 REST 단계 하나(call)다 - 200 이면 그 단계를 센다.
+func (h *herd) step(i int, what, step, key, method, path, tok string, body any) {
+	if h.call(what+" · "+step, key, method, path, tok, body) {
+		h.mark(i, step)
+	}
+}
+
+// call 은 REST 요청 하나를 클라이언트 기한(streamWait) 안에 보내 장부에 적는다. key 가 있으면 멱등 키로 싣는다(쓰기). 기한 안의 200 이고 본문을 다
+// 읽었으면 참이다.
+func (h *herd) call(what, key, method, path, tok string, body any) bool {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			h.note(herdReply{what: what, err: err})
-			return
+			return false
 		}
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequest(method, h.base+path, rd)
 	if err != nil {
 		h.note(herdReply{what: what, err: err})
-		return
+		return false
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", contentTypeJSON)
@@ -287,12 +329,14 @@ func (h *herd) call(what, key, method, path, tok string, body any) {
 	}
 	r.took = time.Since(t0)
 	h.note(r)
+	return r.err == nil && r.status == http.StatusOK && r.took <= streamWait
 }
 
 // herdRefusals 는 몰림에서 받아도 되는 거절 코드(스트림 입장 관문의 503)다 - 모두 Retry-After 를 단다(check). 속도 제한 429 는 없다: 이
-// 시험은 한도를 끄고 돌고, 한도의 429 에는 Retry-After 가 없다(한도를 켠 몰림이면 그 429 는 이 목록 밖의 다른 비용이다). 자리 대기가 예산을
-// 넘긴 입장의 503 auth_unavailable 도 Retry-After 를 달지만 여기서는 안 난다 - 예산을 천장 밖으로 미뤄 두었다
-// (TestStreamAdmissionBudgetOverrunRetryAfter 가 잰다).
+// 시험은 한도를 끄고 돈다. 설계(몰림 S4)는 「거절은 503 또는 429 이고 Retry-After 를 단다」를 기대했지만 지금 계약에서 인증 앞 일반 한도의
+// 429(rate_limited)는 Retry-After 를 안 단다 - 한도를 켠 다시 붙기의 429 와 그 뒤 복구는 TestUnheardReattachAfterRateLimit 가 지금 계약
+// 그대로 잰다. 자리 대기가 예산을 넘긴 입장의 503 auth_unavailable 도 Retry-After 를 달지만 여기서는 안 난다 - 예산을 천장 밖으로 미뤄
+// 두었다(TestStreamAdmissionBudgetOverrunRetryAfter 가 잰다).
 var herdRefusals = []string{"stream_full", "stream_retry", "stream_unavailable"}
 
 // check 는 지금까지의 응답을 잰다: 모두 클라이언트 기한 안 · 결과 모름 없음 · 500 없음 · 거절은 503(입장 관문 코드)이고 Retry-After 를 단다.
@@ -327,8 +371,9 @@ func (h *herd) check(t *testing.T) map[string]int {
 // 않고 줄만 잰다(기한을 넘긴 입장의 답은 TestStreamAdmissionBudgetOverrunRetryAfter 가 따로 잰다).
 //
 // 잠그는 것: 「다시 붙기 한 번」은 단일 기기의 비용이고, 몰림은 있는 입장 관문(후보 상한 · 스트림 DB 자리 · Retry-After)이 받는다 - 모든 응답이
-// 클라이언트 기한 안 · 500 없음 · 거절은 Retry-After 를 단 관문 코드, 둘째 판 뒤 자리 전부 · 후보 0(승격 길에서 처리기 · 후보 자리가 새지
-// 않는다 - 거절 길의 후보 반환은 S3 가 잰다). 걸린 시간은 기록만 한다(단정하지 않는다 - 부하에서 늦음만으로 지지 않게).
+// 클라이언트 기한 안 · 500 없음 · 거절은 Retry-After 를 단 관문 코드, 기기마다 붙은 판에서 ready 뒤 미확인 GET · 세션 목록 PUT · 시도 GET 이
+// 각각 성공(뒤따르는 REST 까지 복구), 둘째 판 뒤 자리 전부 · 후보 0(승격 길에서 처리기 · 후보 자리가 새지 않는다 - 거절 길의 후보 반환은 S3 가
+// 잰다). 걸린 시간은 기록만 한다(단정하지 않는다 - 부하에서 늦음만으로 지지 않게).
 func TestUnheardHerdReconnect(t *testing.T) {
 	const extra = 16
 	n := deviceStreamCandidates + extra
@@ -419,6 +464,9 @@ func TestUnheardHerdReconnect(t *testing.T) {
 			t.Fatalf("기기 %d 가 둘째 판에도 못 붙었다(거절 %v)", i, codes2)
 		}
 	}
+	if h.restored(t); t.Failed() {
+		t.FailNow()
+	}
 	if c := u.cands(); c != 0 {
 		t.Fatalf("둘째 판 뒤 후보 %d - 0 이어야 한다", c)
 	}
@@ -428,5 +476,70 @@ func TestUnheardHerdReconnect(t *testing.T) {
 		if !strings.Contains(m, "\n"+l+"\n") {
 			t.Errorf("지표에 %q 가 없다", l)
 		}
+	}
+}
+
+// S5: 한도 429 뒤 복구. 몰림(S4)은 한도를 끄고 돈다 - 여기서는 한도를 켠 채 끊긴 기기가 다시 붙는다. 앞단 뒤처럼 모든 요청이 한 버킷이고(시험
+// 서버로 오는 연결도 처리기 직접 호출도 루프백 한 주소다) 버킷이 바닥나 있으면 다시 붙기의 스트림 GET 도 429 다. 지금 계약: 그 429(rate_limited)는 인증 앞 일반 한도라 Retry-After 를 안 단다(설계 몰림 S4 의 「429 이고
+// Retry-After 를 단다」 기대와 다르다 - agent 는 일반 백오프로 거듭 붙는다). 버킷이 다시 차면 같은 순서(스트림 → ready → 미확인 GET · 세션 목록
+// PUT · 시도 GET)가 모두 성공한다. 한도 시계는 멈춰 두고 시험이 민다 - 실시간 대기가 없다.
+func TestUnheardReattachAfterRateLimit(t *testing.T) {
+	frozen := &obsClock{}
+	frozen.set(time.Now().UTC())
+	u := newUnheardFix(t, nil, func(e *env) { e.srv.lim = newLimiter(1, roomyBurst, frozen.now) })
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	h := &herd{base: u.ts.URL, streams: &http.Client{Transport: tr}, rest: &http.Client{Transport: tr, Timeout: streamWait}}
+	t.Cleanup(func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for _, d := range h.opened {
+			d.cancel()
+		}
+	})
+	dev := herdDevice{tok: u.e.device("m-r00", "kim"), agent: fmt.Sprintf("%032x", 0xc000), run: fmt.Sprintf("%032x", 0xd000)}
+	first, _ := u.open(t, dev.tok)
+	res := u.e.okBody(t, u.e.write(http.MethodPut, "/api/v1/devices/self/sessions", map[string]any{
+		"agent": dev.agent, "run": dev.run, "gen": 0, "prev_gen": 0, "seq": 1, "sessions": []any{}}, bearer(dev.tok)), "차지")
+	gen, ok := res["gen"].(float64)
+	if !ok || gen < 1 {
+		t.Fatalf("차지 %v", res)
+	}
+	dev.gen = int64(gen)
+	h.devs = []herdDevice{dev}
+	u.mono.step(unheardT + time.Second)
+	u.drainExits()
+	u.cut(t, first, "다시 붙기 전")
+	u.exitOf(t, "/api/v1/stream", streamWait)
+
+	loop := hostOf(u.ts.Listener.Addr().String())
+	for u.e.srv.lim.allow(loop) { // 한도 시계가 멈춰 있어 바닥난 버킷은 다시 안 찬다
+	}
+	var refused atomic.Int32
+	if h.attach(0, 1, &refused) {
+		t.Fatal("바닥난 버킷에서 다시 붙었다")
+	}
+	h.mu.Lock()
+	replies := h.replies
+	h.replies = nil
+	h.mu.Unlock()
+	if len(replies) != 1 || replies[0].err != nil || replies[0].status != http.StatusTooManyRequests || replies[0].code != "rate_limited" ||
+		replies[0].retryAfter != "" {
+		t.Fatalf("바닥난 버킷의 다시 붙기 %+v - 429 rate_limited 하나 · Retry-After 없음(지금 계약)이어야 한다", replies)
+	}
+
+	frozen.step(time.Duration(len(herdSteps)) * time.Minute) // 분당 하나 - 스트림 GET 과 REST 셋의 몫
+	if !h.attach(0, 2, &refused) {
+		t.Fatal("버킷이 다시 찬 뒤에도 못 붙었다")
+	}
+	if codes := h.check(t); len(codes) != 0 {
+		t.Fatalf("복구 판 거절 %v - 없어야 한다", codes)
+	}
+	if h.restored(t); t.Failed() {
+		t.FailNow()
+	}
+	frozen.step(time.Minute) // 지표 읽기의 몫 - 같은 버킷이다
+	if m := u.metrics(t); !strings.Contains(m, "\nflightdeck_rate_limited_total 1\n") {
+		t.Fatalf("한도 지표에 %q 가 없다 - 다시 붙기의 429 하나여야 한다", "flightdeck_rate_limited_total 1")
 	}
 }

@@ -40,7 +40,7 @@ func TestRenderObsShadowMetricsIsClosed(t *testing.T) {
 	for _, v := range append(append(append(append(append([]string{}, judge.ShadowAxes...), judge.ShadowNotRunReasons...),
 		judge.ShadowUnknownWhys...), judge.ShadowMissClasses...), "precise", "planned", "equal", "differ", "moved", "unresolved", "fail_obs",
 		"fail_mount", "not_run", "ops", "lab", "mount", "other", "fresh", "quiet", "superseded", "unknown", "",
-		"active", "idle", "overlap", "none", "none_quiet", "mount_partial", "obs_only", "done", "busy", "read_failed", "sent", "suppressed",
+		"active", "idle", "overlap", "none", "none_quiet", "mount_partial", "obs_only", "done", "busy", "read_failed", "cancelled", "sent", "suppressed",
 		"failed", "written", "dropped", "git", "footprint", "+Inf") {
 		closed[v] = true
 	}

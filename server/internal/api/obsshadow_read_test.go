@@ -356,3 +356,68 @@ func TestHubAttachedAtKeepsLatest(t *testing.T) {
 		t.Fatalf("R(t1 과 t2 사이) 뒤 붙었다 떨어짐: seen %v known %v - 둘 다 참이어야 한다", s, k)
 	}
 }
+
+// TestHubAttachedAtIsTheConfirmMoment 는 승격 표본 → 받은 시각 R → 승격 확정 → 끊김 → pick 의 순서다. Promote 는 시계를 허브 잠금 밖에서
+// 부르므로, 잠금 밖 찍기(t1)를 붙은 시각으로 적으면 그 뒤 · 확정 앞에 찍힌 R 이 붙은 시각보다 늦다 - R 뒤에 확정된 붙음이 R 앞으로 보여, 그
+// 스트림이 안 들려 끊긴 뒤의 pick 은 거짓 quiet 다. 붙은 시각은 확정 순간의 찍기 시계 최대라 R 이상이고(여기서는 R 과 같다), 같은 시각은 선후를
+// 증명 못 해 모름(unknown/unseen)이다. 엇갈림은 TestHubAttachedAtKeepsLatest 처럼 단조 표본 끼움(찍기 뒤 · 허브 잠금 앞)으로 시간 대기 없이
+// 만든다 - 끼움에서 찍기가 이미 됐는지 재서, 엇갈림이 안 서면 빨갛다.
+func TestHubAttachedAtIsTheConfirmMoment(t *testing.T) {
+	clk := &obsClock{}
+	clk.set(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	h := NewHub(4, clk.now)
+	kim := StreamOwner{Account: "kim", Machine: "m-kim"}
+	c, err := h.Candidate(kim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gapHigh, release := make(chan time.Time, 1), make(chan struct{})
+	var monoCalls atomic.Int32
+	h.mono = func() time.Time {
+		if monoCalls.Add(1) == 1 {
+			h.clock.mu.Lock()
+			gapHigh <- h.clock.high
+			h.clock.mu.Unlock()
+			<-release
+		}
+		return monoBase
+	}
+	clk.step(time.Second)
+	t1 := clk.now()
+	promoted := make(chan error, 1)
+	go func() {
+		_, err := h.Promote(c)
+		promoted <- err
+	}()
+	select {
+	case high := <-gapHigh:
+		if !high.Equal(t1) {
+			close(release)
+			t.Fatalf("끼움에서 찍기 시계의 최대 %v - 승격이 표본(%v)을 찍은 뒤여야 엇갈림이 선다", high, t1)
+		}
+	case <-time.After(streamWait):
+		close(release)
+		t.Fatalf("승격이 단조 표본 끼움에 %v 안에 안 왔다", streamWait)
+	}
+	clk.step(time.Second)
+	r := h.Stamp() // 마지막 관측의 받은 시각 - 승격 표본 뒤 · 확정 앞
+	close(release)
+	if err := <-promoted; err != nil {
+		t.Fatal(err)
+	}
+	h.mono = func() time.Time { return monoBase.Add(unheardT + time.Second) }
+	if _, cut := h.endIfUnheard(c, unheardT); !cut {
+		t.Fatal("전제: 승격 뒤 T 넘게 안 들린 스트림이 안 끊겼다")
+	}
+	h.Unsubscribe(c)
+	snap := h.StreamSnapshot()
+	if at := snap.Attached["m-kim"]; at.Before(r) || !snap.Replayed.IsZero() {
+		t.Fatalf("붙은 시각 %v · 역행 %v - R(%v) 이상(확정 순간) · 역행 없음이어야 한다(표본 %v 는 R 앞이다)", at, snap.Replayed, r, t1)
+	}
+	seen, known := snap.Seen("m-kim", r)
+	state, why := judge.ObsDeviceState(judge.ShadowDeviceIn{HasRow: true, Age: judge.ShadowFreshAge + time.Second, LastSeen: r.Add(-time.Minute),
+		ReceivedAt: r, HubKnown: known, HubSeen: seen})
+	if state != judge.DevUnknown || why != judge.WhyUnseen {
+		t.Fatalf("R 뒤에 확정된 붙음이 끊긴 뒤의 pick: seen %v known %v → %s/%s - unknown/unseen 이어야 한다(quiet 는 거짓)", seen, known, state, why)
+	}
+}

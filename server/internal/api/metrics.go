@@ -543,7 +543,8 @@ func renderObsShadow(b *strings.Builder, m service.ObsShadowMetrics) {
 	for _, r := range []struct {
 		name string
 		v    int64
-	}{{"done", all.PickJobs["done"]}, {"busy", all.PickJobs["busy"]}, {"read_failed", all.PickJobs["read_failed"]}, {"superseded", sup}} {
+	}{{"done", all.PickJobs["done"]}, {"busy", all.PickJobs["busy"]}, {"read_failed", all.PickJobs["read_failed"]},
+		{"cancelled", all.PickJobs["cancelled"]}, {"superseded", sup}} {
 		fmt.Fprintf(b, "flightdeck_obs_pick_jobs_total{result=%q} %d\n", r.name, r.v)
 	}
 	b.WriteString("# HELP flightdeck_obs_pick_positive_total 관측이 알았던 마운트 양성 수(git 몫이 있어야 양성 = S4 분모 · 발자국만으로 양성)\n" +

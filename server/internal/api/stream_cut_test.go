@@ -934,7 +934,7 @@ func TestDeviceStreamPingReauth(t *testing.T) {
 	}, func(e *env) {
 		g.inner = auth.NewGate(auth.ModeTransition, sharedToken, e.st, nil)
 		e.srv.dropSignal = tap.intercept
-		e.srv.beats = beats
+		e.srv.ticker = sharedBeats(beats)
 	})
 	// beat 는 열린 스트림 하나에 박자 하나를 건넨다(받을 때까지 기다린다 - 받는 스트림이 하나뿐이라 그 스트림이 받았다).
 	beat := func(what string) {

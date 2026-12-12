@@ -44,10 +44,12 @@ func (s *Service) ObsShadowSummary(ctx context.Context, q ObsShadowQuery) (judge
 	if err != nil {
 		return judge.ShadowSummary{}, err
 	}
+	// 최근 불일치는 지금 판(judge.ShadowVersion)만 싣는다 - 합산이 다른 판 줄을 빼듯(OtherV), 배포 직후 옛 판의 사례를 지금 판의 사례로 읽지
+	// 않게. 원장의 최근 몇 건(ShadowReadRecentMax)을 읽은 뒤 거르므로 옛 판이 섞인 동안은 그보다 적게 실린다.
 	recent := make([]judge.ShadowRecent, 0, len(rec))
 	for _, r := range rec {
 		var d judge.ShadowDisagree
-		if json.Unmarshal([]byte(r.Payload), &d) != nil {
+		if json.Unmarshal([]byte(r.Payload), &d) != nil || d.ShadowV != judge.ShadowVersion {
 			continue
 		}
 		recent = append(recent, judge.ShadowRecent{At: r.At, ShadowDisagree: d})

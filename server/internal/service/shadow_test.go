@@ -1017,15 +1017,23 @@ func TestShadowPickReadsTheHubAtCapture(t *testing.T) {
 // 누계로 차례를 재는 쪽(앞 pick 의 done 을 보고 다음 pick 을 부르는 시험)이 자리 반환을 스케줄 운에 기대지 않게 하는 순서다.
 //
 // ★ 시간으로 맞추지 않는다: 앞 작업을 누계를 합친 직후의 끼움(pickMerged)에 세워 두고, 그동안 시험 고루틴이 다음 pick 을 부른다 - 자리 반환이
-// 합치기 뒤로 가면 그 pick 이 늘 busy 다.
+// 끼움 뒤로 가면 그 pick 이 늘 busy 다. 자리 반환이 합치기와 끼움 사이로 가면(누계는 보이는데 자리는 아직 찬 순간) 그 pick 은 자리를 잡지만,
+// 합치기에 들어서는 끼움(pickMerging)이 그때 자리가 찼음을 본다.
 func TestShadowPickFreesTheSlotBeforeTheTally(t *testing.T) {
 	repo, wt := newRepoWithWorktree(t, "feat")
 	merged, gate := make(chan struct{}, 2), make(chan struct{})
 	var once sync.Once
 	open := func() { once.Do(func() { close(gate) }) }
 	t.Cleanup(open) // 중간에 져도 일꾼을 세워 두지 않는다
+	var merging, heldAtMerge atomic.Int32
 	f := newShadowFix(t, "m1", repo, func(r string) ShadowReader { return gitreader.New(r) },
-		withShadowTune(func(sh *obsShadow) { sh.pickMerged = func() { merged <- struct{}{}; <-gate } }))
+		withShadowTune(func(sh *obsShadow) {
+			sh.pickMerging = func() {
+				merging.Add(1)
+				heldAtMerge.Add(int32(len(sh.pickSem)))
+			}
+			sh.pickMerged = func() { merged <- struct{}{}; <-gate }
+		}))
 	me := openSession(t, f.s, "p", repo, wt, "cc-1", "나")
 	f.clk.step(time.Second)
 	f.put(t, f.dev, 1, 0, shSHA(1), shWT(repo, shSHA(2), "main"))
@@ -1050,5 +1058,103 @@ func TestShadowPickFreesTheSlotBeforeTheTally(t *testing.T) {
 	f.sh.idle.Wait()
 	if j := f.metrics(t).PickJobs; j["done"] != 2 || j["busy"] != 0 {
 		t.Fatalf("pick 작업 %v - 앞 pick 의 done 이 보인 뒤의 pick 은 자리를 잡아야 한다(done 2 · busy 0)", j)
+	}
+	if m, h := merging.Load(), heldAtMerge.Load(); m != 2 || h != 0 {
+		t.Fatalf("합치기에 들어선 작업 %d · 그때 찬 자리 %d - 2 · 0 이어야 한다(누계가 보이기 전에 자리가 비었다)", m, h)
+	}
+}
+
+// 종료 때 이미 접수한 pick 은 버리지 않는다: 앞 작업이 자리를 돌려준 뒤(합친 직후 끼움)에 다음 pick 이 대기열에 들고 그림자가 서면, 일꾼이
+// 끼움에서 돌아온 바퀴에는 종료와 대기열이 함께 준비돼 있다 - 종료를 먼저 보고 대기열을 비워 그 작업을 cancelled 로 세며 자리 · idle 을 정리한다
+// (idle 이 서고 자리가 빈다). 버리면 계수에도 없고 자리 · idle 이 새고, 끊긴 바탕 문맥에서 돌리면 read_failed 로 잘못 센다. 종료 뒤의 pick 은
+// 대기열에 넣지 않고 그 자리에서 cancelled 다.
+func TestShadowStopCancelsTheQueuedPick(t *testing.T) {
+	repo, wt := newRepoWithWorktree(t, "feat")
+	merged, gate := make(chan struct{}, 2), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(open)
+	f := newShadowFix(t, "m1", repo, func(r string) ShadowReader { return gitreader.New(r) },
+		withShadowTune(func(sh *obsShadow) { sh.pickMerged = func() { merged <- struct{}{}; <-gate } }))
+	me := openSession(t, f.s, "p", repo, wt, "cc-1", "나")
+	f.clk.step(time.Second)
+	f.put(t, f.dev, 1, 0, shSHA(1), shWT(repo, shSHA(2), "main"))
+	pick := func(id string) {
+		t.Helper()
+		addItem(t, f.s, "p", id, []string{"a.go"}, nil)
+		if _, err := f.s.Pick(ctx(), PickInput{Project: "p", SessionID: me.Session.ID, ItemID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idle := func(what string) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { f.sh.idle.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: idle 이 안 선다 - 접수한 작업이 안 끝났다", what)
+		}
+	}
+	pick("x")
+	select {
+	case <-merged:
+	case <-time.After(10 * time.Second):
+		t.Fatal("앞 pick 의 배경 계산이 누계를 합치지 않았다")
+	}
+	pick("y") // 대기열에 든다 - 앞 작업이 자리를 돌려줬고 일꾼은 끼움에 서 있다
+	if n := len(f.sh.pickQ); n != 1 {
+		t.Fatalf("대기열 %d - 다음 pick 하나가 들어 있어야 한다", n)
+	}
+	closed := make(chan struct{})
+	go func() { f.sh.close(10 * time.Second); close(closed) }()
+	<-f.sh.stop // 종료가 시작됐다(바탕 문맥이 끊기고 stop 이 닫혔다) - 일꾼은 아직 끼움에 서 있다
+	open()
+	select {
+	case <-closed:
+	case <-time.After(15 * time.Second):
+		t.Fatal("그림자가 종료 예산 안에 안 섰다")
+	}
+	idle("종료")
+	if j := f.metrics(t).PickJobs; j["done"] != 1 || j["cancelled"] != 1 || j["read_failed"] != 0 {
+		t.Fatalf("pick 작업 %v - done 1 · cancelled 1 · read_failed 0 이어야 한다(접수한 작업을 버리거나 끊긴 문맥에서 돌리지 않는다)", j)
+	}
+	if n := len(f.sh.pickSem); n != 0 {
+		t.Fatalf("종료 뒤 자리 %d - 비어야 한다", n)
+	}
+	pick("z") // 종료 뒤의 pick - 자리를 잡지만 넣지 않는다
+	idle("종료 뒤 pick")
+	if j := f.metrics(t).PickJobs; j["cancelled"] != 2 || len(f.sh.pickSem) != 0 || len(f.sh.pickQ) != 0 {
+		t.Fatalf("종료 뒤 pick: 작업 %v · 자리 %d · 대기열 %d - cancelled 2 · 빈 자리 · 빈 대기열이어야 한다", j, len(f.sh.pickSem), len(f.sh.pickQ))
+	}
+}
+
+// 종료가 시작된 뒤(바탕 문맥이 끊긴 뒤) 대기열 갈래로 꺼낸 작업은 돌리지 않는다: 일꾼이 막혀 있는 동안 넣기와 종료가 함께 와 대기열 갈래로 깨는
+// 순서다. 시험은 그 상태를 직접 만든다 - 문맥만 끊고(stop 은 아직 열림) 자리를 잡은 작업을 endPick 을 거치지 않고 대기열에 넣는다(endPick 은
+// 끊긴 문맥을 보고 넣지 않는다 - 끊기기 직전에 넣은 작업의 자리다). 대기열 하나만 준비돼 있어 일꾼은 그 갈래로 꺼낸다.
+func TestShadowPickTakenAfterCancelIsNotRun(t *testing.T) {
+	repo, wt := newRepoWithWorktree(t, "feat")
+	f := newShadowFix(t, "m1", repo, func(r string) ShadowReader { return gitreader.New(r) })
+	openSession(t, f.s, "p", repo, wt, "cc-1", "나")
+	f.sh.cancel()
+	c := f.sh.tryPick("p")
+	if c == nil {
+		t.Fatal("자리를 못 잡았다")
+	}
+	c.called = true
+	f.sh.idle.Add(1)
+	f.sh.pickQ <- c
+	done := make(chan struct{})
+	go func() { f.sh.idle.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("idle 이 안 선다 - 꺼낸 작업이 안 끝났다")
+	}
+	if j := f.metrics(t).PickJobs; j["cancelled"] != 1 || j["read_failed"] != 0 || j["done"] != 0 {
+		t.Fatalf("pick 작업 %v - cancelled 1 · read_failed 0 · done 0 이어야 한다(끊긴 문맥에서 돌리지 않는다)", j)
+	}
+	if n := len(f.sh.pickSem); n != 0 {
+		t.Fatalf("자리 %d - 비어야 한다", n)
 	}
 }

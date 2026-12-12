@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,9 +51,15 @@ func newUnheardFix(t *testing.T, tune func(*Options), prep func(*env)) *unheardF
 			prep(e)
 		}
 		e.srv.hub.mono = mono.now
-		e.srv.beats = beats
+		e.srv.ticker = sharedBeats(beats)
 	})
 	return &unheardFix{streamFixture: f, mono: mono, beats: beats}
+}
+
+// sharedBeats 는 모든 기기 스트림이 같은 채널 beats 에서 박자를 받게 하는 티커 만들개다(server.ticker) - 시험이 박자 하나를 보내면 받는 스트림
+// 하나가 받는다. 박자는 시험이 보낼 때만 오고 주기는 없다.
+func sharedBeats(beats chan time.Time) func(time.Duration) (<-chan time.Time, func()) {
+	return func(time.Duration) (<-chan time.Time, func()) { return beats, func() {} }
 }
 
 // beat 는 열린 스트림 하나에 박자 하나를 건넨다(받을 때까지 기다린다 - 받는 스트림이 하나뿐인 시험만 쓴다).
@@ -125,13 +132,15 @@ func (u *unheardFix) get(path string, opt reqOpt) int {
 }
 
 // U2: 다른 요청 없이 단조를 T 넘기고 박자 하나 → `: bye unheard` · 정상 EOF · 닫힘 지표 unheard 1 · 처리기 반환 뒤 자리 0 · INFO 줄 하나
-// (바닥 promoted, 토큰 · 지문 없음). 기본 문턱은 model.DeviceUnheardSeconds 다.
+// (바닥 promoted, 기기 id 는 앞 8자만, 토큰 · 지문 없음). 기본 문턱은 model.DeviceUnheardSeconds 다. 기기 id 는 8자보다 길어야 접두 자르기를 잰다.
 func TestDeviceStreamUnheardCut(t *testing.T) {
 	u := newUnheardFix(t, nil, nil)
 	if u.e.srv.opt.DeviceUnheard != unheardT {
 		t.Fatalf("기본 끊기 문턱 %v - %v 여야 한다", u.e.srv.opt.DeviceUnheard, unheardT)
 	}
-	d, _ := u.open(t, u.kim)
+	const longID = "m-kim-laptop-0123456789"
+	tok := u.e.device(longID, "kim")
+	d, _ := u.open(t, tok)
 	u.mono.step(unheardT + time.Second)
 	u.drainExits()
 	u.cut(t, d, "T 넘게 안 들린 기기의 박자")
@@ -148,12 +157,12 @@ func TestDeviceStreamUnheardCut(t *testing.T) {
 		t.Fatalf("끊기 INFO 줄 %d(원문 %d) - 하나여야 한다", len(recs), len(raw))
 	}
 	r := recs[0]
-	if r["level"] != "INFO" || r["machine"] != "m-kim" || r["floor"] != floorPromoted || r["silent_s"] != float64(241) || r["lived_s"] != float64(241) {
-		t.Fatalf("끊기 INFO 줄 %v - INFO · m-kim · promoted · silent_s 241 · lived_s 241 이어야 한다", r)
+	if r["level"] != "INFO" || r["machine"] != longID[:8] || r["floor"] != floorPromoted || r["silent_s"] != float64(241) || r["lived_s"] != float64(241) {
+		t.Fatalf("끊기 INFO 줄 %v - INFO · %s · promoted · silent_s 241 · lived_s 241 이어야 한다", r, longID[:8])
 	}
-	for _, secret := range []string{u.kim, auth.Hash(u.kim), auth.Prefix(u.kim)} {
+	for _, secret := range []string{longID, tok, auth.Hash(tok), auth.Prefix(tok)} {
 		if strings.Contains(raw[0], secret) {
-			t.Fatalf("끊기 INFO 줄에 토큰 · 지문이 실렸다: %s", raw[0])
+			t.Fatalf("끊기 INFO 줄에 기기 id 전체 · 토큰 · 지문이 실렸다: %s", raw[0])
 		}
 	}
 }
@@ -275,7 +284,8 @@ func TestDeviceStreamUnheardCutUsesNoDBSlot(t *testing.T) {
 // U11: 바쁜 루프도 기한을 집행한다 - 초기 재생 · 깨움 하나의 잇단 쪽은 박자 select 로 안 돌아오지만, 인가가 Heartbeat 넘게 낡은 뒤 첫 프레임 앞의
 // 재인가(emit)가 판정을 지난다. 박자 채널은 한 번도 안 울린다. 인가 낡음과 안 들림이 한 단조 시계(허브 mono)라 k 번째 notify 를 쓰는 끼움에서
 // 단조를 T 넘기면 인가도 함께 낡는다(Heartbeat 는 운영 기본 20초 < T) - 실시간 대기가 없고, 그 전에는 인가가 낡지 않아 DB 재인가도 안 돈다.
-// 그래서 k 번째까지 나가고 k+1 번째 앞에서 끊긴다.
+// 그래서 k 번째까지 나가고 k+1 번째 앞에서 끊긴다. k 가 마지막 행이면 다음 데이터 프레임이 없다 - 루프 바퀴 앞의 판정 기한(judgeDue)이 박자를
+// 기다리지 않고 곧 끊는다(박자가 안 오는 이 시험에서 그 판정이 없으면 스트림이 산 채 남는다).
 func TestDeviceStreamUnheardCutsBusyLoops(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -284,6 +294,8 @@ func TestDeviceStreamUnheardCutsBusyLoops(t *testing.T) {
 	}{
 		{name: "초기 재생", rows: streamReplayMax, k: 50, lastSeen: true},
 		{name: "잇단 쪽", rows: 2*streamPage + streamPage/2, k: streamPage + streamPage/2},
+		{name: "초기 재생 마지막 행", rows: streamReplayMax, k: streamReplayMax, lastSeen: true},
+		{name: "잇단 쪽 마지막 행", rows: 2*streamPage + streamPage/2, k: 2*streamPage + streamPage/2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var writes, cutAt atomic.Int32
@@ -326,6 +338,130 @@ func TestDeviceStreamUnheardCutsBusyLoops(t *testing.T) {
 				t.Fatalf("%s: 닫힘 지표 %q - unheard 1 이어야 한다", tc.name, l)
 			}
 		})
+	}
+}
+
+// monoBeats 는 허브 단조 시계로 도는 박자 만들개다(server.ticker): time.Ticker 처럼 만든 때부터 주기마다 울리고 채널 칸이 하나라 처리기가 바쁜
+// 동안 울린 박자는 하나만 남는다. 시험이 단조를 밀 때(step) 그때까지 지난 박자를 낸다 - 실시간 대기가 없다.
+type monoBeats struct {
+	mono *obsClock
+	mu   sync.Mutex
+	all  []*monoTick
+}
+
+type monoTick struct {
+	next    time.Time
+	period  time.Duration
+	ch      chan time.Time
+	stopped bool
+}
+
+func (m *monoBeats) make(period time.Duration) (<-chan time.Time, func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tk := &monoTick{next: m.mono.now().Add(period), period: period, ch: make(chan time.Time, 1)}
+	m.all = append(m.all, tk)
+	return tk.ch, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		tk.stopped = true
+	}
+}
+
+// step 은 단조를 d 만큼 밀고 그사이 울렸을 박자를 낸다(칸이 차 있으면 버린다 - time.Ticker 와 같다).
+func (m *monoBeats) step(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.mono.step(d)
+	now := m.mono.now()
+	for _, tk := range m.all {
+		for ; !tk.stopped && !tk.next.After(now); tk.next = tk.next.Add(tk.period) {
+			select {
+			case tk.ch <- tk.next:
+			default:
+			}
+		}
+	}
+}
+
+// replayCut 은 Last-Event-ID 0 으로 붙어 rows 행을 재생하는 kim 의 스트림이 끝나기를 기다려 notify · ping 수와 끊기 INFO 줄의 silent_s 를 낸다 -
+// 작별은 unheard · 정상 EOF 여야 한다.
+func (u *unheardFix) replayCut(t *testing.T, rows int, what string) (notify, pings int, silentS float64) {
+	t.Helper()
+	u.ring(t, u.admin, "bulk")
+	u.plant("kim", "bulk", rows)
+	d, _ := u.open(t, u.kim, "Last-Event-ID", "0")
+	rest, end := d.end(t, what, streamWait)
+	for _, fr := range rest {
+		switch {
+		case fr.kind() == "notify":
+			notify++
+		case fr.comment == "ping":
+			pings++
+		}
+	}
+	if byeOf(rest) != "unheard" || end.err != io.EOF {
+		t.Fatalf("%s: 작별 %q 끝 %v - unheard · 정상 EOF 여야 한다", what, byeOf(rest), end.err)
+	}
+	_, recs := u.unheardLogs(t)
+	if len(recs) != 1 {
+		t.Fatalf("%s: 끊기 INFO 줄 %v - 하나여야 한다", what, recs)
+	}
+	silentS, _ = recs[0]["silent_s"].(float64)
+	return notify, pings, silentS
+}
+
+// U14: 재생에서 대기로 넘어갈 때 판정 사이가 늘지 않는다(설계의 275초 상한 - 240 + 박자 20 + 프레임 쓰기 기한 10 + 쪽 읽기 예산 5). 마지막
+// 맥박(승격)을 0초로 두고 초기 재생 중 239초에 재인가(안 들림 판정 통과) → 258초에 마지막 행(인가 19초라 재지 않는다) → 대기. 박자가 루프에
+// 들어설 때 새로 만들어지면 첫 박자가 278초라 상한을 넘는다. 박자는 승격 직후 하나라 재생 동안 울린 박자가 칸에 남아, 루프에 들어서자마자 받고
+// 258초에 끊는다. 박자는 허브 단조로 돌고(monoBeats) 시험은 258초 뒤로 단조를 밀지 않는다 - 끊기의 silent_s 가 곧 끊은 때다.
+func TestDeviceStreamUnheardReplayToIdleKeepsTheBeat(t *testing.T) {
+	var writes atomic.Int32
+	var beats *monoBeats
+	u := newUnheardFix(t, func(o *Options) { o.Heartbeat = 20 * time.Second }, func(e *env) {
+		e.srv.hub.gap = func() {
+			switch writes.Add(1) { // 1 은 ready
+			case 2: // 첫 행을 쓰는 끼움 - 둘째 행 앞에서 인가가 낡아 다시 잰다(239초 ≤ 240 이라 산다)
+				beats.step(239 * time.Second)
+			case 3: // 둘째 행 - 셋째(마지막) 행은 258초, 인가 19초라 재지 않고 나간다
+				beats.step(19 * time.Second)
+			}
+		}
+	})
+	beats = &monoBeats{mono: u.mono}
+	u.e.srv.ticker = beats.make
+	notify, pings, silent := u.replayCut(t, 3, "재생 끝 뒤 대기")
+	if notify != 3 || pings != 1 || silent != 258 {
+		t.Fatalf("notify %d ping %d silent_s %v - 3 · 박자 하나 · 258(루프에 들자마자 판정) 이어야 한다", notify, pings, silent)
+	}
+}
+
+// U15: 판정 기한은 인가 낡음과 따로 센다 - 재인가가 자리를 기다린 만큼(시작 시각 started 가 판정보다 늦다) 판정이 늦지 않는다. 225초에 둘째 행 앞
+// 재인가가 판정을 지나고(225 ≤ 240) 자리를 5초 기다려 인가 시작은 230초다. 246초의 셋째 행은 인가로는 새롭지만(16초) 판정 기한(21초)이 지나
+// 판정만 하고 끊는다 - 인가 낡음만 보면 셋째 행이 나가고 판정이 그 뒤로 밀린다.
+func TestDeviceStreamUnheardJudgeDeadlineIgnoresSlotWait(t *testing.T) {
+	var writes atomic.Int32
+	var slow atomic.Bool
+	var u *unheardFix
+	u = newUnheardFix(t, func(o *Options) { o.Heartbeat = 20 * time.Second }, func(e *env) {
+		e.srv.hub.gap = func() {
+			switch writes.Add(1) { // 1 은 ready
+			case 2:
+				u.mono.step(225 * time.Second)
+				slow.Store(true) // 다음 자리 얻기(둘째 행 앞 재인가)가 5초 기다린다
+			case 3:
+				u.mono.step(16 * time.Second)
+			}
+		}
+		e.srv.slotWait = func() {
+			if slow.CompareAndSwap(true, false) {
+				u.mono.step(5 * time.Second)
+			}
+		}
+	})
+	notify, pings, silent := u.replayCut(t, 3, "자리를 기다린 재인가 뒤")
+	if notify != 2 || pings != 0 || silent != 246 {
+		t.Fatalf("notify %d ping %d silent_s %v - 2 · 0 · 246(셋째 행 앞 판정) 이어야 한다", notify, pings, silent)
 	}
 }
 
@@ -487,9 +623,10 @@ func TestHubUnheardRecordOrder(t *testing.T) {
 	}
 }
 
-// U8: 감사(소스) - Hub.noteHeard 를 부르는 자리는 요청 입구(withAuth) 하나, endIfUnheard 를 부르는 자리는 스트림의 재인가(deviceStream.reauth)
-// 하나다. 맥박을 다른 자리(스트림 재인가 · 멱등 재생)에서 세거나 판정을 박자 갈래에만 두면 여기서 빨갛다. 둘 다 소문자라 꾸러미 밖에서는 컴파일러가
-// 막고, 꾸러미 안은 호출만이 아니라 선택자 참조 전부(메서드 값 `f := h.noteHeard` · 메서드 식 · 꾸러미 범위 선언)를 센다.
+// U8: 감사(소스) - Hub.noteHeard 를 부르는 자리는 요청 입구(withAuth) 하나, endIfUnheard 를 부르는 자리는 스트림의 판정(deviceStream.stillHeard)
+// 하나이고 그 판정을 부르는 자리는 재인가 · 데이터 프레임 관문(emit) · 루프 바퀴 셋이다. 맥박을 다른 자리(스트림 재인가 · 멱등 재생)에서 세거나
+// 판정을 박자 갈래에만 두면 여기서 빨갛다. 모두 소문자라 꾸러미 밖에서는 컴파일러가 막고, 꾸러미 안은 호출만이 아니라 선택자 참조 전부(메서드 값
+// `f := h.noteHeard` · 메서드 식 · 꾸러미 범위 선언)를 센다.
 func TestUnheardCallSites(t *testing.T) {
 	dir := apiSourceDir(t)
 	entries, err := os.ReadDir(dir)
@@ -521,7 +658,7 @@ func TestUnheardCallSites(t *testing.T) {
 				}
 			}
 			ast.Inspect(d, func(n ast.Node) bool {
-				if sel, ok := n.(*ast.SelectorExpr); ok && (sel.Sel.Name == "noteHeard" || sel.Sel.Name == "endIfUnheard") {
+				if sel, ok := n.(*ast.SelectorExpr); ok && slices.Contains([]string{"noteHeard", "endIfUnheard", "stillHeard"}, sel.Sel.Name) {
 					sites[sel.Sel.Name] = append(sites[sel.Sel.Name], name)
 				}
 				return true
@@ -531,7 +668,10 @@ func TestUnheardCallSites(t *testing.T) {
 	if files < 10 {
 		t.Fatalf("훑은 소스 %d 개 - 훑기가 무너졌다", files)
 	}
-	if !slices.Equal(sites["noteHeard"], []string{"(*server).withAuth"}) || !slices.Equal(sites["endIfUnheard"], []string{"(*deviceStream).reauth"}) {
-		t.Fatalf("참조 자리 %v - noteHeard 는 withAuth 하나, endIfUnheard 는 deviceStream.reauth 하나여야 한다", sites)
+	slices.Sort(sites["stillHeard"])
+	if !slices.Equal(sites["noteHeard"], []string{"(*server).withAuth"}) || !slices.Equal(sites["endIfUnheard"], []string{"(*deviceStream).stillHeard"}) ||
+		!slices.Equal(sites["stillHeard"], []string{"(*deviceStream).emit", "(*deviceStream).loop", "(*deviceStream).reauth"}) {
+		t.Fatalf("참조 자리 %v - noteHeard 는 withAuth 하나, endIfUnheard 는 deviceStream.stillHeard 하나, stillHeard 는 emit · loop · reauth 여야 한다",
+			sites)
 	}
 }

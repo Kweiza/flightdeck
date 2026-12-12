@@ -364,9 +364,9 @@ type Hub struct {
 	roleGen map[string]int64
 	// holds 는 COMMIT 왕복 중인 자격증명 끝(끝 보류)이다 - 그사이 등록되는 맞는 구독도 보류한다.
 	holds map[*endHold]struct{}
-	// born 은 허브가 만들어진 시각, attachedAt 은 기기마다 스트림이 마지막으로 **붙은**(승격한) 시각이다(관측 그림자의 「조용함」 확인 -
-	// StreamSnapshot). 큰 값으로만 오르고(Promote), 떨어진 시각은 적지 않는다. clock 은 두 시각과 관측의 받은 시각(received_at - Stamp)을
-	// 함께 찍는 시계다.
+	// born 은 허브가 만들어진 시각, attachedAt 은 기기마다 스트림이 마지막으로 **붙은**(승격을 확정한) 시각이다(관측 그림자의 「조용함」 확인 -
+	// StreamSnapshot). 확정 순간의 찍기 시계 최대라 큰 값으로만 오르고(Promote), 떨어진 시각은 적지 않는다. clock 은 두 시각과 관측의 받은
+	// 시각(received_at - Stamp)을 함께 찍는 시계다.
 	born       time.Time
 	attachedAt map[string]time.Time
 	clock      *stampClock
@@ -411,6 +411,13 @@ func (c *stampClock) stamp() time.Time {
 		c.high = t
 	}
 	return t
+}
+
+// latest 는 지금까지 찍힌 가장 늦은 시각이다(시계를 부르지 않는다 - 허브 잠금 안에서 부른다).
+func (c *stampClock) latest() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.high
 }
 
 func (c *stampClock) replayedTo() time.Time {
@@ -494,12 +501,16 @@ func (h *Hub) Candidate(owner StreamOwner) (*Sub, error) {
 // 쓰기의 결말을 기다려라) · 서버 전체 자리(차면 errStreamFull - 아무것도 안 민다)를 먼저 잰 뒤에만, 같은 계정 · 같은 기기의 살아 있는
 // 스트림이 기기 상한 이상이면 가장 오래된 것부터 evicted 로 민다. 다른 기기 · 다른 계정은 절대 안 민다.
 //
-// 붙은 시각과 승격의 단조 시각은 잠금 **밖에서** 먼저 찍는다 - 허브 잠금은 커밋 길에서도 잡히므로 그 안에서 시계(시험 빌드는 파일을 읽는다)를
-// 부르지 않는다. 거절되면 찍은 시각은 버린다. 그래서 같은 기기의 승격 둘은 찍은 순서와 잠금을 얻은 순서가 엇갈릴 수 있다 - 붙은 시각은
-// 잠금 안에서 **큰 값만** 적는다(먼저 찍고 늦게 잠금을 얻은 승격이 더 늦은 붙음을 지우면, 그 사이에 찍힌 받은 시각 R 뒤의 붙음이 R 앞으로
-// 보여 관측 그림자가 거짓 quiet 를 낸다). 시계가 뒤로 간 구간은 찍기 시계의 역행 표시(Replayed)가 따로 「모름」으로 가른다.
+// 시계(찍기 · 단조)는 잠금 **밖에서** 부른다 - 허브 잠금은 커밋 길에서도 잡히므로 그 안에서 시계(시험 빌드는 파일을 읽는다)를 부르지 않는다.
+// 거절되면 뜬 값은 버린다. 붙은 시각은 그래서 **확정하는 순간**(허브 잠금 안)의 찍기 시계 최대(stampClock.latest - 잎 잠금, 시계를 안
+// 부른다)다: 잠금 밖에서 먼저 찍어 최대를 지금까지 민 뒤, 확정 때 그 최대를 적는다. 잠금 밖 찍기를 그대로 적으면 찍기 ~ 확정 사이에 찍힌 받은
+// 시각 R(관측 처리기)이 붙은 시각보다 늦어, R 뒤에 확정된 붙음이 R 앞으로 보여 관측 그림자가 거짓 quiet 를 낸다(같은 기기의 엇갈린 승격 둘도
+// 같은 꼴이다). 확정 시각은 그 순간까지 찍힌 모든 R 이상이고, 바로 앞에 찍힌 R 과는 같을 수 있다 - 같은 시각은 선후를 증명 못 하므로 판정
+// (judge.HubStreams.Seen)이 모름으로 낸다. 최대는 줄지 않고 확정은 잠금 안이라 붙은 시각도 큰 값으로만 오른다. 시계가 뒤로 간 구간은 찍기
+// 시계의 역행 표시(Replayed)가 따로 「모름」으로 가른다.
 func (h *Hub) Promote(c *Sub) (int, error) {
-	at, mono := h.clock.stamp(), h.mono()
+	h.clock.stamp()
+	mono := h.mono()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if _, ok := h.subs[c]; !ok || c.kind != subCandidate {
@@ -525,9 +536,7 @@ func (h *Hub) Promote(c *Sub) (int, error) {
 	c.kind, c.cand, c.slot, c.promoted = subDevice, false, true, mono
 	h.cands--
 	h.slots++
-	if at.After(h.attachedAt[c.owner.Machine]) {
-		h.attachedAt[c.owner.Machine] = at
-	}
+	h.attachedAt[c.owner.Machine] = h.clock.latest()
 	return evicted, nil
 }
 

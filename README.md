@@ -688,7 +688,7 @@ fd agent run             # run it in the foreground without a service (ends on C
     `obs_shadow_forbidden`. The server never returns raw paths, branches or worktrees, only fingerprints (the first 12 hex of
     `sha256(project ‖ 0 ‖ raw)`). With `--resolve` the recent disagreements' fingerprints are matched **in that device's repository**
     (worktrees · branches · `git ls-files -co`) with the same formula and the raw text is printed on this screen only - the server still gets
-    the same single GET.
+    the same single GET. The recent disagreements are the server's current version only.
   - **Device observation ledger**: while automatic observation is on (and for a person's `fd observe`) every attempt · skip (lock busy ·
     budget · git budget · fresh · backoff · hook reservation · agent target re-check · a pre-request observation dropped for lack of time
     included) · agent upload (whether the target was active and the wait from becoming eligible to the upload) · agent CPU (getrusage delta

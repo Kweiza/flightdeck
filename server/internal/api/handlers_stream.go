@@ -24,7 +24,8 @@ import (
 //   - 계획 깨움(Hub.WakePlan - 이 기기에 새 시도 · 재임대)마다 `data: {"kind":"plan"}` - **id 줄이 없다**(알림 커서를 안 움직이는 「시도
 //     목록 다시 읽기」 힌트, 정본은 GET /api/v1/devices/self/attempts). notify 와 같은 인가 관문(emit)을 지난다.
 //   - `: ping` 20초(Options.Heartbeat), 끝은 `: bye <사유>`(보장하지 않는다).
-//   - 그 기기 토큰으로 인가를 지난 요청이 Options.DeviceUnheard(240초) 넘게 없으면 다음 재인가에서 `: bye unheard`(Hub.endIfUnheard).
+//   - 그 기기 토큰으로 인가를 지난 요청이 Options.DeviceUnheard(240초) 넘게 없으면 다음 안 들림 판정에서 `: bye unheard`(deviceStream.stillHeard -
+//     쉬면 박자마다, 바쁘면 판정 기한이 지난 뒤 첫 데이터 프레임 · 루프 바퀴 앞).
 //   - 커서는 계정 자기 번호 공간이고 **새 알림 전용**이다. 다른 계정의 대상 · 내용 · 전역 머리를 내지 않는다.
 
 // 기기 스트림의 상수.
@@ -310,8 +311,13 @@ func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
 	defer s.hub.Unsubscribe(a.sub)
 	defer a.cancel()
 	a.sub.gate.attach(rc)
-	ds := &deviceStream{s: s, w: w, sub: a.sub, account: a.who.AccountID, role: a.who.Role, req: authRequest(r), lastAuth: a.authAt}
+	ds := &deviceStream{s: s, w: w, sub: a.sub, account: a.who.AccountID, role: a.who.Role, req: authRequest(r), lastAuth: a.authAt,
+		judged: a.authAt}
 	defer func() { s.met.streamClosed(ds.why) }()
+	// 박자는 승격 직후 하나를 만들어 스트림이 끝날 때까지 쓴다 - 초기 재생 동안에도 돌고(처리기가 바쁜 동안 울린 박자 하나는 채널 칸에 남는다),
+	// 재생이 끝나 루프에 들어설 때 새로 세지 않는다. 루프 앞에서 만들면 재생 끝에서 첫 박자까지 박자 하나가 통째로 더해져 판정 사이가 늘어난다.
+	beats, stopBeats := s.beatTicker()
+	defer stopBeats()
 
 	ready, rows, err := ds.initial(a.ctx, last, hasLast)
 	if err != nil {
@@ -337,7 +343,16 @@ func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if !ds.frame(ready) || !ds.deliver(a.ctx, rows) {
 		return
 	}
-	ds.loop(a.ctx)
+	ds.loop(a.ctx, beats)
+}
+
+// beatTicker 는 기기 스트림 하나의 박자(Heartbeat 주기)와 그 멈춤이다. 시험이 끼운 만들개(server.ticker)가 있으면 그것이다.
+func (s *server) beatTicker() (<-chan time.Time, func()) {
+	if s.ticker != nil {
+		return s.ticker(s.opt.Heartbeat)
+	}
+	t := time.NewTicker(s.opt.Heartbeat)
+	return t.C, t.Stop
 }
 
 // admitted 는 승격된 기기 스트림 하나다: 구독 · 끝에 취소되는 스트림 문맥 · 재판정의 주체와 그 판정을 시작한 때(첫 「마지막 성공 인가」).
@@ -430,12 +445,15 @@ type deviceStream struct {
 	// lastAuth 는 마지막 **성공** 인가를 시작한 때다(허브 단조 시계 - slotAuth). 그로부터 재인가 주기(Heartbeat)가 지나면 데이터 프레임을 내기
 	// 전에 먼저 다시 잰다.
 	lastAuth time.Time
-	missed   int    // 잇단 DB 실패 수(재인가 · 쪽 읽기) - 둘이면 bye db. 재인가 성공만 되돌린다
-	pending  bool   // 재인가 · 쪽 읽기를 못 해 미룬 전송이 있다 - 다음 박자에 커서부터 다시 읽는다
-	planDue  bool   // 재인가를 못 해 아직 못 낸 plan 프레임이 있다 - 다음 박자에 낸다(여럿은 하나로)
-	resync   []byte // 아직 못 낸 resync 프레임(초기 갈래)
-	woke     time.Time
-	why      string
+	// judged 는 마지막 안 들림 판정의 때다(허브 단조 시계 - stillHeard). 판정 기한(Heartbeat)은 인가 낡음과 따로 이것에서 센다 - 재인가의 자리
+	// 대기 · DB 실패가 판정을 늦추지 않게.
+	judged  time.Time
+	missed  int    // 잇단 DB 실패 수(재인가 · 쪽 읽기) - 둘이면 bye db. 재인가 성공만 되돌린다
+	pending bool   // 재인가 · 쪽 읽기를 못 해 미룬 전송이 있다 - 다음 박자에 커서부터 다시 읽는다
+	planDue bool   // 재인가를 못 해 아직 못 낸 plan 프레임이 있다 - 다음 박자에 낸다(여럿은 하나로)
+	resync  []byte // 아직 못 낸 resync 프레임(초기 갈래)
+	woke    time.Time
+	why     string
 }
 
 // initial 은 머리 H 와 초기 재생 첫 쪽을 읽어(자리 안) ready 프레임과 낼 재생 행을 낸다. 커서는 재생이면 L(행마다 오른다), 그 밖이면 H 다.
@@ -503,11 +521,13 @@ func (ds *deviceStream) frame(f []byte) bool {
 	return true
 }
 
-// emit 은 데이터 프레임 하나를 **인가 관문** 뒤에 쓴다: 마지막 성공 인가가 재인가 주기를 넘었으면 먼저 다시 재고, 못 쟀으면 쓰지 않고 미룬다
-// (pending). 초기 재생 · resync · 깨움 뒤 notify 가 모두 이 하나를 지난다 - 그래서 마지막 성공 인가 뒤 데이터를 낼 수 있는 시간은 재인가 주기 +
-// 프레임 하나(쓰기 기한)다. sent 는 썼는가, alive 는 스트림이 살아 있는가다.
+// emit 은 데이터 프레임 하나를 **인가 관문** 뒤에 쓴다: 마지막 성공 인가가 재인가 주기를 넘었으면 먼저 다시 재고(안 들림 판정 포함), 못 쟀으면
+// 쓰지 않고 미룬다(pending). 인가는 새롭지만 안 들림 판정 기한이 지났으면 판정만 한다(DB 없음). 초기 재생 · resync · 깨움 뒤 notify 가 모두 이
+// 하나를 지난다 - 그래서 마지막 성공 인가 뒤 데이터를 낼 수 있는 시간은 재인가 주기 + 프레임 하나(쓰기 기한)다. sent 는 썼는가, alive 는
+// 스트림이 살아 있는가다.
 func (ds *deviceStream) emit(ctx context.Context, f []byte) (sent, alive bool) {
-	if !ds.fresh() {
+	switch {
+	case !ds.fresh():
 		if !ds.reauth(ctx) {
 			return false, false
 		}
@@ -515,6 +535,8 @@ func (ds *deviceStream) emit(ctx context.Context, f []byte) (sent, alive bool) {
 			ds.pending = true
 			return false, true
 		}
+	case ds.judgeDue() && !ds.stillHeard(ctx):
+		return false, false
 	}
 	if !ds.frame(f) {
 		return false, false
@@ -561,16 +583,15 @@ func (ds *deviceStream) close(reason string) {
 	ds.sub.gate.bye(ds.w, ": bye "+ds.why+"\n\n")
 }
 
-// loop 는 열린 스트림의 본체다. 반환이 곧 스트림의 끝이다(구독 해제는 처리기의 defer).
-func (ds *deviceStream) loop(ctx context.Context) {
+// loop 는 열린 스트림의 본체다. 반환이 곧 스트림의 끝이다(구독 해제는 처리기의 defer). beats 는 처리기가 승격 직후 만든 박자다.
+//
+// 바퀴마다 먼저 안 들림 판정 기한을 본다 - 바쁜 일(재생 · 잇단 쪽)이 기한을 넘겨 끝났으면 박자의 ping 쓰기를 기다리지 않고 곧 잰다.
+func (ds *deviceStream) loop(ctx context.Context, beats <-chan time.Time) {
 	s := ds.s
-	var beats <-chan time.Time = s.beats
-	if s.beats == nil {
-		beat := time.NewTicker(s.opt.Heartbeat)
-		defer beat.Stop()
-		beats = beat.C
-	}
 	for {
+		if ds.judgeDue() && !ds.stillHeard(ctx) {
+			return
+		}
 		select {
 		case <-s.draining:
 			ds.close(reasonDraining)
@@ -628,18 +649,33 @@ func (ds *deviceStream) plan(ctx context.Context) bool {
 // fresh 는 마지막 성공 인가가 재인가 주기 안인가다(허브의 단조 시계 - lastAuth 를 뜬 slotAuth 와 같은 시계).
 func (ds *deviceStream) fresh() bool { return ds.s.hub.mono().Sub(ds.lastAuth) < ds.s.opt.Heartbeat }
 
-// reauth 는 게이트로 다시 잰다(자리 안). 거절 · 역할이 달라졌으면 스트림을 닫고 거짓이다. 자리 · 원장을 못 얻으면 그 박자는 건너뛰되 잇단 DB
-// 실패가 둘이면 bye db.
+// judgeDue 는 마지막 안 들림 판정에서 박자(Heartbeat)가 지났는가다(허브 단조 시계).
+func (ds *deviceStream) judgeDue() bool { return ds.s.hub.mono().Sub(ds.judged) >= ds.s.opt.Heartbeat }
+
+// stillHeard 는 안 들림 판정 하나다(Hub.endIfUnheard). 그 기기가 안 들려 끊었으면 INFO 한 줄 · 작별을 쓰고 거짓이다. 판정한 때(판정 앞 표본 -
+// 늦게 적으면 기한이 판정 시간만큼 늘어난다)를 judged 에 적는다.
 //
-// ★ 맨 앞에서 그 기기가 안 들리는지 먼저 잰다(Hub.endIfUnheard) - 앞단 프록시 뒤에서는 서버 소켓의 상대가 로컬 전달기라 ping 쓰기가 늘
-// 성공해, 잠든 · 망이 끊긴 · 얼어붙은 기기의 스트림이 쓰기 기한으로는 안 끝난다. 재인가는 쉬는 스트림에서는 박자마다, 데이터를 내는
-// 스트림(초기 재생 · 잇단 쪽 · plan)에서는 인가가 Heartbeat 넘게 낡은 뒤 첫 프레임 앞(emit)에서 도므로 바쁜 루프도 이 기한을 지난다. DB 재인가
-// 앞이라 끊을 스트림은 마지막 재인가에 DB 자리를 안 쓴다.
-func (ds *deviceStream) reauth(ctx context.Context) bool {
+// ★ 앞단 프록시 뒤에서는 서버 소켓의 상대가 로컬 전달기라 ping 쓰기가 늘 성공해, 잠든 · 망이 끊긴 · 얼어붙은 기기의 스트림이 쓰기 기한으로는
+// 안 끝난다 - 이 판정이 그 장치다. 도는 자리는 재인가 맨 앞(쉬는 스트림은 박자마다 · DB 재인가 앞이라 끊을 스트림은 마지막에 DB 자리를 안 쓴다)과,
+// 판정 기한(judgeDue)이 지난 뒤의 첫 데이터 프레임 앞(emit) · 루프 바퀴 앞이다. 박자는 스트림마다 하나라(재생 동안에도 돈다) 판정 사이는 박자
+// 하나 + 그때 돌던 프레임 쓰기 하나 + 쪽 읽기 하나를 넘지 않는다.
+func (ds *deviceStream) stillHeard(ctx context.Context) bool {
+	at := ds.s.hub.mono()
 	if e, cut := ds.s.hub.endIfUnheard(ds.sub, ds.s.opt.DeviceUnheard); cut {
 		ds.s.log.InfoContext(ctx, "기기 스트림을 끊는다 - 그 기기가 안 들린다", "machine", auth.Prefix(ds.sub.owner.Machine),
 			"silent_s", int64(e.Silent/time.Second), "floor", e.Floor, "lived_s", int64(e.Lived/time.Second))
 		ds.close(ds.sub.gate.ended()) // 끝 표시는 허브가 했다 - 첫 사유를 그대로 작별로 쓴다
+		return false
+	}
+	ds.judged = at
+	return true
+}
+
+// reauth 는 안 들림 판정(stillHeard) 뒤 게이트로 다시 잰다(자리 안). 거절 · 역할이 달라졌으면 스트림을 닫고 거짓이다. 자리 · 원장을 못 얻으면 그
+// 박자는 건너뛰되 잇단 DB 실패가 둘이면 bye db. 쉬는 스트림에서는 박자마다, 데이터를 내는 스트림(초기 재생 · 잇단 쪽 · plan)에서는 인가가
+// Heartbeat 넘게 낡은 뒤 첫 프레임 앞(emit)에서 돈다.
+func (ds *deviceStream) reauth(ctx context.Context) bool {
+	if !ds.stillHeard(ctx) {
 		return false
 	}
 	d, started := ds.s.slotAuth(ctx, ds.req, nil)
