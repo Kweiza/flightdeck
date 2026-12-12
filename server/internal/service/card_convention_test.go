@@ -53,7 +53,8 @@ func cardCodes(ce *CardConventionError) []string {
 	return out
 }
 
-// ccSvc 는 프로젝트 p · q 가 등록된 서비스다(세션 없는 쓰기는 프로젝트를 만들지 않는다).
+// ccSvc 는 프로젝트 p · q 와 소유자 계정이 등록된 서비스다(세션 없는 쓰기는 프로젝트를 만들지 않는다). 결정 칸 카드는 사람 차례로 들어
+// 담당자가 있어야 하므로 소유자 계정을 둔다(ccOwner).
 func ccSvc(t *testing.T) (*Service, *store.Store) {
 	t.Helper()
 	s, st := newSvc(t)
@@ -62,7 +63,14 @@ func ccSvc(t *testing.T) (*Service, *store.Store) {
 			t.Fatal(err)
 		}
 	}
+	ccOwner(t, st)
 	return s, st
+}
+
+// ccOwner 는 소유자 계정을 둔다 - 결정 칸 카드(사람 차례)의 담당자 기본값이다.
+func ccOwner(t *testing.T, st *store.Store) {
+	t.Helper()
+	rawExec(t, st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('owner', 'owner', 'owner', 'admin', '2026-01-01T00:00:00.000000Z')`)
 }
 
 func eventCount(t *testing.T, st *store.Store) int {
@@ -149,6 +157,7 @@ func finishFixture(t *testing.T) (*Service, *store.Store, string) {
 	if _, err := s.AddItem(ctx(), AddItemInput{Project: "p", SessionID: me.Session.ID, ID: "spawned", Title: "t", Body: "b"}); err != nil {
 		t.Fatal(err)
 	}
+	ccOwner(t, st)
 	return s, st, me.Session.ID
 }
 

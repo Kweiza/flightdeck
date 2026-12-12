@@ -354,3 +354,12 @@ func (h *harness) runWithStdin(stdin io.Reader, args ...string) (int, string) {
 	code := run(args, envOf(h.env), stdin, &out, &errb)
 	return code, out.String()
 }
+
+// withOwner 는 원장에 소유자 계정을 둔다 - 결정 칸 카드(서버가 사람 차례로 들인다)의 담당자 기본값이다.
+func (h *harness) withOwner() *harness {
+	h.t.Helper()
+	if _, err := h.st.DB().Exec(`INSERT INTO account(id, login, display_name, role, created_at) VALUES ('owner', 'owner', 'owner', 'admin', '2026-01-01T00:00:00.000000Z')`); err != nil {
+		h.t.Fatal(err)
+	}
+	return h
+}

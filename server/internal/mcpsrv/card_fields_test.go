@@ -10,6 +10,10 @@ import (
 func TestAddDecisionFieldThroughTool(t *testing.T) {
 	repo := newRepo(t)
 	svc, st := newSvc(t)
+	// 결정 칸 카드는 사람 차례로 들어 담당자가 있어야 한다 - 소유자 계정을 둔다.
+	if _, err := st.DB().Exec(`INSERT INTO account(id, login, display_name, role, created_at) VALUES ('owner', 'owner', 'owner', 'admin', '2026-01-01T00:00:00.000000Z')`); err != nil {
+		t.Fatal(err)
+	}
 	srv := newServer(t, svc, repo, fullEnv(repo))
 	decision := map[string]any{
 		"question": "어느 쪽?", "background": "둘이 있다.",

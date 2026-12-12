@@ -137,3 +137,44 @@ func TestEntersHumanTurn(t *testing.T) {
 		}
 	}
 }
+
+// TestDecisionTurnLabels 는 결정 칸 카드의 사람 차례 들이기를 겹마다 잰다: 결정 칸이 없으면 그대로, 사람 상태(새 · 옛 철자, 셋 모두)가 이미
+// 있으면 그대로, 없으면 status:human 을 더한다 - status:running 이 있어도 꼬리표만 더한다. 받은 꼬리표 배열을 고치지 않는다.
+func TestDecisionTurnLabels(t *testing.T) {
+	cases := []struct {
+		name   string
+		labels []string
+		dec    bool
+		want   []string
+	}{
+		{"결정 칸 없음", []string{"m"}, false, []string{"m"}},
+		{"결정 칸 없음 · 꼬리표 없음", nil, false, nil},
+		{"결정 칸 · 꼬리표 없음", nil, true, []string{StatusHuman}},
+		{"결정 칸 · 보통 꼬리표", []string{"m"}, true, []string{"m", StatusHuman}},
+		{"이미 사람 차례", []string{StatusHuman}, true, []string{StatusHuman}},
+		{"옛 철자 사람 차례", []string{"status:owner"}, true, []string{"status:owner"}},
+		{"세션 차례로 돌린 것", []string{StatusHumanDone}, true, []string{StatusHumanDone}},
+		{"옛 철자 human-ask", []string{" status:owner-ask "}, true, []string{" status:owner-ask "}},
+		{"진행 중", []string{StatusRunning}, true, []string{StatusRunning, StatusHuman}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			in := slices.Clone(c.labels)
+			got := DecisionTurnLabels(in, c.dec)
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("DecisionTurnLabels(%v, %v) = %v, want %v", c.labels, c.dec, got, c.want)
+			}
+			if !slices.Equal(in, c.labels) {
+				t.Fatalf("받은 꼬리표를 고쳤다: %v → %v", c.labels, in)
+			}
+		})
+	}
+	// 여유 용량이 있는 배열에 더해도 받은 배열의 뒤를 덮지 않는다(사본).
+	base := make([]string, 1, 4)
+	base[0] = "m"
+	got := DecisionTurnLabels(base, true)
+	got[0] = "x"
+	if base[0] != "m" {
+		t.Fatal("결과가 받은 배열을 공유한다")
+	}
+}

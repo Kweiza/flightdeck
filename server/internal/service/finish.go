@@ -103,6 +103,10 @@ type FinishResult struct {
 	//     응답이 "후속 2건 등록"이라고 말하는데 큐에는 1건만 는다.
 	LinkedFollowups []string `json:"linked_followups,omitempty"`
 
+	// FollowupTurns 는 새로 만든 후속 가운데 결정 칸이 있어 사람 차례(status:human)로 든 것이다(id → "entered", 등록 응답의 turn 칸과 같은
+	// 값). 없으면 칸째 빠진다.
+	FollowupTurns map[string]string `json:"followup_turns,omitempty"`
+
 	// FollowupParents 는 이 마무리가 후속(만든 것 · 이은 것)에 건 기본 부모의 결과다 - 실제로 바꾼 수 · 최종 부모(펴진 뿌리) · 그대로
 	// 둔 것 · 건너뛴 것(finish_parent.go). 후속이 하나도 없으면 칸이 없다(옛 서버도 칸이 없다 - 화면은 아무 줄도 안 낸다).
 	FollowupParents *FollowupParents `json:"followup_parents,omitempty"`
@@ -550,6 +554,9 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		refused := map[[2]string]bool{} // 꼬리표 거절로 빠진 후속(프로젝트, id)
 		for _, it := range creates {
 			// 저장점 안에서 부른다 - 소유자 조회 같은 읽기 오류를 받고 이어 가면 Postgres 는 트랜잭션을 버린다(아래 AddItem 과 같은 규율)
+			// 결정 칸 후속은 꼬리표 계획 앞에서 사람 차례로 들인다(admitDecisionTurn - add 와 같은 자리). 담당자를 정할 수 없으면 아래
+			// 꼬리표 거절 갈래로 그 후속만 빠진다.
+			admitDecisionTurn(&it)
 			if err := t.Savepoint(func(sp *store.Tx) error { return labelItem(sp, fw, &it) }); err != nil {
 				why, ok := labelRefusal(err)
 				if !ok {
@@ -633,6 +640,12 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 				it.Parent = pres.After // 응답 항목의 부모는 같은 Tx 에서 다시 읽은 행의 것이다
 			}
 			out.Followups = append(out.Followups, it)
+			if turn := decisionTurnOf(it); turn != "" {
+				if out.FollowupTurns == nil {
+					out.FollowupTurns = map[string]string{}
+				}
+				out.FollowupTurns[it.ID] = turn
+			}
 		}
 		// ★ 이은 후속은 지금 부모가 없을 때만 붙인다(KeepParent - 이미 있는 부모를 덮지 않는다). 쓰는 쪽 관문은 붙이든 그대로 두든
 		//   SetParent 가 먼저 다시 잰다. 분류 때 본 카드가 아니면(swapped) 부모를 쓰지 않고 건너뛴다.

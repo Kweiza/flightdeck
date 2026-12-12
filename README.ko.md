@@ -555,8 +555,10 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
 `status:human-done` · `status:human-ask`, 옛 이름 `status:owner*` 도 읽는다)로 갈리고, 카드는 본문의 규약 줄(`미리보기:` · `그림:` ·
 `커밋:` · `사람:` · `선택:` …)로 그려진다. 세션은 그 규약을 MCP 안내문 한 줄로 받는다.
 **카드 규약은 서버가 짓고 판정한다** - 결정과 사람 · 미리보기 · 링크 · 커밋 줄은 `decision` · `lines` 칸으로 보내고, 손으로 새로 쓴 결정 꼴 ·
-어긋난 줄 · 정본 밖 `status:` 꼬리표는 400 `card_convention` 으로 거절된다(보장하는 것은 결과 형식이다). 카드 본문 규약 · 사람 동작 · 세션
-알림 규약 전문은 [board/README.ko.md](board/README.ko.md).
+어긋난 줄 · 정본 밖 `status:` 꼬리표는 400 `card_convention` 으로 거절된다(보장하는 것은 결과 형식이다). **결정 칸이 있는 새 카드(add · finish
+후속)는 서버가 사람 차례(`status:human`)로 들인다** - 사람 상태 꼬리표를 따로 안 달아도 되고, 담당자 기본값 · 진입 기록이 등록과 함께 정해진다
+(응답 `turn: "entered"`, `fd add` 는 「사람 차례로 들였다(결정 칸)」 한 줄). 이미 사람 상태 꼬리표가 있으면 그대로이고, amend 로 결정 칸을 실은 카드는
+들이지 않는다(보드에서 옮긴다). 카드 본문 규약 · 사람 동작 · 세션 알림 규약 전문은 [board/README.ko.md](board/README.ko.md).
 
 **로컬 보드는 0.104 에서 걷었다.** 그 전 판에서 기기마다 따로 띄우던 파이썬 보드(`board/board.py`)와 그 설치 스크립트(`board/install.sh`)는
 이 판에 없다. 서버 보드의 호스트 · 포트로 연 옛 책갈피 `/index.html?project=<id>&item=<id>` 는 서버 보드(`fd whoami` 의 보드 주소)의

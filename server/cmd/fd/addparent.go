@@ -81,6 +81,7 @@ func healthzFailure(err error) string {
 type addResponse struct {
 	Item                model.Item     `json:"item"`
 	ParentFlattenedFrom *model.ItemRef `json:"parent_flattened_from"`
+	Turn                string         `json:"turn"` // 결정 칸 카드가 사람 차례로 들었으면 "entered"(옛 서버는 칸이 없다)
 }
 
 // errAddUndecodable 은 등록 응답을 JSON 으로 못 읽었다는 표식이다(등록은 됐다 - 201). 항목을 못 찾은 응답(꼴이 바뀜)과 가른다.
@@ -97,7 +98,7 @@ func decodeAddResponse(raw []byte) (service.AddItemResult, error) {
 		return service.AddItemResult{}, fmt.Errorf("응답에서 항목을 못 찾았다 — 응답 형식이 바뀌었다: %s",
 			clip(string(raw), 300))
 	}
-	return service.AddItemResult{Item: wrap.Item, ParentFlattenedFrom: wrap.ParentFlattenedFrom}, nil
+	return service.AddItemResult{Item: wrap.Item, ParentFlattenedFrom: wrap.ParentFlattenedFrom, Turn: wrap.Turn}, nil
 }
 
 // undecodedAddLine 은 201 뒤 응답을 못 읽은 등록의 한 줄이다(CLI · MCP 가 같은 줄을 낸다). 등록은 됐다. 부모를 실었으면 그것을 확인할

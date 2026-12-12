@@ -99,6 +99,10 @@ type HealthzBody struct {
 	// (item.created_cc - 증분 040, 후속은 원래 카드의 띄운 대화를 물려받는다) - 능력 표지라 늘 참이다. 옛 서버는 세션 없는 쓰기가 들인
 	// 차례를 「받을 세션 없음」으로 둔다. 훅이 그 차이에 기대는 기능은 이 칸이 참인 서버에서만 켠다.
 	CreatedCC bool `json:"created_cc"`
+	// DecisionTurn 은 이 서버가 결정 칸이 있는 새 카드(add · finish 후속)를 꼬리표 계획 앞에서 사람 차례(status:human)로 들이는가다 - 능력
+	// 표지라 늘 참이다. 옛 서버는 꼬리표를 요청 그대로 둔다(결정 카드인데 사람 차례가 아닐 수 있다). 훅이 그 차이에 기대는 기능은 이 칸이
+	// 참인 서버에서만 켠다.
+	DecisionTurn bool `json:"decision_turn"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -236,6 +240,7 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		AskerGate:        true,
 		AskerHandoff:     true,
 		CreatedCC:        true,
+		DecisionTurn:     true,
 		DeviceStreamV:    streamVersion,
 		Observations:     true,
 	}

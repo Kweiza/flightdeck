@@ -2092,6 +2092,10 @@ func RenderAdd(r service.AddItemResult) string {
 	if f := r.ParentFlattenedFrom; f != nil {
 		fmt.Fprintf(&b, "고른 부모 %s (프로젝트 %s) 는 다른 카드의 자식이라 그 부모 밑으로 폈다 - 카드는 한 단계만 쓴다\n", f.Item, f.Project)
 	}
+	// 결정 칸 카드는 서버가 사람 차례로 들인다 - 꼬리표를 손으로 안 달았어도 들었다는 것을 같은 자리에서 말한다.
+	if r.Turn == service.TurnEntered {
+		b.WriteString("사람 차례로 들였다(결정 칸)\n")
+	}
 	if len(it.Paths) > 0 {
 		fmt.Fprintf(&b, "경로 %d: %s\n", len(it.Paths), strings.Join(it.Paths, ", "))
 	} else {

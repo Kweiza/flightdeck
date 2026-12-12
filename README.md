@@ -680,6 +680,10 @@ still read); cards are drawn from convention lines in the body (`미리보기:` 
 receive the convention as one line of the MCP instructions. **The server builds and checks the card convention** - decisions and
 person · preview · link · commit lines go through the `decision` · `lines` fields, and a hand-written new decision form, a malformed
 line or a non-canonical `status:` label is refused with 400 `card_convention` (what it guarantees is the form of the result).
+**A new card with a decision field (add · finish followup) is put into the human turn (`status:human`) by the server** - no separate
+human-state label is needed, and the default assignee and the turn record are set together with the card (response `turn: "entered"`,
+`fd add` prints 「사람 차례로 들였다(결정 칸)」 - put into the human turn). A card that already has a human-state label is left as is, and a
+card that gets a decision through amend is not put in (move it on the board).
 The full card body convention, person actions and session notification rules: [board/README.md](board/README.md).
 
 **The local board was retired in 0.104.** The Python board each device ran on its own before (`board/board.py`) and its install

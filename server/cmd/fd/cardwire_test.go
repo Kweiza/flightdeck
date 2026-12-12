@@ -207,7 +207,7 @@ func TestCardWriteOnOldServerWritesNothing(t *testing.T) {
 // CLI · MCP 각각 자유 본문 없는 decision 을 보내면 저장 바이트가 서버가 지은 정본(board.Compose)이다. amend 의 lines 는 [] 로 지우고 생략으로
 // 보존한다.
 func TestCardFieldsStoredBytes(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t).withOwner()
 	d := sampleDecision()
 	if code, out := h.run("", "add", "--id", "c-cli", "--title", "t", "--decision", "@"+writeJSONFile(t, d)); code != 0 {
 		t.Fatalf("CLI add rc=%d:\n%s", code, out)

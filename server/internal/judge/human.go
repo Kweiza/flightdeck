@@ -209,6 +209,26 @@ func EntersHumanTurn(before, after []string) bool {
 	return !InHumanTurn(before) && InHumanTurn(after)
 }
 
+// DecisionTurnLabels 는 새 카드의 꼬리표에 결정 칸 몫의 사람 차례를 들인 것이다. 순수 함수다. 결정 칸이 있고(hasDecision) 꼬리표에 사람
+// 상태(사람 셋, 옛 철자 포함)가 하나도 없으면 status:human 을 더한 사본, 그 밖은 받은 것 그대로다.
+//
+// ★ 결정 칸 = 「사람에게 고르게 하는 카드」의 정본이라 사람 차례는 그 칸에서 파생된다 - 모델이 꼬리표를 손으로 달지 않아도 보드 사람 차례에
+// 든다. 이미 사람 상태가 있으면(status:human · human-done · human-ask, 옛 status:owner*) 덮지 않는다: 같은 차례를 두 번 들이지 않고(진입
+// 기록 하나), 세션 차례로 돌려 둔 카드를 사람 차례로 되돌리지 않는다. status:running 은 보지 않는다 - 꼬리표만 더하고 보드의 열은
+// board.Column 의 순서대로 진행 중이다. 부르는 자리는 새 항목의 꼬리표 계획(service 의 labelItem) **앞**이다 - 그래야 담당자 기본값 ·
+// 띄운 세션이 같은 계획에서 정해진다.
+func DecisionTurnLabels(labels []string, hasDecision bool) []string {
+	if !hasDecision {
+		return labels
+	}
+	for _, l := range labels {
+		if isHuman(CanonStatus(l)) {
+			return labels
+		}
+	}
+	return append(append(make([]string, 0, len(labels)+1), labels...), StatusHuman)
+}
+
 // NeedsAssignee 는 이 꼬리표 · 담당자로 쓰면 V3(사람 차례에는 담당자가 있다)를 깨는가다. 순수 함수다. 새 이름 status:human 만
 // 잰다 - 옛 이름 status:owner 는 쓰기에서 새 이름으로 바뀌므로 원장의 옛 철자는 이관 전의 행이다(스키마 트리거도 새 이름만 잰다).
 func NeedsAssignee(labels []string, assignee string) bool {

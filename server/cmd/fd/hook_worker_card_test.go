@@ -196,7 +196,7 @@ func rejectOne(t *testing.T, h *harness, repo, item, agent string) (tu, sm strin
 // 요청을 고쳐 worker-replay 를 돌리면 **정상 훅이 바로 성공한 것과 같은 결과**(판단 본문 · 후속 본문 · 종료 사유 · 미룬 후속 수집 · 띄우기
 // 기록에서 빠짐)가 남는다.
 func TestWorkerCloseRejectedFinishKeepsWorkAndReplays(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness(t).withOwner()
 	repo := fdRepo(t, true)
 	h.addItem("wc-sink")
 	h.env["FD_FOLLOWUP_SINK"] = "wc-sink"

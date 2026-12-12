@@ -1876,3 +1876,16 @@ func TestRenderFinishOffersAfterCandidateOnlyToBareFollowups(t *testing.T) {
 		t.Errorf("후보가 없는데 안내가 떴다 — 걸 값이 없으면 지시할 것도 없다:\n%s", out)
 	}
 }
+
+// TestRenderAddSaysTheDecisionTurn 은 결정 칸 카드가 사람 차례로 든 등록이 그 사실을 한 줄로 말하고, 그 밖(옛 서버 · 결정 칸 없음)은 그
+// 줄이 없는지 잰다.
+func TestRenderAddSaysTheDecisionTurn(t *testing.T) {
+	const line = "사람 차례로 들였다(결정 칸)"
+	it := model.Item{Project: "proj", ID: "fd-x", Title: "제목", State: model.ItemOpen}
+	if got := RenderAdd(service.AddItemResult{Item: it, Turn: service.TurnEntered}); strings.Count(got, line) != 1 {
+		t.Fatalf("사람 차례로 든 등록이 그 줄을 한 번 말하지 않는다:\n%s", got)
+	}
+	if got := RenderAdd(service.AddItemResult{Item: it}); strings.Contains(got, line) {
+		t.Fatalf("turn 없는 등록이 사람 차례를 말한다:\n%s", got)
+	}
+}

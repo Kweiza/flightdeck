@@ -1800,6 +1800,8 @@ type AddItemResult struct {
 	ParentFlattenedFrom *model.ItemRef
 	// Notification 은 세션 없는 새 카드가 같은 트랜잭션에 쓴 알림이다(세션이 만든 카드 · 받는 계정이 없으면 nil) - REST 응답(AddedItem)이 싣는다.
 	Notification *store.NotifyRecord
+	// Turn 은 AddedItem.Turn 과 같다(결정 칸 카드가 사람 차례로 들었으면 TurnEntered).
+	Turn string
 }
 
 // judgeItemPathsCoordinate 는 경로 목록에 좌표계 관문(judge.JudgePathCoordinate)을
@@ -1832,7 +1834,7 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (AddItemResult, 
 		return AddItemResult{}, err
 	}
 	a, err := s.addItem(ctx, in, nil)
-	return AddItemResult{Item: a.Item, ParentFlattenedFrom: a.ParentFlattenedFrom, Notification: a.Notification}, err
+	return AddItemResult{Item: a.Item, ParentFlattenedFrom: a.ParentFlattenedFrom, Notification: a.Notification, Turn: a.Turn}, err
 }
 
 // AddedItem 은 등록 응답(201)의 꼴이다 - REST 등록(POST /api/v1/items)과 서버 보드의 새 카드(/ui/add)가 이 정의 하나로 낸다. 항목은 쓴 뒤
@@ -1843,6 +1845,9 @@ type AddedItem struct {
 	ParentFlattenedFrom *model.ItemRef `json:"parent_flattened_from,omitempty"`
 	// Notification 은 세션 없는 새 카드(사람이 보드에서 맡긴 일 · 일반 새 카드)가 같은 트랜잭션에 쓴 알림이다(없으면 null).
 	Notification *store.NotifyRecord `json:"notification"`
+	// Turn 은 결정 칸이 있는 새 카드가 사람 차례(status:human)로 들었으면 "entered"(TurnEntered) 다 - 꼬리표를 함께 줬어도 같다. 아니면 칸째
+	// 빠진다(결정 칸 없는 등록의 응답 바이트가 이 칸 전과 같다).
+	Turn string `json:"turn,omitempty"`
 }
 
 // AddAsk 는 업무 트랜잭션 멱등 등록이다 - 서버 보드에서 맡기는 새 카드(/ui/add)와 REST 등록(POST /api/v1/items)이 이 길이다. 판정 ·
@@ -1968,6 +1973,7 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (Ad
 	}
 	var flattened, written *model.ItemRef
 	var notified *store.NotifyRecord
+	var turn string
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// ★ 주체 · 세션 재판정과 꼬리표 · 담당자 · 띄운 세션은 SetLabels 와 같은 길이다(labelwrite.go). 예약 이벤트보다 먼저다 -
 		//   거절이면 행 · 이벤트 변화가 0 이다.
@@ -1985,9 +1991,12 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (Ad
 		if card.Err != nil {
 			return card.Err
 		}
+		// 결정 칸 카드는 꼬리표 계획 앞에서 사람 차례로 들인다(admitDecisionTurn) - 담당자 기본값 · 진입 기록이 이 Tx 에서 함께 선다.
+		admitDecisionTurn(&it)
 		if err := labelItem(t, w, &it); err != nil {
 			return err
 		}
+		turn = decisionTurnOf(it)
 		// ★ 부모 판정도 예약 이벤트 **앞**이다 - item.add 예약(LogEvent)은 되감겨도 남으므로, 부모 거절 뒤에 예약하면 「거절한 add」가
 		//   원장에 등록 기록을 남긴다. 받으면 INSERT 뒤 SetParent 가 같은 Tx 에서 같은 판정을 다시 지나 쓴다.
 		//   부모 없는 등록은 이 길을 안 탄다(옛 동작 그대로).
@@ -2043,7 +2052,7 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (Ad
 		saved.Parent = written
 		// 같은 키의 기록을 만나 되감는 시도면 sealTxIdem 이 이 시도의 등록 예약도 버린다 - 다시 판정한 쪽이 승자 기록을 재생한다.
 		return sealTxIdem(s, t, ai.idem, ai.attempt, http.StatusCreated,
-			AddedItem{Item: saved, ParentFlattenedFrom: flattened, Notification: notified}, ai.out)
+			AddedItem{Item: saved, ParentFlattenedFrom: flattened, Notification: notified, Turn: turn}, ai.out)
 	})
 	if err != nil {
 		// 같은 키의 기록을 만나 되감긴 시도(store.ErrIdemKeyTaken)는 실패가 아니다 - AddAsk 가 다시 판정해 승자 기록을 재생한다.
@@ -2087,7 +2096,7 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (Ad
 	saved.Parent = written
 	s.log.InfoContext(ctx, "항목 등록",
 		"project", in.Project, "session_id", in.SessionID, "item", it.ID, "count", len(it.After))
-	return AddedItem{Item: saved, ParentFlattenedFrom: flattened, Notification: notified}, nil
+	return AddedItem{Item: saved, ParentFlattenedFrom: flattened, Notification: notified, Turn: turn}, nil
 }
 
 // handedOffBeforeHeld 는 남이 쥔(새 선점이 아닌) 열린 물은 차례 카드의 pick 에서, 그 차례가 넘겨졌고(judge.HandedBoard · HandedPick) 부른 대화가

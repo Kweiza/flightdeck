@@ -50,12 +50,17 @@ func decodeCardErr(t *testing.T, raw string) cardErrBody {
 
 func TestCardRoutes(t *testing.T) {
 	e := newEnv(t, nil)
+	cardOwner(e)
 	sess := e.openSession("cc-1")
 	t.Run("POST /items/card - body 없이 decision 만", func(t *testing.T) {
 		w := e.write(http.MethodPost, "/api/v1/items/card", map[string]any{"project": testProject, "session_id": sess, "id": "dec",
 			"title": "고를 일", "decision": cardDecision()})
 		if w.Code != http.StatusCreated {
 			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+		// 결정 칸 카드는 서버가 사람 차례로 들인다 - 응답의 turn 칸이 그것을 말한다.
+		if !strings.Contains(w.Body.String(), `"turn":"entered"`) {
+			t.Fatalf("응답에 turn 이 없다: %s", w.Body.String())
 		}
 		if it, err := e.st.GetItem(context.Background(), testProject, "dec"); err != nil || it.Body != cardDecisionBody {
 			t.Fatalf("저장 본문 %q %v", it.Body, err)
@@ -130,6 +135,7 @@ func TestCardRoutes(t *testing.T) {
 
 func TestCardFinishRoute(t *testing.T) {
 	e := newEnv(t, nil)
+	cardOwner(e)
 	sess := e.openSession("cc-1")
 	e.addItemIn(t, testProject, sess, "w", nil)
 	if w := e.write(http.MethodPost, "/api/v1/items/w/claim", map[string]any{"project": testProject, "session_id": sess}); w.Code/100 != 2 {
@@ -203,6 +209,7 @@ func TestCardRouteRefusesZeroFields(t *testing.T) {
 // 같은 본문이 재생되고 판단 · 후속은 한 벌이다.
 func TestCardFinishReplaysAcrossRestart(t *testing.T) {
 	e := newEnv(t, nil)
+	cardOwner(e)
 	sess := e.openSession("cc-1")
 	e.addItemIn(t, testProject, sess, "w", nil)
 	if w := e.write(http.MethodPost, "/api/v1/items/w/claim", map[string]any{"project": testProject, "session_id": sess}); w.Code/100 != 2 {
@@ -226,4 +233,10 @@ func TestCardFinishReplaysAcrossRestart(t *testing.T) {
 		WHERE l.target_kind = 'item' AND l.target_id = 'w' AND j.kind = 'handoff'`); n != 1 {
 		t.Fatalf("판단 %d", n)
 	}
+}
+
+// cardOwner 는 원장에 소유자 계정을 둔다 - 결정 칸 카드(서버가 사람 차례로 들인다)의 담당자 기본값이다.
+func cardOwner(e *env) {
+	e.rawExec("INSERT INTO account(id, login, display_name, role, created_at) VALUES (" +
+		sqlLit("owner", "owner", "owner", "admin", "2026-01-01T00:00:00.000000Z") + ")")
 }

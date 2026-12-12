@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -231,6 +232,32 @@ func labelItem(t *store.Tx, w writer, it *model.Item) error {
 		it.DispatchedBy = *lw.DispatchedBy
 	}
 	return nil
+}
+
+// TurnEntered 는 등록 응답의 turn 칸 값이다: 결정 칸이 있는 새 카드가 사람 차례(status:human)로 들었다(admitDecisionTurn).
+const TurnEntered = "entered"
+
+// hasDecision 은 본문에 보드가 결정으로 읽는 덩이가 있는가다. 순수 함수다. 지은 본문(카드 규약 관문을 지난 것)으로 잰다 - 손으로 새로 쓴
+// 결정은 그 관문이 거절하므로, 새 카드에서는 decision 칸으로 지은 덩이다. 「결정인가」는 보드가 그릴 때 쓰는 판정 하나(board.DecisionSpan)다.
+func hasDecision(body string) bool {
+	_, _, ok := board.DecisionSpan(body)
+	return ok
+}
+
+// admitDecisionTurn 은 새 항목이 결정 칸 카드면 사람 차례로 들인다(judge.DecisionTurnLabels). 문 둘 - add(addItem) · finish 의 후속 등록 -
+// 이 labelItem **앞**에서 부른다: 그래야 담당자 기본값 · 띄운 세션이 같은 꼬리표 계획에서 정해지고, 진입 기록이 등록과 같은 Tx 에 남는다
+// (store 의 AddItem). 계획 뒤에 더하면 담당자 없는 status:human 이 생긴다. amend 는 꼬리표를 안 쓰는 문이라 부르지 않는다.
+func admitDecisionTurn(it *model.Item) {
+	it.Labels = judge.DecisionTurnLabels(it.Labels, hasDecision(it.Body))
+}
+
+// decisionTurnOf 는 꼬리표 계획을 지난 새 항목의 turn 칸이다: 결정 칸이 있고 사람 차례(status:human)면 TurnEntered, 아니면 빈 글이다.
+// 모델이 status:human(옛 status:owner)을 함께 줘도 같은 값이다(멱등). 순수 함수다.
+func decisionTurnOf(it model.Item) string {
+	if judge.InHumanTurn(it.Labels) && hasDecision(it.Body) {
+		return TurnEntered
+	}
+	return ""
 }
 
 // labelRefusal 은 labelItem 의 오류가 그 항목만의 거절 - 담당자로 정할 계정이 없거나 꺼져 있다(AssignRefusedError) · 서로 다른 사람 상태를 함께
