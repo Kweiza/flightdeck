@@ -546,8 +546,10 @@ fd agent run             # run it in the foreground without a service (ends on C
   not overwrite the ledger's launch record, and the receiver falls back to the old rule (`CLAUDE_CODE_SESSION_ATTENDED`, else whether
   the entrypoint is `cli`). To add another wrapper, put `{"human_wrappers":[{"entrypoint":"…","parent":"…"}]}` in `human.json` in the
   settings folder (next to `config.json`) or set `FD_HUMAN_WRAPPERS=entrypoint:parent-executable`. If it misjudges,
-  `"human_driven": "legacy"` (or `env.FD_HUMAN_DRIVEN=legacy` in `~/.claude/settings.json`) returns to the old judgment. The "this
-  machine" section of `fd doctor` prints the verdict, its reason and the chain on one line.
+  `"human_driven": "legacy"` (or `env.FD_HUMAN_DRIVEN=legacy` in `~/.claude/settings.json`) returns to the old judgment - a wrapper
+  session's receiver that is already written is withdrawn at the next prompt, and when the environment turns it off `human.json` is
+  not even opened. If the command line's `-p` cannot be told apart from the value of a preceding option (after an unknown option),
+  that is "unknown" too. The "this machine" section of `fd doctor` prints the verdict, its reason and the chain on one line.
 - **What rings**: every 60 seconds (right away when a receiver file changes) the agent checks whether each session is alive with a
   connection that writes nothing to the socket, and hands the list of live sessions to the server. When the server picks, for each
   receiving account, the first live rung of that card's receiving-session ladder (① - ⑤ in board/README "Telling sessions" - the

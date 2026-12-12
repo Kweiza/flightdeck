@@ -13,6 +13,8 @@ const agentSupported = false
 
 const agentOpenFlags = 0
 
+const nonblockOpenFlag = 0
+
 func statOwner(os.FileInfo) (sockID, uint32, bool) { return sockID{}, 0, false }
 
 func myUID() uint32 { return 0 }

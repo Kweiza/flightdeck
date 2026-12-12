@@ -19,6 +19,10 @@ const agentSupported = true
 // agentOpenFlags 는 받는 곳 · 상태 파일을 열 때 더하는 깃발이다 - 심볼릭이면 열지 않고, FIFO 에 막히지 않는다.
 const agentOpenFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
 
+// nonblockOpenFlag 는 손으로 둔 설정 파일(human.json)을 열 때 더하는 깃발이다 - 그 자리가 FIFO 여도 열기에서 막히지 않는다(심볼릭은
+// 따라간다 - 사람이 둔 설정은 링크로 관리하기도 한다).
+const nonblockOpenFlag = syscall.O_NONBLOCK
+
 // statOwner 는 파일 정보의 (dev, ino) 와 소유 uid 다. 못 읽으면 ok 가 거짓이다.
 func statOwner(fi os.FileInfo) (id sockID, uid uint32, ok bool) {
 	st, ok := fi.Sys().(*syscall.Stat_t)

@@ -454,7 +454,9 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
   「모름」이고, 모름은 원장의 띄움 기록을 덮지 않으며 받는 곳은 예전 규칙(`CLAUDE_CODE_SESSION_ATTENDED`, 없으면 entrypoint 가 `cli`)으로
   정한다. 다른 래퍼를 더하려면 설정 폴더(`config.json` 옆)의 `human.json` 에 `{"human_wrappers":[{"entrypoint":"…","parent":"…"}]}`
   또는 환경 `FD_HUMAN_WRAPPERS=entrypoint:부모실행파일`. 오판이면 `"human_driven": "legacy"`(또는 `~/.claude/settings.json` 의
-  `env.FD_HUMAN_DRIVEN=legacy`)로 예전 판정으로 돌아간다. `fd doctor` 의 이 머신 절이 판정 · 근거 · 사슬을 한 줄로 낸다.
+  `env.FD_HUMAN_DRIVEN=legacy`)로 예전 판정으로 돌아간다 - 이미 적힌 래퍼 세션의 받는 곳도 다음 프롬프트에 내리고, 환경으로 끄면
+  `human.json` 은 열지도 않는다. 명령줄의 `-p` 가 옵션인지 앞 옵션의 값인지 못 가르면(모르는 옵션 뒤) 그것도 「모름」이다.
+  `fd doctor` 의 이 머신 절이 판정 · 근거 · 사슬을 한 줄로 낸다.
 - **무엇이 울리나**: agent 는 60초마다(받는 곳 파일이 바뀌면 곧) 소켓에 아무것도 쓰지 않는 연결로 세션이 살아 있는지 재고, 살아 있는 세션
   목록을 서버에 맡긴다. 서버가 받는 계정마다 그 카드의 받는 세션 사다리(board/README 「세션에 알림」의 ① ~ ⑤ - 후보는 그 계정 기기들이 맡긴 살아 있는
   세션)에서 살아 있는 첫 칸을 고르면 그 세션이 있는 기기의 agent 가 그 세션에 한 줄을 쓴다. 서버 보드의 진행 화면 · 칸반 갈래 머리 · 카드

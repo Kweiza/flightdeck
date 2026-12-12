@@ -2,6 +2,7 @@ package window
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"reflect"
 	"testing"
@@ -97,8 +98,17 @@ func fakeProcs(pp map[int]int, exec map[int]string, argv map[int][]string) ProcS
 // 훅(100) → bash(200) → claude(300) → 래퍼(400) → 앱(500) → 1
 var obsTable = map[int]int{100: 200, 200: 300, 300: 400, 400: 500, 500: 1}
 
+// obsExec 는 obsTable 의 사슬(훅 · 셸 · 하네스) 실행 경로에 more 를 더한다 - 사이 프로세스 이름 비교가 설 재료다.
+func obsExec(more map[int]string) map[int]string {
+	m := map[int]string{100: "/x/fd", 200: "/bin/bash", 300: "/u/bin/claude"}
+	for k, v := range more {
+		m[k] = v
+	}
+	return m
+}
+
 func TestObserveClaudeValidatesThePIDAgainstTheChain(t *testing.T) {
-	seal := fakeProcs(obsTable, map[int]string{400: "/opt/w/wrapper-exec"}, map[int][]string{300: {"claude", "--verbose"}})
+	seal := fakeProcs(obsTable, obsExec(map[int]string{400: "/opt/w/wrapper-exec"}), map[int][]string{300: {"claude", "--verbose"}})
 	o := ObserveClaude(100, "300", seal, 24)
 	if o.Why != "" || o.PID != 300 || o.Host != "/opt/w/wrapper-exec" || !reflect.DeepEqual(o.Argv, []string{"claude", "--verbose"}) ||
 		!reflect.DeepEqual(o.Chain, []int{100, 200, 300}) {
@@ -124,26 +134,55 @@ func TestObserveClaudeValidatesThePIDAgainstTheChain(t *testing.T) {
 func TestObserveClaudeParentFailures(t *testing.T) {
 	argv := map[int][]string{300: {"claude", "-p"}}
 	// 부모 실행 경로를 못 읽어도 argv 는 낸다(-p 판정은 부모 없이 선다).
-	o := ObserveClaude(100, "300", fakeProcs(obsTable, nil, argv), 24)
+	o := ObserveClaude(100, "300", fakeProcs(obsTable, obsExec(nil), argv), 24)
 	if o.Why != ClaudeNoParent || o.Host != "" || !reflect.DeepEqual(o.Argv, argv[300]) || o.PID != 300 {
 		t.Fatalf("부모 못 읽음 = %+v", o)
 	}
 	// 입양(부모 pid 1).
-	o = ObserveClaude(100, "300", fakeProcs(map[int]int{100: 200, 200: 300, 300: 1}, map[int]string{1: "/sbin/launchd"}, argv), 24)
+	o = ObserveClaude(100, "300", fakeProcs(map[int]int{100: 200, 200: 300, 300: 1}, obsExec(map[int]string{1: "/sbin/launchd"}), argv), 24)
 	if o.Why != ClaudeAdopted || o.Host != "" {
 		t.Fatalf("입양 = %+v", o)
 	}
-	// argv 를 못 읽으면 nil(부모는 그대로 읽는다).
-	o = ObserveClaude(100, "300", fakeProcs(obsTable, map[int]string{400: "/w"}, nil), 24)
-	if o.Why != "" || o.Argv != nil || o.Host != "/w" {
+	// argv 를 못 읽으면 nil 이고(부모는 그대로 읽는다) 까닭은 no_argv 다 - 진단이 부모 못 읽음과 가른다.
+	o = ObserveClaude(100, "300", fakeProcs(obsTable, obsExec(map[int]string{400: "/w"}), nil), 24)
+	if o.Why != ClaudeNoArgv || o.Argv != nil || o.Host != "/w" || o.PID != 300 {
 		t.Fatalf("argv 못 읽음 = %+v", o)
+	}
+}
+
+// CLAUDE_PID 가 이 프로세스 자신이면 조상이 아니다(사슬의 첫 칸은 자기 자신이다) - 자기 실행 경로가 읽혀도 패닉 없이 관측 실패다.
+func TestObserveClaudeRefusesItsOwnPID(t *testing.T) {
+	seal := fakeProcs(obsTable, obsExec(map[int]string{400: "/w"}), map[int][]string{100: {"fd", "hook"}})
+	if o := ObserveClaude(100, "100", seal, 24); o.Why != ClaudeNotAncestor || o.PID != 0 || o.Argv != nil || o.Host != "" {
+		t.Fatalf("CLAUDE_PID = 자기 pid → %+v, 관측 실패여야 한다", o)
+	}
+}
+
+// 이름 비교에 쓸 실행 경로(하네스 · 사이 프로세스)를 하나라도 못 읽으면 바깥 값인지 못 가리므로 모름이다 - 「못 읽음」을 「이름이 다름」으로
+// 치면 물려받은 바깥 pid 의 argv · 부모로 안쪽 작업자를 판정한다. 대조: 사이가 없으면(하네스가 바로 부모) 이름을 안 읽는다.
+func TestObserveClaudeUnreadableNamesAreUnknown(t *testing.T) {
+	// 훅(100) → sh(200) → 안쪽 claude(300) → zsh(400) → 바깥 claude(500) → 래퍼(600)
+	pp := map[int]int{100: 200, 200: 300, 300: 400, 400: 500, 500: 600, 600: 1}
+	full := map[int]string{100: "/x/fd", 200: "/bin/sh", 300: "/u/bin/claude", 400: "/bin/zsh", 500: "/u/bin/claude", 600: "/opt/w/wrapper-exec"}
+	argv := map[int][]string{300: {"claude", "-p", "x"}, 500: {"claude"}}
+	for _, miss := range []int{300, 200, 500} { // 안쪽 하네스(리뷰가 짚은 꼴) · 셸 · 그 pid 자신
+		exec := maps.Clone(full)
+		delete(exec, miss)
+		if o := ObserveClaude(100, "500", fakeProcs(pp, exec, argv), 24); o.Why != ClaudeNoExec || o.PID != 0 || o.Argv != nil || o.Host != "" {
+			t.Fatalf("pid %d 의 실행 경로 못 읽음 → %+v, 모름이어야 한다", miss, o)
+		}
+	}
+	// 사이가 없으면 이름을 안 읽는다: 하네스(300)가 훅(100)의 바로 부모.
+	o := ObserveClaude(100, "300", fakeProcs(map[int]int{100: 300, 300: 400, 400: 1}, map[int]string{400: "/opt/w/wrapper-exec"}, argv), 24)
+	if o.Why != "" || o.PID != 300 || o.Host != "/opt/w/wrapper-exec" {
+		t.Fatalf("사이 없는 하네스 → %+v", o)
 	}
 }
 
 func TestObserveClaudeWithinBudget(t *testing.T) {
 	block := make(chan struct{})
 	defer close(block)
-	seal := fakeProcs(obsTable, map[int]string{400: "/w"}, nil)
+	seal := fakeProcs(obsTable, obsExec(map[int]string{400: "/w"}), map[int][]string{300: {"claude"}})
 	slow := seal
 	slow.PPid = func(pid int) (int, error) { <-block; return seal.PPid(pid) }
 	if o := ObserveClaudeWithin(20*time.Millisecond, 100, "300", slow, 24); o.Why != ClaudeBudget || o.PID != 0 {

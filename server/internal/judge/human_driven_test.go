@@ -23,6 +23,9 @@ func TestHumanDrivenGolden(t *testing.T) {
 		// 규칙 2: 구조화 argv 의 -p · --print → 아니오(print) - 래퍼 짝이 맞아도, 부모를 못 재도(규칙 3 · 4 보다 앞).
 		{"래퍼 아래 -p", 2, HumanObs{Attended: strp("0"), Entrypoint: "orca", Argv: []string{"claude", "-p", "say ok"}, Host: wrapperHost}, Human{HumanNo, HumanViaPrint}},
 		{"--print · 부모 못 잼", 2, HumanObs{Attended: strp("0"), Argv: []string{"claude", "--model", "haiku", "--print", "hi"}}, Human{HumanNo, HumanViaPrint}},
+		// 규칙 2 의 모름: -p 낱말이 옵션인지 값인지 못 가르면 래퍼 짝이 맞아도 모름(원장을 거짓으로 덮지도, 래퍼 짝으로 예를 내지도 않는다).
+		{"모르는 옵션 뒤 -p · 래퍼 부모", 2, HumanObs{Attended: strp("0"), Entrypoint: "orca", Argv: []string{"claude", "--hidden-flag", "-p"}, Host: wrapperHost}, Human{HumanUnknown, HumanViaArgvAmbig}},
+		{"짧은 옵션 묶음 -cp", 2, HumanObs{Attended: strp("0"), Entrypoint: "orca", Argv: []string{"claude", "-cp"}, Host: "/bin/zsh"}, Human{HumanUnknown, HumanViaArgvAmbig}},
 		// 규칙 3: 부모를 못 쟀거나 입양 뿌리 → 모름.
 		{"관측 실패(부모 없음)", 3, HumanObs{Attended: strp("0"), Entrypoint: "orca", Argv: []string{"claude"}}, Human{HumanUnknown, HumanViaUnobserved}},
 		{"관측 실패(argv 도 없음)", 3, HumanObs{Attended: strp("0"), Entrypoint: "cli"}, Human{HumanUnknown, HumanViaUnobserved}},
@@ -42,6 +45,7 @@ func TestHumanDrivenGolden(t *testing.T) {
 		{"ATTENDED 없음 · cli", 5, HumanObs{Entrypoint: "cli", Argv: []string{"claude"}, Host: "/bin/zsh"}, Human{HumanYes, HumanViaLegacy}},
 		{"ATTENDED 없음 · sdk", 5, HumanObs{Entrypoint: "sdk-cli", Argv: []string{"claude"}, Host: "/bin/zsh"}, Human{HumanNo, HumanViaLegacy}},
 		{"프롬프트 글 속 -p 는 옵션이 아님", 5, HumanObs{Attended: strp("0"), Entrypoint: "sdk-cli", Argv: []string{"claude", "use -p flag"}, Host: "/bin/zsh"}, Human{HumanNo, HumanViaLegacy}},
+		{"옵션 값인 -p 는 옵션이 아님", 4, HumanObs{Attended: strp("0"), Entrypoint: "orca", Argv: []string{"claude", "--append-system-prompt", "-p"}, Host: wrapperHost}, Human{HumanYes, HumanViaWrapper}},
 		{"-- 뒤 -p 는 위치 인자", 4, HumanObs{Attended: strp("0"), Entrypoint: "orca", Argv: []string{"claude", "--", "-p"}, Host: wrapperHost}, Human{HumanYes, HumanViaWrapper}},
 		// 끄는 손잡이: 옛 규칙 하나.
 		{"끔 · 래퍼 세션은 옛 아니오", 0, HumanObs{Legacy: true, Attended: strp("0"), Entrypoint: "orca", Argv: []string{"claude"}, Host: wrapperHost}, Human{HumanNo, HumanViaLegacy}},
@@ -87,17 +91,34 @@ func TestHumanAttendedAndRouting(t *testing.T) {
 func TestPrintMode(t *testing.T) {
 	for _, c := range []struct {
 		argv []string
-		want bool
+		want PrintSense
 	}{
-		{nil, false},
-		{[]string{"-p"}, false}, // argv[0] 은 실행 파일이다
-		{[]string{"claude", "-p"}, true},
-		{[]string{"claude", "--print"}, true},
-		{[]string{"claude", "--model", "haiku", "-p", "hi"}, true},
-		{[]string{"claude", "--", "-p"}, false},
-		{[]string{"claude", "say -p please"}, false},
-		{[]string{"claude", "-pp"}, false},
-		{[]string{"claude", "--printer"}, false},
+		{nil, PrintNo},
+		{[]string{"-p"}, PrintNo}, // argv[0] 은 실행 파일이다
+		{[]string{"claude", "-p"}, PrintYes},
+		{[]string{"claude", "--print"}, PrintYes},
+		{[]string{"claude", "--model", "haiku", "-p", "hi"}, PrintYes},
+		{[]string{"claude", "--", "-p"}, PrintNo},
+		{[]string{"claude", "say -p please"}, PrintNo},
+		{[]string{"claude", "--printer"}, PrintNo},
+		// ★ 값을 먹는 옵션 뒤의 「-p」 한 낱말은 그 옵션의 값이다(시스템 프롬프트 글 · 모델 이름).
+		{[]string{"claude", "--append-system-prompt", "-p"}, PrintNo},
+		{[]string{"claude", "--model", "--print"}, PrintNo},
+		// 값을 먹은 뒤로는 다시 옵션 자리다(값 하나만 건너뛴다).
+		{[]string{"claude", "--append-system-prompt", "-p", "-p"}, PrintYes},
+		{[]string{"claude", "--add-dir", "a", "b", "-p"}, PrintYes},
+		// 값을 붙여 쓴 옵션 · 값을 안 먹는 옵션 뒤는 옵션 자리다.
+		{[]string{"claude", "--model=haiku", "-p"}, PrintYes},
+		{[]string{"claude", "--verbose", "-p"}, PrintYes},
+		{[]string{"claude", "--resume", "-p"}, PrintYes},
+		// 모르는 옵션 · 짧은 옵션 묶음 뒤의 후보는 못 가른다(아니오로 기울지 않는다).
+		{[]string{"claude", "--hidden-flag", "-p"}, PrintUnsure},
+		{[]string{"claude", "--hidden-flag", "x", "--verbose", "-p"}, PrintUnsure},
+		{[]string{"claude", "-pp"}, PrintUnsure},
+		{[]string{"claude", "-cp"}, PrintUnsure},
+		// 후보가 없으면 모르는 옵션이 있어도 없음이다.
+		{[]string{"claude", "--hidden-flag", "x"}, PrintNo},
+		{[]string{"claude", "-cv"}, PrintNo},
 	} {
 		if got := PrintMode(c.argv); got != c.want {
 			t.Errorf("PrintMode(%q) = %v, want %v", c.argv, got, c.want)

@@ -57,11 +57,13 @@ type ProcSeal struct {
 // OSProcs 는 이 플랫폼의 씰이다(못 읽는 플랫폼은 셋 다 ErrUnsupported).
 func OSProcs() ProcSeal { return ProcSeal{PPid: PPidOf, Exec: ExecPathOf, Argv: ArgvOf} }
 
-// 관측 실패 까닭(ClaudeObs.Why)이다. 빈 글이면 하네스와 그 부모를 다 읽었다.
+// 관측 실패 까닭(ClaudeObs.Why)이다. 빈 글이면 하네스의 argv 와 그 부모를 다 읽었다.
 const (
 	ClaudeNoPID       = "no_claude_pid"       // 환경에 CLAUDE_PID 가 없거나 pid 꼴이 아니다
-	ClaudeNotAncestor = "claude_not_ancestor" // 그 pid 가 이 프로세스의 조상 사슬에 없다(물려받은 남의 환경 · 미지원 플랫폼)
+	ClaudeNotAncestor = "claude_not_ancestor" // 그 pid 가 이 프로세스의 조상 사슬에 없다(물려받은 남의 환경 · 미지원 플랫폼 · 이 프로세스 자신)
 	ClaudeNested      = "claude_nested"       // 이 프로세스와 그 pid 사이에 같은 이름의 하네스가 또 있다(안쪽 하네스가 물려받은 바깥 값)
+	ClaudeNoExec      = "no_exec"             // 그 pid 나 사이 프로세스의 실행 경로를 못 읽어 바깥 값인지 못 가린다
+	ClaudeNoArgv      = "no_argv"             // 하네스의 argv 를 못 읽었다(부모는 읽었다)
 	ClaudeNoParent    = "no_parent"           // 하네스의 부모 pid · 실행 경로를 못 읽었다(권한 · 사라짐)
 	ClaudeAdopted     = "adopted"             // 하네스의 부모가 pid 1 이다(부모가 죽어 입양됐다)
 	ClaudeBudget      = "budget"              // 예산 안에 못 끝냈다
@@ -92,15 +94,25 @@ func ObserveClaude(self int, claudeEnv string, seal ProcSeal, maxDepth int) Clau
 	}
 	chain := Ancestors(self, seal.PPid, maxDepth)
 	at := slices.Index(chain, pid)
-	if at < 0 {
+	// ★ at == 0 은 그 pid 가 이 프로세스 자신이다 - 조상이 아니다(사이 프로세스 비교의 chain[1:at] 도 서지 않는다).
+	if at <= 0 {
 		return ClaudeObs{Why: ClaudeNotAncestor}
 	}
 	// ★ 사이에 같은 이름의 하네스가 또 있으면 CLAUDE_PID 는 안쪽 하네스가 물려받은 바깥 하네스의 값이다 - 그대로 쓰면 바깥 세션의
 	// argv · 부모로 안쪽(대개 -p 작업자)을 판정한다. 하네스는 자기 훅에 자기 pid 를 주므로(실측) 지금은 안 나오는 꼴이지만, 그 약속이
 	// 바뀌어도 조용한 거짓 양성 대신 모름이 되게 막는다. 이름 비교는 모름 쪽으로만 쓴다.
-	if name := execBase(seal, pid); name != "" {
+	// ★ 이름을 못 읽은 것은 「이름이 다른 것」이 아니다 - 비교할 이름(그 pid · 사이 프로세스) 하나라도 못 읽으면 바깥 값이 아니라고 말할
+	// 수 없으므로 모름이다. 사이가 없으면(at == 1) 비교할 것이 없다.
+	if at > 1 {
+		name := execBase(seal, pid)
+		if name == "" {
+			return ClaudeObs{Why: ClaudeNoExec}
+		}
 		for _, mid := range chain[1:at] {
-			if execBase(seal, mid) == name {
+			switch execBase(seal, mid) {
+			case "":
+				return ClaudeObs{Why: ClaudeNoExec}
+			case name:
 				return ClaudeObs{Why: ClaudeNested}
 			}
 		}
@@ -122,6 +134,10 @@ func ObserveClaude(self int, claudeEnv string, seal ProcSeal, maxDepth int) Clau
 	if err != nil || strings.TrimSpace(host) == "" {
 		o.Why = ClaudeNoParent
 		return o
+	}
+	// 부모는 읽었는데 argv 를 못 읽었으면 그 까닭을 진단에 남긴다(판정은 argv 가 nil 이라 이미 모름이다).
+	if o.Argv == nil {
+		o.Why = ClaudeNoArgv
 	}
 	o.Host = host
 	return o

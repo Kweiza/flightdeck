@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -30,8 +31,12 @@ func TestObserveHelper(t *testing.T) {
 			os.Exit(3)
 		}
 		os.Exit(0)
-	case "leaf":
-		o := ObserveClaude(os.Getpid(), os.Getenv("CLAUDE_PID"), OSProcs(), 24)
+	case "leaf": // CLAUDE_PID 가 "leafself" 면 잎 자기 pid 로 바꾼다.
+		env := os.Getenv("CLAUDE_PID")
+		if env == "leafself" {
+			env = strconv.Itoa(os.Getpid())
+		}
+		o := ObserveClaude(os.Getpid(), env, OSProcs(), 24)
 		_ = json.NewEncoder(os.Stdout).Encode(o)
 		os.Exit(0)
 	case "sleep":
@@ -84,7 +89,13 @@ func TestObserveClaudeRealProcessTree(t *testing.T) {
 		t.Fatalf("사이에 같은 실행 파일이 낀 CLAUDE_PID → %+v, 모름이어야 한다", o)
 	}
 
-	// (3) 사슬 밖의 산 프로세스(형제)는 하네스로 안 쓴다.
+	// (3) CLAUDE_PID 가 잎(훅 역) 자신이면 조상이 아니다 - 자기 실행 경로가 실제로 읽혀도 패닉 없이 관측 실패다.
+	o, _ = runObserve(t, "leafself")
+	if o.Why != ClaudeNotAncestor || o.PID != 0 || o.Argv != nil || o.Host != "" {
+		t.Fatalf("CLAUDE_PID = 자기 pid → %+v, 관측 실패여야 한다", o)
+	}
+
+	// (4) 사슬 밖의 산 프로세스(형제)는 하네스로 안 쓴다.
 	sib := exec.Command(os.Args[0], "-test.run=^TestObserveHelper$")
 	sib.Env = append(os.Environ(), observeRoleEnv+"=sleep")
 	if err := sib.Start(); err != nil {
@@ -94,5 +105,28 @@ func TestObserveClaudeRealProcessTree(t *testing.T) {
 	o, _ = runObserve(t, strconv.Itoa(sib.Process.Pid))
 	if o.Why != ClaudeNotAncestor || o.PID != 0 || o.Argv != nil || o.Host != "" {
 		t.Fatalf("사슬 밖 CLAUDE_PID → %+v, 관측 실패여야 한다", o)
+	}
+}
+
+// 빈 argv[0] 으로 띄운 실제 프로세스: 리눅스는 /proc cmdline 이 빈 칸을 그대로 주고, darwin 은 procargs2 에서 빈 argv[0] 이 실행 경로
+// 채움과 붙어 못 가르므로 오류다(밀린 argv 를 내지 않는다).
+func TestArgvOfEmptyArgv0RealProcess(t *testing.T) {
+	cmd := exec.Command(os.Args[0])
+	cmd.Args = []string{"", "-test.run=^TestObserveHelper$"}
+	cmd.Env = append(os.Environ(), observeRoleEnv+"=sleep")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	argv, err := ArgvOf(cmd.Process.Pid)
+	switch runtime.GOOS {
+	case "linux":
+		if err != nil || !reflect.DeepEqual(argv, cmd.Args) {
+			t.Fatalf("리눅스 빈 argv[0] = %q (%v), %q 여야 한다", argv, err, cmd.Args)
+		}
+	default:
+		if err == nil {
+			t.Fatalf("darwin 빈 argv[0] = %q, 오류여야 한다(채움과 못 가른다)", argv)
+		}
 	}
 }

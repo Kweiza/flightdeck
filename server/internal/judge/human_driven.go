@@ -27,6 +27,7 @@ const (
 const (
 	HumanViaEnv        = "env"        // 규칙 1: 하네스가 스스로 대화형이라 했다(ATTENDED=1)
 	HumanViaPrint      = "print"      // 규칙 2: 구조화된 argv 의 옵션 토큰에 -p · --print
+	HumanViaArgvAmbig  = "argv_ambig" // 규칙 2: -p · --print 낱말이 있는데 옵션인지 앞 옵션의 값인지 못 가른다(모르는 옵션 · 짧은 옵션 묶음)
 	HumanViaUnobserved = "unobserved" // 규칙 3: 하네스 argv · 그 부모를 못 쟀다(또는 부모가 입양 뿌리)
 	HumanViaWrapper    = "wrapper"    // 규칙 4: 알려진 래퍼 짝(entrypoint + 부모 실행 파일 basename)
 	HumanViaLegacy     = "legacy"     // 규칙 5: 옛 규칙(ATTENDED 값, 없으면 entrypoint == cli) - 끄는 손잡이도 이것 하나
@@ -67,7 +68,7 @@ type Human struct {
 // HumanDriven 은 사람 손 판정이다. 순수 함수다. 위에서 처음 맞는 규칙이 이긴다:
 //
 //  1. ATTENDED == "1" → 예(env). 하네스는 자기 ATTENDED 를 스스로 정해 -p 자식에게 1 이 새지 않는다(실측) - 그래서 좁히지 않는다.
-//  2. argv 의 옵션 토큰에 -p · --print → 아니오(print).
+//  2. argv 의 옵션 토큰에 -p · --print → 아니오(print). 그 낱말이 옵션인지 앞 옵션의 값인지 못 가르면 모름(argv_ambig).
 //  3. 하네스 argv · 부모를 못 쟀다 · 부모가 입양 뿌리(launchd · init · systemd) → 모름(unobserved). argv 를 못 읽었으면 -p 인지 모르므로
 //     래퍼 짝으로 예를 내지 않는다.
 //  4. entrypoint 와 부모 basename 이 같은 래퍼 짝 → 예(wrapper).
@@ -82,8 +83,11 @@ func HumanDriven(o HumanObs) Human {
 	if o.Attended != nil && strings.TrimSpace(*o.Attended) == "1" {
 		return Human{Verdict: HumanYes, Via: HumanViaEnv}
 	}
-	if PrintMode(o.Argv) {
+	switch PrintMode(o.Argv) {
+	case PrintYes:
 		return Human{Verdict: HumanNo, Via: HumanViaPrint}
+	case PrintUnsure:
+		return Human{Verdict: HumanUnknown, Via: HumanViaArgvAmbig}
 	}
 	host := hostBase(o.Host)
 	if o.Argv == nil || host == "" || humanAdoptRoots[host] {
@@ -133,23 +137,83 @@ func (h Human) Routing(o HumanObs) bool {
 	return h.Verdict == HumanYes
 }
 
-// PrintMode 는 하네스 argv(argv[0] 은 실행 파일)의 옵션 토큰에 -p · --print 가 있나다. 순수 함수다.
-//
-// ★ 낱말 하나가 정확히 그 옵션일 때만이다. 프롬프트는 argv 한 칸에 통째로 들어오므로 글 속의 「-p」는 옵션이 아니다. `--` 뒤는 위치
-// 인자라 안 본다. 옵션 값 자리에 우연히 「-p」 한 낱말만 온 드문 경우는 아니오로 기운다 - 그 손해는 받는 곳이 안 생기는 것뿐이다.
-func PrintMode(argv []string) bool {
-	if len(argv) < 2 {
-		return false
+// PrintSense 는 argv 에 -p · --print 옵션이 있나의 답이다(있음 · 없음 · 못 가름).
+type PrintSense int
+
+const (
+	PrintNo     PrintSense = iota // 옵션 자리에 -p · --print 가 없다
+	PrintYes                      // 옵션 자리에 -p · --print 가 있다
+	PrintUnsure                   // 그 낱말이 있는데 옵션인지 앞 옵션의 값인지 못 가른다
+)
+
+// claudeValueOpts 는 하네스(claude) 명령줄에서 값을 **반드시** 받는 옵션이다(`claude --help` 의 `<값>` · `<값...>`). 명령줄 해석기는 이
+// 옵션 뒤 낱말을 「-」로 시작해도 값으로 먹는다 - `--append-system-prompt -p` 의 -p 는 시스템 프롬프트 글이다. 여러 값(`<값...>`)은 첫 값만
+// 이렇게 먹고 그 뒤로는 「-」로 시작하는 낱말에서 멈추므로 첫 값 하나만 건너뛰면 된다.
+var claudeValueOpts = setOf(
+	"--add-dir", "--agent", "--agents", "--allowedTools", "--allowed-tools", "--append-system-prompt", "--autocompact", "--betas",
+	"--debug-file", "--disallowedTools", "--disallowed-tools", "--effort", "--environment", "--fallback-model", "--file",
+	"--input-format", "--json-schema", "--max-budget-usd", "--mcp-config", "--model", "-n", "--name", "--output-format",
+	"--permission-mode", "--permission-prompts", "--plugin-dir", "--plugin-url", "--remote-control-session-name-prefix",
+	"--session-id", "--setting-sources", "--settings", "--system-prompt", "--system-prompt-snapshot", "--tools",
+)
+
+// claudeNoValueOpts 는 값을 안 먹는 옵션이다: 값이 없는 옵션과, 값이 있어도 「-」로 시작하는 다음 낱말은 안 먹는 옵션(`[값]`)이다.
+var claudeNoValueOpts = setOf(
+	"--allow-account-switch", "--allow-dangerously-skip-permissions", "--ax-screen-reader", "--bg", "--background", "--bare", "--brief",
+	"--chrome", "-c", "--continue", "--dangerously-skip-permissions", "--desktop", "--disable-slash-commands",
+	"--exclude-dynamic-system-prompt-sections", "--fork-session", "--forward-subagent-text", "-h", "--help", "--ide",
+	"--include-hook-events", "--include-partial-messages", "--no-chrome", "--no-session-persistence", "-p", "--print",
+	"--replay-user-messages", "--restricted", "--safe-mode", "--strict-mcp-config", "--tmux", "--verbose", "-v", "--version",
+	"--cloud", "-d", "--debug", "--from-pr", "--prompt-suggestions", "--remote-control", "-r", "--resume", "--teleport", "-w", "--worktree",
+)
+
+func setOf(xs ...string) map[string]bool {
+	m := make(map[string]bool, len(xs))
+	for _, x := range xs {
+		m[x] = true
 	}
-	for _, a := range argv[1:] {
-		switch a {
-		case "--":
-			return false
-		case "-p", "--print":
-			return true
+	return m
+}
+
+// PrintMode 는 하네스 argv(argv[0] 은 실행 파일)의 옵션 자리에 -p · --print 가 있나다. 순수 함수다.
+//
+// ★ 낱말 하나가 정확히 그 옵션일 때만 후보다. 프롬프트는 argv 한 칸에 통째로 들어오므로 글 속의 「-p」는 옵션이 아니다. `--` 뒤는 위치
+// 인자라 안 본다.
+// ★ 값을 먹는 옵션(claudeValueOpts) 뒤 낱말은 값이다 - 「-p」 한 낱말이어도 옵션이 아니다. 후보 앞에 모르는 옵션(목록 밖 · `=` 없는
+// 「-」 낱말)이나 짧은 옵션 묶음(`-cp`)이 있으면 낱말이 값으로 먹혔는지 못 가르므로 PrintUnsure 다 - 아니오로 기울면 래퍼 아래 -p 작업자가
+// 래퍼 짝으로 「예」가 되고 원장의 띄움 기록을 덮는다. 후보가 아예 없으면 PrintNo 다(옵션이 없다는 데는 해석이 필요 없다).
+func PrintMode(argv []string) PrintSense {
+	if len(argv) < 2 {
+		return PrintNo
+	}
+	unsure := false
+	args := argv[1:]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			return PrintNo
+		case a == "-p" || a == "--print":
+			if unsure {
+				return PrintUnsure
+			}
+			return PrintYes
+		case len(a) < 2 || a[0] != '-' || strings.Contains(a, "="):
+			// 위치 인자(프롬프트) · 「-」 한 글자 · 값을 붙여 쓴 옵션(--model=x) - 다음 낱말을 안 먹는다.
+		case claudeValueOpts[a]:
+			i++ // 다음 낱말은 값이다
+		case claudeNoValueOpts[a]:
+		case a[1] != '-' && len(a) > 2:
+			// 짧은 옵션 묶음(-cp) - 묶음 속 p 가 -p 인지(-c -p), 앞 글자의 값인지(-r 의 값 p) 못 가른다.
+			if strings.ContainsRune(a[1:], 'p') {
+				return PrintUnsure
+			}
+			unsure = true
+		default:
+			unsure = true // 모르는 옵션 - 다음 낱말을 먹는지 모른다
 		}
 	}
-	return false
+	return PrintNo
 }
 
 // hostBase 는 부모 실행 파일 경로의 basename 이다(빈 경로는 빈 글). procargs2 의 실행 경로는 실행할 때 쓴 경로라 상대 경로일 수 있다.

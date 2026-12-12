@@ -72,16 +72,17 @@ func ExecPathOf(pid int) (string, error) {
 	return p, nil
 }
 
-// ArgvOf 는 /proc/<pid>/cmdline 을 NUL 로 가른 구조화된 argv 다(끝 NUL 하나만 뗀다 - 빈 인자는 빈 문자열로 남는다).
+// ArgvOf 는 /proc/<pid>/cmdline 을 구조화된 argv 로 푼다(ParseCmdline - 끝 NUL 없는 꼴은 오류).
 func ArgvOf(pid int) ([]string, error) {
 	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
 	if err != nil {
 		return nil, fmt.Errorf("/proc/%d/cmdline 을 못 읽었다: %w", pid, err)
 	}
-	if len(raw) == 0 {
-		return nil, fmt.Errorf("/proc/%d/cmdline 이 비었다(좀비 · 커널 스레드)", pid)
+	argv, err := ParseCmdline(raw)
+	if err != nil {
+		return nil, fmt.Errorf("/proc/%d/cmdline: %w", pid, err)
 	}
-	return strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00"), nil
+	return argv, nil
 }
 
 // statFields 는 /proc/<pid>/stat 을 3번 필드부터 자른 조각으로 낸다.

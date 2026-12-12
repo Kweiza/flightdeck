@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,25 +53,34 @@ type humanConfig struct {
 	Warn     string
 }
 
+// humanFileMax 는 human.json 크기 상한이다(래퍼 짝 몇 줄 - 넘으면 읽지 않는다).
+const humanFileMax = 64 << 10
+
 // loadHumanConfig 는 설정 파일과 환경을 합친다: 환경이 파일을 이기고(끄는 손잡이), 래퍼 짝은 기본 · 파일 · 환경을 모두 더한다.
 // 깨진 파일 · 모르는 값은 경고와 함께 기본(켬)으로 읽는다 - 판정을 막지 않는다.
+//
+// ★ 환경이 끄는 손잡이(FD_HUMAN_DRIVEN=legacy)면 파일을 아예 안 연다 - 손잡이는 파일 자리가 이상할 때(막히는 FIFO · 거대한 파일)의
+// 복구 길이기도 하다. 옛 규칙은 래퍼 짝을 안 쓰므로 파일에서 읽을 것도 없다.
 func loadHumanConfig(env func(string) (string, bool), home string) humanConfig {
 	cfg := humanConfig{Wrappers: append([]judge.HumanWrapper(nil), judge.DefaultHumanWrappers...), Source: "기본"}
-	cp, _ := ConfigPath(env, home)
-	path := filepath.Join(filepath.Dir(cp), HumanConfigName)
-	f, found, warn, _, _ := readFileOf(path, "사람 손 설정 "+HumanConfigName, func(b []byte) (humanFile, error) {
-		var f humanFile
-		return f, json.Unmarshal(b, &f)
-	})
-	cfg.Warn = warn
+	envMode, _ := env(EnvHumanDriven)
+	envMode = strings.TrimSpace(envMode)
 	mode := ""
-	if found {
-		cfg.Source = path
-		mode = f.HumanDriven
-		cfg.Wrappers = appendWrappers(cfg.Wrappers, f.HumanWrappers)
-	}
-	if v, ok := env(EnvHumanDriven); ok && strings.TrimSpace(v) != "" {
-		cfg.Source, mode = EnvHumanDriven, v
+	if envMode == humanDrivenLegacy {
+		cfg.Source, mode = EnvHumanDriven, envMode
+	} else {
+		cp, _ := ConfigPath(env, home)
+		path := filepath.Join(filepath.Dir(cp), HumanConfigName)
+		f, found, warn := readHumanFile(path)
+		cfg.Warn = warn
+		if found {
+			cfg.Source = path
+			mode = f.HumanDriven
+			cfg.Wrappers = appendWrappers(cfg.Wrappers, f.HumanWrappers)
+		}
+		if envMode != "" {
+			cfg.Source, mode = EnvHumanDriven, envMode
+		}
 	}
 	switch strings.TrimSpace(mode) {
 	case "":
@@ -86,6 +97,44 @@ func loadHumanConfig(env func(string) (string, bool), home string) humanConfig {
 		}
 	}
 	return cfg
+}
+
+// readHumanFile 은 human.json 을 읽는다. 없으면 found 거짓 · 경고 없음, 못 쓸 것(일반 파일 아님 · 상한 넘음 · 깨짐)은 경고와 함께 found 거짓이다.
+//
+// ★ 훅의 길이다 - 막히면 안 된다. FIFO · 장치 같은 자리는 막히지 않게 열고(nonblockOpenFlag) 연 핸들로 일반 파일인지 잰 뒤에만 읽는다.
+// 크기는 읽기 양으로 막는다(상한 + 1 바이트까지만 읽는다 - 재고 나서 자라는 파일도 같다). 주인 · 권한은 안 본다 - 비밀이 없는, 사람이 둔
+// 설정이다.
+func readHumanFile(path string) (f humanFile, found bool, warn string) {
+	what := "사람 손 설정 " + HumanConfigName
+	fail := func(why string) (humanFile, bool, string) {
+		return humanFile{}, false, fmt.Sprintf("%s 을 안 읽는다(%s): %s", what, clip(path, 200), clip(why, 200))
+	}
+	h, err := os.OpenFile(path, os.O_RDONLY|nonblockOpenFlag, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return humanFile{}, false, ""
+		}
+		return fail(err.Error())
+	}
+	defer h.Close()
+	fi, err := h.Stat()
+	switch {
+	case err != nil:
+		return fail(err.Error())
+	case !fi.Mode().IsRegular():
+		return fail("일반 파일이 아니다(" + fi.Mode().Type().String() + ")")
+	}
+	b, err := io.ReadAll(io.LimitReader(h, humanFileMax+1))
+	switch {
+	case err != nil:
+		return fail(err.Error())
+	case len(b) > humanFileMax:
+		return fail(fmt.Sprintf("상한 %d 바이트를 넘는다", humanFileMax))
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		return humanFile{}, false, fmt.Sprintf("%s 을 해석하지 못했다(%s): %s", what, clip(path, 200), clip(err.Error(), 200))
+	}
+	return f, true, ""
 }
 
 // parseHumanWrappers 는 "entrypoint:부모[,entrypoint:부모…]" 를 푼다. 못 읽은 첫 조각을 bad 로 낸다. 순수 함수다.
