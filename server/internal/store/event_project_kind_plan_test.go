@@ -134,6 +134,9 @@ type planNode struct {
 	// EXPLAIN ANALYZE 만 채운다: 마디가 낸 행 수 · 거름으로 버린 행 수(색인이 실제로 몇 행을 훑었나).
 	ActualRows float64 `json:"Actual Rows"`
 	Filtered   float64 `json:"Rows Removed by Filter"`
+	// EXPLAIN (ANALYZE, BUFFERS) 만 채운다: 그 마디(아래 마디 포함)가 공유 버퍼에서 찾은 · 디스크에서 읽은 블록 수.
+	SharedHit  float64 `json:"Shared Hit Blocks"`
+	SharedRead float64 `json:"Shared Read Blocks"`
 }
 
 func (n planNode) walk(f func(planNode)) {

@@ -252,14 +252,63 @@ const (
 
 // AskerMaterial 은 물은 대화 사다리의 재료다(칸마다 그 대화의 판정 재료, 없으면 nil).
 //   - Writer: 사람 차례로 들인 쓰기의 세션(세션 없는 쓰기 · 원장에 없는 세션이면 nil).
-//   - Previous: 같은 카드의 바로 앞 차례의 물은 대화(넘기기로 바뀐 값 포함 - 앞 차례가 없거나 「없음」이면 nil).
-//   - Dispatcher: 카드를 띄운 세션(그 열쇠의 cc 는 띄운 순간의 대화 - item.dispatched_cc). 띄운 적 없는 후속 카드는 원래 카드를 띄운
-//     대화(item.inherited_by · inherited_cc)다.
-//   - Creator: 카드를 만든 세션(그 열쇠의 cc 는 만든 순간의 대화 - item.created_cc, 없으면 nil).
+//   - Previous: 같은 카드의 바로 앞 차례의 물은 대화(넘기기로 바뀐 값 포함). 앞 차례가 없거나 「없음」이거나, 그 차례 뒤 다른 대화가 카드를
+//     다시 띄웠으면(PreviousStands 거짓) nil 이다 - 그 거름은 재료를 읽는 쪽이 PreviousStands 로 한다. 대기열 사다리는 안 쓴다.
+//   - Dispatcher: 카드를 띄운 대화(LadderDispatcher - 그 열쇠의 cc 는 띄운 순간의 대화).
+//   - Creator: 카드를 만든 세션(그 열쇠의 cc 는 만든 순간의 대화 - item.created_cc, 없으면 nil). 대기열 사다리는 안 쓴다.
 //   - AuthMachine: 기기 토큰 쓰기의 인증된 기계(그 밖의 주체는 빈 글).
 type AskerMaterial struct {
 	Writer, Previous, Dispatcher, Creator *TurnSession
 	AuthMachine                           string
+}
+
+// Dispatch 는 카드의 띄운 대화 한 쌍이다: 띄운 세션(원장 세션 id)과 띄운 순간의 cc. By 가 비면 띄운 대화가 없다. CC 가 빈 쌍은 띄운 순간의
+// 대화를 모르는 옛 띄움(증분 035 앞)이다.
+type Dispatch struct {
+	By, CC string
+}
+
+// pinned 는 쌍이 고정 주소(세션과 띄운 순간의 cc 둘 다)인가다.
+func (d Dispatch) pinned() bool { return d.By != "" && d.CC != "" }
+
+// LadderDispatcher 는 사다리 ladder 의 띄운 대화 칸에 설 쌍이다. 순수 함수다. own 은 카드 자신의 띄운 쌍(item.dispatched_by · dispatched_cc),
+// inherited 는 후속이 원래 카드에서 물려받은 쌍(item.inherited_by · inherited_cc - 증분 040)이다.
+//   - 카드 자신의 띄운 세션이 있으면 그것이다(cc 가 빈 옛 띄움은 이 판 앞처럼 그 세션 행의 지금 cc 로 짓는다 - 그 카드를 띄운 것은 사실이다).
+//   - 없으면 진입 사다리만 물려받은 쌍을 쓴다(고정 주소일 때만). 대기열 사다리는 안 쓴다 - 물려받은 대화는 새 차례의 배달 주소일 뿐이고,
+//     이미 대기열에 있는 답을 누가 집을 수 있는지(pick 대기열의 받을 대화)를 넓히지 않는다.
+func LadderDispatcher(own, inherited Dispatch, ladder Ladder) Dispatch {
+	switch {
+	case own.By != "":
+		return own
+	case ladder == LadderEntry && inherited.pinned():
+		return inherited
+	}
+	return Dispatch{}
+}
+
+// Heritable 은 후속 카드가 원래 카드에서 물려받을 띄운 쌍이다. 순수 함수다. 원래 카드 자신의 띄운 쌍, 없으면 원래 카드가 물려받은 쌍이다 -
+// 띄우지 않고 집은 후속에서 또 후속을 만들어도 처음 띄운 대화가 사슬로 이어진다. 고정 주소(세션 · 띄운 순간의 cc)인 쌍만 넘긴다 - cc 가 빈
+// 옛 띄움을 넘기면 그 세션 행의 **지금** cc 로 지어져 띄운 적 없는 대화가 받는다.
+func Heritable(own, inherited Dispatch) Dispatch {
+	switch {
+	case own.pinned():
+		return own
+	case inherited.pinned():
+		return inherited
+	}
+	return Dispatch{}
+}
+
+// PreviousStands 는 앞 차례의 물은 대화 칸이 이번 진입 사다리에 서나다. 순수 함수다. marked 는 앞 차례의 물은 대화를 정한 기록(진입 · 넘기기)이
+// 그때 남긴 띄운 대화 칸의 쌍이다(nil 이면 그 기록이 쌍을 안 남겼다 - 이 판 앞의 기록 · 이동이 이어 남긴 기록), now 는 지금 띄운 대화 칸의 쌍이다.
+//   - 쌍을 알면: 그 사이 띄운 대화 칸이 바뀌지 않았을 때만 선다. 다른 대화가 카드를 실제로 다시 띄웠으면 그 대화가 받는다(앞 차례 대화가
+//     아니다). 바뀌지 않았으면 쓴 대화가 조정 대화가 아닌 작업자의 정정도 넘겨받은 앞 차례 대화로 간다(띄운 대화로 되돌아가지 않는다).
+//   - 모르면: 이 판 앞 규칙 그대로 세션 없는 쓰기(보드 정정 · 재진입)에만 선다.
+func PreviousStands(sessionWrite bool, marked *Dispatch, now Dispatch) bool {
+	if marked == nil {
+		return !sessionWrite
+	}
+	return *marked == now
 }
 
 // AskerOf 는 사람 차례에 들어가는 쓰기의 물은 세션이다(AskerSessionOf 가 고른 대화의 열쇠). 순수 함수다.
@@ -277,9 +326,8 @@ func AskerOf(m AskerMaterial, ladder Ladder) *CardSession {
 //
 //   - 진입(LadderEntry): 쓴 대화 → 같은 카드 앞 차례의 물은 대화 → 띄운 대화 → 만든 대화. 무인 작업자가 물은 것의 답은 그 작업자를
 //     띄운 대화가, 보드 · 세션 없는 쓰기가 들인 차례의 답은 앞 차례에 물은 대화나 카드를 띄운 · 만든 대화가 받는다. 세션 없는 쓰기(Writer
-//     nil)는 첫 칸만 건너뛴다. 앞 차례 칸은 세션 없는 쓰기(보드 정정 · 재진입 - 사람이 앞 물음을 다시 연다)에만 선다 - 세션이 쓴 새
-//     물음은 그 쓰기의 대화나 지금 띄운 대화의 것이다(다른 대화가 카드를 다시 띄웠으면 그 대화가 받는다).
-//   - 대기열(LadderQueue): 쓴 대화 → 띄운 대화. 세션 없는 쓰기는 받을 대화가 없다(nil).
+//     nil)는 첫 칸만 건너뛴다. 앞 차례 칸이 서는지는 재료가 이미 걸렀다(PreviousStands).
+//   - 대기열(LadderQueue): 쓴 대화 → 띄운 대화. 세션 없는 쓰기는 받을 대화가 없다(nil). 앞 차례 · 만든 대화 칸은 재료에 있어도 안 본다.
 //   - 기기 토큰 쓰기의 쓴 세션이 인증된 기계의 것이 아니면 사다리 전체가 nil 이다 - 쓴 세션을 그 쓰기에 결박할 수 없다(아래 칸으로도
 //     접지 않는다). 공용 토큰 · 무인증 · 서버 안 호출은 단일 소유자 신뢰 경로라 기계를 가르지 않는다.
 //
@@ -289,17 +337,13 @@ func AskerOf(m AskerMaterial, ladder Ladder) *CardSession {
 // 제 자신을 물은 세션으로 남긴다. 대화 단위로 재는 까닭: 조정 세션의 하위 작업자(Agent)는 같은 cc 의 다른 워크트리 행으로 쓰고 그 행에는
 // 띄움 관측이 없다 - 그 쓰기도 같은 조정 대화의 물음이다. 기계 · cc 가 빈 세션은 나중에 같은 대화를 찾을 열쇠가 없어 치지 않는다.
 func AskerSessionOf(m AskerMaterial, ladder Ladder) *TurnSession {
-	if m.Writer != nil && m.AuthMachine != "" && m.Writer.Machine != m.AuthMachine {
+	if askerUnbound(m) {
 		return nil
 	}
 	var rungs []*TurnSession
 	switch ladder {
 	case LadderEntry:
-		prev := m.Previous
-		if m.Writer != nil {
-			prev = nil
-		}
-		rungs = []*TurnSession{m.Writer, prev, m.Dispatcher, m.Creator}
+		rungs = []*TurnSession{m.Writer, m.Previous, m.Dispatcher, m.Creator}
 	case LadderQueue:
 		if m.Writer == nil {
 			return nil
@@ -312,6 +356,21 @@ func AskerSessionOf(m AskerMaterial, ladder Ladder) *TurnSession {
 		}
 	}
 	return nil
+}
+
+// askerUnbound 는 기기 토큰 쓰기의 쓴 세션이 인증된 기계의 것이 아닌가다(사다리 전체 nil). 순수 함수다.
+func askerUnbound(m AskerMaterial) bool {
+	return m.Writer != nil && m.AuthMachine != "" && m.Writer.Machine != m.AuthMachine
+}
+
+// AskerSettled 는 지금까지 채운 칸만으로 사다리 ladder 의 답이 정해졌나다 - 참이면 아직 안 채운 아래 칸을 읽지 않아도 AskerSessionOf 의
+// 값이 같다. 순수 함수다. 재료를 칸 순서(쓴 대화 → 앞 차례 → 띄운 대화 → 만든 대화)로 채우는 쪽(store 의 askerMaterial)이 칸마다 부른다 -
+// 적격 작성자가 있는 흔한 쓰기가 전역 쓰기 잠금 안에서 앞 차례 기록 · 다른 대화의 관측을 읽지 않게 한다.
+//   - 결박할 수 없는 쓰기: 정해졌다(nil).
+//   - 대기열 사다리의 세션 없는 부름: 정해졌다(nil).
+//   - 채운 칸 가운데 조정 대화가 있다: 정해졌다(위 칸이 이긴다 - 아래 칸은 답을 못 바꾼다).
+func AskerSettled(m AskerMaterial, ladder Ladder) bool {
+	return askerUnbound(m) || (ladder == LadderQueue && m.Writer == nil) || AskerSessionOf(m, ladder) != nil
 }
 
 // AskerFit 은 대화 하나가 물은 대화가 될 수 있나다: 원장 세션 id · 기계 · cc 가 다 있고, 그 대화의 띄움 관측이 조정 세션

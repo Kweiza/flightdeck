@@ -14,6 +14,7 @@ func (u uiEnv) handoffReady(t *testing.T, id string) map[string]any {
 	u.card(t, id)
 	u.rawExec(`UPDATE session SET harness = 'claude', launched_attended = true, launched_at = '2026-01-01T00:00:00.000000Z' WHERE id = ` +
 		sqlLit(u.admSess))
+	u.rawExec(coordLaunchSQL(u.admSess))
 	turn, err := strconv.ParseInt(u.rawCell(`SELECT max(id) FROM event WHERE kind = 'item.human_turn' AND payload::json->>'item' = `+sqlLit(id)), 10, 64)
 	if err != nil {
 		t.Fatal(err)

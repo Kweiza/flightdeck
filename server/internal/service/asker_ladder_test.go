@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,8 +94,8 @@ func TestBoardMoveOfAWrapperCardGoesToItsCreator(t *testing.T) {
 }
 
 // 앞 차례 잇기: 물은 차례를 사람이 다른 조정 대화로 넘긴 뒤 답하고, 보드가 그 카드를 다시 사람 차례에 들이면(정정 · 재진입) 새 차례의
-// 물은 대화는 넘겨받은 대화다 - 띄운 대화 · 만든 대화로 다시 계산하지 않는다. 세션이 쓴 새 물음(작업자 재진입)은 앞 차례가 아니라 지금
-// 띄운 대화다 - 다른 대화가 카드를 다시 띄웠으면 그 대화가 받는다.
+// 물은 대화는 넘겨받은 대화다 - 띄운 대화 · 만든 대화로 다시 계산하지 않는다. 다시 띄움 없이 무인 작업자가 같은 물음을 정정해도 넘겨받은
+// 대화다(띄운 대화로 되돌아가지 않는다). 다른 대화가 카드를 실제로 다시 띄운 뒤의 작업자 물음은 앞 차례가 아니라 다시 띄운 대화가 받는다.
 func TestReentryKeepsTheHandedAsker(t *testing.T) {
 	f := newBellFixture(t)
 	ask(t, f.st, "p", "card", f.id["proj"], "owner")
@@ -112,13 +113,23 @@ func TestReentryKeepsTheHandedAsker(t *testing.T) {
 	if got := shown(askedOf(t, f.st, "p", "card"), f.names()); got != "sub@m/cc-s" {
 		t.Fatalf("전제: 넘긴 뒤 물은 대화 = %s", got)
 	}
+	no := false
+	worker := f.launchWorker(t, "worker", "p", "cc-w", model.HarnessClaude, &no)
+	relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone)
+	relabel(t, f.st, "p", "card", worker, "owner", judge.StatusHuman) // 넘기기 바로 뒤 다시 띄움 없는 작업자 정정(앞 차례를 정한 기록이 넘기기)
+	if got := shown(askedOf(t, f.st, "p", "card"), f.names()); got != "sub@m/cc-s" {
+		t.Fatalf("넘기기 뒤 작업자 정정의 물은 대화 = %s, want 넘겨받은 sub@m/cc-s(넘기기가 남긴 띄운 대화 칸 쌍이 그대로다)", got)
+	}
 	relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone)
 	relabel(t, f.st, "p", "card", "", "owner", judge.StatusHuman) // 보드 정정
 	if got := shown(askedOf(t, f.st, "p", "card"), f.names()); got != "sub@m/cc-s" {
 		t.Fatalf("보드 재진입의 물은 대화 = %s, want 넘겨받은 sub@m/cc-s(띄운 disp 가 아니라)", got)
 	}
-	no := false
-	worker := f.launchWorker(t, "worker", "p", "cc-w", model.HarnessClaude, &no)
+	relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone)
+	relabel(t, f.st, "p", "card", worker, "owner", judge.StatusHuman) // 다시 띄움 없는 작업자 정정
+	if got := shown(askedOf(t, f.st, "p", "card"), f.names()); got != "sub@m/cc-s" {
+		t.Fatalf("넘기기 뒤 다시 띄움 없는 작업자 정정의 물은 대화 = %s, want 넘겨받은 sub@m/cc-s(띄운 대화로 되돌아가지 않는다)", got)
+	}
 	relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone)
 	if err := f.st.Tx(ctx(), func(tx *store.Tx) error { // root 가 카드를 다시 띄운다(status:running 을 새로 단다)
 		return tx.SetLabels("p", "card", f.id["root"], store.LabelWrite{Labels: []string{judge.StatusRunning}, DispatchedBy: strp(f.id["root"])})
@@ -216,5 +227,88 @@ func TestQueueTargetIgnoresTheEntryOnlyRungs(t *testing.T) {
 		if row != nil {
 			t.Errorf("쓴 세션 %q 의 대기열 받을 대화 = %s - 만든 대화 칸이 대기열 자격으로 샜다", f.names()[writer], f.names()[row.Target.Session.ID])
 		}
+	}
+}
+
+// 물려받기는 사슬로 잇는다: A 가 띄운 원본에서 무인 작업자가 후속 F 를 만들고, F 를 따로 띄우지 않고 집어 결정 후속 G 를 만들면 G 도 A(띄운
+// 순간의 cc)를 물려받고 사람 차례 진입의 물은 대화가 A 다. 띄운 순간의 cc 를 모르는 옛 띄움(dispatched_cc NULL)은 고정 주소가 아니라 물려주지
+// 않는다 - 물려주면 그 세션 행의 지금 cc 로 지어져 띄운 적 없는 대화가 받는다.
+func TestFollowupInheritanceChains(t *testing.T) {
+	f := newBellFixture(t)
+	proj := f.id["proj"]
+	if err := f.st.AddItem(ctx(), model.Item{Project: "p", ID: "w1", Title: "t", Body: "b", DispatchedBy: proj, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	worker := f.launchWorker(t, "worker", "p", "cc-w", model.HarnessClaude, &no)
+	finish := func(item, next string) {
+		t.Helper()
+		if _, err := f.s.Pick(ctx(), PickInput{Project: "p", SessionID: worker, ItemID: item}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: worker, ItemID: item, Outcome: model.ItemDone, Title: "t", Body: "끝",
+			Followups: []FollowupInput{{ID: next, Title: "다음", Body: "고를 일"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inherited := func(item string) string {
+		t.Helper()
+		var by, cc string
+		if err := f.st.DB().QueryRow(`SELECT COALESCE(inherited_by, ''), COALESCE(inherited_cc, '') FROM item WHERE project = 'p' AND id = $1`,
+			item).Scan(&by, &cc); err != nil {
+			t.Fatal(err)
+		}
+		if by == "" {
+			return "없음"
+		}
+		return f.names()[by] + "/" + cc
+	}
+	finish("w1", "f")
+	finish("f", "g")
+	relaunch(t, f.st, proj, "cc-p2", true) // 원본을 띄운 대화가 그 사이 /clear - 사슬은 띄운 순간의 cc 다
+	for _, id := range []string{"f", "g"} {
+		if got := inherited(id); got != "proj/cc-p" {
+			t.Errorf("%s 가 물려받은 띄운 대화 = %s, want proj/cc-p(사슬)", id, got)
+		}
+	}
+	relabel(t, f.st, "p", "g", worker, "owner", judge.StatusHuman)
+	if got := shown(askedOf(t, f.st, "p", "g"), f.names()); got != "proj@m/cc-p" {
+		t.Fatalf("사슬 끝 후속의 물은 대화 = %s, want 원본을 띄운 proj@m/cc-p", got)
+	}
+
+	if err := f.st.AddItem(ctx(), model.Item{Project: "p", ID: "old", Title: "t", Body: "b", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	rawExec(t, f.st, `UPDATE item SET dispatched_by = '`+proj+`', dispatched_cc = NULL WHERE project = 'p' AND id = 'old'`) // 증분 035 앞의 띄움
+	finish("old", "old-next")
+	if got := inherited("old-next"); got != "없음" {
+		t.Fatalf("cc 없는 옛 띄움의 후속이 물려받은 띄운 대화 = %s, want 없음", got)
+	}
+}
+
+// 후속이 물려받을 띄운 대화는 실제로 만들 후속이 있을 때만 읽는다: 그 읽기가 닿는 칸(item.inherited_cc)을 치워 두면 후속 없는 마무리는 서고,
+// 후속을 만드는 마무리는 그 읽기에서 실패한다(시험이 그 읽기에 닿는다).
+func TestFinishReadsTheHeritableDispatchOnlyForNewFollowups(t *testing.T) {
+	f := newBellFixture(t)
+	no := false
+	worker := f.launchWorker(t, "worker", "p", "cc-w", model.HarnessClaude, &no)
+	for _, id := range []string{"plain", "with"} {
+		if err := f.st.AddItem(ctx(), model.Item{Project: "p", ID: id, Title: "t", Body: "b", DispatchedBy: f.id["proj"], CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.Pick(ctx(), PickInput{Project: "p", SessionID: worker, ItemID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rawExec(t, f.st, `ALTER TABLE item RENAME COLUMN inherited_cc TO inherited_cc_away`)
+	defer rawExec(t, f.st, `ALTER TABLE item RENAME COLUMN inherited_cc_away TO inherited_cc`)
+	if _, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: worker, ItemID: "plain", Outcome: model.ItemDone, Title: "t",
+		Body: "끝"}); err != nil {
+		t.Fatalf("후속 없는 마무리가 물려받을 띄운 대화를 읽었다: %v", err)
+	}
+	_, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: worker, ItemID: "with", Outcome: model.ItemDone, Title: "t", Body: "끝",
+		Followups: []FollowupInput{{ID: "with-next", Title: "다음", Body: "b"}}})
+	if err == nil || !strings.Contains(err.Error(), "inherited_cc") {
+		t.Fatalf("후속을 만드는 마무리 = %v, want 물려받을 띄운 대화 읽기의 실패(inherited_cc)", err)
 	}
 }

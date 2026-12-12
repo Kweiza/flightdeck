@@ -120,6 +120,7 @@ func TestNotificationRoutes(t *testing.T) {
 	}
 	e.rawExec("UPDATE session SET harness = 'claude', launched_at = '2026-01-01T00:00:00.000000Z', launched_attended = true WHERE id = " +
 		sqlLit(sessA))
+	e.rawExec(coordLaunchSQL(sessA))
 	if body := notices("&session="+sessA, adm); !strings.Contains(body, `"notify":{"unacked":0}`) {
 		t.Fatalf("조정 세션의 /notices = %s", body)
 	}

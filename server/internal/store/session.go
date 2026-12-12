@@ -140,8 +140,8 @@ func (t *Tx) OpenSessionAs(project, machineID, worktree, ccSessionID, label, har
 // 실었을 때만이다. 열기와 같은 Tx 라 성공한 열기 · 재개만 남는다(열기가 되감기면 이 기록도 없다). 받는 곳 소켓 등록 · 신호 · 관측 없는
 // 열기(MCP · CLI)는 띄움이 아니다 - 그 자리는 이 함수를 부르지 않는다.
 // ★ rel 은 부르는 쪽이 정규형 검사(judge.CanonicalLaunchRel)를 지난 값만 넘긴다(아니면 nil - 「모른다」). 증분 030 의 CHECK 가 마지막 방어다.
-// ★ 같은 Tx 에 그 순간 그 행의 cc 와 attended 를 띄움 관측 기록(EventSessionLaunched)으로 남긴다 - 칸은 행마다 마지막 하나라 rekey 뒤
-// 어느 대화의 관측인지 잃는다. 물은 대화의 자격(turnSession)은 그 기록으로 묶은 cc 의 관측을 읽는다.
+// ★ 같은 Tx 에 그 순간 그 행의 대화(기계, cc)의 띄움 관측(하네스 · attended)을 고정한다(logLaunched - 증분 041 의 conversation_launch) - 칸은
+// 행마다 마지막 하나라 rekey 뒤 어느 대화의 관측인지 잃는다. 물은 대화의 자격(turnSession)은 그 대화의 관측을 읽는다.
 func (t *Tx) MarkLaunched(id string, rel *string, attended bool, at time.Time) error {
 	res, err := t.tx.ExecContext(t.ctx, `UPDATE session SET launched_at = ?, launched_rel = ?, launched_attended = ? WHERE id = ?`,
 		fmtTime(atStamp(at)), rel, attended, id)

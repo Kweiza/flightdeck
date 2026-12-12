@@ -360,13 +360,16 @@ person launched (Claude Code opened in a terminal - the launch record the Sessio
 
 **The asking conversation.** When a card enters the human turn, the conversation that receives that turn's answer (the asking
 conversation) is the first of these that is a coordinator a person launched: the conversation of the write that opened the turn → the
-asking conversation of the same card's previous turn (the one it was handed to, if handed off on the board - only when the turn is
-reopened without a session, such as a board correction) → the conversation that dispatched the card → the conversation that created the
+asking conversation of the same card's previous turn (the one it was handed to, if handed off on the board - skipped when another
+conversation dispatched the card again since) → the conversation that dispatched the card → the conversation that created the
 card. A turn opened without a session, such as the board's "move to human turn",
 goes to the conversation that dispatched or created the card. A worker's followup card inherits the conversation that dispatched the
-original card. A conversation is (device, conversation id): `--resume` and compaction stay the same conversation, `/clear` starts a new one,
+original card (a followup of a followup inherits it too). A conversation is (device, conversation id): `--resume` and compaction stay the same conversation, `/clear` starts a new one,
 and a pinned conversation qualifies by the launch observation recorded under that conversation id. Turns that entered as "no receiving
-session" before this version stay that way - move them with a board handoff.
+session" before this version stay that way - move them with a board handoff. **Right after upgrading to this version, a coordinator
+conversation that is already running has no launch observation until its next SessionStart (new session · `/clear` · `--resume`), so it
+does not qualify as the asking conversation** - turns opened in that window can become "no receiving session"; relaunch the coordinator
+once after upgrading, or move such a turn with a board handoff.
 
 **The asked-turn gate.** While the card has an open asked turn and the asking conversation is alive (last observation + 15 minutes - a
 device observation gets 120 more seconds), only the asking conversation handles the card: a new claim (not a resume), `finish`, a label

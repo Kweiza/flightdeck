@@ -448,11 +448,9 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		// ★ 후속은 원래 카드(마무리하는 항목)를 띄운 대화를 그대로 물려받는다(띄운 세션 · 띄운 순간의 cc → item.inherited_by · inherited_cc)
 		//   - 독립 cc 무인 작업자의 후속은 쓴 대화 · 만든 대화가 모두 그 작업자라, 물려받지 않으면 후속이 사람 차례에 들어갈 때 물은 대화가
 		//   없다(DESIGN 「물은 세션」). dispatched_by 는 안 건드린다(띄우지 않은 후속을 작업 중으로 올리지 않는다) - 후속이 나중에 띄워지면
-		//   그 띄운 대화가 이긴다.
-		inherit, err := finishDispatchOf(t, in)
-		if err != nil {
-			return err
-		}
+		//   그 띄운 대화가 이긴다. 원래 카드가 물려받은 쌍도 사슬로 넘긴다(store.HeritableOf - judge.Heritable). 읽기는 실제로 만들 후속이
+		//   있을 때 한 번뿐이다(heritable) - 후속 없는 · 잇기만 하는 마무리의 잠금 구간에 질의를 더하지 않는다.
+		heritable := finishHeritable(t, in)
 		creates := make([]model.Item, 0, len(plan.Create))
 		for _, c := range plan.Create {
 			// ★ **c.Project 로 본다 — in.Project 가 아니다.** 후속이 멤버 레포로 갈 수
@@ -569,6 +567,10 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 				})
 				refused[[2]string{it.Project, it.ID}] = true
 				continue
+			}
+			inherit, err := heritable()
+			if err != nil {
+				return err
 			}
 			it.InheritedBy, it.InheritedCC = inherit.By, inherit.CC
 			labeled = append(labeled, it)
@@ -1325,11 +1327,19 @@ func dropFollowupsAfter(items []model.Item, gone map[[2]string]bool) (kept []mod
 	}
 }
 
-// finishDispatchOf 는 마무리하는 항목의 띄운 대화다(후속이 물려받는다). 항목 없는 마무리 · 띄운 세션이 없는 항목은 빈 값이다. 같은 Tx 에서
-// 읽는다.
-func finishDispatchOf(t *store.Tx, in FinishInput) (store.Dispatch, error) {
-	if strings.TrimSpace(in.ItemID) == "" {
-		return store.Dispatch{}, nil
+// finishHeritable 은 마무리하는 항목을 띄운 대화(후속이 물려받는다 - store.HeritableOf)를 처음 부를 때 한 번만 같은 Tx 에서 읽는 함수를 낸다.
+// 항목 없는 마무리는 읽지 않고 빈 값이다.
+func finishHeritable(t *store.Tx, in FinishInput) func() (judge.Dispatch, error) {
+	var (
+		done bool
+		d    judge.Dispatch
+		err  error
+	)
+	return func() (judge.Dispatch, error) {
+		if !done && strings.TrimSpace(in.ItemID) != "" {
+			d, err = t.HeritableOf(in.Project, in.ItemID)
+		}
+		done = true
+		return d, err
 	}
-	return t.DispatchOf(in.Project, in.ItemID)
 }

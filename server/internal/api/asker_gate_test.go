@@ -73,8 +73,17 @@ func newGateEnv(t *testing.T) *gateEnv {
 	for _, id := range []string{g.asker, g.other} {
 		e.rawExec("UPDATE session SET harness = 'claude', launched_at = '2026-01-01T00:00:00.000000Z', launched_attended = true WHERE id = " +
 			sqlLit(id))
+		e.rawExec(coordLaunchSQL(id))
 	}
 	return g
+}
+
+// coordLaunchSQL 은 세션 행 id 의 지금 대화(기계, cc)에 사람이 띄운 claude 의 띄움 관측(증분 041 의 conversation_launch)을 남기는 문장이다 -
+// 세션 열기 길(MarkLaunched)이 같은 Tx 에 남기는 것과 같은 값이다. 물은 대화의 자격은 이 관측만 읽는다(세션 행의 띄움 칸이 아니다).
+func coordLaunchSQL(id string) string {
+	return `INSERT INTO conversation_launch(machine_id, cc_session_id, harness, attended, launched_at)
+		SELECT machine_id, cc_session_id, 'claude', true, '2026-01-01T00:00:00.000000Z' FROM session WHERE id = ` + sqlLit(id) + `
+		ON CONFLICT (machine_id, cc_session_id) DO UPDATE SET harness = excluded.harness, attended = excluded.attended`
 }
 
 // card 는 물은 대화가 만든 사람 차례 카드(asked) 또는 차례 밖 카드다.

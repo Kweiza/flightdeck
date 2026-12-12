@@ -154,11 +154,11 @@ func TestMigrate039DownRefusesAHandedOpenTurn(t *testing.T) {
 		_, fresh := ledgerAtVersion(t, v)
 		want[v] = catalogSnapshot(t, fresh)
 	}
-	path, s := ledgerAtVersion(t, 39)
+	// 넘기기는 지금 판의 쓰기(HandAsker - 판 40 의 칸을 읽는다)라 지금 판에서 쓰고 39 로 내린 뒤 잰다(40 · 41 은 쓸 때 정한 칸 · 생존 표라 비우고 내린다).
+	path, s := ledgerAtVersion(t, SchemaVersion)
 	addAccount(t, s, "owner", "admin")
 	pgExec(t, s, `INSERT INTO project(id, path, default_branch, created_at) VALUES ('p', '/r/p', 'main', '2026-01-01T00:00:00.000000Z')`)
 	for _, id := range []string{"handed", "back"} {
-		// 판 39 원장이라 행으로 넣는다 - 지금 판의 등록(AddItem)은 사람 차례 진입 사다리가 판 40 의 칸(item.created_cc)을 읽는다.
 		pgExec(t, s, `INSERT INTO item(project, id, title, body, paths, labels, state, created_at, assignee)
 			VALUES ('p', ?, 't', 'b', '[]', ?, 'open', ?, 'owner')`, id, `["`+judge.StatusHuman+`"]`, fmtTime(time.Now()))
 		a := handoffConv(1)
@@ -170,6 +170,9 @@ func TestMigrate039DownRefusesAHandedOpenTurn(t *testing.T) {
 		handTo(t, s, "p", id, handoffConv(2), judge.HandedBoard)
 	}
 	handTo(t, s, "p", "back", handoffConv(1), judge.HandedBoard) // 같은 대화로 되넘김 - 38 꼴과 물은 세션이 같다
+	if err := MigrateTo(ctx, path, 39, quietLog()); err != nil {
+		t.Fatalf("지금 판 → 39: %v", err)
+	}
 
 	events := pgCount(t, s, `SELECT count(*) FROM event`)
 	err := MigrateTo(ctx, path, 38, quietLog())

@@ -56,7 +56,13 @@ func (t *Tx) HandAsker(w HandoffWrite) (int64, error) {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	fields := map[string]any{handoffTurnKey: w.From.Turn, turnAskerKey: turnAskerOfSession(&w.To), handoffViaKey: w.Via, handoffByKey: w.By}
+	// 그 순간 띄운 대화 칸 쌍을 함께 싣는다(진입 기록과 같은 칸) - 넘긴 뒤의 정정이 그 사이 다른 대화가 다시 띄웠는지 잰다(judge.PreviousStands).
+	row, err := t.ladderRowOf(w.Project, w.Item)
+	if err != nil {
+		return 0, err
+	}
+	fields := map[string]any{handoffTurnKey: w.From.Turn, turnAskerKey: turnAskerOfSession(&w.To), handoffViaKey: w.Via, handoffByKey: w.By,
+		turnDispatchKey: dispatchField(judge.LadderDispatcher(row.own, row.inherited, judge.LadderEntry))}
 	if w.From.Asked.Only {
 		fields[handoffFromKey] = turnAskerOfSession(w.From.Asked.Asker)
 	}
@@ -164,7 +170,7 @@ func (t *Tx) HandoffTargetOf(sessionID string) (HandoffTargetRow, bool, error) {
 // ★ 진입 사다리의 앞 차례 · 만든 대화 칸은 안 쓴다(LadderQueue) - 그 칸이 새 차례의 배달 주소를 정해도, 이미 대기열에 있는 답을 누가
 // 집을 수 있는지는 바뀌지 않는다.
 func (t *Tx) QueueTarget(project, item, writer string) (*HandoffTargetRow, error) {
-	m, err := t.askerMaterial(project, item, writer, judge.LadderQueue)
+	m, _, err := t.askerMaterial(project, item, writer, judge.LadderQueue)
 	if err != nil {
 		return nil, err
 	}

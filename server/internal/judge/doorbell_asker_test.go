@@ -98,8 +98,8 @@ func TestAskerOfTable(t *testing.T) {
 	}
 }
 
-// 진입 사다리 표: 쓴 대화 → 앞 차례의 물은 대화 → 띄운 대화 → 만든 대화 가운데 위에서 처음 조정 대화. 앞 차례 칸은 세션 없는 쓰기(보드
-// 정정 · 재진입)에만 선다 - 세션이 쓴 물음은 지금 띄운 대화가 받는다(다시 띄운 카드의 작업자). 세션 없는 쓰기(writer nil)는 첫 칸만 건너뛰고, 결박할 수 없는 기기 토큰 쓰기는 사다리 전체가 없음이다 - 둘이 다른 값이다. 대기열 사다리는 쓴 대화 → 띄운 대화뿐이고
+// 진입 사다리 표: 쓴 대화 → 앞 차례의 물은 대화 → 띄운 대화 → 만든 대화 가운데 위에서 처음 조정 대화. 앞 차례 칸이 서는지는 재료가 이미
+// 걸렀다(PreviousStands - 아래 표) - 재료에 있으면 쓴 대화가 작업자여도 띄운 대화보다 먼저다. 세션 없는 쓰기(writer nil)는 첫 칸만 건너뛰고, 결박할 수 없는 기기 토큰 쓰기는 사다리 전체가 없음이다 - 둘이 다른 값이다. 대기열 사다리는 쓴 대화 → 띄운 대화뿐이고
 // 세션 없는 쓰기는 없음이다 - 앞 차례 · 만든 대화 칸이 이미 대기열에 있는 답을 누가 집을 수 있는지 바꾸지 않는다.
 func TestAskerLadderEntryAndQueue(t *testing.T) {
 	ts := func(id, cc string, launched *bool) *TurnSession {
@@ -118,8 +118,9 @@ func TestAskerLadderEntryAndQueue(t *testing.T) {
 		entry, queue string
 	}{
 		{"쓴 대화가 먼저", AskerMaterial{Writer: coord, Previous: prev, Dispatcher: disp, Creator: made}, "w", "w"},
-		{"작업자 쓰기는 앞 차례를 안 잇는다 → 지금 띄운 대화(다시 띄운 카드)", AskerMaterial{Writer: worker, Previous: prev, Dispatcher: disp, Creator: made}, "d", "d"},
-		{"작업자 쓰기 · 띄운 대화 없음 → 앞 차례가 아니라 만든 대화", AskerMaterial{Writer: worker, Previous: prev, Creator: made}, "c", ""},
+		{"작업자 쓰기 · 앞 차례가 선다 → 앞 차례(띄운 대화보다 먼저, 대기열은 띄운 대화)", AskerMaterial{Writer: worker, Previous: prev, Dispatcher: disp, Creator: made}, "p", "d"},
+		{"작업자 쓰기 · 앞 차례가 안 선다(재료에 없음) → 띄운 대화", AskerMaterial{Writer: worker, Dispatcher: disp, Creator: made}, "d", "d"},
+		{"작업자 쓰기 · 띄운 대화 없음 · 앞 차례가 선다 → 앞 차례(대기열은 없음)", AskerMaterial{Writer: worker, Previous: prev, Creator: made}, "p", ""},
 		{"보드 쓰기 · 앞 차례가 부적격 → 띄운 대화", AskerMaterial{Previous: prevGone, Dispatcher: disp, Creator: made}, "d", ""},
 		{"작업자 쓰기 · 띄운 대화 없음 → 만든 대화(대기열은 없음)", AskerMaterial{Writer: worker, Creator: made}, "c", ""},
 		{"보드 쓰기(writer nil) → 첫 칸만 건너뛰고 앞 차례(띄운 대화보다 먼저)", AskerMaterial{Previous: prev, Dispatcher: disp, Creator: made}, "p", ""},
@@ -141,6 +142,110 @@ func TestAskerLadderEntryAndQueue(t *testing.T) {
 				t.Errorf("%s(사다리 %d): 물은 대화 = %q, want %q", c.name, x.l, got, x.want)
 			}
 		}
+	}
+}
+
+// 앞 차례 칸이 서나(PreviousStands): 앞 차례를 정한 기록이 띄운 대화 칸 쌍을 남겼으면 그 쌍이 지금과 같을 때만 선다 - 다른 대화가 카드를
+// 실제로 다시 띄웠으면(쌍이 바뀜) 쓴 대화 유무와 무관하게 안 선다, 안 바뀌었으면 작업자 쓰기에도 선다. 쌍을 모르는 옛 기록은 이 판 앞
+// 규칙(세션 없는 쓰기에만)이다. cc 가 다른 같은 세션의 다시 띄움(/clear 뒤)도 바뀐 것이다.
+func TestPreviousStandsTable(t *testing.T) {
+	a, b := Dispatch{By: "a", CC: "cc-a"}, Dispatch{By: "b", CC: "cc-b"}
+	cases := []struct {
+		name         string
+		sessionWrite bool
+		marked       *Dispatch
+		now          Dispatch
+		want         bool
+	}{
+		{"쌍 같음 · 작업자 쓰기 → 선다", true, &a, a, true},
+		{"쌍 같음 · 세션 없는 쓰기 → 선다", false, &a, a, true},
+		{"다른 대화가 다시 띄움 · 작업자 쓰기 → 안 선다", true, &a, b, false},
+		{"다른 대화가 다시 띄움 · 세션 없는 쓰기 → 안 선다", false, &a, b, false},
+		{"같은 세션의 다른 cc 가 다시 띄움 → 안 선다", true, &a, Dispatch{By: "a", CC: "cc-a2"}, false},
+		{"띄운 대화 없던 차례 뒤 처음 띄움 → 안 선다", true, &Dispatch{}, a, false},
+		{"띄운 대화 없음 그대로 → 선다", true, &Dispatch{}, Dispatch{}, true},
+		{"쌍 모름 · 작업자 쓰기 → 안 선다(옛 규칙)", true, nil, a, false},
+		{"쌍 모름 · 세션 없는 쓰기 → 선다(옛 규칙)", false, nil, b, true},
+	}
+	for _, c := range cases {
+		if got := PreviousStands(c.sessionWrite, c.marked, c.now); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// 띄운 대화 칸 쌍(LadderDispatcher)과 후속이 물려받을 쌍(Heritable): 카드 자신의 띄운 세션이 먼저다. 진입 사다리만 물려받은 쌍을 쓰고(고정
+// 주소일 때만) 대기열 사다리는 안 쓴다. 물려받을 쌍은 고정 주소만 - cc 가 빈 옛 띄움은 넘기지 않고 물려받은 쌍으로 내려간다.
+func TestDispatchPairs(t *testing.T) {
+	own, inh := Dispatch{By: "o", CC: "cc-o"}, Dispatch{By: "i", CC: "cc-i"}
+	oldOwn := Dispatch{By: "o"} // 증분 035 앞의 띄움 - 띄운 순간의 cc 모름
+	for _, c := range []struct {
+		name         string
+		own, inh     Dispatch
+		entry, queue Dispatch
+		heritable    Dispatch
+	}{
+		{"자신의 띄움이 먼저", own, inh, own, own, own},
+		{"물려받기만 - 진입만 쓴다", Dispatch{}, inh, inh, Dispatch{}, inh},
+		{"cc 없는 옛 자신의 띄움 - 사다리는 그 세션(지금 cc), 물려받기는 아래 쌍", oldOwn, inh, oldOwn, oldOwn, inh},
+		{"cc 없는 옛 띄움뿐 - 물려받을 것 없음", oldOwn, Dispatch{}, oldOwn, oldOwn, Dispatch{}},
+		{"cc 없는 물려받은 쌍은 안 쓴다", Dispatch{}, Dispatch{By: "i"}, Dispatch{}, Dispatch{}, Dispatch{}},
+		{"둘 다 없음", Dispatch{}, Dispatch{}, Dispatch{}, Dispatch{}, Dispatch{}},
+	} {
+		if got := LadderDispatcher(c.own, c.inh, LadderEntry); got != c.entry {
+			t.Errorf("%s: 진입 %+v, want %+v", c.name, got, c.entry)
+		}
+		if got := LadderDispatcher(c.own, c.inh, LadderQueue); got != c.queue {
+			t.Errorf("%s: 대기열 %+v, want %+v", c.name, got, c.queue)
+		}
+		if got := Heritable(c.own, c.inh); got != c.heritable {
+			t.Errorf("%s: 물려받을 쌍 %+v, want %+v", c.name, got, c.heritable)
+		}
+	}
+}
+
+// 칸 순서로 채우는 재료의 멈춤(AskerSettled): 정해진 뒤 아래 칸을 채워도 AskerSessionOf 의 값이 같다 - 모든 칸 조합에서 「정해졌다」고 한
+// 재료에 아래 칸(조정 대화)을 더해 값이 그대로인지 잰다.
+func TestAskerSettledNeverHidesALowerRung(t *testing.T) {
+	ts := func(id string, launched *bool) *TurnSession {
+		return &TurnSession{CardSession: CardSession{ID: id, Machine: "m", CC: "cc-" + id}, Harness: model.HarnessClaude, Launched: launched}
+	}
+	opts := []*TurnSession{nil, ts("x", bp(true)), ts("y", bp(false))}
+	lower := ts("z", bp(true))
+	for _, l := range []Ladder{LadderEntry, LadderQueue} {
+		for _, auth := range []string{"", "m", "m2"} {
+			for _, w := range opts {
+				for _, p := range opts {
+					for _, d := range opts {
+						steps := []AskerMaterial{
+							{Writer: w, AuthMachine: auth},
+							{Writer: w, Previous: p, AuthMachine: auth},
+							{Writer: w, Previous: p, Dispatcher: d, AuthMachine: auth},
+						}
+						for i, m := range steps {
+							if !AskerSettled(m, l) {
+								continue
+							}
+							full := m
+							switch i {
+							case 0:
+								full.Previous, full.Dispatcher, full.Creator = lower, lower, lower
+							case 1:
+								full.Dispatcher, full.Creator = lower, lower
+							case 2:
+								full.Creator = lower
+							}
+							if a, b := AskerSessionOf(m, l), AskerSessionOf(full, l); a != b {
+								t.Errorf("사다리 %d 단계 %d %+v: 정해졌다는데 아래 칸이 값을 바꾼다(%v → %v)", l, i, m, a, b)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if AskerSettled(AskerMaterial{Writer: ts("y", bp(false))}, LadderEntry) {
+		t.Fatal("작업자 쓰기만으로 정해졌다고 한다 - 아래 칸을 못 읽는다")
 	}
 }
 

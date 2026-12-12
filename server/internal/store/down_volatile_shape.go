@@ -20,4 +20,6 @@ var downVolatileShapes = map[string]string{
 	"server_secret": `name text not null, value text not null, created_at text not null | c CHECK ((name = 'board_mount'::text)); c CHECK ((value ~ '^[0-9a-f]{32}$'::text)); p PRIMARY KEY (name) | `,
 	// 증분 036
 	"conversation_seen": `machine_id text not null, cc_session_id text not null, signal_at text, device_at text | c CHECK (((device_at IS NULL) OR (device_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'::text))); c CHECK (((signal_at IS NOT NULL) OR (device_at IS NOT NULL))); c CHECK (((signal_at IS NULL) OR (signal_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'::text))); c CHECK ((cc_session_id <> ''::text)); f FOREIGN KEY (machine_id) REFERENCES machine(id) ON DELETE CASCADE DEFERRABLE; p PRIMARY KEY (machine_id, cc_session_id) | `,
+	// 증분 041
+	"conversation_launch": `machine_id text not null, cc_session_id text not null, harness text not null, attended boolean not null, launched_at text not null | c CHECK ((cc_session_id <> ''::text)); c CHECK ((launched_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'::text)); f FOREIGN KEY (machine_id) REFERENCES machine(id) ON DELETE CASCADE DEFERRABLE; p PRIMARY KEY (machine_id, cc_session_id) | `,
 }

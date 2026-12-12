@@ -164,7 +164,7 @@ func TestMigrate036And037StayInTheLedgerSchema(t *testing.T) {
 	}
 }
 
-// 대화(기계, cc)로 세션을 찾는 질의(전역 쓰기 잠금 안의 turnSession · 수신함 for_cc 의 대화 확인)는 색인 session_by_conversation 을 탄다 - 한 기계에 세션 수천 행(오래 쓴 기계에
+// 대화(기계, cc)로 세션을 찾는 질의(수신함 for_cc 의 대화 확인)는 색인 session_by_conversation 을 탄다 - 한 기계에 세션 수천 행(오래 쓴 기계에
 // 쌓이는 규모)을 심고 일반 계획(매개변수 값을 모르는 계획 - Tx 안 질의가 받는 계획)을 잰다. 3중키 UNIQUE(machine_id, worktree,
 // cc_session_id)는 worktree 를 건너뛰지 못해(PG 17 에 skip scan 이 없다) 기계의 행을 다 훑는다.
 func TestConversationQueriesUseTheConversationIndex(t *testing.T) {
@@ -178,16 +178,7 @@ func TestConversationQueriesUseTheConversationIndex(t *testing.T) {
 		SELECT 's' || i, 'p', CASE WHEN i % 10 = 0 THEN 'm-b' ELSE 'm-a' END, '/w/' || (i / 7000), 'cc-' || (i % 7000),
 		       '2026-01-01T00:00:00.000000Z', CASE WHEN i % 3 = 0 THEN '2026-01-01T00:00:00.000000Z' END
 		FROM generate_series(1, 10000) AS i`)
-	// 띄움 관측 기록(띄운 행마다 하나)과 그보다 많은 다른 세션 기록(행마다 다섯) - 기록은 세션 색인(event_by_session)으로 찾아야 한다.
-	pgExec(t, s, `INSERT INTO event(at, project, session_id, kind, payload)
-		SELECT '2026-01-01T00:00:00.000000Z', 'p', 's' || i, 'session.launched',
-		       json_build_object('cc', 'cc-' || (i % 7000), 'attended', true, 'tx', 'committed')::text
-		FROM generate_series(1, 10000) AS i WHERE i % 3 = 0`)
-	pgExec(t, s, `INSERT INTO event(at, project, session_id, kind, payload)
-		SELECT '2026-01-01T00:00:00.000000Z', 'p', 's' || i, 'session.beat', '{}'
-		FROM generate_series(1, 10000) AS i, generate_series(1, 5) AS k`)
 	pgExec(t, s, `ANALYZE session`)
-	pgExec(t, s, `ANALYZE event`)
 
 	c, err := s.db.raw.Conn(ctx)
 	if err != nil {
@@ -199,8 +190,6 @@ func TestConversationQueriesUseTheConversationIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, st := range []struct{ name, sql, args string }{
-		{"turnSession 의 띄움 관측 기록", turnLaunchedQuery, "'m-a', 'cc-12', 's12', 'cc-12'"},
-		{"turnSession 의 옛 띄움 칸", turnLaunchedLegacyQuery, "'m-a', 'cc-12'"},
 		{"수신함 for_cc 의 대화 확인", conversationKnownQuery, "'m-a', 'cc-12'"},
 	} {
 		t.Run(st.name, func(t *testing.T) {

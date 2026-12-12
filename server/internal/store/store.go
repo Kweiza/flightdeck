@@ -36,7 +36,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 40
+const SchemaVersion = 41
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -1434,8 +1434,9 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 		return fmt.Errorf("%s - 아무것도 바꾸지 않았다(행 · 판 그대로). 그 이름을 비우거나 증분이 만든 꼴로 되돌린 뒤 다시 내려라",
 			strings.Join(misshapen, "; "))
 	}
-	// 휘발 기록 칸 · 생존 표는 잃을 것이 거의 없어(downVolatileColumns · downVolatileTables) 재기 전에 이 Tx 에서 비운다 - 다른 거절이
-	// 나면 함께 되감긴다.
+	// 생존 표는 잃을 것이 거의 없어(downVolatileTables) 재기 전에 이 Tx 에서 비운다 - 다른 거절이 나면 함께 되감긴다. 휘발 기록 칸
+	// (downVolatileColumns)은 비우지 않는다: 값은 DROP COLUMN 이 칸째 버리고(카탈로그만 바꾼다 - 행을 다시 쓰지 않는다), 재기(downRefusal)가
+	// 그 칸의 값을 세지 않는다. 칸마다 UPDATE 로 비우면 값이 많은 원장에서 ACCESS EXCLUSIVE 를 쥔 채 표를 칸 수만큼 다시 쓰고 센다.
 	for _, d := range plan {
 		for _, t := range d.add.Tables {
 			if _, ok := downVolatileTables[t]; !ok {
@@ -1443,14 +1444,6 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 			}
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+inLedger(t)); err != nil {
 				return fmt.Errorf("생존 표 %s 를 비우지 못했다: %w", t, err)
-			}
-		}
-		for _, c := range d.add.Columns {
-			if _, ok := downVolatileColumns[c.Table+"."+c.Col.Name]; !ok {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, "UPDATE "+inLedger(c.Table)+" SET "+c.Col.Name+" = NULL WHERE "+c.Col.Name+" IS NOT NULL"); err != nil {
-				return fmt.Errorf("휘발 기록 칸 %s.%s 를 비우지 못했다: %w", c.Table, c.Col.Name, err)
 			}
 		}
 	}
@@ -1482,7 +1475,8 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 	return nil
 }
 
-// downVolatileColumns 는 더한 칸 가운데 내림이 **먼저 비우고** 내리는 휘발 기록 칸과 그 까닭이다. 세션의 띄움 기록(증분 030)은 24시간 창
+// downVolatileColumns 는 더한 칸 가운데 내림이 **값이 있어도** 칸째 지우는 휘발 기록 칸과 그 까닭이다(값을 세지도 비우지도 않는다 -
+// downBody). 세션의 띄움 기록(증분 030)은 24시간 창
 // 안에서만 읽는 관측이라(사람이 맡긴 일의 받는 계정) 비워도 잃는 것은 그 창의 받는 계정 고르기뿐이다 - 다시 올린 뒤 다음 세션 열기가 다시
 // 적는다. 그래서 그 값이 있다는 이유로 판 내림을 막지 않는다(막으면 배포 뒤 SessionStart 한 번으로 되돌리기가 덤프뿐이 된다).
 var downVolatileColumns = map[string]string{
@@ -1524,6 +1518,9 @@ var downVolatileTables = map[string]string{
 	"server_secret": "화면 탑재 이름 - 서버가 다시 뜨면 새 값이 서고 사람은 새 보드 주소로 다시 로그인한다",
 	// 대화 관측 보존(증분 036)은 물은 차례 관문의 생존 재료다 - 비면 판정은 「관측 없음」(열린 쪽)이고 다음 신호 · 기기 관측이 다시 채운다.
 	"conversation_seen": "대화의 마지막 관측 시각 - 비면 관문이 열린 쪽이고 다음 신호가 다시 채운다",
+	// 대화의 띄움 관측(증분 041)은 물은 대화 사다리의 자격 재료다 - 비면 모든 대화가 부적격(모름)이고 다음 SessionStart 가 다시 채운다. 비우는
+	// 것이 옳기도 하다: 옛 판이 칸에만 남긴 띄움을 다시 올린 뒤 낡은 관측이 가리지 않는다.
+	"conversation_launch": "대화의 마지막 띄움 관측 - 비면 물은 대화 자격이 모름이고 다음 SessionStart 가 다시 채운다",
 }
 
 const observationVolatile = "기기마다의 관측 그림자 - 수집기의 다음 관측이 다시 채운다"
@@ -1643,8 +1640,10 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 	var filled, foreign, release []string
 	for _, c := range d.add.Columns {
 		var n int64
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+inLedger(c.Table)+" WHERE "+c.Col.Name+" IS NOT NULL").Scan(&n); err != nil {
-			return "", fmt.Errorf("칸 %s.%s 의 값을 세지 못했다: %w", c.Table, c.Col.Name, err)
+		if _, volatile := downVolatileColumns[c.Table+"."+c.Col.Name]; !volatile { // 휘발 기록 칸은 값이 있어도 칸째 버린다(downBody)
+			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+inLedger(c.Table)+" WHERE "+c.Col.Name+" IS NOT NULL").Scan(&n); err != nil {
+				return "", fmt.Errorf("칸 %s.%s 의 값을 세지 못했다: %w", c.Table, c.Col.Name, err)
+			}
 		}
 		if n > 0 {
 			filled = append(filled, fmt.Sprintf("%s.%s %d행", c.Table, c.Col.Name, n))

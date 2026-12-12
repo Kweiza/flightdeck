@@ -226,7 +226,7 @@ func (t *Tx) AddItem(it model.Item) error {
 		}
 	}
 	if it.InheritedBy != "" {
-		if err := t.markInherited(it.Project, it.ID, it.InheritedBy, it.InheritedCC); err != nil {
+		if err := t.markInherited(it.Project, it.ID, judge.Dispatch{By: it.InheritedBy, CC: it.InheritedCC}); err != nil {
 			return err
 		}
 	}

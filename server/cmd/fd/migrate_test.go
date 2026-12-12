@@ -593,13 +593,13 @@ func TestImportJudgmentsRefusesSchemaVersionMismatch(t *testing.T) {
 	mustContain(t, "거절 문구", out, "되쓰기 거절", "스키마")
 }
 
-// 판 40(카드를 만든 대화 칸 - 판 39 는 넘기기 기록을 항목으로 찾는 인덱스)에서 뜬 판단 export 는 manifest 에 실제 판 40 을
-// 싣고, 서브 프로젝트 표를 담지 않으며, 판 39 를 아는 바이너리의 되쓰기 관문(같은 JudgeRestoreSchema - 이 판이 바꾸지 않은 함수)은 그것을
-// 실제 두 판(40 · 39)으로 거절한다 - 원장 일곱 표에는 새 칸이 실리지 않지만, 되쓰기는 매니페스트 판이 바이너리 판과 같을
+// 판 41(대화의 띄움 관측 표 - 판 40 은 카드를 만든 대화 칸)에서 뜬 판단 export 는 manifest 에 실제 판 41 을
+// 싣고, 서브 프로젝트 표를 담지 않으며, 판 40 을 아는 바이너리의 되쓰기 관문(같은 JudgeRestoreSchema - 이 판이 바꾸지 않은 함수)은 그것을
+// 실제 두 판(41 · 40)으로 거절한다 - 원장 일곱 표에는 새 칸이 실리지 않지만, 되쓰기는 매니페스트 판이 바이너리 판과 같을
 // 때만 받는다. 위 시험(SchemaVersion+1)은 일반 꼴이고 이것은 섞인 판 배포에서 실제로 마주치는 쌍이다. 판이 오르면 첫 단정이 먼저
 // 깨진다 - 새 판의 export 와 바로 아래 판의 거절로 옮기라는 표지다.
-func TestJudgmentExportOfSchema40IsRefusedBySchema39(t *testing.T) {
-	const current, below = 40, 39
+func TestJudgmentExportOfSchema41IsRefusedBySchema40(t *testing.T) {
+	const current, below = 41, 40
 	if store.SchemaVersion != current {
 		t.Fatalf("코드 판이 %d 다 - 이 시험은 판 %d 의 export 를 잰다(새 판의 export · 바로 아래 판의 거절로 옮겨라)",
 			store.SchemaVersion, current)
@@ -660,7 +660,7 @@ func TestJudgmentExportOfSchema40IsRefusedBySchema39(t *testing.T) {
 	if msg := refuse.Error(); !strings.Contains(msg, fmt.Sprintf("스키마 %d 판에서 떴는데 이 바이너리는 %d 를 안다", current, below)) {
 		t.Fatalf("거절 사유가 실제 두 판을 대지 않는다: %s", msg)
 	}
-	// 대조: 같은 export 를 판 40 인 이 바이너리는 되쓴다 - 거절은 판 차이 때문이지 export 가 깨져서가 아니다.
+	// 대조: 같은 export 를 판 41 인 이 바이너리는 되쓴다 - 거절은 판 차이 때문이지 export 가 깨져서가 아니다.
 	fresh := storetest.NewBare(t, "")
 	if rc, out := h.run("", "import", "--judgments", "--from", outDir, "--db", fresh, "--apply"); rc != 0 {
 		t.Fatalf("같은 판의 되쓰기가 실패했다(rc=%d):\n%s", rc, out)

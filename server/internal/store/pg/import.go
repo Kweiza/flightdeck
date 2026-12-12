@@ -456,7 +456,7 @@ func PGOnlyAt(v int) []Table {
 }
 
 // pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql · 028_board_view.sql · 029_notification.sql ·
-// 031_doorbell_attempt.sql · 032_attachment.sql · 033_observation.sql · 034_server_secret.sql · 036_conversation_seen.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
+// 031_doorbell_attempt.sql · 032_attachment.sql · 033_observation.sql · 034_server_secret.sql · 036_conversation_seen.sql · 041_conversation_launch.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
 // 거절한다), 시도의 session_id · machine_id 는 FK 없는 기록 칸이지만 세션 · 기기를 이름으로 가리킨다.
 var pgOnly = []Table{
 	{Name: "project_subproject", Since: 24, Cols: []Column{key(txt("project")), key(txt("name")), doc(nn(txt("paths"))),
@@ -504,6 +504,9 @@ var pgOnly = []Table{
 	{Name: "server_secret", Since: 34, Cols: []Column{key(txt("name")), nn(secret(txt("value"))), nn(txt("created_at"))}},
 	// 036 은 대화(기계, cc)의 마지막 관측 시각이다 - 열쇠 둘은 식별자다.
 	{Name: "conversation_seen", Since: 36, Cols: []Column{key(txt("machine_id")), key(txt("cc_session_id")), txt("signal_at"), txt("device_at")}},
+	// 041 은 대화(기계, cc)의 마지막 띄움 관측이다 - 열쇠 둘은 식별자다.
+	{Name: "conversation_launch", Since: 41, Cols: []Column{key(txt("machine_id")), key(txt("cc_session_id")), nn(txt("harness")),
+		nn(Column{Name: "attended", Kind: Bool}), nn(txt("launched_at"))}},
 }
 
 // Tables 는 옮기는 표 전부다 - 이관 판(SQLite 원본)의 모양이다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고,

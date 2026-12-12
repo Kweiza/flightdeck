@@ -996,3 +996,35 @@ func TestHandoffPinsTheUnpinnedLeaseToTheReceiver(t *testing.T) {
 		t.Fatalf("/clear 뒤 계획 앞의 기기 시도 %v, want [sb1/ccb1] - 새 대화(ccb1-new)에 내주면 안 된다", got)
 	}
 }
+
+// 대기열 사다리는 후속이 물려받은 띄운 대화를 안 쓴다: 직접 띄운 적 없고 물려받은 쌍만 있는 카드(물은 대화가 떠나 대기열에 든 차례)를 무인
+// 작업자가 집으면, 물려받은 대화가 살아 있는 조정 대화여도 받을 대화가 없어 409 asker_unfit(no_coordinator) · 쓰기 0 이다 - 물려받은 쌍은 새
+// 차례의 배달 주소일 뿐 이미 대기열에 있는 답을 누가 집을 수 있는지를 넓히지 않는다. 같은 카드를 그 조정 대화가 직접 띄우면 집는다(대조).
+func TestPickQueueIgnoresTheInheritedDispatch(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	no := false
+	worker := f.launchWorker(t, "wk", "p", "cc-wk", model.HarnessClaude, &no)
+	for _, id := range []string{"q-inh", "q-own"} {
+		f.card(t, id, "", true)
+	}
+	rawExec(t, f.st, `UPDATE item SET inherited_by = '`+proj+`', inherited_cc = 'cc-p' WHERE project = 'p' AND id IN ('q-inh', 'q-own')`,
+		`UPDATE item SET dispatched_by = '`+proj+`', dispatched_cc = 'cc-p' WHERE project = 'p' AND id = 'q-own'`)
+	f.beat(t, proj)
+	f.beat(t, worker)
+	if open := openTurnOf(t, f.st, "q-inh"); open.Turn <= 0 || !open.Asked.Only || open.Asked.Asker != nil {
+		t.Fatalf("전제: 받을 대화 없는 열린 차례(대기열)가 아니다: %+v", open)
+	}
+	_, err := f.s.Pick(ctx(), PickInput{Project: "p", SessionID: worker, ItemID: "q-inh"})
+	var unfit *AskerUnfitError
+	if !errors.As(err, &unfit) || unfit.Why != judge.FitNoCoordinator {
+		t.Fatalf("물려받은 쌍만 있는 카드의 작업자 pick = %v, 409 asker_unfit(no_coordinator)이어야 한다", err)
+	}
+	if got := f.ledgerOf(t, "q-inh"); got.claims != 0 || got.claimEv != 0 || handoffEvents(t, f.st, "q-inh") != 0 {
+		t.Fatalf("거절한 pick 의 자국 %+v · 넘기기 %d", got, handoffEvents(t, f.st, "q-inh"))
+	}
+	f.pick(t, worker, "q-own")
+	if n := handoffEvents(t, f.st, "q-own"); n != 1 {
+		t.Fatalf("직접 띄운 카드의 작업자 pick 넘기기 기록 %d, want 1(띄운 조정 대화로 접는다)", n)
+	}
+}
