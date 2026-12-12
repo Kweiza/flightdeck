@@ -204,6 +204,14 @@ func koOrdinalStem(st answerStem) bool {
 	return !ok || !o.ko || st.bare || st.ro
 }
 
+// koBareStem 은 줄기 st 가 맨 한 글자 한글 순번인가다(「가」 · 「나」 그 글자만). 보기 머리가 「가.」 · 「나.」여도 맨 글자는 「가(go)」 ·
+// 「나(I)」 같은 일상어와 겹쳐 후보까지만이다 - 조사 · 접미가 붙은 꼴(「나로 해」 · 「가안」)만 확정할 수 있다. 영어 한 글자(「A」)는 관사 ·
+// 대명사 꼴을 따로 거르므로 여기 들지 않는다.
+func koBareStem(st answerStem) bool {
+	o, ok := ordinalOf(st.text)
+	return ok && o.ko && st.bare && utf8.RuneCountInString(st.text) == 1
+}
+
 // recommendWord 는 「추천」 지시어다.
 const recommendWord = "추천"
 

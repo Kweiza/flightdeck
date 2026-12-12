@@ -1,5 +1,5 @@
 {
- "about": "board.ChatAskOf 의 금 표. 예문은 지어낸 것이다. decisions 는 읽힌 결정(질문 · 보기 이름 · 추천), problems 는 결정으로 읽혔는데 쓰기 판정에 걸렸나, other 는 결정 덩이 밖 글의 묻기 꼴(없으면 재지 않음).",
+ "about": "board.ChatAskOf 의 금 표. 예문은 지어낸 것이다. decisions 는 읽힌 결정(질문 · 보기 이름 · 추천), problems 는 결정으로 읽혔는데 쓰기 판정에 걸렸나, other 는 결정 덩이 밖 글의 묻기 꼴(없으면 재지 않음). answers 는 그 응답 뒤 사람 프롬프트의 채팅 답 판정이다: 읽힌 결정마다 카드(d1 · d2 …, 추천 보기는 선택 값 끝 「 (추천)」)를 열고 제시 기록은 그 카드 전부 · 다른 질문은 other 로 두고 맞댄다(kind · reason, exact 면 choice 도).",
  "cases": [
   {
    "name": "bold_latin_list",
@@ -96,7 +96,7 @@
     }
    ],
    "problems": false,
-   "other": ""
+   "other": "yesno"
   },
   {
    "name": "plain_numbered_with_trailing_mark",
@@ -117,10 +117,10 @@
   },
   {
    "name": "two_list_decisions",
-   "text": "배포를 지금 할까요?\n- **A. 지금 (추천):** 오늘 낸다.\n- **B. 내일:** 하루 더 본다.\n\n이름은 어떻게 할까요?\n- **A. 그대로:** 바꾸지 않는다.\n- **B. 새 이름 (추천):** 짧게 바꾼다.\n",
+   "text": "배포는 언제 할까요?\n- **A. 지금 (추천):** 오늘 낸다.\n- **B. 내일:** 하루 더 본다.\n\n이름은 어떻게 할까요?\n- **A. 그대로:** 바꾸지 않는다.\n- **B. 새 이름 (추천):** 짧게 바꾼다.\n",
    "decisions": [
     {
-     "question": "배포를 지금 할까요?",
+     "question": "배포는 언제 할까요?",
      "options": [
       "A. 지금",
       "B. 내일"
@@ -288,6 +288,452 @@
    ],
    "problems": false,
    "other": ""
+  },
+  {
+   "name": "trailing_yesno_and_also_stays_other",
+   "text": "언제 올릴까요?\n1. **오늘 올림 (추천):** 시험이 끝났다.\n2. **다음 주 올림:** 한 주 더 본다.\n\n그리고 안내문도 같이 낼까요?\n",
+   "decisions": [
+    {
+     "question": "언제 올릴까요?",
+     "options": [
+      "오늘 올림",
+      "다음 주 올림"
+     ],
+     "recommend": "오늘 올림"
+    }
+   ],
+   "problems": false,
+   "other": "yesno",
+   "answers": [
+    {
+     "prompt": "2번",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "응",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "다음 주 올림으로 해",
+     "kind": "exact",
+     "choice": "다음 주 올림"
+    }
+   ]
+  },
+  {
+   "name": "trailing_yesno_before_that_stays_other",
+   "text": "언제 올릴까요?\n1. **오늘 올림 (추천):** 시험이 끝났다.\n2. **다음 주 올림:** 한 주 더 본다.\n\n그 전에 기록부터 같이 볼까요?\n",
+   "decisions": [
+    {
+     "question": "언제 올릴까요?",
+     "options": [
+      "오늘 올림",
+      "다음 주 올림"
+     ],
+     "recommend": "오늘 올림"
+    }
+   ],
+   "problems": false,
+   "other": "yesno",
+   "answers": [
+    {
+     "prompt": "2번",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "그래",
+     "kind": "none",
+     "reason": "other"
+    }
+   ]
+  },
+  {
+   "name": "trailing_yesno_short_names_not_chosen",
+   "text": "어느 쪽으로 할까요?\n1. **진행 (추천):** 그대로 간다.\n2. **중단:** 멈춘다.\n\n그리고 서버도 지금 올릴까요?\n",
+   "decisions": [
+    {
+     "question": "어느 쪽으로 할까요?",
+     "options": [
+      "진행",
+      "중단"
+     ],
+     "recommend": "진행"
+    }
+   ],
+   "problems": false,
+   "other": "yesno",
+   "answers": [
+    {
+     "prompt": "진행",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "진행해",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "진행하자",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "중단",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "2번",
+     "kind": "none",
+     "reason": "other"
+    }
+   ]
+  },
+  {
+   "name": "trailing_choose_reask_absorbed",
+   "text": "언제 올릴까요?\n1. **오늘 올림 (추천):** 시험이 끝났다.\n2. **다음 주 올림:** 한 주 더 본다.\n\n어느 쪽이 좋을까요?\n",
+   "decisions": [
+    {
+     "question": "언제 올릴까요?",
+     "options": [
+      "오늘 올림",
+      "다음 주 올림"
+     ],
+     "recommend": "오늘 올림"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "2번",
+     "kind": "exact",
+     "choice": "다음 주 올림"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "exact",
+     "choice": "오늘 올림 (추천)"
+    }
+   ]
+  },
+  {
+   "name": "trailing_pick_request_absorbed",
+   "text": "언제 올릴까요?\n1. **오늘 올림 (추천):** 시험이 끝났다.\n2. **다음 주 올림:** 한 주 더 본다.\n\n둘 중 하나를 골라 주세요.\n",
+   "decisions": [
+    {
+     "question": "언제 올릴까요?",
+     "options": [
+      "오늘 올림",
+      "다음 주 올림"
+     ],
+     "recommend": "오늘 올림"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "exact",
+     "choice": "오늘 올림 (추천)"
+    }
+   ]
+  },
+  {
+   "name": "yesno_context_steps_not_options",
+   "text": "아래 순서로 할까요?\n1. 저장소 정리 (추천)\n2. 판 올리기\n3. 알림 보내기\n",
+   "decisions": [],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "none"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none"
+    },
+    {
+     "prompt": "응",
+     "kind": "none"
+    }
+   ]
+  },
+  {
+   "name": "confirm_request_changes_not_options",
+   "text": "이번에 고친 것을 봐 주시겠어요?\n1. **목록 고침 (추천):** 정렬을 바로잡았다.\n2. **검색 고침:** 빈 결과를 고쳤다.\n",
+   "decisions": [],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "none"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none"
+    },
+    {
+     "prompt": "목록 고침",
+     "kind": "none"
+    }
+   ]
+  },
+  {
+   "name": "yesno_context_with_options_label_read",
+   "text": "새 판을 지금 낼까요?\n\n보기:\n- 가. 바로 낸다 (추천)\n- 나. 내일 낸다\n",
+   "decisions": [
+    {
+     "question": "새 판을 지금 낼까요?",
+     "options": [
+      "가. 바로 낸다",
+      "나. 내일 낸다"
+     ],
+     "recommend": "가. 바로 낸다"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "나로 해",
+     "kind": "exact",
+     "choice": "나. 내일 낸다"
+    }
+   ]
+  },
+  {
+   "name": "two_asks_one_list_not_read",
+   "text": "지금 올릴까요? 이름도 바꿀까요?\n1. **오늘 올림 (추천):** 시험이 끝났다.\n2. **다음 주 올림:** 한 주 더 본다.\n",
+   "decisions": [],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "2번",
+     "kind": "none"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none"
+    },
+    {
+     "prompt": "응",
+     "kind": "none"
+    }
+   ]
+  },
+  {
+   "name": "two_asks_lines_one_list_not_read",
+   "text": "이름은 그대로 둘까요?\n어느 날 올릴까요?\n1. **오늘 (추천):** 끝났다.\n2. **내일:** 더 본다.\n",
+   "decisions": [],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "none"
+    }
+   ]
+  },
+  {
+   "name": "rhetorical_report_list_then_yesno",
+   "text": "무엇이 문제였을까요?\n- **A. 원인:** 캐시 키가 판을 안 봤다.\n- **B. 고친 것 (추천):** 키에 판을 넣었다.\n- **C. 남은 일:** 옛 캐시 정리.\n\n올릴까요?\n",
+   "decisions": [
+    {
+     "question": "무엇이 문제였을까요?",
+     "options": [
+      "A. 원인",
+      "B. 고친 것",
+      "C. 남은 일"
+     ],
+     "recommend": "B. 고친 것"
+    }
+   ],
+   "problems": false,
+   "other": "yesno",
+   "answers": [
+    {
+     "prompt": "B",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "B로 해",
+     "kind": "none",
+     "reason": "other"
+    }
+   ]
+  },
+  {
+   "name": "ko_bare_letter_candidate",
+   "text": "두 길이 있다. 어느 쪽으로 할까요?\n- 가. 지우고 설치 (추천)\n- 나. 나란히 설치\n",
+   "decisions": [
+    {
+     "question": "어느 쪽으로 할까요?",
+     "options": [
+      "가. 지우고 설치",
+      "나. 나란히 설치"
+     ],
+     "recommend": "가. 지우고 설치"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "가",
+     "kind": "candidate",
+     "reason": "bare"
+    },
+    {
+     "prompt": "나",
+     "kind": "candidate",
+     "reason": "bare"
+    },
+    {
+     "prompt": "나.",
+     "kind": "candidate",
+     "reason": "bare"
+    },
+    {
+     "prompt": "가요",
+     "kind": "none",
+     "reason": "nomatch"
+    },
+    {
+     "prompt": "나 해",
+     "kind": "none",
+     "reason": "nomatch"
+    },
+    {
+     "prompt": "나로 해",
+     "kind": "exact",
+     "choice": "나. 나란히 설치"
+    },
+    {
+     "prompt": "가로",
+     "kind": "exact",
+     "choice": "가. 지우고 설치 (추천)"
+    },
+    {
+     "prompt": "나안",
+     "kind": "exact",
+     "choice": "나. 나란히 설치"
+    },
+    {
+     "prompt": "나안으로 가자",
+     "kind": "exact",
+     "choice": "나. 나란히 설치"
+    }
+   ]
+  },
+  {
+   "name": "latin_bare_letter_still_exact",
+   "text": "어느 쪽으로 할까요?\n- **A. 지우고 설치 (추천):** 깨끗하다.\n- **B. 나란히 설치:** 둘 다 남는다.\n",
+   "decisions": [
+    {
+     "question": "어느 쪽으로 할까요?",
+     "options": [
+      "A. 지우고 설치",
+      "B. 나란히 설치"
+     ],
+     "recommend": "A. 지우고 설치"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "B",
+     "kind": "exact",
+     "choice": "B. 나란히 설치"
+    },
+    {
+     "prompt": "A",
+     "kind": "exact",
+     "choice": "A. 지우고 설치 (추천)"
+    }
+   ]
+  },
+  {
+   "name": "two_asks_last_choose_not_read",
+   "text": "이름도 바꿀까요? 배포는 언제 할까요?\n1. **오늘 배포 (추천):** 시험이 끝났다.\n2. **내일 배포:** 하루 더 본다.\n",
+   "decisions": [],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "2번",
+     "kind": "none"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none"
+    }
+   ]
+  },
+  {
+   "name": "ko_bare_letter_batch_candidate",
+   "text": "설치는 어느 쪽으로 할까요?\n- 가. 지우고 설치 (추천)\n- 나. 나란히 설치\n\n알림은 어떻게 할까요?\n- 가. 바로 보냄 (추천)\n- 나. 모아서 보냄\n",
+   "decisions": [
+    {
+     "question": "설치는 어느 쪽으로 할까요?",
+     "options": [
+      "가. 지우고 설치",
+      "나. 나란히 설치"
+     ],
+     "recommend": "가. 지우고 설치"
+    },
+    {
+     "question": "알림은 어떻게 할까요?",
+     "options": [
+      "가. 바로 보냄",
+      "나. 모아서 보냄"
+     ],
+     "recommend": "가. 바로 보냄"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "둘 다 가",
+     "kind": "candidate",
+     "reason": "bare"
+    },
+    {
+     "prompt": "둘 다 나로",
+     "kind": "exact"
+    },
+    {
+     "prompt": "가",
+     "kind": "candidate",
+     "reason": "bare"
+    }
+   ]
   }
  ]
 }

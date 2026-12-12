@@ -35,8 +35,9 @@ var (
 	askRequestRE = regexp.MustCompile(`((지|중에서|중 하나를?|쪽으로)\s*(정해|알려|말씀해|골라)\s*주(세요|시면|십시오)|(골라|정해)\s*주(세요|시면)|정해\s*주셔야\s*(합니다|해요))`)
 	// altRE 는 고르는 질문의 갈래 낱말이다 - 있으면 예/아니오가 아니라 산문 고르기다.
 	altRE = regexp.MustCompile(`(?i)(아니면|또는|혹은|중에|중 어느|어느 쪽|어느 것|어떤 걸|어떤 것|어떤 쪽|할지|\bor\b|\bwhich\b|\bvs\b)`)
-	// whRE 는 열린 질문 낱말이다 - 예/아니오로 답할 수 없다.
-	whRE = regexp.MustCompile(`(?i)(무엇|어떤|어느|뭘|뭐가|뭐로|뭐를|어떻게|언제|어디|왜|누구|몇|얼마|\bwhat\b|\bhow\b|\bwhen\b|\bwhere\b|\bwhy\b|\bwho\b)`)
+	// whRE 는 열린 질문 낱말이다 - 예/아니오로 답할 수 없다. chooseWhRE 는 그중 고르는 물음이 될 수 있는 낱말이다(까닭을 묻는 「왜」 뺌).
+	whRE       = regexp.MustCompile(`(?i)(왜|\bwhy\b|` + chooseWh + `)`)
+	chooseWhRE = regexp.MustCompile(`(?i)(` + chooseWh + `)`)
 	// sentenceRE 는 문장 끝(마침표 · 느낌표 · 물음표 뒤 공백 또는 끝)으로 문장을 자른다. 부호 뒤가 공백이 아니면(「1.1.0」 · 「v2.3」)
 	// 문장 안이다 - 거기서 끊으면 앞 조각을 버린다.
 	sentenceRE   = regexp.MustCompile(`(?s).*?[.!?。！？]+(?:\s+|$)|.+$`)
@@ -46,6 +47,9 @@ var (
 	tailParenRE = regexp.MustCompile(`\s*[(（][^()（）]*[)）]\s*$`)
 	parenOnlyRE = regexp.MustCompile(`^[(（][^()（）]*[)）][.!?。]?$`)
 )
+
+// chooseWh 는 고르는 물음이 될 수 있는 열린 질문 낱말이다(whRE · chooseWhRE 가 함께 쓴다).
+const chooseWh = `무엇|어떤|어느|뭘|뭐가|뭐로|뭐를|어떻게|언제|어디|누구|몇|얼마|\bwhat\b|\bhow\b|\bwhen\b|\bwhere\b|\bwho\b`
 
 // 한글 음절 받침 번호(유니코드 완성형 배열)다.
 const (
@@ -104,6 +108,18 @@ func AskScore(sentence string) int {
 		return 2
 	}
 	return 0
+}
+
+// ChooseAsk 는 문장 하나가 고르는 물음인가다: 묻는 문장(AskScore)이면서 요청형 결정 문장(「~할지 정해 주세요」 · 「골라 주세요」)이거나
+// 갈래 낱말(어느 쪽 · 아니면 · 할지 …) · 고르는 열린 질문 낱말(어느 · 어떤 · 어떻게 · 언제 · 무엇 …)을 품는다. 예/아니오 물음(「배포할까요?」 ·
+// 「확인해 주시겠어요?」)은 아니다. 순수 함수다. 보드의 목록 읽기가 목록 앞 · 뒤 물음을 이것으로 잰다 - AskShape 가 꼴을 가르는 낱말 표와
+// 한 표다(사본을 두면 두 판정이 갈라진다).
+func ChooseAsk(sentence string) bool {
+	if AskScore(sentence) == 0 {
+		return false
+	}
+	bare := strings.ReplaceAll(sentence, "**", "")
+	return askRequestRE.MatchString(bare) || altRE.MatchString(bare) || chooseWhRE.MatchString(bare)
 }
 
 // Sentences 는 글을 문장으로 자른다(인라인 코드 · 괄호 덧말만인 문장 뺌). 순수 함수다.

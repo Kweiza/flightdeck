@@ -1107,8 +1107,8 @@
     ]
    },
    "want": {
-    "kind": "exact",
-    "interp": "exact",
+    "kind": "candidate",
+    "reason": "bare",
     "targets": [
      {
       "item": "q1",
@@ -3497,6 +3497,166 @@
    "want": {
     "kind": "none",
     "reason": "other"
+   }
+  },
+  {
+   "name": "ko_bare_letter_first_candidate",
+   "prompt": {
+    "text": "가"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "가. 지금 (추천)",
+       "나. 나중"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "bare",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "가. 지금 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "ko_bare_letter_paren_head_candidate",
+   "prompt": {
+    "text": "나!"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "가. 인트로 + 루프",
+       "나. 겹쳐 잇기 (추천)"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "bare",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "나. 겹쳐 잇기 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "ko_bare_letter_other_ask_none",
+   "prompt": {
+    "text": "가"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "가. 지금 (추천)",
+       "나. 나중"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ],
+    "other": "yesno"
+   },
+   "want": {
+    "kind": "none",
+    "reason": "other"
+   }
+  },
+  {
+   "name": "ko_letter_an_suffix_exact",
+   "prompt": {
+    "text": "가안"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "가. 지금 (추천)",
+       "나. 나중"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "가. 지금 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "ko_letter_euro_exact",
+   "prompt": {
+    "text": "나로 가자"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "가. 지금 (추천)",
+       "나. 나중"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "나. 나중"
+     }
+    ]
    }
   }
  ]

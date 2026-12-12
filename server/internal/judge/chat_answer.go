@@ -132,6 +132,7 @@ const (
 	ReasonNoMatch   = "nomatch"   // 지시 꼴이 아니거나 가리킨 것이 없다
 	ReasonSame      = "same"      // 이미 같은 보기로 고른 카드다
 	ReasonAsk       = "ask"       // 프롬프트가 물음표로 끝난다 - 되물음이다
+	ReasonBare      = "bare"      // 맨 한 글자 한글(「가」 · 「나」)이다 - 일상어와 겹쳐 확정하지 않는다
 )
 
 // ChatTarget 은 판정이 가리킨 카드 하나와 보기다. Choice 가 비면 보기가 안 정해졌다(동률 · 버림). Queue 는 대기열 인수 후보 카드(쓰기에
@@ -259,10 +260,11 @@ func asksComplete(s ChatAsks) bool {
 }
 
 // hit 은 지시어가 가리킨 (카드, 보기) 하나다. self 는 자기 식별 지시어(카드 id · 하나뿐인 서술형 이름)로 가리켰다. wide 는 일반 지시어를
-// 맞춘 카드가 둘 이상이었다 - 맞은 카드가 하나여도 사람이 어느 카드를 말했는지 모른다(multi).
+// 맞춘 카드가 둘 이상이었다 - 맞은 카드가 하나여도 사람이 어느 카드를 말했는지 모른다(multi). bare 는 맨 한 글자 한글 줄기로 가리켰다
+// (koBareStem - 후보까지만).
 type hit struct {
-	ref, opt   int
-	self, wide bool
+	ref, opt         int
+	self, wide, bare bool
 }
 
 // matcher 는 한 번의 판정 재료다.
@@ -325,8 +327,12 @@ func (m matcher) resolve(s string, withRecent bool) []hit {
 	general := m.generalRefs(withRecent)
 	var hits []hit
 	for _, st := range answerStems(s) {
-		if koOrdinalStem(st) {
-			hits = append(hits, m.resolveStem(st.text, general)...)
+		if !koOrdinalStem(st) {
+			continue
+		}
+		for _, h := range m.resolveStem(st.text, general) {
+			h.bare = koBareStem(st)
+			hits = append(hits, h)
 		}
 	}
 	return mergeHits(hits)
@@ -396,6 +402,7 @@ func mergeHits(hits []hit) []hit {
 		}
 		out[j].self = out[j].self && h.self
 		out[j].wide = out[j].wide || h.wide
+		out[j].bare = out[j].bare || h.bare
 	}
 	slices.SortFunc(out, func(a, b hit) int { return a.ref - b.ref })
 	return out
@@ -430,7 +437,7 @@ func (m matcher) sameQuestion(refs []int) bool {
 
 // exactBlock 은 exact 조건 여섯 가운데 처음 어긋난 것의 까닭이다(다 맞으면 빈 글). 조건 3(개수)은 꼴마다 달라 부른 쪽이 잰 까닭
 // count 로 받는다(한 카드 꼴은 singleCount, 묶음은 batch 가 잰 것).
-//  1. 프롬프트 전체가 한 지시 꼴(leftover 없음)이고 원문이 잘리지 않고 온전하다
+//  1. 프롬프트 전체가 한 지시 꼴(leftover 없음)이고 맨 한 글자 한글이 아니며, 원문이 잘리지 않고 온전하다
 //  2. 자기 식별 지시어이거나, 일반 지시어이고 「제시」 근거가 선다(응답에 다른 질문이 있으면 자기 식별도 제시 근거가 있어야 한다)
 //  3. 가리킨 카드 하나 · 보기 하나(동률 없음) - 묶음이면 말한 수 = 제시 카드 수 = 대상 수, 카드마다 보기 하나
 //  4. 사람이 본 물음과 스냅숏의 차례 · 세대 · 보기 지문이 같다
@@ -438,15 +445,17 @@ func (m matcher) sameQuestion(refs []int) bool {
 //  6. 출처가 사람이고(앞에서 거름) 세션 사람 손이 「예」다
 func (m matcher) exactBlock(hits []hit, leftover bool, count string) string {
 	refs := make([]int, len(hits))
-	self := len(hits) > 0
+	self, bare := len(hits) > 0, false
 	for i, h := range hits {
 		refs[i] = h.ref
-		self = self && h.self
+		self, bare = self && h.self, bare || h.bare
 	}
 	presented := m.presentedAll(refs)
 	switch {
 	case leftover:
 		return ReasonCond
+	case bare:
+		return ReasonBare
 	case m.promptBlock() != "":
 		return m.promptBlock()
 	case !presented && !self:
@@ -568,7 +577,7 @@ func (m matcher) batch(count int, sub string) ChatMatch {
 			continue
 		}
 		for _, i := range m.generalRefs(false) {
-			hits = append(hits, hit{ref: i, opt: pickGeneral(m.refs[i].c, st.text)})
+			hits = append(hits, hit{ref: i, opt: pickGeneral(m.refs[i].c, st.text), bare: koBareStem(st)})
 		}
 	}
 	hits = mergeHits(hits)

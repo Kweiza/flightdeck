@@ -11,13 +11,14 @@ import (
 
 // 채팅 결정 읽기 - 모델 응답 글에서 사람에게 고르게 한 결정을 읽는다. 두 꼴을 읽는다:
 //   - 결정 꼴 머리(README 「사람에게 고르게 할 때」의 ### 질문 / ### 보기 …): 카드 본문과 같은 절 읽기(sectionsOf), 질문 절마다 한 덩이.
-//   - 표지 붙은 보기 목록: 글자 · 번호 · (가) · ① 머리가 첫째부터 차례로 둘 이상 이어지고, 바로 앞 문단(들여 쓴 목록이면 위 항목)이 묻는
-//     말인 목록(「- **A. 이름 (추천):** 설명」 · 「1. **이름:** 설명」 · 「- 가. 이름 (추천)」). 모델이 정해진 머리를 쓰지 않아도 읽는다.
+//   - 표지 붙은 보기 목록: 글자 · 번호 · (가) · ① 머리가 첫째부터 차례로 둘 이상 이어지고, 바로 앞 문단(들여 쓴 목록이면 위 항목)이 고르는
+//     물음 하나인 목록(「보기:」 줄로 밝힌 목록은 예/아니오 물음이어도 된다)(「- **A. 이름 (추천):** 설명」 · 「1. **이름:** 설명」 · 「- 가. 이름 (추천)」). 모델이 정해진 머리를 쓰지 않아도 읽는다.
 //
 // ★ 어느 꼴이든 읽은 덩이를 카드 쓰기 칸(DecisionInput)으로 옮겨 쓰기 판정(CheckDecision)을 지나야 결정이다 - 읽기와 쓰기가 한 판정이다.
 //   추천 표지가 없으면 쓰기 판정(추천 필수)에 걸려 Problems 다.
 // ★ 애매한 목록은 결정으로 읽지 않는다(Problems 도 아니다 - 그냥 글이다): 보기 하나뿐 · 머리 종류가 섞임 · 머리가 첫째부터 차례가 아님 ·
-//   추천 표지 둘 이상 · 항목이 묻는 말(「~할까요?」 · 「~할지」 - 보기가 아니라 정할 거리 목록이다).
+//   추천 표지 둘 이상 · 항목이 묻는 말(「~할까요?」 · 「~할지」 - 보기가 아니라 정할 거리 목록이다) · 앞 문단에 묻는 문장이 둘 이상 ·
+//   앞 물음이 예/아니오 · 확인 요청(단계 · 변경 목록이다).
 
 // ChatDecision 은 모델 응답 글에 쓴 결정 하나다. Input 은 결정 카드 쓰기(/items/card 의 decision 칸) 그대로의 칸, Head 는 질문의 요약 한
 // 줄(카드 멱등 키 · amend 대조의 재료)이다.
@@ -29,7 +30,7 @@ type ChatDecision struct {
 // ChatAsk 는 응답 글 하나의 묻기 판정이다.
 //   - Decisions: 읽히고 카드 쓰기 판정(CheckDecision)을 지나는 결정(덩이마다 하나, 적힌 순서).
 //   - Problems: 결정으로 읽힌 덩이가 카드 쓰기 판정에 걸린 까닭 - 보기를 못 읽은 고르는 질문이다.
-//   - Other: 결정 덩이(질문 · 보기 · 바로 뒤 덧붙인 물음)를 뺀 나머지 글의 묻기 꼴(judge.AskShape) - 제시 기록의 「다른 질문」이다.
+//   - Other: 결정 덩이(질문 · 보기 · 바로 뒤 되물은 고르는 물음)를 뺀 나머지 글의 묻기 꼴(judge.AskShape) - 제시 기록의 「다른 질문」이다.
 //     결정의 질문이 다른 질문으로 세어지면 그 카드의 일반 지시어 답이 늘 막힌다.
 type ChatAsk struct {
 	Decisions []ChatDecision
@@ -359,13 +360,14 @@ func (lr *listReader) decisionAt(li int) (listDecision, bool) {
 }
 
 // askContext 는 목록(첫 항목 줄 li, 들여쓰기 ind) 바로 위의 묻는 말이다: 들여 쓴 목록이면 위 항목(「보기:」 줄은 건너뜀), 아니면 바로 앞
-// 문단. 그 문단의 마지막 문장(굵게 제목이 있으면 그것)이 묻는 말이어야 한다. 질문 · 배경 · 가져갈 줄을 낸다.
+// 문단. 그 글의 질문은 contextAsk 가 고른다(굵게 제목이 묻는 말이면 그것). 질문 · 배경 · 가져갈 줄을 낸다.
 func (lr *listReader) askContext(li, ind int) (string, string, []int, bool) {
 	var ctx []int
+	labeled := false
 	if ind > 0 {
 		k := lr.parentOf(li, ind)
 		if k >= 0 && optionsLabelRE.MatchString(lr.bl.text(k)) {
-			ctx = append(ctx, k)
+			ctx, labeled = append(ctx, k), true
 			k = lr.parentOf(k, lr.lines[k].indent)
 		}
 		if k < 0 {
@@ -378,17 +380,12 @@ func (lr *listReader) askContext(li, ind int) (string, string, []int, bool) {
 		} else if loc := bulletLineRE.FindStringIndex(lr.bl.text(k)); loc != nil {
 			text = strip(lr.bl.text(k)[loc[1]:])
 		}
-		if strings.HasPrefix(text, "**") {
-			if i := strings.Index(text[2:], "**"); i >= 0 && judge.AskScore(text[2:2+i]) > 0 {
-				return cleanAsk(text[2 : 2+i]), cleanAsk(text), ctx, true
-			}
-		}
-		q, ok := lastAsk(text)
+		q, ok := contextAsk(text, labeled)
 		return q, cleanAsk(text), ctx, ok
 	}
 	para := lr.paragraphBefore(li)
 	if len(para) > 0 && len(para) == 1 && optionsLabelRE.MatchString(lr.bl.text(para[0])) {
-		ctx = append(ctx, para...)
+		ctx, labeled = append(ctx, para...), true
 		para = lr.paragraphBefore(para[0])
 	}
 	if len(para) == 0 {
@@ -399,8 +396,35 @@ func (lr *listReader) askContext(li, ind int) (string, string, []int, bool) {
 		parts[i] = strings.TrimLeft(strip(lr.bl.text(k)), "# ")
 	}
 	text := strings.Join(parts, "\n")
-	q, ok := lastAsk(text)
+	q, ok := contextAsk(text, labeled)
 	return q, cleanAsk(text), append(ctx, para...), ok
+}
+
+// contextAsk 는 목록 앞 글 text 의 질문이다. 질문은 마지막 문장이 묻는 말이면 그 문장, 아니면 굵게 제목(글 머리의 「**…**」)이 묻는
+// 말일 때 그것이다. 그리고:
+//   - 글에 묻는 문장이 둘 이상이면 아니다 - 어느 물음의 보기인지 모르고, 고르지 않은 물음이 「다른 질문」에서 사라진다.
+//   - 목록이 「보기:」 줄로 보기임을 밝히지 않았으면 질문이 고르는 물음(judge.ChooseAsk)이어야 한다 - 예/아니오 · 확인 요청(「다음 순서로
+//     진행할까요?」 · 「바뀐 것을 확인해 주시겠어요?」) 뒤 목록은 보기가 아니라 단계 · 변경 목록이다.
+func contextAsk(text string, labeled bool) (string, bool) {
+	sents := judge.Sentences(strings.ReplaceAll(text, "**", ""))
+	asks := 0
+	for _, x := range sents {
+		if judge.AskScore(x) > 0 {
+			asks++
+		}
+	}
+	q := ""
+	if len(sents) > 0 && judge.AskScore(sents[len(sents)-1]) > 0 {
+		q = sents[len(sents)-1]
+	} else if strings.HasPrefix(text, "**") {
+		if i := strings.Index(text[2:], "**"); i >= 0 && judge.AskScore(text[2:2+i]) > 0 {
+			q = text[2 : 2+i]
+		}
+	}
+	if q == "" || asks != 1 || !labeled && !judge.ChooseAsk(q) {
+		return "", false
+	}
+	return cleanAsk(q), true
 }
 
 // parentOf 는 줄 li 위에서 들여쓰기가 ind 보다 얕은 가장 가까운 비지 않은 줄이다(쓸 수 없는 줄을 만나면 -1).
@@ -430,8 +454,9 @@ func (lr *listReader) paragraphBefore(li int) []int {
 	return out
 }
 
-// trailingAsk 는 목록 끝 줄 end 바로 뒤 문단이 한 문장짜리 묻는 말(「어느 쪽으로 할까요?」)이면 그 줄들이다 - 그 결정의 질문이라
-// 「다른 질문」으로 세지 않는다.
+// trailingAsk 는 목록 끝 줄 end 바로 뒤 문단이 한 문장짜리 고르는 물음(「어느 쪽으로 할까요?」 - judge.ChooseAsk)이면 그 줄들이다 - 그
+// 결정의 질문을 되물은 것이라 「다른 질문」으로 세지 않는다. 예/아니오 물음(「그리고 서버도 올릴까요?」)은 다른 일을 묻는 것이라 나머지 글에
+// 남긴다 - 삼키면 다른 질문이 있는데 일반 지시어가 이 결정으로 확정된다.
 func (lr *listReader) trailingAsk(end int) []int {
 	k := end + 1
 	for k < len(lr.lines) && lr.lines[k].blank {
@@ -442,19 +467,10 @@ func (lr *listReader) trailingAsk(end int) []int {
 	for ; k < len(lr.lines) && !lr.lines[k].blank && lr.usable(k); k++ {
 		para, out = append(para, strip(lr.bl.text(k))), append(out, k)
 	}
-	if s := judge.Sentences(strings.Join(para, " ")); len(s) == 1 && judge.AskScore(s[0]) > 0 {
+	if s := judge.Sentences(strings.Join(para, " ")); len(s) == 1 && judge.ChooseAsk(s[0]) {
 		return out
 	}
 	return nil
-}
-
-// lastAsk 는 글의 마지막 문장이 묻는 말이면 그 문장이다.
-func lastAsk(text string) (string, bool) {
-	s := judge.Sentences(strings.ReplaceAll(text, "**", ""))
-	if len(s) == 0 || judge.AskScore(s[len(s)-1]) == 0 {
-		return "", false
-	}
-	return cleanAsk(s[len(s)-1]), true
 }
 
 // cleanAsk 는 질문 · 배경 글에서 굵게 표지를 걷는다.
