@@ -30,7 +30,8 @@ func TestAsksProofNeedsTheTokensRowAndItsCurrentConversation(t *testing.T) {
 	}
 }
 
-// 자리: 이 대화 몫(PassAsker)만 open · answered, 대기열로 열린 답 없는 차례는 queue, 그 밖(다른 대화 · 차례 밖 · 사람 상태 밖)은 안 싣는다.
+// 자리: 이 대화 몫(PassAsker)의 답 없는 차례만 open, 대기열로 열린 답 없는 차례는 queue, 그 밖(답한 카드 - 최근 고름은 따로 · 다른 대화 ·
+// 차례 밖 · 사람 상태 밖)은 안 싣는다.
 func TestAskPlaceOfKeepsTheConversationBoundary(t *testing.T) {
 	human, done, back := []string{StatusHuman}, []string{StatusHumanDone}, []string{StatusHumanAsk}
 	for _, tc := range []struct {
@@ -41,7 +42,7 @@ func TestAskPlaceOfKeepsTheConversationBoundary(t *testing.T) {
 	}{
 		{"내 물음", PassAsker, human, AskOpen},
 		{"내 물음의 옛 철자", PassAsker, []string{WireName(StatusHuman)}, AskOpen},
-		{"내 답함", PassAsker, done, AskAnswered},
+		{"내 답함(최근 고름은 따로 묻는다)", PassAsker, done, AskNone},
 		{"내 돌아온 물음", PassAsker, back, AskNone},
 		{"살아 있는 다른 대화", Refuse, human, AskNone},
 		{"밝히지 않은 넘김", RefuseUnproven, human, AskNone},

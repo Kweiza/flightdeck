@@ -166,24 +166,68 @@ func (t *Tx) HandoffTargetOf(sessionID string) (HandoffTargetRow, bool, error) {
 
 // QueueTarget 은 pick 대기열의 받을 대화 재료다: 쓴 세션 writer 가 카드 (project, item)를 대기열에서 집는다면의 받을 대화
 // (judge.AskerSessionOf 의 대기열 사다리 - 쓴 대화 → 카드를 띄운 조정 대화, 무인 작업자는 띄운 대화로 접는다)와 그 재료. 정하지 못하면
-// nil 이다. 받을 대화가 쓴 대화 자신이면 Target.Self 다(지금 쓰고 있다 - 경계 · 생존은 재지 않는다).
+// nil 이다. 받을 대화가 쓴 대화 자신이면 Target.Self 다(지금 쓰고 있다 - 경계 · 생존은 재지 않는다). 카드 하나의 길이다 - 여러 카드는
+// QueueTargetBy 에 같은 QueueWriter 를 준다.
 // ★ 진입 사다리의 앞 차례 · 만든 대화 칸은 안 쓴다(LadderQueue) - 그 칸이 새 차례의 배달 주소를 정해도, 이미 대기열에 있는 답을 누가
 // 집을 수 있는지는 바뀌지 않는다.
 func (t *Tx) QueueTarget(project, item, writer string) (*HandoffTargetRow, error) {
-	m, _, err := t.askerMaterial(project, item, writer, judge.LadderQueue)
-	if err != nil {
-		return nil, err
+	return t.QueueTargetBy(project, item, NewQueueWriter(writer))
+}
+
+// QueueWriter 는 대기열 사다리에서 카드와 무관한 몫이다: 쓴 대화(쓴 세션 행 · 그 대화의 띄움 관측)와 토큰 기계, 그리고 받을 대화가 쓴
+// 대화 자신일 때의 받을 대상 재료. 한 Tx 안에서 한 세션이 여러 카드의 받을 대화를 낼 때(notices 의 대기열 인수 후보 · 추천의 미리
+// 보기) 이것들을 세션당 한 번만 읽는다. 처음 쓸 때 읽는다. 한 Tx 안에서만 쓴다(다른 스냅숏의 값을 섞지 않는다).
+type QueueWriter struct {
+	session string
+	read    bool
+	base    judge.AskerMaterial
+	self    *HandoffTargetRow
+}
+
+// NewQueueWriter 는 쓴 세션 writer 의 대기열 몫이다(아직 읽지 않았다).
+func NewQueueWriter(writer string) *QueueWriter { return &QueueWriter{session: writer} }
+
+// QueueTargetBy 는 QueueTarget 의 몸이다(쓴 대화 몫 w). 쓴 대화가 사다리를 정하면(judge.AskerSettled) 카드 줄을 읽지 않는다 - 띄운 대화
+// 칸은 쓴 대화가 조정 대화가 아닐 때만 카드마다 읽는다. 받을 대상이 쓴 대화 자신이면 그 재료는 w 에 한 번 읽어 두고 사본을 낸다.
+func (t *Tx) QueueTargetBy(project, item string, w *QueueWriter) (*HandoffTargetRow, error) {
+	if !w.read {
+		base, err := t.writerMaterial(w.session)
+		if err != nil {
+			return nil, err
+		}
+		w.base, w.read = base, true
+	}
+	m := w.base
+	if !judge.AskerSettled(m, judge.LadderQueue) {
+		row, err := t.ladderRowOf(project, item)
+		if err != nil {
+			return nil, err
+		}
+		if err := t.fillDispatcher(&m, row, judge.LadderQueue); err != nil {
+			return nil, err
+		}
 	}
 	ts := judge.AskerSessionOf(m, judge.LadderQueue)
-	if ts == nil {
+	switch {
+	case ts == nil:
 		return nil, nil
+	case ts != m.Writer:
+		out, err := t.handoffTargetFor(ts)
+		if err != nil {
+			return nil, err
+		}
+		return &out, nil
 	}
-	out, err := t.handoffTargetFor(ts)
-	if err != nil {
-		return nil, err
+	if w.self == nil {
+		out, err := t.handoffTargetFor(ts)
+		if err != nil {
+			return nil, err
+		}
+		out.Target.Self = true
+		w.self = &out
 	}
-	out.Target.Self = ts == m.Writer
-	return &out, nil
+	cp := *w.self
+	return &cp, nil
 }
 
 // handoffTargetFor 는 받을 대화 ts(세션 행 · 그 대화의 cc · 띄움 관측)의 나머지 재료다: 세션 행의 프로젝트 · 계정 · 경계 · 기기 이름, 그 대화의

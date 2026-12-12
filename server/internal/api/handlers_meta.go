@@ -105,7 +105,7 @@ type HealthzBody struct {
 	// 참인 서버에서만 켠다.
 	DecisionTurn bool `json:"decision_turn"`
 	// Asks 는 이 서버가 notices(GET /api/v1/notices)에 대화를 밝힌 부름(session · session_cc)이면 그 대화 몫 물음 칸(asks - 열린 물음 ·
-	// 대기열 인수 후보 · 최근 고름, 대화 증명 for_cc)을 싣는가다 - 능력 표지라 늘 참이다. 옛 서버는 모르는 질의 인자를 버리고 칸 없이 낸다
+	// 대기열 인수 후보 · 최근 고름(닫힌 카드 · 고른 출처 포함), 목록별 잘림 표지, 대화 증명 for_cc)을 싣는가다 - 능력 표지라 늘 참이다. 옛 서버는 모르는 질의 인자를 버리고 칸 없이 낸다
 	// (칸 없음을 「물음 없음」으로 읽지 않는다). 훅이 그 칸에 기대는 기능은 이 칸이 참인 서버에서만 켠다.
 	Asks bool `json:"asks"`
 }
@@ -427,8 +427,8 @@ func (s *server) handleNotices(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, out)
 }
 
-// noticesConversation 은 notices 의 부른 세션(session)과 밝힌 대화(session_cc)를 읽는다. session_cc 가 없으면 지금처럼 session 만(다듬어서)
-// 쓰고 asks 를 싣지 않는다(옛 fd · MCP 의 바이트 그대로). session_cc 가 있으면 asks 를 싣고, 둘 다 원값 그대로다 - 둘 중 하나라도 두 번 ·
+// noticesConversation 은 notices 의 부른 세션(session)과 밝힌 대화(session_cc)를 읽는다. session_cc 가 없으면 지금처럼 session 만 원문으로
+// 넘기고(다듬기는 꼬리 셈 - service.NotifyTailOf 가 한다) asks 를 싣지 않는다(옛 fd · MCP 의 바이트 그대로). session_cc 가 있으면 asks 를 싣고, 둘 다 원값 그대로다 - 둘 중 하나라도 두 번 ·
 // 빈 값 · 앞뒤 공백이면 400 bad_query 다(다듬으면 다른 대화의 몫을 읽는다). 질의 원문을 해석하지 못해도 400 이다 - r.URL.Query() 는
 // 깨진 쌍을 조용히 버려 session_cc 를 실은 요청을 asks 없는 응답으로 바꾼다(그래서 해석 실패는 session_cc 유무와 무관하게 400).
 func (s *server) noticesConversation(w http.ResponseWriter, r *http.Request) (session, cc string, asks, ok bool) {
@@ -439,7 +439,7 @@ func (s *server) noticesConversation(w http.ResponseWriter, r *http.Request) (se
 		return "", "", false, false
 	}
 	if !query.Has("session_cc") {
-		return strings.TrimSpace(query.Get("session")), "", false, true
+		return query.Get("session"), "", false, true
 	}
 	raw := func(v []string) bool { return len(v) == 1 && v[0] != "" && strings.TrimSpace(v[0]) == v[0] }
 	if !raw(query["session_cc"]) || !raw(query["session"]) {

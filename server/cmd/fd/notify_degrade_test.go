@@ -66,8 +66,9 @@ func TestCachedNoticesDropTheAsks(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprint(w, `{"notes":[{"item":"x","body":"노트"}],"asks":{"for_cc":"ok","open":[{"project":"p","item":"a","turn":7,"mark":9}],`+
-			`"queue_takeable":[],"recent_chosen":[],"asks_truncated":false}}`)
+		fmt.Fprint(w, `{"notes":[{"item":"x","body":"노트"}],"asks":{"for_cc":"ok","open":[{"project":"p","item":"a","asked_turn":7,"asked_mark":9}],`+
+			`"queue_takeable":[],"recent_chosen":[],"open_truncated":false,"queue_takeable_truncated":false,"recent_chosen_truncated":false,`+
+			`"asks_unknown":false}}`)
 	}))
 	home := t.TempDir()
 	env := map[string]string{"FD_URL": srv.URL, "FD_STATE_DIR": home + "/state", "FD_PROJECT": "p", "FD_LOG": "error", "HOME": home}
@@ -75,7 +76,7 @@ func TestCachedNoticesDropTheAsks(t *testing.T) {
 	b := newMCPBackend(app)
 	ctx := context.Background()
 	live, err := app.recentNotes(ctx)
-	if err != nil || live.Asks == nil || len(live.Asks.Open) != 1 || live.Asks.Open[0].Mark != 9 {
+	if err != nil || live.Asks == nil || len(live.Asks.Open) != 1 || live.Asks.Open[0].AskedMark != 9 {
 		t.Fatalf("살아 있는 CLI 꼬리: %+v %v", live.Asks, err)
 	}
 	if n, err := b.RecentNotes(ctx, "p", "", 20); err != nil || n.Asks == nil {

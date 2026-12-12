@@ -140,8 +140,13 @@ func TestNoticesCarryAsksOnlyForAProvenConversation(t *testing.T) {
 		t.Fatalf("밝힌 부름이 %d 다: %s", asked.Code, asked.Body.String())
 	}
 	asks, ok := decodeBody(t, asked)["asks"].(map[string]any)
-	if !ok || asks["for_cc"] != "refused" || asks["refused"] != "no_device" || asks["asks_truncated"] != false {
+	if !ok || asks["for_cc"] != "refused" || asks["refused"] != "no_device" || asks["asks_unknown"] != false {
 		t.Fatalf("무인증 주체의 asks: %s", asked.Body.String())
+	}
+	for _, k := range []string{"open_truncated", "queue_takeable_truncated", "recent_chosen_truncated"} { // 목록마다 잘림 표지가 늘 있다
+		if v, has := asks[k]; !has || v != false {
+			t.Errorf("거절된 asks 의 %s: %v(있음 %v)", k, v, has)
+		}
 	}
 	for _, k := range []string{"open", "queue_takeable", "recent_chosen"} {
 		if v, ok := asks[k].([]any); !ok || len(v) != 0 {

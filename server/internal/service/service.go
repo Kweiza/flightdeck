@@ -245,6 +245,8 @@ type Service struct {
 
 	// launchBudget 은 세션 열기 응답의 배너 갈래 읽기 상한이다(launchPlaceBudget, subproject_branch.go). 시험만 바꾼다(WithLaunchBudget).
 	launchBudget time.Duration
+	// asksBudget 은 notices 의 asks 한 번의 하위 기한이다(0 이면 asksBudget 상수, asks.go). 시험만 바꾼다.
+	asksBudget time.Duration
 
 	// shadow 는 관측 그림자다(shadow.go - WithObsShadow). nil 이면 꺼짐: 넣기 · 붙잡기 · 일꾼 · git 0.
 	shadow *obsShadow

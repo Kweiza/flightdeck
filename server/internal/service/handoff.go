@@ -553,24 +553,50 @@ type queueVerdict struct {
 	keep bool
 }
 
-// judgeQueue 는 세션 session 이 카드 (project, item)을 지금 now 에 집는다면의 pick 대기열 판정이다(쓰지 않는다). 받을 대화는 진입 기록과
-// 같은 규칙(judge.AskerSessionOf - 무인 작업자는 카드를 띄운 조정 대화로 접는다)이고 받을 대상 판정(HandoffFit)을 지나야 한다(쓴 대화
-// 자신이면 생존 · 경계는 재지 않는다). 명시 선점(pickQueue - 쓰기 Tx)과 추천의 미리 보기(askerPreview - 읽기 스냅숏의 Tx 면)가 이 하나로
-// 잰다.
+// judgeQueue 는 세션 session 이 카드 (project, item)을 지금 now 에 집는다면의 pick 대기열 판정이다(쓰지 않는다). 카드 하나의 길이다 -
+// 여러 카드는 newQueueJudge 하나로 잰다(queueJudge.of).
 func (s *Service) judgeQueue(ctx context.Context, t *store.Tx, project, item, session string, now time.Time) (queueVerdict, error) {
-	row, err := t.QueueTarget(project, item, session)
+	return s.newQueueJudge(t, session, now).of(ctx, project, item)
+}
+
+// queueJudge 는 한 Tx 안에서 한 세션의 pick 대기열 판정을 카드마다 낸다. 받을 대화는 진입 기록과 같은 규칙(judge.AskerSessionOf - 무인
+// 작업자는 카드를 띄운 조정 대화로 접는다)이고 받을 대상 판정(HandoffFit)을 지나야 한다(쓴 대화 자신이면 생존 · 경계는 재지 않는다).
+// 명시 선점(pickQueue - 쓰기 Tx) · 추천의 미리 보기(askerPreview) · notices 의 대기열 인수 후보(asks)가 이 하나로 잰다.
+//
+// ★ 카드와 무관한 재료는 세션당 한 번 읽는다: 쓴 대화 몫(store.QueueWriter - 쓴 세션 행 · 띄움 관측 · 받을 대상이 그 대화 자신일 때의
+// 재료)과 범위 판정(받을 대화의 프로젝트, 카드 프로젝트) 쌍마다 한 번. 카드마다 읽는 것은 띄운 대화 칸(쓴 대화가 조정 대화가 아닐 때)과
+// 그 카드의 알림 받을 계정뿐이다.
+type queueJudge struct {
+	t       *store.Tx
+	session string
+	now     time.Time
+	writer  *store.QueueWriter
+	inScope map[[2]string]bool
+}
+
+func (s *Service) newQueueJudge(t *store.Tx, session string, now time.Time) *queueJudge {
+	return &queueJudge{t: t, session: session, now: now, writer: store.NewQueueWriter(session), inScope: map[[2]string]bool{}}
+}
+
+// of 는 카드 (project, item)의 대기열 판정이다.
+func (q *queueJudge) of(ctx context.Context, project, item string) (queueVerdict, error) {
+	row, err := q.t.QueueTargetBy(project, item, q.writer)
 	if err != nil || row == nil {
 		return queueVerdict{why: judge.FitNoCoordinator}, err
 	}
-	recipients, err := t.RecipientsAfter(project, item, session)
+	recipients, err := q.t.RecipientsAfter(project, item, q.session)
 	if err != nil {
 		return queueVerdict{}, err
 	}
-	inScope, err := pickInScope(ctx, t.Scope(), row.Project, project)
-	if err != nil {
-		return queueVerdict{}, err
+	key := [2]string{row.Project, project}
+	inScope, ok := q.inScope[key]
+	if !ok {
+		if inScope, err = pickInScope(ctx, q.t.Scope(), row.Project, project); err != nil {
+			return queueVerdict{}, err
+		}
+		q.inScope[key] = inScope
 	}
-	why := judge.HandoffFit(row.Target, judge.HandoffCard{Recipients: recipients, InScope: inScope}, now)
+	why := judge.HandoffFit(row.Target, judge.HandoffCard{Recipients: recipients, InScope: inScope}, q.now)
 	if judge.QueueAccountless(row.Target, why) {
 		return queueVerdict{row: row, keep: true, why: why}, nil
 	}

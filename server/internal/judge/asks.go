@@ -13,14 +13,14 @@ import (
 // ★ 「이 대화 몫」은 새 판정이 아니다: 그 대화가 그 카드를 지금 pick 한다면의 물은 차례 관문(AskerGate - 사다리가 적은 진입 기록의 물은
 // 세션과 쓴 대화를 맞댄다)을 수신함 몫(InboxShare)으로 옮긴 ShareMine 하나다. 수신함 가르기 · 추천의 asker-only 와 같은 함수다.
 
-// AsksCap 은 asks 의 목록(open · queue_takeable · recent_chosen)마다 싣는 상한이다. 넘으면 asks_truncated 다.
+// AsksCap 은 asks 의 목록(open · queue_takeable · recent_chosen)마다 싣는 상한이다. 넘으면 그 목록의 잘림 표지다.
 const AsksCap = 8
 
-// AskCandidateReadMax 는 asks 가 몫을 가르려고 읽는 후보 카드의 상한이다(수신함 가르기의 읽기 상한과 같은 크기). 닿으면 asks_truncated 다 -
-// 안 읽은 카드에 이 대화 몫이 없다는 뜻이 아니다.
+// AskCandidateReadMax 는 asks 가 몫을 가르려고 읽는 후보 카드의 상한이다(수신함 가르기의 읽기 상한과 같은 크기, 열린 물음 후보 · 최근
+// 고름 후보 읽기마다). 닿으면 그 읽기를 쓰는 목록의 잘림 표지다 - 안 읽은 카드에 이 대화 몫이 없다는 뜻이 아니다.
 const AskCandidateReadMax = 256
 
-// AskChosenWindow 는 recent_chosen 이 싣는 고름의 나이 상한이다(정정 대상 집합 - 설계 「보드와 채팅이 다를 때」).
+// AskChosenWindow 는 recent_chosen 이 싣는 고름의 나이 상한이다 - 이 대화가 고른 뒤 「바꿔」로 정정할 수 있는 카드의 창이다.
 const AskChosenWindow = 24 * time.Hour
 
 // AsksRefusal 은 asks 의 대화 증명(for_cc) 거절 표지다. 빈 글이면 증명이 섰다.
@@ -48,27 +48,27 @@ func AsksProof(authMachine string, row CardSession, found bool, cc string) AsksR
 	return ""
 }
 
-// AskPlace 는 후보 카드 하나가 asks 의 어느 목록 후보인가다.
+// AskPlace 는 열린 물음 후보 카드 하나가 asks 의 어느 목록 후보인가다.
 type AskPlace string
 
 const (
-	AskNone     AskPlace = ""         // 싣지 않는다(다른 대화 몫 · 차례 밖 · 사람 상태가 물음이 아님)
-	AskOpen     AskPlace = "open"     // 이 대화가 물은 열린 차례, 아직 답 없음(status:human)
-	AskQueue    AskPlace = "queue"    // 받을 세션 없음 · 조용함으로 열린 차례, 아직 답 없음 - 대기열 판정(HandoffFit)이 서면 queue_takeable
-	AskAnswered AskPlace = "answered" // 이 대화가 물은 열린 차례에 답이 남음(status:human-done) - 그 답이 최근 고름이면 recent_chosen
+	AskNone  AskPlace = ""      // 싣지 않는다(다른 대화 몫 · 차례 밖 · 사람 상태가 물음이 아님)
+	AskOpen  AskPlace = "open"  // 이 대화가 물은 열린 차례, 아직 답 없음(status:human)
+	AskQueue AskPlace = "queue" // 받을 세션 없음 · 조용함으로 열린 차례, 아직 답 없음 - 대기열 판정(HandoffFit)이 서면 queue_takeable
 )
 
 // AskPlaceOf 는 부른 대화가 그 카드를 pick 한다면의 관문 판정 v(AskerGate, Op 는 GatePick)와 카드 꼬리표 labels 로 카드의 asks 자리를
 // 낸다. 순수 함수다. 이 대화 몫은 InboxShare 가 ShareMine 인 것뿐이다 - 수신함이 보이는 몫(mine)과 같은 집합이다. 대기열(v.Queued)
-// 카드는 대기열 판정을 부르는 쪽이 따로 잰다(이 함수는 「아직 답 없음」만 거른다).
+// 카드는 대기열 판정을 부르는 쪽이 따로 잰다(이 함수는 「아직 답 없음」만 거른다). 답한 카드(최근 고름)는 여기서 가르지 않는다 - 카드가
+// 닫혀도 실려야 해서 부르는 쪽이 카드의 마지막 물은 차례에 같은 몫(InboxShare)을 따로 묻는다.
 func AskPlaceOf(v GateVerdict, labels []string) AskPlace {
-	state := HumanState(labels)
+	if HumanState(labels) != StatusHuman {
+		return AskNone
+	}
 	switch {
-	case InboxShare(v) == ShareMine && state == StatusHuman:
+	case InboxShare(v) == ShareMine:
 		return AskOpen
-	case InboxShare(v) == ShareMine && state == StatusHumanDone:
-		return AskAnswered
-	case v.Queued() && state == StatusHuman:
+	case v.Queued():
 		return AskQueue
 	}
 	return AskNone

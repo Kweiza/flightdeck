@@ -106,24 +106,21 @@ func (t *Tx) ladderRowOf(project, itemID string) (ladderRow, error) {
 }
 
 // askerMaterial 은 쓴 세션 writer 가 카드 (project, itemID)에 사람 차례 쓰기를 한다면의 물은 대화 사다리 재료(judge.AskerMaterial)와 그
-// 카드의 지금 띄움 표지(item.dispatched_mark)를 이 Tx 에서 읽는다. 진입 기록(logHumanTurnEntry - LadderEntry)과 pick 대기열의 받을
-// 대화(QueueTarget - LadderQueue)가 같은 읽기를 지난다.
+// 카드의 지금 띄움 표지(item.dispatched_mark)를 이 Tx 에서 읽는다. 진입 기록(logHumanTurnEntry - LadderEntry)이 부른다. pick 대기열의
+// 받을 대화(QueueTargetBy - LadderQueue)는 같은 조각(writerMaterial · fillDispatcher)으로 짓되 쓴 대화 몫을 세션당 한 번 읽는다.
 //
 // ★ 칸 순서대로 채우고 칸마다 judge.AskerSettled 로 멈춘다 - 적격 작성자가 있는 쓰기는 카드 줄(기본 키) 밖에 앞 차례 기록 · 다른 대화의
 // 관측을 읽지 않는다(전역 쓰기 잠금 안의 비용). 카드 줄은 늘 읽는다 - 진입 기록이 싣는 띄움 표지다.
 // ★ 대기열 사다리는 앞 차례 · 만든 대화 칸을 안 읽고, 띄운 대화 칸에 물려받은 쌍을 안 쓴다(judge.LadderDispatcher).
 // ★ 앞 차례 칸은 judge.PreviousStands 가 서라고 할 때만 채운다.
 func (t *Tx) askerMaterial(project, itemID, writer string, ladder judge.Ladder) (judge.AskerMaterial, string, error) {
-	var out judge.AskerMaterial
 	row, err := t.ladderRowOf(project, itemID)
 	if err != nil {
-		return out, "", err
+		return judge.AskerMaterial{}, "", err
 	}
-	if out.Writer, err = t.turnSession(writer, ""); err != nil {
+	out, err := t.writerMaterial(writer)
+	if err != nil {
 		return out, row.mark, err
-	}
-	if p := t.principal(); p.Kind == auth.KindDevice {
-		out.AuthMachine = p.MachineID
 	}
 	if judge.AskerSettled(out, ladder) {
 		return out, row.mark, nil
@@ -136,8 +133,7 @@ func (t *Tx) askerMaterial(project, itemID, writer string, ladder judge.Ladder) 
 			return out, row.mark, nil
 		}
 	}
-	disp := judge.LadderDispatcher(row.own, row.inherited, ladder)
-	if out.Dispatcher, err = t.turnSession(disp.By, disp.CC); err != nil {
+	if err := t.fillDispatcher(&out, row, ladder); err != nil {
 		return out, row.mark, err
 	}
 	if ladder != judge.LadderEntry || judge.AskerSettled(out, ladder) {
@@ -150,6 +146,27 @@ func (t *Tx) askerMaterial(project, itemID, writer string, ladder judge.Ladder) 
 		}
 	}
 	return out, row.mark, nil
+}
+
+// writerMaterial 은 사다리 재료 가운데 카드와 무관한 칸이다: 쓴 대화(쓴 세션 행 writer - 그 행의 지금 cc 와 띄움 관측)와 토큰 기계.
+func (t *Tx) writerMaterial(writer string) (judge.AskerMaterial, error) {
+	var out judge.AskerMaterial
+	var err error
+	if out.Writer, err = t.turnSession(writer, ""); err != nil {
+		return out, err
+	}
+	if p := t.principal(); p.Kind == auth.KindDevice {
+		out.AuthMachine = p.MachineID
+	}
+	return out, nil
+}
+
+// fillDispatcher 는 사다리 재료 m 의 띄운 대화 칸을 카드 줄 row 에서 채운다(사다리 ladder 의 띄움 쌍 - judge.LadderDispatcher).
+func (t *Tx) fillDispatcher(m *judge.AskerMaterial, row ladderRow, ladder judge.Ladder) error {
+	disp := judge.LadderDispatcher(row.own, row.inherited, ladder)
+	var err error
+	m.Dispatcher, err = t.turnSession(disp.By, disp.CC)
+	return err
 }
 
 // previousAsker 는 카드의 바로 앞 차례의 물은 대화 칸이다(judge.AskerMaterial.Previous). 앞 차례가 없거나 「없음」이거나 그 칸이 서지
@@ -728,7 +745,7 @@ func humanTurnRecords(ctx context.Context, q Reader, project, itemID string) (mo
 		if err != nil || note == nil {
 			return out, at, err
 		}
-		out.Acted, out.Note = board.ActChoose, note
+		out.Acted, out.Note, out.Via = board.ActChoose, note, model.HumanActVia("") // 배포 전 고르기는 보드 노트다
 		return out, at, nil
 	case err != nil:
 		return fail("동작 기록", err)
@@ -738,6 +755,7 @@ func humanTurnRecords(ctx context.Context, q Reader, project, itemID string) (mo
 	if mode, ok, _ := payloadTopString(payload, "mode"); ok && mode != "" {
 		out.Acted = mode
 	}
+	out.Via, out.ViaCC = humanActViaOf(payload)
 	id, ok, _ := payloadTopString(payload, "judgment")
 	if !ok || id == "" {
 		return out, at, nil // 노트 없이 이어 남긴 기록이다 - 고른 보기를 모른다
@@ -751,6 +769,23 @@ func humanTurnRecords(ctx context.Context, q Reader, project, itemID string) (mo
 	}
 	out.Note = &j
 	return out, at, nil
+}
+
+// 사람 동작 기록 payload 의 출처 칸이다: humanActViaKey 는 출처(model.HumanActVia), humanActCCKey 는 채팅 출처일 때 그 답을 쓴 대화의 cc.
+const (
+	humanActViaKey = "via"
+	humanActCCKey  = "cc"
+)
+
+// humanActViaOf 는 사람 동작 기록 payload 의 출처와 (채팅이면) 쓴 대화의 cc 다. 순수 함수다. 출처 읽기는 이 하나다 - 보드 · fd show ·
+// notices 의 최근 고름이 같은 기록에서 같은 값을 읽는다(humanTurnRecords). 칸이 없거나 못 읽으면 보드다.
+func humanActViaOf(payload string) (via, cc string) {
+	raw, _, _ := payloadTopString(payload, humanActViaKey)
+	if via = model.HumanActVia(raw); via != model.HumanActViaChat {
+		return via, ""
+	}
+	cc, _, _ = payloadTopString(payload, humanActCCKey)
+	return via, cc
 }
 
 // humanTurnEntrySQL · humanTurnActSQL 은 그 항목의 마지막 진입 기록(id · payload - 물은 세션)과, 진입 id 뒤의 마지막 동작 기록(payload)이다.

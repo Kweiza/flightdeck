@@ -245,7 +245,21 @@ type CardGate struct {
 // 오류다(못 읽은 것을 「차례 밖」으로 접어 보이지 않는다).
 func AskerGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.ItemRef, writer judge.GateWriter, authMachine string,
 	now time.Time) (map[model.ItemRef]CardGate, error) {
-	opens, err := askedOpensIn(ctx, q, keys)
+	return gatesOf(ctx, q, op, keys, writer, authMachine, now, cardTurnOpen)
+}
+
+// LastTurnGatesIn 은 AskerGatesIn 과 같은 미리 보기를 카드의 **마지막** 물은 차례로 낸다 - 카드가 닫혔거나 그 차례가 끝났어도(사람 상태
+// 꼬리표가 바뀜) 그 차례의 기록(진입 · 이동 경계 · 넘기기 - askedTurnFrom)으로 짓는다. 「그 차례의 물은 대화 몫인가」(judge.InboxShare 의
+// mine)를 닫힌 카드에도 같은 판정으로 묻는 자리(notices 의 최근 고름 - 정정 대상)가 쓴다. 기록이 없는 카드는 OpenNoTurn 이다.
+func LastTurnGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.ItemRef, writer judge.GateWriter, authMachine string,
+	now time.Time) (map[model.ItemRef]CardGate, error) {
+	return gatesOf(ctx, q, op, keys, writer, authMachine, now, anyCardTurn)
+}
+
+// gatesOf 는 AskerGatesIn · LastTurnGatesIn 의 몸이다 - keep 이 카드 행 칸(꼬리표 원문 · 상태)으로 읽을 카드를 고른다.
+func gatesOf(ctx context.Context, q Reader, op judge.GateOp, keys []model.ItemRef, writer judge.GateWriter, authMachine string,
+	now time.Time, keep func(labels, state string) bool) (map[model.ItemRef]CardGate, error) {
+	opens, err := cardTurnsIn(ctx, q, keys, keep)
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +278,9 @@ func AskerGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.I
 	}
 	return out, nil
 }
+
+// anyCardTurn 은 카드 상태 · 꼬리표와 무관하게 그 카드의 마지막 물은 차례를 읽는다는 고름이다(LastTurnGatesIn).
+func anyCardTurn(string, string) bool { return true }
 
 // seenCache 는 읽는 면 q 의 대화 관측 읽기(conversationSeenIn)를 대화마다 한 번으로 묶는다(한 일괄 읽기 안에서만 쓴다).
 func seenCache(ctx context.Context, q Reader) func(machine, cc string) (*judge.ConversationSeen, error) {
@@ -292,6 +309,11 @@ const askedOpensChunk = 200
 // 경계 · 생성 시각 · 넘기기)으로 짓는다. 질의는 카드 수에 비례하지 않는다: 카드 행과 물은 차례 기록은 프로젝트마다 묶음 하나씩(askedTurnsIn)
 // 이다. 읽기 오류는 오류다.
 func askedOpensIn(ctx context.Context, q Reader, keys []model.ItemRef) (map[model.ItemRef]judge.AskedOpen, error) {
+	return cardTurnsIn(ctx, q, keys, cardTurnOpen)
+}
+
+// cardTurnsIn 은 askedOpensIn 의 몸이다 - keep 이 참인 카드 행만 경계를 읽는다(열린 물은 차례만 · 마지막 차례 모두).
+func cardTurnsIn(ctx context.Context, q Reader, keys []model.ItemRef, keep func(labels, state string) bool) (map[model.ItemRef]judge.AskedOpen, error) {
 	byProject := map[string][]string{}
 	var projects []string
 	dup := map[model.ItemRef]bool{}
@@ -305,7 +327,7 @@ func askedOpensIn(ctx context.Context, q Reader, keys []model.ItemRef) (map[mode
 		}
 		byProject[k.Project] = append(byProject[k.Project], k.Item)
 	}
-	// 열린 물은 차례 카드만 경계를 읽는다(cardAsked 의 앞 거름과 같은 판정) - 프로젝트마다 묶음 하나다.
+	// keep 이 고른 카드만 경계를 읽는다(열린 물은 차례면 cardAsked 의 앞 거름과 같은 판정) - 프로젝트마다 묶음 하나다.
 	turnBorn := map[string]map[string]time.Time{}
 	for _, p := range projects {
 		ids := byProject[p]
@@ -321,7 +343,7 @@ func askedOpensIn(ctx context.Context, q Reader, keys []model.ItemRef) (map[mode
 					if err := rs.Scan(&id, &labels, &state, &born); err != nil {
 						return err
 					}
-					if !cardTurnOpen(labels, state) {
+					if !keep(labels, state) {
 						return nil
 					}
 					at, err := parseTime(born)

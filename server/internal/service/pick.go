@@ -1162,6 +1162,7 @@ func (s *Service) askerPreview(ctx context.Context, sessionID, sessionCC string,
 		if err != nil {
 			return err
 		}
+		queue := s.newQueueJudge(t, sessionID, now)
 		for i := range cands {
 			g, ok := gates[model.ItemRef{Project: cands[i].Item.Project, Item: cands[i].Item.ID}]
 			if !ok {
@@ -1171,7 +1172,7 @@ func (s *Service) askerPreview(ctx context.Context, sessionID, sessionCC string,
 			if !g.Verdict.Queued() || sessionID == "" {
 				continue
 			}
-			qv, err := s.judgeQueue(ctx, t, cands[i].Item.Project, cands[i].Item.ID, sessionID, now)
+			qv, err := queue.of(ctx, cands[i].Item.Project, cands[i].Item.ID)
 			if err != nil {
 				return err
 			}

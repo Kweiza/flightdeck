@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
@@ -680,6 +681,32 @@ func ReturnedCardsIn(ctx context.Context, r Reader, projects, labels []string, l
 // 경계는 프로젝트가 아니라 원장이고, 몫은 부르는 쪽이 카드마다 물은 차례 관문으로 가른다.
 func AskCardsIn(ctx context.Context, r Reader, labels []string, limit int) ([]ReturnedCard, error) {
 	return labeledOpenCardsIn(ctx, r, nil, labels, limit, "물음 후보 카드")
+}
+
+// RecentChoiceCardsIn 은 원장 **모든** 프로젝트에서 since 이후 고르기 동작 기록(item.human_act 의 mode 가 choose - 이동이 이어 남긴 기록
+// 포함)이 남은 카드의 좌표다 - 카드 상태(열림 · 닫힘)와 꼬리표를 안 본다. 그 카드의 마지막 고르기 기록 id 내림차순(같은 기록 id 는 없다)으로
+// 최근 limit 장이다. notices 의 최근 고름(service.NoticeAsks 의 recent_chosen - 닫힌 카드도 정정 대상)이 후보로 읽고, 「그 차례의 물은
+// 대화 몫」 · 「그 차례의 마지막 동작이 아직 그 고르기」는 부르는 쪽이 카드마다 다시 잰다(LastTurnGatesIn · HumanTurn). 기록 시각은 고정
+// 폭 글이라 글 비교가 시각 비교다(event_by_kind 의 범위).
+func RecentChoiceCardsIn(ctx context.Context, r Reader, since time.Time, limit int) ([]model.ItemRef, error) {
+	out := []model.ItemRef{}
+	err := eachRow(ctx, r, `SELECT project, payload::json ->> 'item', max(id) FROM event
+		WHERE kind = '`+EventItemHumanAct+`' AND at >= ? AND project IS NOT NULL AND (payload::json ->> 'mode') = ?
+		AND (payload::json ->> 'item') IS NOT NULL
+		GROUP BY project, payload::json ->> 'item' ORDER BY max(id) DESC LIMIT ?`, []any{fmtTime(since), board.ActChoose, limit},
+		"최근 고름 후보 카드", func(rs *rowSet) error {
+			var k model.ItemRef
+			var last int64
+			if err := rs.Scan(&k.Project, &k.Item, &last); err != nil {
+				return err
+			}
+			out = append(out, k)
+			return nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // labeledOpenCardsIn 은 ReturnedCardsIn · AskCardsIn 의 몸이다. projects 가 nil 이면 프로젝트를 거르지 않는다.

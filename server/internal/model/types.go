@@ -436,6 +436,26 @@ type HumanTurn struct {
 	// Note 는 그 동작이 남긴 노트다(동작 기록이 저장한 판단 id 로 읽는다 - 배포 전 카드는 그 고르기 노트). 고른 보기는 이 노트에서
 	// 읽는다(board.ViewOf). 동작이 없거나 기록에 노트가 없으면 nil 이다.
 	Note *Judgment
+	// Via 는 그 동작이 들어온 출처다(HumanActVia - 동작 기록 payload 의 via). 동작이 없으면 빈 글이다. 출처를 적지 않은 기록(이 칸 앞의
+	// 보드 동작 · 이동이 이어 남긴 기록)과 모르는 값은 보드다. ViaCC 는 채팅 출처일 때 그 답을 쓴 대화의 cc(payload 의 cc)다 - 같은
+	// 대화의 채팅끼리만 「나중 말이 이긴다」를 가르는 재료다. 채팅이 아니면 빈 글이다.
+	Via   string
+	ViaCC string
+}
+
+// 사람 동작의 출처(HumanTurn.Via)다.
+const (
+	HumanActViaBoard = "board" // 보드(화면 · /act) - 출처를 적지 않은 기록도 여기다
+	HumanActViaChat  = "chat"  // 채팅 답(그 답을 쓴 대화의 정산)
+)
+
+// HumanActVia 는 동작 기록 payload 의 via 원문 raw(없으면 빈 글)를 출처로 읽는다. 순수 함수다. 채팅만 채팅이고 나머지(빈 글 · 모르는 값)는
+// 보드다 - 출처를 모르는 고름을 「같은 대화의 채팅」으로 읽지 않는 쪽(정정이 아니라 엇갈림으로 접는 쪽)이다.
+func HumanActVia(raw string) string {
+	if raw == HumanActViaChat {
+		return HumanActViaChat
+	}
+	return HumanActViaBoard
 }
 
 // TurnAsker 는 사람 차례 진입 기록(payload 의 asker)에 싣는 물은 세션이다: 원장 세션 id 와 그 대화의 열쇠(기계 · cc - 묻는 순간의 값,
