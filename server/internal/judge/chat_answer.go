@@ -4,21 +4,18 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
-
-	"golang.org/x/text/unicode/norm"
 )
 
 // 채팅 답 - 사람이 대화에 친 글 한 줄이 그 대화가 물은 결정 카드의 어느 보기를 고른 것인가를 가르는 순수 규칙이다. 네트워크 · 파일 0:
 // 재료는 notices 의 이 대화 몫 물음 스냅숏(ChatAsks)과 직전 응답이 사람에게 내놓은 것(Presented, 로컬 제시 기록)뿐이다.
 //
 // ★ 「사람이 본 물음」에만 자동 확정한다. 번호 · 글자 · 「추천」 · 「응」 같은 일반 지시어는 제시 기록이 그 물음을 내놓았을 때만 exact 이고,
-//   카드 id · 이 대화 물음 안에서 하나뿐인 서술형 보기 이름(자기 식별 지시어)만 제시 기록 없이 exact 가 될 수 있다.
+//   카드 id · 이 대화 물음 안에서 하나뿐인 서술형 보기 이름(자기 식별 지시어, selfName - 짧은 이름 · 일반 답 낱말 뺌)만 제시 기록 없이
+//   exact 가 될 수 있고, 응답에 다른 질문이 있으면 그것도 제시 기록이 있어야 한다. 일반 지시어를 맞춘 카드가 둘 이상이면 맞은 카드가
+//   하나여도 multi 다. 물음표로 끝난 글은 되물음이라 none 이다.
 // ★ exact 조건은 여섯이고(exactBlock), 하나라도 빠지면 후보(사람이 확인 줄 · 보드에서 확정) 또는 none 이다. 잘린 원문 · 잘린 · 모르는 ·
 //   캐시 스냅숏은 「안 보인 것이 없다」를 말하지 못하므로 확정하지 않는다.
 // ★ 대상의 보기 값은 스냅숏의 선택 원문이다(프롬프트 글이 아니다). 차례 · 넘기기 세대 · 보기 지문은 스냅숏 값을 실어 서버가 쓰기 Tx 에서
@@ -134,6 +131,7 @@ const (
 	ReasonOrigin    = "origin"    // 사람 출처가 아니다
 	ReasonNoMatch   = "nomatch"   // 지시 꼴이 아니거나 가리킨 것이 없다
 	ReasonSame      = "same"      // 이미 같은 보기로 고른 카드다
+	ReasonAsk       = "ask"       // 프롬프트가 물음표로 끝난다 - 되물음이다
 )
 
 // ChatTarget 은 판정이 가리킨 카드 하나와 보기다. Choice 가 비면 보기가 안 정해졌다(동률 · 버림). Queue 는 대기열 인수 후보 카드(쓰기에
@@ -215,230 +213,6 @@ func CandidateToken(cc, seq string, targets []ChatTarget) string {
 	return "c" + hex.EncodeToString(h.Sum(nil))[:8]
 }
 
-// ─── 정규화 ───────────────────────────────────────────────────────────────
-
-// answerTailPunct 는 정규화가 끝에서 걷는 문장부호다.
-const answerTailPunct = ".!?~。！？…,·"
-
-// normalizeAnswer 는 NFC → 공백 접기 → 끝 문장부호 걷기다. 둘째 값은 원문에서 앞뒤 공백을 뺀 범위다.
-func normalizeAnswer(text string) (string, Span) {
-	start := len(text) - len(strings.TrimLeftFunc(text, unicode.IsSpace))
-	end := len(strings.TrimRightFunc(text, unicode.IsSpace))
-	if end < start {
-		end = start
-	}
-	s := foldSpaces(norm.NFC.String(text))
-	for {
-		t := strings.TrimRightFunc(strings.TrimRight(s, answerTailPunct), unicode.IsSpace)
-		if t == s {
-			break
-		}
-		s = t
-	}
-	return s, Span{Start: start, End: end}
-}
-
-// foldSpaces 는 공백 덩이를 공백 하나로 접고 앞뒤를 걷는다.
-func foldSpaces(s string) string { return strings.Join(strings.Fields(s), " ") }
-
-// nameKey 는 보기 이름을 프롬프트와 같은 꼴(NFC · 공백 접기)로 만든다.
-func nameKey(s string) string { return foldSpaces(norm.NFC.String(s)) }
-
-// intactText 는 원문이 온전한 UTF-8 이고 치환 문자를 품지 않았나다 - 치환 문자는 정체성 증거가 아니다.
-func intactText(s string) bool {
-	return utf8.ValidString(s) && !strings.ContainsRune(s, utf8.RuneError)
-}
-
-// ─── 지시 꼴 ───────────────────────────────────────────────────────────────
-
-// answerEndings 는 지시어 뒤 어미다(긴 것 먼저). answerParticles 는 지시어 뒤 조사다. 어미를 먼저 걷고 조사를 걷는다 - 「A로 해」에서
-// 「해」를 떼야 「A로」의 「로」가 조사로 남는다.
-var (
-	answerEndings = []string{"대로 해", "해 주세요", "해주세요", "해 줘", "해줘", "해요", "하자", "할게", "할래", "합시다", "하죠",
-		"진행해", "진행", "갑시다", "가자", "해", "가", "요"}
-	answerParticles = []string{"으로", "대로", "로", "가", "이", "를", "을"}
-)
-
-// answerStems 는 지시 꼴 글 s 에서 어미 · 조사를 뗀 줄기 후보다(안 뗀 것 포함, 빈 줄기 뺌). 어미 → 조사 순서다.
-func answerStems(s string) []string {
-	var out []string
-	add := func(v string) {
-		if v = strings.TrimSpace(v); v != "" && !slices.Contains(out, v) {
-			out = append(out, v)
-		}
-	}
-	for _, e := range append([]string{""}, answerEndings...) {
-		s1, ok := strings.CutSuffix(s, e)
-		if !ok {
-			continue
-		}
-		s1 = strings.TrimSpace(s1)
-		for _, p := range append([]string{""}, answerParticles...) {
-			if s2, ok := strings.CutSuffix(s1, p); ok {
-				add(s2)
-			}
-		}
-	}
-	return out
-}
-
-var (
-	yesWords     = []string{"예", "응", "ㅇㅇ", "그래", "네", "넵", "좋아", "ㅇㅋ", "오케이", "ok", "okay", "yes", "응응", "그래요", "좋아요", "네네"}
-	deferWords   = []string{"나중에", "보류", "이따가", "다음에", "나중에 하자", "보류해", "보류하자", "나중에 봐", "일단 보류"}
-	declineWords = []string{"버려", "버려줘", "버려 줘", "버리자", "버려요"}
-	// correctPrefixes · correctSuffixes 는 정정 꼴이다(「아니 B」 · 「B로 바꿔」).
-	correctPrefixes = []string{"아니 ", "아니야 ", "아니다 ", "아냐 ", "아니요 "}
-	correctSuffixes = []string{"바꿔 주세요", "바꿔주세요", "바꿔 줘", "바꿔줘", "바꿔", "바꾸자", "정정해", "정정", "변경해", "변경", "고쳐 줘", "고쳐줘", "고쳐"}
-	// condMarkers 는 지시 꼴 뒤에 조건 · 덧붙임을 잇는 말이다.
-	condMarkers = []string{" 하되 ", "하되 ", " 하고 ", "하고 ", ",", " 그리고 ", " 근데 ", " 다만 ", " 단 ", " but ", " and ", "인데 ", "는데 ", "지만 "}
-	echoRE      = regexp.MustCompile(`^결정 기록 ?[:：] ?(\S+) ?= ?(.+)$`)
-	// quantityRE 는 묶음 꼴의 수량 머리다: 「넷 다」 · 「4장 다」 · 「전부」 · 「다」.
-	quantityRE = regexp.MustCompile(`^(?:(둘|셋|넷|다섯|여섯|일곱|여덟|[2-8] ?(?:장|개)) ?(?:다|모두)|(전부 다|모두 다|전부|모두|다)) (.+)$`)
-	quantityKo = map[string]int{"둘": 2, "셋": 3, "넷": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8}
-)
-
-func oneOf(s string, words []string) bool {
-	for _, w := range words {
-		if strings.EqualFold(s, w) {
-			return true
-		}
-	}
-	return false
-}
-
-// ordinal 은 일반 지시어 번호 · 글자 순번이다. idx 는 순서(0부터), head 는 보기 이름 머리로 맞출 글자(없으면 빈 글).
-type ordinal struct {
-	idx  int
-	head string
-}
-
-var (
-	numOrdRE   = regexp.MustCompile(`^(\d{1,2}) ?(?:번째|번|안)?$`)
-	latinOrdRE = regexp.MustCompile(`^([A-Za-z])안?$`)
-	koLetters  = []rune("가나다라마바사아자차카타파하")
-	koOrdinals = map[string]int{"첫째": 0, "첫번째": 0, "첫 번째": 0, "하나": 0, "둘째": 1, "두번째": 1, "두 번째": 1, "셋째": 2, "세번째": 2,
-		"세 번째": 2, "넷째": 3, "네번째": 3, "네 번째": 3, "다섯째": 4, "다섯번째": 4, "다섯 번째": 4}
-)
-
-// ordinalOf 는 s 가 번호 · 글자 순번이면 그 값이다.
-func ordinalOf(s string) (ordinal, bool) {
-	if m := numOrdRE.FindStringSubmatch(s); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		if n >= 1 {
-			return ordinal{idx: n - 1, head: m[1]}, true
-		}
-		return ordinal{}, false
-	}
-	if m := latinOrdRE.FindStringSubmatch(s); m != nil {
-		u := strings.ToUpper(m[1])
-		return ordinal{idx: int(u[0] - 'A'), head: u}, true
-	}
-	if i, ok := koOrdinals[s]; ok {
-		return ordinal{idx: i}, true
-	}
-	rs := []rune(s)
-	if len(rs) == 1 && rs[0] >= '①' && rs[0] <= '⑳' {
-		return ordinal{idx: int(rs[0] - '①'), head: s}, true
-	}
-	if len(rs) == 1 || len(rs) == 2 && rs[1] == '안' {
-		if i := slices.Index(koLetters, rs[0]); i >= 0 {
-			return ordinal{idx: i, head: string(rs[0])}, true
-		}
-	}
-	return ordinal{}, false
-}
-
-// recommendWord 는 「추천」 지시어다.
-const recommendWord = "추천"
-
-// generalToken 은 s 가 일반 지시어 꼴인가다(번호 · 글자 · 추천 · 응 류). 서술형 보기 이름은 이 꼴이 아닌 이름이다.
-func generalToken(s string) bool {
-	_, ord := ordinalOf(s)
-	return ord || s == recommendWord || oneOf(s, yesWords)
-}
-
-// headMatch 는 보기 이름 name 이 글자 head 로 시작하고 그 뒤가 끝 · 공백 · 문장부호 · 「안」 · 「번」인가다(「A안: …」 · 「가. …」).
-func headMatch(name, head string) bool {
-	if head == "" || len(name) < len(head) || !strings.EqualFold(name[:len(head)], head) {
-		return false
-	}
-	rest := name[len(head):]
-	if rest == "" {
-		return true
-	}
-	r, _ := utf8.DecodeRuneInString(rest)
-	return r == '안' || r == '번' || unicode.IsSpace(r) || unicode.IsPunct(r)
-}
-
-// 보기 고르기 결과의 특수 값이다.
-const (
-	optTie  = -1 // 두 해석 이상이 다른 보기를 가리킨다
-	optNone = -2 // 가리킨 보기가 없다
-)
-
-// pickOrdinal 은 카드 c 에서 순번 o 의 보기다. 보기 이름이 그 글자로 시작하면 이름 머리로, 아니면 적힌 순서로 맞춘다. 두 해석이 다른
-// 보기를 가리키면 동률이다.
-func pickOrdinal(c ChatCard, o ordinal) int {
-	order := optNone
-	if o.idx >= 0 && o.idx < len(c.Options) {
-		order = o.idx
-	}
-	heads := []int{}
-	for i, op := range c.Options {
-		if headMatch(op.Name, o.head) {
-			heads = append(heads, i)
-		}
-	}
-	switch {
-	case len(heads) > 1:
-		return optTie
-	case len(heads) == 1 && order >= 0 && order != heads[0]:
-		return optTie
-	case len(heads) == 1:
-		return heads[0]
-	}
-	return order
-}
-
-// pickRecommend 는 카드 c 의 추천 보기다(둘 이상이면 동률, 없으면 없음).
-func pickRecommend(c ChatCard) int {
-	at := optNone
-	for i, op := range c.Options {
-		if op.Recommended {
-			if at != optNone {
-				return optTie
-			}
-			at = i
-		}
-	}
-	return at
-}
-
-// pickGeneral 은 카드 c 에서 일반 지시어 sub(추천 · 순번)의 보기다.
-func pickGeneral(c ChatCard, sub string) int {
-	if sub == recommendWord {
-		return pickRecommend(c)
-	}
-	if o, ok := ordinalOf(sub); ok {
-		return pickOrdinal(c, o)
-	}
-	return optNone
-}
-
-// pickName 은 카드 c 에서 이름이 sub 인 보기다.
-func pickName(c ChatCard, sub string) int {
-	at := optNone
-	for i, op := range c.Options {
-		if strings.EqualFold(nameKey(op.Name), sub) {
-			if at != optNone {
-				return optTie
-			}
-			at = i
-		}
-	}
-	return at
-}
-
 // ─── 판정 ─────────────────────────────────────────────────────────────────
 
 // 스냅숏 목록 갈래다.
@@ -484,10 +258,11 @@ func asksComplete(s ChatAsks) bool {
 	return !s.Unknown && !s.Cached && !s.OpenTruncated && !s.QueueTruncated && !s.RecentTruncated
 }
 
-// hit 은 지시어가 가리킨 (카드, 보기) 하나다. self 는 자기 식별 지시어(카드 id · 하나뿐인 서술형 이름)로 가리켰다.
+// hit 은 지시어가 가리킨 (카드, 보기) 하나다. self 는 자기 식별 지시어(카드 id · 하나뿐인 서술형 이름)로 가리켰다. wide 는 일반 지시어를
+// 맞춘 카드가 둘 이상이었다 - 맞은 카드가 하나여도 사람이 어느 카드를 말했는지 모른다(multi).
 type hit struct {
-	ref, opt int
-	self     bool
+	ref, opt   int
+	self, wide bool
 }
 
 // matcher 는 한 번의 판정 재료다.
@@ -549,8 +324,10 @@ func (m matcher) generalRefs(withRecent bool) []int {
 func (m matcher) resolve(s string, withRecent bool) []hit {
 	general := m.generalRefs(withRecent)
 	var hits []hit
-	for _, stem := range answerStems(s) {
-		hits = append(hits, m.resolveStem(stem, general)...)
+	for _, st := range answerStems(s) {
+		if koOrdinalStem(st) {
+			hits = append(hits, m.resolveStem(st.text, general)...)
+		}
 	}
 	return mergeHits(hits)
 }
@@ -558,8 +335,8 @@ func (m matcher) resolve(s string, withRecent bool) []hit {
 // idSeps 는 카드 id 와 그 뒤 지시어 사이에 오는 구분이다.
 var idSeps = []string{" ", ":", "=", ",", "은 ", "는 ", "의 "}
 
-// resolveStem 은 줄기 하나가 가리킨 것이다: 카드 id + 보기(자기 식별), 서술형 보기 이름(이 대화 물음 안에서 하나뿐이면 자기 식별), 일반
-// 지시어(general 카드에서).
+// resolveStem 은 줄기 하나가 가리킨 것이다: 카드 id + 보기(자기 식별), 서술형 보기 이름(이 대화 물음 안에서 하나뿐이고 selfName 이면
+// 자기 식별), 일반 지시어(general 카드에서).
 func (m matcher) resolveStem(stem string, general []int) []hit {
 	for i, r := range m.refs {
 		rest, ok := strings.CutPrefix(stem, r.c.Item)
@@ -579,28 +356,26 @@ func (m matcher) resolveStem(stem string, general []int) []hit {
 			}
 		}
 	}
-	if generalToken(stem) {
-		var hits []hit
-		for _, i := range general {
-			if opt := pickGeneral(m.refs[i].c, stem); opt != optNone {
-				hits = append(hits, hit{ref: i, opt: opt})
-			}
-		}
-		return hits
-	}
 	var named []hit
 	for i, r := range m.refs {
-		if opt := pickName(r.c, stem); opt != optNone {
+		opt := optNone
+		if generalToken(stem) {
+			opt = pickGeneral(r.c, stem)
+		} else {
+			opt = pickName(r.c, stem)
+		}
+		if opt != optNone {
 			named = append(named, hit{ref: i, opt: opt})
 		}
 	}
-	if len(named) == 1 && named[0].opt != optTie {
+	if len(named) == 1 && named[0].opt >= 0 && !generalToken(stem) && selfName(m.refs[named[0].ref].c.Options[named[0].opt].Name) {
 		named[0].self = true
 		return named
 	}
-	var out []hit // 이름이 여러 카드에 있으면 일반 지시어처럼 general 카드에서만
+	var out []hit // 일반 지시어 · 짧은 이름 · 여러 카드에 있는 이름은 general 카드에서만
 	for _, h := range named {
 		if slices.Contains(general, h.ref) {
+			h.wide = len(general) > 1
 			out = append(out, h)
 		}
 	}
@@ -620,6 +395,7 @@ func mergeHits(hits []hit) []hit {
 			out[j].opt = optTie
 		}
 		out[j].self = out[j].self && h.self
+		out[j].wide = out[j].wide || h.wide
 	}
 	slices.SortFunc(out, func(a, b hit) int { return a.ref - b.ref })
 	return out
@@ -655,7 +431,7 @@ func (m matcher) sameQuestion(refs []int) bool {
 // exactBlock 은 exact 조건 여섯 가운데 처음 어긋난 것의 까닭이다(다 맞으면 빈 글). 조건 3(개수)은 꼴마다 달라 부른 쪽이 잰 까닭
 // count 로 받는다(한 카드 꼴은 singleCount, 묶음은 batch 가 잰 것).
 //  1. 프롬프트 전체가 한 지시 꼴(leftover 없음)이고 원문이 잘리지 않고 온전하다
-//  2. 자기 식별 지시어이거나, 일반 지시어이고 「제시」 근거가 선다
+//  2. 자기 식별 지시어이거나, 일반 지시어이고 「제시」 근거가 선다(응답에 다른 질문이 있으면 자기 식별도 제시 근거가 있어야 한다)
 //  3. 가리킨 카드 하나 · 보기 하나(동률 없음) - 묶음이면 말한 수 = 제시 카드 수 = 대상 수, 카드마다 보기 하나
 //  4. 사람이 본 물음과 스냅숏의 차례 · 세대 · 보기 지문이 같다
 //  5. 스냅숏이 잘리지 · 모르지 · 캐시이지 않다
@@ -667,17 +443,35 @@ func (m matcher) exactBlock(hits []hit, leftover bool, count string) string {
 		refs[i] = h.ref
 		self = self && h.self
 	}
+	presented := m.presentedAll(refs)
 	switch {
 	case leftover:
 		return ReasonCond
-	case m.p.Truncated || !intactText(m.p.Text):
-		return ReasonTruncated
-	case !self && !m.presentedAll(refs):
+	case m.promptBlock() != "":
+		return m.promptBlock()
+	case !presented && !self:
 		return ReasonNoPrez
+	case !presented && m.otherAsk():
+		return ReasonOther
 	case count != "":
 		return count
 	case !m.sameQuestion(refs):
 		return ReasonStale
+	}
+	return m.stateBlock()
+}
+
+// promptBlock 은 exact 조건 1 의 원문 반쪽이다: 원문이 잘리지 않고 온전하다.
+func (m matcher) promptBlock() string {
+	if m.p.Truncated || !intactText(m.p.Text) {
+		return ReasonTruncated
+	}
+	return ""
+}
+
+// stateBlock 은 exact 조건 5 · 6 이다: 스냅숏이 잘리지 · 모르지 · 캐시이지 않고, 세션 사람 손이 「예」다(출처는 MatchChatAnswer 머리가 거름).
+func (m matcher) stateBlock() string {
+	switch {
 	case !asksComplete(m.s):
 		return ReasonAsks
 	case m.p.Human != HumanYes:
@@ -689,6 +483,10 @@ func (m matcher) exactBlock(hits []hit, leftover bool, count string) string {
 // match 는 정규화한 글 n 의 판정이다(사람 출처).
 func (m matcher) match(n string) ChatMatch {
 	switch {
+	case asksBack(n):
+		return ChatMatch{Kind: MatchNone, Reason: ReasonAsk}
+	case numListRE.MatchString(n): // 여러 질문에 한꺼번에 한 답
+		return ChatMatch{Kind: MatchNone, Reason: ReasonMulti}
 	case oneOf(n, yesWords):
 		if out, ok := m.promote(); ok {
 			return out
@@ -718,9 +516,9 @@ func (m matcher) match(n string) ChatMatch {
 	return ChatMatch{Kind: MatchNone, Reason: ReasonNoMatch}
 }
 
-// singleCount 는 한 카드 꼴의 조건 3 이다: 가리킨 카드가 하나이고 보기가 정해졌다(동률 아님).
+// singleCount 는 한 카드 꼴의 조건 3 이다: 가리킨 카드가 하나이고 보기가 정해졌고(동률 아님), 맞춘 카드 후보가 하나뿐이었다(wide 아님).
 func singleCount(hits []hit) string {
-	if len(hits) != 1 || hits[0].opt < 0 {
+	if len(hits) != 1 || hits[0].opt < 0 || hits[0].wide {
 		return ReasonMulti
 	}
 	return ""
@@ -758,18 +556,19 @@ func (m matcher) single(hits []hit, leftover, correct bool) ChatMatch {
 	return ChatMatch{Kind: MatchExact, Interp: InterpExact, Targets: targets} // 보드 · 다른 대화가 고른 카드 - 서버가 엇갈림을 적는다
 }
 
-// batch 는 묶음 꼴(「넷 다 추천대로」)이다. count 0 은 「전부 · 다」(제시 카드 전부).
+// batch 는 묶음 꼴(「넷 다 추천대로」)이다. count 0 은 「전부 · 다」(제시 카드 전부). 대상에 최근 고른 카드가 끼면 묶음 exact 가 아니다
+// (같은 보기 다시 · 정정은 한 카드 꼴이 가른다).
 func (m matcher) batch(count int, sub string) ChatMatch {
 	if m.otherAsk() {
 		return ChatMatch{Kind: MatchNone, Reason: ReasonOther}
 	}
 	var hits []hit
-	for _, stem := range answerStems(sub) {
-		if !generalToken(stem) {
+	for _, st := range answerStems(sub) {
+		if !generalToken(st.text) || !koOrdinalStem(st) {
 			continue
 		}
 		for _, i := range m.generalRefs(false) {
-			hits = append(hits, hit{ref: i, opt: pickGeneral(m.refs[i].c, stem)})
+			hits = append(hits, hit{ref: i, opt: pickGeneral(m.refs[i].c, st.text)})
 		}
 	}
 	hits = mergeHits(hits)
@@ -782,7 +581,7 @@ func (m matcher) batch(count int, sub string) ChatMatch {
 	ok := count == len(m.pr.Cards) && count == len(hits)
 	targets := make([]ChatTarget, 0, len(hits))
 	for _, h := range hits {
-		ok = ok && h.opt >= 0
+		ok = ok && h.opt >= 0 && m.refs[h.ref].list != listRecent // 이미 고른 카드는 정정 · 같음 판정이 한 카드 꼴의 몫이다
 		if h.opt == optNone {
 			continue // 추천 없는 카드 - 후보에도 안 싣는다
 		}
@@ -799,7 +598,8 @@ func (m matcher) batch(count int, sub string) ChatMatch {
 }
 
 // promote 는 「예」 승격이다 - 전부 맞아야: (1) 직전 응답에 그 확인 줄 토큰이 글자 그대로 있다 (2) 그 응답에 다른 질문이 없다 (3) 프롬프트
-// 전체가 「예」 류(부른 쪽이 잼) (4) 서버의 지금 후보 토큰 · 물은 차례 · 보기 지문이 같다. 그리고 exact 조건 1 · 5 · 6.
+// 전체가 「예」 류(부른 쪽이 잼) (4) 서버의 지금 후보 토큰 · 물은 차례 · 세대 · 보기 지문이 같다. 그리고 exact 조건 1 · 5 · 6(exactBlock 과
+// 같은 promptBlock · stateBlock).
 func (m matcher) promote() (ChatMatch, bool) {
 	if !m.pr.Known || m.pr.OtherAsk != ShapeNone {
 		return ChatMatch{}, false
@@ -813,7 +613,7 @@ func (m matcher) promote() (ChatMatch, bool) {
 			hit = &m.p.Pending[i]
 		}
 	}
-	if hit == nil || len(hit.Targets) == 0 || m.p.Truncated || !intactText(m.p.Text) || !asksComplete(m.s) || m.p.Human != HumanYes {
+	if hit == nil || len(hit.Targets) == 0 || m.promptBlock() != "" || m.stateBlock() != "" {
 		return ChatMatch{}, false
 	}
 	for _, t := range hit.Targets {
@@ -868,55 +668,4 @@ func (m matcher) decline() ChatMatch {
 		return ChatMatch{Kind: MatchNone, Reason: ReasonDecline}
 	}
 	return ChatMatch{Kind: MatchCandidate, Reason: ReasonDecline, Targets: targets}
-}
-
-// correctionOf 는 정정 꼴이면 그 지시어 부분이다(「아니 B」 · 「B로 바꿔」).
-func correctionOf(n string) (string, bool) {
-	for _, p := range correctPrefixes {
-		if sub, ok := strings.CutPrefix(n, p); ok && strings.TrimSpace(sub) != "" {
-			return strings.TrimSpace(sub), true
-		}
-	}
-	for _, s := range correctSuffixes {
-		if sub, ok := strings.CutSuffix(n, s); ok && strings.TrimSpace(sub) != "" {
-			return strings.TrimSpace(sub), true
-		}
-	}
-	return "", false
-}
-
-// declineOf 는 버림 꼴인가다(수량 머리는 있어도 된다 - 「둘 다 버려」).
-func declineOf(n string) bool {
-	if q := quantityRE.FindStringSubmatch(n); q != nil {
-		n = q[3]
-	}
-	return oneOf(n, declineWords)
-}
-
-// quantityOf 는 수량 머리의 수다(「전부 · 다」는 0).
-func quantityOf(q []string) int {
-	if q[1] == "" {
-		return 0
-	}
-	if v, ok := quantityKo[q[1]]; ok {
-		return v
-	}
-	v, _ := strconv.Atoi(q[1][:1])
-	return v
-}
-
-// condHead 는 지시 꼴 뒤에 조건 · 덧붙임이 이어지면 그 앞부분이다(뒤가 비면 아니다).
-func condHead(n string) (string, bool) {
-	at := -1
-	for _, mk := range condMarkers {
-		if i := strings.Index(n, mk); i > 0 && (at < 0 || i < at) {
-			if rest := strings.TrimSpace(n[i+len(mk):]); rest != "" {
-				at = i
-			}
-		}
-	}
-	if at < 0 {
-		return "", false
-	}
-	return strings.TrimSpace(n[:at]), true
 }

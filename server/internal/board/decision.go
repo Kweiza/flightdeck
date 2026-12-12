@@ -3,8 +3,6 @@ package board
 import (
 	"regexp"
 	"strings"
-
-	"github.com/kweiza/flightdeck/internal/judge"
 )
 
 // 결정 카드 본문 꼴(README 「사람에게 고르게 할 때」): ### 질문 / ### 배경 / ### 보기: 이름 / ### 추천.
@@ -216,13 +214,18 @@ func RecommendedChoice(body string, choices []string) string {
 // 셋째 값은 카드 요약 한 줄이다(질문 절의 firstLine - 코드 덩이 밖).
 func decisionOf(bl *bodyLines, choices []string) (*Decision, []int, string) {
 	secs := sectionsOf(bl)
-	q := firstOf(secs, sectionQuestion)
 	var opts []*section
 	for _, s := range secs {
 		if s.kind == sectionOption {
 			opts = append(opts, s)
 		}
 	}
+	return buildDecision(firstOf(secs, sectionQuestion), opts, firstOf(secs, sectionBackground), firstOf(secs, sectionRecommend), choices)
+}
+
+// buildDecision 은 질문 절 q · 보기 절 opts · 배경 bg · 추천 rec(둘은 없으면 nil)로 결정 묶음과 그린 줄 번호 · 요약 한 줄을 짓는다. 질문이
+// 없거나 보기가 없으면 nil 이다. 카드 본문(decisionOf - 종류마다 첫 절)과 채팅 응답(질문 절마다 한 덩이)이 같은 짓기를 쓴다.
+func buildDecision(q *section, opts []*section, bg, rec *section, choices []string) (*Decision, []int, string) {
 	if q == nil || len(opts) == 0 {
 		return nil, nil, ""
 	}
@@ -232,7 +235,7 @@ func decisionOf(bl *bodyLines, choices []string) (*Decision, []int, string) {
 		byBare[BareChoice(c)] = c
 	}
 	d := &Decision{Question: q.text(), Options: make([]Option, 0, len(opts))}
-	if bg := firstOf(secs, sectionBackground); bg != nil {
+	if bg != nil {
 		d.Background = bg.text()
 		drawn = append(drawn, bg)
 	}
@@ -247,11 +250,10 @@ func decisionOf(bl *bodyLines, choices []string) (*Decision, []int, string) {
 			d.Recommended = opt.Name
 		}
 	}
-	r := firstOf(secs, sectionRecommend)
-	if r != nil {
-		drawn = append(drawn, r)
+	if rec != nil {
+		drawn = append(drawn, rec)
 	}
-	d.Judges, d.Split, d.Recommendation = judgesOf(r, names)
+	d.Judges, d.Split, d.Recommendation = judgesOf(rec, names)
 	var at []int
 	for _, s := range drawn {
 		at = append(at, s.at...)
@@ -296,74 +298,4 @@ func judgesOf(rec *section, names []string) ([]Judge, bool, string) {
 	}
 	split = split || len(picks) > 1
 	return judges, split, strip(strings.Join(rest, "\n"))
-}
-
-// ─── 채팅 결정 읽기 ───────────────────────────────────────────────────────
-
-// ChatDecision 은 모델 응답 글에 쓴 결정 꼴 하나다. Input 은 결정 카드 쓰기(/items/card 의 decision 칸) 그대로의 칸, Head 는 질문 절의
-// 요약 한 줄(카드 멱등 키 · amend 대조의 재료)이다.
-type ChatDecision struct {
-	Input DecisionInput
-	Head  string
-}
-
-// ChatAsk 는 응답 글 하나의 묻기 판정이다.
-//   - Decision: 읽히고 카드 쓰기 판정(CheckDecision)을 지나는 결정 꼴(없으면 nil).
-//   - Problems: 결정 꼴(질문 절 + 보기 절)은 있는데 카드 쓰기 판정에 걸린 까닭 - 보기를 못 읽은 고르는 질문이다.
-//   - Other: 결정 덩이를 뺀 나머지 글의 묻기 꼴(judge.AskShape) - 제시 기록의 「다른 질문」이다. 결정 꼴의 질문 절이 다른 질문으로
-//     세어지면 그 카드의 일반 지시어 답이 늘 막힌다.
-type ChatAsk struct {
-	Decision *ChatDecision
-	Problems []Problem
-	Other    judge.AskShapeKind
-}
-
-// Shape 는 응답의 묻기 꼴 하나다: 결정 꼴이면 choose, 결정 꼴인데 못 읽으면 prose, 아니면 나머지 글의 꼴.
-func (a ChatAsk) Shape() judge.AskShapeKind {
-	switch {
-	case a.Decision != nil:
-		return judge.ShapeChoose
-	case len(a.Problems) > 0:
-		return judge.ShapeProse
-	}
-	return a.Other
-}
-
-// ChatAskOf 는 모델 응답 글 text 의 묻기 판정이다. 순수 함수다. 결정 꼴은 카드 본문과 같은 읽기(decisionOf - README 「사람에게 고르게
-// 할 때」 꼴)로 읽고, 읽은 묶음을 카드 쓰기 칸으로 옮겨 쓰기 판정(CheckDecision)을 그대로 지나야 결정이다 - 읽기와 쓰기가 한 판정이다.
-func ChatAskOf(text string) ChatAsk {
-	bl := scanLines(text)
-	d, at, head := decisionOf(bl, nil)
-	if d == nil {
-		return ChatAsk{Other: judge.AskShape(text)}
-	}
-	in := DecisionInput{Question: d.Question, Background: d.Background, Options: make([]OptionInput, 0, len(d.Options)),
-		Recommend: RecommendInput{Name: d.Recommended, Why: d.Recommendation}}
-	for _, o := range d.Options {
-		in.Options = append(in.Options, OptionInput{Name: o.Name, Body: o.Body})
-	}
-	if probs := CheckDecision(in); len(probs) > 0 {
-		return ChatAsk{Problems: probs, Other: judge.AskShape(text)}
-	}
-	drawn := make(map[int]bool, len(at))
-	for _, li := range at {
-		drawn[li] = true
-	}
-	var rest []string
-	for li := range bl.spans {
-		if !drawn[li] {
-			rest = append(rest, bl.text(li))
-		}
-	}
-	return ChatAsk{Decision: &ChatDecision{Input: in, Head: head}, Other: judge.AskShape(strings.Join(rest, "\n"))}
-}
-
-// ChatOptions 는 물음 카드의 보기(선택: 줄 원문, 적힌 순서)와 추천 원문을 채팅 답 판정의 보기로 옮긴다. 순수 함수다. 이름은 「(추천)」을
-// 뗀 것(BareChoice - 본문 머리와 선택 줄을 맞대는 같은 함수)이다.
-func ChatOptions(choices []string, recommend string) []judge.ChatOption {
-	out := make([]judge.ChatOption, len(choices))
-	for i, c := range choices {
-		out[i] = judge.ChatOption{Name: BareChoice(c), Choice: c, Recommended: recommend != "" && c == recommend}
-	}
-	return out
 }

@@ -95,9 +95,11 @@ func TestChatSelfIdentifyingSkipsPresentation(t *testing.T) {
 
 // TestAnswerStemsEndingBeforeParticle 은 어미를 먼저 걷고 조사를 걷는가다 - 순서를 바꾸면 「A로 해」의 줄기에 「A」가 없다.
 func TestAnswerStemsEndingBeforeParticle(t *testing.T) {
-	for in, want := range map[string]string{"A로 해": "A", "추천대로 해": "추천", "B안으로 가자": "B안", "2번으로 해줘": "2번"} {
-		if got := answerStems(in); !slices.Contains(got, want) {
-			t.Errorf("answerStems(%q) = %q, %q 가 없다", in, got, want)
+	for in, want := range map[string]string{"A로 해": "A", "추천대로 해": "추천", "B안으로 가자": "B안", "2번으로 해줘": "2번",
+		"1번으로 만들어줘": "1번", "A로 계속해": "A"} {
+		got := answerStems(in)
+		if !slices.ContainsFunc(got, func(st answerStem) bool { return st.text == want }) {
+			t.Errorf("answerStems(%q) = %+v, %q 가 없다", in, got, want)
 		}
 	}
 }
@@ -152,6 +154,10 @@ func TestChatPromotionNeedsEveryCondition(t *testing.T) {
 		"「예」 아님":   func(p *ChatPrompt, _ *ChatAsks, _ *Presented) { p.Text = "응 근데 잠깐" },
 		"서버 후보 다름": func(_ *ChatPrompt, s *ChatAsks, _ *Presented) { s.Open[0].Candidate = "c0000cafe" },
 		"차례 바뀜":    func(_ *ChatPrompt, s *ChatAsks, _ *Presented) { s.Open[0].AskedTurn++ },
+		"세대 바뀜":    func(_ *ChatPrompt, s *ChatAsks, _ *Presented) { s.Open[0].AskedMark++ },
+		"보기 지문 바뀜": func(_ *ChatPrompt, s *ChatAsks, _ *Presented) { s.Open[0].OptsHash = "x" },
+		"잘린 원문":    func(p *ChatPrompt, _ *ChatAsks, _ *Presented) { p.Truncated = true },
+		"캐시 스냅숏":   func(_ *ChatPrompt, s *ChatAsks, _ *Presented) { s.Cached = true },
 		"제시 기록 없음": func(_ *ChatPrompt, _ *ChatAsks, pr *Presented) { pr.Known = false },
 		"스냅숏 잘림":   func(_ *ChatPrompt, s *ChatAsks, _ *Presented) { s.OpenTruncated = true },
 		"사람 손 모름":  func(p *ChatPrompt, _ *ChatAsks, _ *Presented) { p.Human = HumanUnknown },

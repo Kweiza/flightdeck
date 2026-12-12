@@ -1,5 +1,5 @@
 {
- "about": "AskShape 의 금 표(결정 꼴 밖 글). 예문은 지어낸 것이다. 문턱은 잠정값이라 표가 바뀔 수 있다.",
+ "about": "AskShape 의 금 표(결정 꼴 밖 글). 예문은 지어낸 것이다. 문턱은 2 이고 손 표본에서 고친 문형(요청형 결정 · 끝 괄호 · 물음표 없는 묻는 끝맺음 · 뒤 문장 둘 이상일 때만 감점)을 잠근다.",
  "cases": [
   {
    "name": "none_plain_report",
@@ -75,6 +75,71 @@
    "name": "inline_code_question_ignored",
    "text": "`x ? y : z` 꼴로 고쳤다.",
    "want": ""
+  },
+  {
+   "name": "request_decide_please",
+   "text": "배포 순서를 정리했다.\n\n어느 서버부터 올릴지 정해 주세요.",
+   "want": "prose"
+  },
+  {
+   "name": "request_choose_please",
+   "text": "보드 카드에 보기를 올렸다. 보기는 그 카드에서 골라 주세요.",
+   "want": "yesno"
+  },
+  {
+   "name": "request_must_decide",
+   "text": "이 부분은 정해 주셔야 합니다.",
+   "want": "yesno"
+  },
+  {
+   "name": "action_request_not_question",
+   "text": "작업이 끝났다.\n\n휴대폰에서 로그인해 주세요.",
+   "want": ""
+  },
+  {
+   "name": "tail_paren_after_question",
+   "text": "값을 지금 확정할까요? (추천)",
+   "want": "yesno"
+  },
+  {
+   "name": "one_trailing_sentence_not_penalized",
+   "text": "시작할까요? 원문은 아래에 있습니다.",
+   "want": "yesno"
+  },
+  {
+   "name": "two_trailing_sentences_penalized",
+   "text": "시작할까요? 원문은 아래에 있습니다. 경로도 적었습니다.",
+   "want": ""
+  },
+  {
+   "name": "second_to_last_paragraph_bonus",
+   "text": "먼저 하나만 여쭙니다. 지금 올릴까요?\n\n그동안 기록을 정리하겠습니다.",
+   "want": "yesno"
+  },
+  {
+   "name": "formal_bnikka_ending",
+   "text": "이대로 진행합니까",
+   "want": "yesno"
+  },
+  {
+   "name": "rieul_kka_mid_paragraph",
+   "text": "광고 자리를 하나 둘까\n\n나머지는 진행하겠다.\n\n보고는 저녁에 한다.",
+   "want": "yesno"
+  },
+  {
+   "name": "version_number_not_sentence_end",
+   "text": "그래서 1.1.0을 어떻게 할지 정해 주셔야 합니다.",
+   "want": "prose"
+  },
+  {
+   "name": "tail_paren_without_mark",
+   "text": "지금 확정할까요 (추천)",
+   "want": "yesno"
+  },
+  {
+   "name": "version_number_keeps_question_head",
+   "text": "어느 판으로 1.2 를 올릴까요",
+   "want": "prose"
   }
  ]
 }

@@ -151,8 +151,16 @@ var (
 	// 낱말 안이라(risk-… ) 토큰 머리가 아니다.
 	secretHeadRE = regexp.MustCompile(`(^|[^A-Za-z0-9_])(sk-|gh[pousr]_|github_pat_|xox[a-z]-)[A-Za-z0-9_\-]{4,}`)
 	// secretWordRE · secretWordKoRE 는 「비밀 낱말 + 구분(:, =, 공백) + 값 한 낱말」이다. 낱말은 남기고 값을 가린다. 구분은 줄을 넘지
-	// 않는다 - 가림이 한 줄 안에서 끝나야 자르기 경계(QuoteSnippet)를 넘는 비밀 조각이 없다.
-	secretWordRE   = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|api[_-]?key|key)([ \t]*[:=][ \t]*|[ \t]+)[^\s•]+`)
+	// 않는다 - 가림이 한 줄 안에서 끝나야 자르기 경계(QuoteSnippet)를 넘는 비밀 조각이 없다. 비밀 낱말은 `_` · `-` 로 이은 이름의 한
+	// 마디여도 된다(DB_PASSWORD · secret_key · access_token · client_secret · MY_TOKEN) - 앞 경계가 영숫자만 아니면 되고(`_` 허용), 뒤에
+	// `_` · `-` 마디가 이어져도 된다. 낱말 안(monkey)은 아니다. 값 앞의 인증
+	// 방식(Bearer · Basic · token)은 남기고 그 뒤를 가린다.
+	secretWordRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])((?:password|passwd|pwd|secret|token|api[_-]?key|key|authorization)` +
+		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*|[ \t]+)((?:bearer|basic|token)[ \t]+)?[^\s•]+`)
+	// bearerRE 는 비밀 낱말 없이 쓴 인증 머리 값(「Bearer <값>」)이다.
+	bearerRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(bearer|basic)[ \t]+[^\s•]+`)
+	// urlUserinfoRE 는 주소의 사용자 정보 비밀번호(scheme://사용자:비밀번호@호스트)다. 사용자 이름 · 호스트는 남긴다.
+	urlUserinfoRE  = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.\-]*://[^\s/:@]*):[^\s/@]+@`)
 	secretWordKoRE = regexp.MustCompile(`(암호|비밀번호|비번|패스워드|토큰)(은|는|이|가|을|를)?([ \t]*[:=][ \t]*|[ \t]+)[^\s•]+`)
 	// mailRE 는 메일 주소다. 로컬 부분만 가린다(도메인은 남는다).
 	mailRE = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@((?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,})`)
@@ -163,7 +171,9 @@ var (
 // RedactSecrets 는 사람이 친 글(채팅 답 인용 · 프롬프트 머리)을 원장에 실기 전에 비밀 꼴을 가린다. 순수 함수다. 가리는 것:
 //   - fd 예약 접두 토큰(RedactTokens - 접두만 남는다)
 //   - 서비스 토큰 머리(sk- · ghp_ · gho_ · ghu_ · ghs_ · ghr_ · github_pat_ · xox?-) 뒤 본문
-//   - 비밀 낱말(암호 · 비밀번호 · 토큰 · password · token · key …) 뒤 `:` · `=` · 공백 다음 한 낱말
+//   - 비밀 낱말(암호 · 비밀번호 · 토큰 · password · token · key · authorization …, `_` · `-` 로 이은 이름의 마디 포함) 뒤 `:` · `=` ·
+//     공백 다음 한 낱말(인증 방식 낱말은 남김), 비밀 낱말 없는 「Bearer · Basic <값>」
+//   - 주소의 사용자 정보 비밀번호(scheme://사용자:•••@호스트)
 //   - 메일 주소의 로컬 부분
 //   - 32자 이상의 base64 · hex 덩어리(hex 는 숫자 · 글자를 함께, base64 는 대 · 소문자 · 숫자를 함께 품을 때 - 케밥 꼴 카드 id · 경로
 //     낱말은 남긴다. 32자 hex 키를 놓치지 않게 「넘는」이 아니라 「이상」이다)
@@ -173,7 +183,9 @@ var (
 func RedactSecrets(s string) string {
 	s = RedactTokens(s)
 	s = secretHeadRE.ReplaceAllString(s, "${1}${2}"+SecretMask)
-	s = secretWordRE.ReplaceAllString(s, "${1}${2}${3}"+SecretMask)
+	s = urlUserinfoRE.ReplaceAllString(s, "${1}:"+SecretMask+"@")
+	s = secretWordRE.ReplaceAllString(s, "${1}${2}${3}${4}"+SecretMask)
+	s = bearerRE.ReplaceAllString(s, "${1}${2} "+SecretMask)
 	s = secretWordKoRE.ReplaceAllString(s, "${1}${2}${3}"+SecretMask)
 	s = mailRE.ReplaceAllString(s, SecretMask+"@${1}")
 	return blobRunRE.ReplaceAllStringFunc(s, func(run string) string {

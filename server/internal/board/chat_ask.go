@@ -1,0 +1,461 @@
+package board
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/kweiza/flightdeck/internal/judge"
+)
+
+// 채팅 결정 읽기 - 모델 응답 글에서 사람에게 고르게 한 결정을 읽는다. 두 꼴을 읽는다:
+//   - 결정 꼴 머리(README 「사람에게 고르게 할 때」의 ### 질문 / ### 보기 …): 카드 본문과 같은 절 읽기(sectionsOf), 질문 절마다 한 덩이.
+//   - 표지 붙은 보기 목록: 글자 · 번호 · (가) · ① 머리가 첫째부터 차례로 둘 이상 이어지고, 바로 앞 문단(들여 쓴 목록이면 위 항목)이 묻는
+//     말인 목록(「- **A. 이름 (추천):** 설명」 · 「1. **이름:** 설명」 · 「- 가. 이름 (추천)」). 모델이 정해진 머리를 쓰지 않아도 읽는다.
+//
+// ★ 어느 꼴이든 읽은 덩이를 카드 쓰기 칸(DecisionInput)으로 옮겨 쓰기 판정(CheckDecision)을 지나야 결정이다 - 읽기와 쓰기가 한 판정이다.
+//   추천 표지가 없으면 쓰기 판정(추천 필수)에 걸려 Problems 다.
+// ★ 애매한 목록은 결정으로 읽지 않는다(Problems 도 아니다 - 그냥 글이다): 보기 하나뿐 · 머리 종류가 섞임 · 머리가 첫째부터 차례가 아님 ·
+//   추천 표지 둘 이상 · 항목이 묻는 말(「~할까요?」 · 「~할지」 - 보기가 아니라 정할 거리 목록이다).
+
+// ChatDecision 은 모델 응답 글에 쓴 결정 하나다. Input 은 결정 카드 쓰기(/items/card 의 decision 칸) 그대로의 칸, Head 는 질문의 요약 한
+// 줄(카드 멱등 키 · amend 대조의 재료)이다.
+type ChatDecision struct {
+	Input DecisionInput
+	Head  string
+}
+
+// ChatAsk 는 응답 글 하나의 묻기 판정이다.
+//   - Decisions: 읽히고 카드 쓰기 판정(CheckDecision)을 지나는 결정(덩이마다 하나, 적힌 순서).
+//   - Problems: 결정으로 읽힌 덩이가 카드 쓰기 판정에 걸린 까닭 - 보기를 못 읽은 고르는 질문이다.
+//   - Other: 결정 덩이(질문 · 보기 · 바로 뒤 덧붙인 물음)를 뺀 나머지 글의 묻기 꼴(judge.AskShape) - 제시 기록의 「다른 질문」이다.
+//     결정의 질문이 다른 질문으로 세어지면 그 카드의 일반 지시어 답이 늘 막힌다.
+type ChatAsk struct {
+	Decisions []ChatDecision
+	Problems  []Problem
+	Other     judge.AskShapeKind
+}
+
+// Shape 는 응답의 묻기 꼴 하나다: 결정이 있으면 choose, 결정으로 읽혔는데 못 쓰면 prose, 아니면 나머지 글의 꼴.
+func (a ChatAsk) Shape() judge.AskShapeKind {
+	switch {
+	case len(a.Decisions) > 0:
+		return judge.ShapeChoose
+	case len(a.Problems) > 0:
+		return judge.ShapeProse
+	}
+	return a.Other
+}
+
+// ChatAskOf 는 모델 응답 글 text 의 묻기 판정이다. 순수 함수다.
+func ChatAskOf(text string) ChatAsk {
+	bl := scanLines(text)
+	var a ChatAsk
+	drawn := map[int]bool{}
+	accept := func(in DecisionInput, head string, lines []int) {
+		if probs := CheckDecision(in); len(probs) > 0 {
+			a.Problems = append(a.Problems, probs...)
+			return
+		}
+		a.Decisions = append(a.Decisions, ChatDecision{Input: in, Head: head})
+		for _, li := range lines {
+			drawn[li] = true
+		}
+	}
+	for _, g := range questionGroups(sectionsOf(bl)) {
+		if d, at, head := buildDecision(g.q, g.opts, g.bg, g.rec, nil); d != nil {
+			accept(decisionInput(d), head, at)
+		}
+	}
+	lr := newListReader(bl, drawn)
+	for li := range bl.spans {
+		if ld, ok := lr.decisionAt(li); ok {
+			accept(ld.in, ld.in.Question, ld.lines)
+		}
+	}
+	var rest []string
+	for li := range bl.spans {
+		if !drawn[li] {
+			rest = append(rest, bl.text(li))
+		}
+	}
+	a.Other = judge.AskShape(strings.Join(rest, "\n"))
+	return a
+}
+
+// decisionInput 은 읽은 결정 묶음을 카드 쓰기 칸으로 옮긴다.
+func decisionInput(d *Decision) DecisionInput {
+	in := DecisionInput{Question: d.Question, Background: d.Background, Options: make([]OptionInput, 0, len(d.Options)),
+		Recommend: RecommendInput{Name: d.Recommended, Why: d.Recommendation}}
+	for _, o := range d.Options {
+		in.Options = append(in.Options, OptionInput{Name: o.Name, Body: o.Body})
+	}
+	return in
+}
+
+// questionGroup 은 질문 절 하나와 다음 질문 절 전까지의 보기 · 배경(첫 절) · 추천(첫 절)이다.
+type questionGroup struct {
+	q, bg, rec *section
+	opts       []*section
+}
+
+// questionGroups 는 결정 꼴 절을 질문 절마다 덩이로 나눈다. 첫 질문 절 앞의 절은 어느 질문의 것도 아니라 버린다(그 줄은 나머지 글에 남는다).
+func questionGroups(secs []*section) []questionGroup {
+	var out []questionGroup
+	for _, s := range secs {
+		if s.kind == sectionQuestion {
+			out = append(out, questionGroup{q: s})
+			continue
+		}
+		if len(out) == 0 {
+			continue
+		}
+		g := &out[len(out)-1]
+		switch {
+		case s.kind == sectionOption:
+			g.opts = append(g.opts, s)
+		case s.kind == sectionBackground && g.bg == nil:
+			g.bg = s
+		case s.kind == sectionRecommend && g.rec == nil:
+			g.rec = s
+		}
+	}
+	return out
+}
+
+// ChatOptions 는 물음 카드의 보기(선택: 줄 원문, 적힌 순서)와 추천 원문을 채팅 답 판정의 보기로 옮긴다. 순수 함수다. 이름은 「(추천)」을
+// 뗀 것(BareChoice - 본문 머리와 선택 줄을 맞대는 같은 함수)이다.
+func ChatOptions(choices []string, recommend string) []judge.ChatOption {
+	out := make([]judge.ChatOption, len(choices))
+	for i, c := range choices {
+		out[i] = judge.ChatOption{Name: BareChoice(c), Choice: c, Recommended: recommend != "" && c == recommend}
+	}
+	return out
+}
+
+// ─── 표지 붙은 보기 목록 ──────────────────────────────────────────────────
+
+// 보기 머리 종류다.
+const (
+	labelNum      = iota // 1. · 1)
+	labelLatin           // A. · A)
+	labelKo              // 가. · 가)
+	labelParenKo         // (가)
+	labelParenLat        // (A)
+	labelCircled         // ①
+)
+
+// koLabels 는 한글 글자 머리의 차례다.
+const koLabels = "가나다라마바사아자차카타파하"
+
+var (
+	// labelLineRE 는 보기 머리 줄이다: 들여쓰기, 목록 표(있어도 없어도), 굵게 열기(머리 앞), 머리, 나머지.
+	labelLineRE = regexp.MustCompile(`^([ \t]*)(?:[-*•][ \t]+)?(\*\*)?[ \t]*(?:(\d{1,2})[.)][ \t]|([A-Z])[.)][ \t]|([` + koLabels +
+		`])[.)][ \t]|\(([` + koLabels + `])\)[ \t]?|\(([A-Z])\)[ \t]?|([①-⑳])[ \t]?)[ \t]*(.+)$`)
+	// bulletLineRE 는 머리 없는 목록 줄이다(같은 들여쓰기에 끼면 머리가 섞인 목록이다).
+	bulletLineRE = regexp.MustCompile(`^([ \t]*)(?:[-*•]|\d{1,2}[.)])[ \t]+`)
+	// optionsLabelRE 는 「보기:」만인 줄이다(목록과 그 위 물음 사이에 끼어도 건너뛴다).
+	optionsLabelRE = regexp.MustCompile(`^[ \t]*(?:[-*•][ \t]+)?(?:\*\*)?[ \t]*보기[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*[:：]?[ \t]*$`)
+	// recMarkRE 는 보기의 추천 표지다(「(추천)」 · 「(제 추천)」).
+	recMarkRE = regexp.MustCompile(`\((?:제 )?추천\)`)
+	// optionSepRE 는 굵게 없는 보기에서 이름과 설명을 가르는 첫 구분이다.
+	optionSepRE = regexp.MustCompile(`[:：][ \t]|[ \t][—–-][ \t]`)
+)
+
+// listLine 은 줄 하나의 목록 해석이다.
+type listLine struct {
+	blank  bool
+	indent int
+	label  bool // 보기 머리 줄
+	kind   int
+	idx    int    // 머리 차례(0부터)
+	head   string // 머리 글자(「A」 · 「가」 - 이름 앞에 남길 것, 번호 · 원 숫자는 빈 글)
+	bold   bool   // 머리 앞에서 굵게가 열렸다
+	rest   string // 머리 뒤 글
+	bullet bool   // 머리 없는 목록 줄
+}
+
+// listReader 는 응답 줄의 목록 해석과, 이미 다른 결정이 가져간 줄(drawn)이다.
+type listReader struct {
+	bl    *bodyLines
+	lines []listLine
+	drawn map[int]bool
+}
+
+func newListReader(bl *bodyLines, drawn map[int]bool) *listReader {
+	lr := &listReader{bl: bl, drawn: drawn, lines: make([]listLine, len(bl.spans))}
+	for li := range bl.spans {
+		lr.lines[li] = parseListLine(bl.text(li))
+	}
+	return lr
+}
+
+// usable 은 목록 · 물음 읽기에 쓸 수 있는 줄인가다(코드 덩이 · 규약 줄 · 다른 결정이 가져간 줄은 아니다).
+func (lr *listReader) usable(li int) bool {
+	return !lr.bl.fenced[li] && !lr.bl.owned[li] && !lr.drawn[li]
+}
+
+// parseListLine 은 줄 하나를 목록 줄로 읽는다.
+func parseListLine(line string) listLine {
+	if strip(line) == "" {
+		return listLine{blank: true}
+	}
+	ind := indentOf(line)
+	m := labelLineRE.FindStringSubmatch(line)
+	if m == nil {
+		return listLine{indent: ind, bullet: bulletLineRE.MatchString(line)}
+	}
+	l := listLine{indent: ind, label: true, bold: m[2] != "", rest: m[9]}
+	switch {
+	case m[3] != "":
+		n, _ := strconv.Atoi(m[3])
+		l.kind, l.idx = labelNum, n-1
+	case m[4] != "":
+		l.kind, l.idx, l.head = labelLatin, int(m[4][0]-'A'), m[4]
+	case m[5] != "":
+		l.kind, l.idx, l.head = labelKo, koLabelIndex(m[5]), m[5]
+	case m[6] != "":
+		l.kind, l.idx, l.head = labelParenKo, koLabelIndex(m[6]), m[6]
+	case m[7] != "":
+		l.kind, l.idx, l.head = labelParenLat, int(m[7][0]-'A'), m[7]
+	default:
+		r, _ := utf8.DecodeRuneInString(m[8])
+		l.kind, l.idx = labelCircled, int(r-'①')
+	}
+	return l
+}
+
+func koLabelIndex(s string) int {
+	r, _ := utf8.DecodeRuneInString(s)
+	return strings.IndexRune(koLabels, r) / utf8.RuneLen(r)
+}
+
+// indentOf 는 줄 앞 공백 너비다(탭은 4).
+func indentOf(line string) int {
+	n := 0
+	for _, r := range line {
+		switch r {
+		case ' ':
+			n++
+		case '\t':
+			n += 4
+		default:
+			return n
+		}
+	}
+	return n
+}
+
+// listOption 은 목록에서 읽은 보기 하나다.
+type listOption struct {
+	name, body string
+	rec        bool
+	ask        bool // 항목이 묻는 말이다(보기가 아니라 정할 거리)
+}
+
+// optionOf 는 보기 머리 줄 l 의 이름 · 설명 · 추천 표지다. 굵게 덩이가 있으면 그것이 이름, 없으면 첫 구분(「: 」 · 「 — 」) 앞이 이름이다.
+func optionOf(l listLine) listOption {
+	rest, bold := l.rest, l.bold
+	if !bold && strings.HasPrefix(rest, "**") {
+		rest, bold = rest[2:], true
+	}
+	var name, body string
+	if i := strings.Index(rest, "**"); bold && i >= 0 {
+		name, body = rest[:i], rest[i+2:]
+	} else if loc := optionSepRE.FindStringIndex(rest); loc != nil {
+		name, body = rest[:loc[0]], rest[loc[1]:]
+	} else {
+		name = rest
+	}
+	trimName := func(s string) string { return strings.TrimRight(strip(s), ":：.") }
+	name, body = trimName(name), strip(body)
+	var o listOption
+	if mk := recMarkRE.FindStringIndex(name); mk != nil && (mk[0] == 0 || mk[1] == len(name)) {
+		o.rec, name = true, trimName(name[:mk[0]]+name[mk[1]:])
+	}
+	body = strip(strings.TrimLeft(body, ":："))
+	if mk := recMarkRE.FindStringIndex(body); mk != nil && mk[0] == 0 {
+		o.rec, body = true, strip(strings.TrimLeft(strip(body[mk[1]:]), ":："))
+	}
+	o.ask = judge.IndirectAsk(name)
+	for _, part := range []string{name, recMarkRE.ReplaceAllString(body, "")} {
+		for _, s := range judge.Sentences(part) {
+			o.ask = o.ask || judge.AskScore(s) > 0
+		}
+	}
+	o.name, o.body = name, body
+	if l.head != "" {
+		o.name = l.head + ". " + name // 글자 머리는 보기 이름에 남긴다 - 「A」 · 「가」 답이 이름 머리로 맞는다
+	}
+	return o
+}
+
+// listDecision 은 목록에서 읽은 결정 덩이와 그것이 가져간 줄이다.
+type listDecision struct {
+	in    DecisionInput
+	lines []int
+}
+
+// decisionAt 은 줄 li 에서 시작하는 표지 붙은 보기 목록이 결정이면 그 덩이다.
+func (lr *listReader) decisionAt(li int) (listDecision, bool) {
+	l := lr.lines[li]
+	if !l.label || l.idx != 0 || !lr.usable(li) {
+		return listDecision{}, false
+	}
+	var opts []listOption
+	var lines []int
+	var bodies [][]string
+	end := li
+	next := 0
+	for j := li; j < len(lr.lines); j++ {
+		x := lr.lines[j]
+		switch {
+		case x.blank:
+			continue
+		case !lr.usable(j):
+		case x.indent > l.indent && len(opts) > 0: // 항목 이어짐(설명 · 아래 목록)
+			bodies[len(bodies)-1] = append(bodies[len(bodies)-1], strip(lr.bl.text(j)))
+			lines, end = append(lines, j), j
+			continue
+		case x.indent == l.indent && x.label && x.kind == l.kind && x.idx == next:
+			o := optionOf(x)
+			if o.ask {
+				return listDecision{}, false
+			}
+			opts, bodies, next = append(opts, o), append(bodies, nil), next+1
+			lines, end = append(lines, j), j
+			continue
+		case x.indent == l.indent && (x.label || x.bullet): // 머리가 섞였거나 차례가 아니다
+			return listDecision{}, false
+		}
+		break
+	}
+	if len(opts) < OptionsMin {
+		return listDecision{}, false
+	}
+	question, background, ctx, ok := lr.askContext(li, l.indent)
+	if !ok {
+		return listDecision{}, false
+	}
+	in := DecisionInput{Question: question, Background: background}
+	recs := 0
+	for i, o := range opts {
+		body := strings.Join(append([]string{o.body}, bodies[i]...), "\n")
+		if strip(body) == "" {
+			body = o.name
+		}
+		in.Options = append(in.Options, OptionInput{Name: o.name, Body: strip(body)})
+		if o.rec {
+			recs++
+			in.Recommend = RecommendInput{Name: o.name, Why: strip(body)}
+		}
+	}
+	if recs > 1 { // 추천 표지 둘 이상 - 어느 것이 추천인지 모른다
+		return listDecision{}, false
+	}
+	lines = append(append(lines, ctx...), lr.trailingAsk(end)...)
+	return listDecision{in: in, lines: lines}, true
+}
+
+// askContext 는 목록(첫 항목 줄 li, 들여쓰기 ind) 바로 위의 묻는 말이다: 들여 쓴 목록이면 위 항목(「보기:」 줄은 건너뜀), 아니면 바로 앞
+// 문단. 그 문단의 마지막 문장(굵게 제목이 있으면 그것)이 묻는 말이어야 한다. 질문 · 배경 · 가져갈 줄을 낸다.
+func (lr *listReader) askContext(li, ind int) (string, string, []int, bool) {
+	var ctx []int
+	if ind > 0 {
+		k := lr.parentOf(li, ind)
+		if k >= 0 && optionsLabelRE.MatchString(lr.bl.text(k)) {
+			ctx = append(ctx, k)
+			k = lr.parentOf(k, lr.lines[k].indent)
+		}
+		if k < 0 {
+			return "", "", nil, false
+		}
+		ctx = append(ctx, k)
+		text := strip(lr.bl.text(k))
+		if m := labelLineRE.FindStringSubmatch(lr.bl.text(k)); m != nil {
+			text = strip(m[9])
+		} else if loc := bulletLineRE.FindStringIndex(lr.bl.text(k)); loc != nil {
+			text = strip(lr.bl.text(k)[loc[1]:])
+		}
+		if strings.HasPrefix(text, "**") {
+			if i := strings.Index(text[2:], "**"); i >= 0 && judge.AskScore(text[2:2+i]) > 0 {
+				return cleanAsk(text[2 : 2+i]), cleanAsk(text), ctx, true
+			}
+		}
+		q, ok := lastAsk(text)
+		return q, cleanAsk(text), ctx, ok
+	}
+	para := lr.paragraphBefore(li)
+	if len(para) > 0 && len(para) == 1 && optionsLabelRE.MatchString(lr.bl.text(para[0])) {
+		ctx = append(ctx, para...)
+		para = lr.paragraphBefore(para[0])
+	}
+	if len(para) == 0 {
+		return "", "", nil, false
+	}
+	parts := make([]string, len(para))
+	for i, k := range para {
+		parts[i] = strings.TrimLeft(strip(lr.bl.text(k)), "# ")
+	}
+	text := strings.Join(parts, "\n")
+	q, ok := lastAsk(text)
+	return q, cleanAsk(text), append(ctx, para...), ok
+}
+
+// parentOf 는 줄 li 위에서 들여쓰기가 ind 보다 얕은 가장 가까운 비지 않은 줄이다(쓸 수 없는 줄을 만나면 -1).
+func (lr *listReader) parentOf(li, ind int) int {
+	for k := li - 1; k >= 0; k-- {
+		switch x := lr.lines[k]; {
+		case x.blank:
+		case !lr.usable(k):
+			return -1
+		case x.indent < ind:
+			return k
+		}
+	}
+	return -1
+}
+
+// paragraphBefore 는 줄 li 바로 위의 문단(빈 줄을 건너뛴 뒤 이어진 비지 않은 줄들, 위에서 아래 순서)이다.
+func (lr *listReader) paragraphBefore(li int) []int {
+	k := li - 1
+	for k >= 0 && lr.lines[k].blank {
+		k--
+	}
+	var out []int
+	for ; k >= 0 && !lr.lines[k].blank && lr.usable(k); k-- {
+		out = append([]int{k}, out...)
+	}
+	return out
+}
+
+// trailingAsk 는 목록 끝 줄 end 바로 뒤 문단이 한 문장짜리 묻는 말(「어느 쪽으로 할까요?」)이면 그 줄들이다 - 그 결정의 질문이라
+// 「다른 질문」으로 세지 않는다.
+func (lr *listReader) trailingAsk(end int) []int {
+	k := end + 1
+	for k < len(lr.lines) && lr.lines[k].blank {
+		k++
+	}
+	var para []string
+	var out []int
+	for ; k < len(lr.lines) && !lr.lines[k].blank && lr.usable(k); k++ {
+		para, out = append(para, strip(lr.bl.text(k))), append(out, k)
+	}
+	if s := judge.Sentences(strings.Join(para, " ")); len(s) == 1 && judge.AskScore(s[0]) > 0 {
+		return out
+	}
+	return nil
+}
+
+// lastAsk 는 글의 마지막 문장이 묻는 말이면 그 문장이다.
+func lastAsk(text string) (string, bool) {
+	s := judge.Sentences(strings.ReplaceAll(text, "**", ""))
+	if len(s) == 0 || judge.AskScore(s[len(s)-1]) == 0 {
+		return "", false
+	}
+	return cleanAsk(s[len(s)-1]), true
+}
+
+// cleanAsk 는 질문 · 배경 글에서 굵게 표지를 걷는다.
+func cleanAsk(s string) string { return strip(strings.ReplaceAll(s, "**", "")) }

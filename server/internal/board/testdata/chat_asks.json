@@ -1,0 +1,293 @@
+{
+ "about": "board.ChatAskOf 의 금 표. 예문은 지어낸 것이다. decisions 는 읽힌 결정(질문 · 보기 이름 · 추천), problems 는 결정으로 읽혔는데 쓰기 판정에 걸렸나, other 는 결정 덩이 밖 글의 묻기 꼴(없으면 재지 않음).",
+ "cases": [
+  {
+   "name": "bold_latin_list",
+   "text": "고치는 방법을 골라 주세요.\n\n- **A. 주울 때마다 올리기 (추천):** 동전마다 값을 붙인다.\n- **B. 동전 줄이기:** 화면이 덜 풍성해진다.\n",
+   "decisions": [
+    {
+     "question": "고치는 방법을 골라 주세요.",
+     "options": [
+      "A. 주울 때마다 올리기",
+      "B. 동전 줄이기"
+     ],
+     "recommend": "A. 주울 때마다 올리기"
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "numbered_bold_header_request",
+   "text": "**골라 주세요** (보드 카드에도 고르는 버튼을 올려 두었습니다)\n1. **둘째 기기로 계정 만들기 (추천):** 지우는 것이 없다.\n2. **계정을 지우고 새로 시작:** 되돌릴 수 없다.\n3. **실기 측정 없이 짓기:** 가장 빠르다.\n",
+   "decisions": [
+    {
+     "question": "골라 주세요 (보드 카드에도 고르는 버튼을 올려 두었습니다)",
+     "options": [
+      "둘째 기기로 계정 만들기",
+      "계정을 지우고 새로 시작",
+      "실기 측정 없이 짓기"
+     ],
+     "recommend": "둘째 기기로 계정 만들기"
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "recommend_mark_before_name",
+   "text": "어느 쪽으로 만들까요?\n1. **(추천) 대상 지정 선물:** 서버만 고친다.\n2. **운영자 직접 지급:** 안내 없이 숫자만 바뀐다.\n",
+   "decisions": [
+    {
+     "question": "어느 쪽으로 만들까요?",
+     "options": [
+      "대상 지정 선물",
+      "운영자 직접 지급"
+     ],
+     "recommend": "대상 지정 선물"
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "nested_under_question_item_with_options_label",
+   "text": "1. **옛 이력도 다시 써서 올릴까요?** 준비는 끝났다.\n   - **함께 일어나는 일:** 태그가 새 커밋을 가리킨다.\n   - **보기:**\n     - 가. 둘 다 진행 (추천)\n     - 나. 한 곳만\n     - 다. 그대로 두기\n",
+   "decisions": [
+    {
+     "question": "옛 이력도 다시 써서 올릴까요?",
+     "options": [
+      "가. 둘 다 진행",
+      "나. 한 곳만",
+      "다. 그대로 두기"
+     ],
+     "recommend": "가. 둘 다 진행"
+    }
+   ],
+   "problems": false
+  },
+  {
+   "name": "paren_korean_labels",
+   "text": "어느 방식으로 돌릴까요?\n- **(가) 인트로 + 루프:** 처음만 한 번 튼다.\n- **(나) 겹쳐 잇기 (추천):** 끝을 접어 넣는다.\n",
+   "decisions": [
+    {
+     "question": "어느 방식으로 돌릴까요?",
+     "options": [
+      "가. 인트로 + 루프",
+      "나. 겹쳐 잇기"
+     ],
+     "recommend": "나. 겹쳐 잇기"
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "my_recommend_mark",
+   "text": "정할 것이 하나 있습니다. 어느 쪽으로 할까요?\n\n- **A. 나누기 (제 추천):** 설정 둘을 따로 둔다.\n- **B. 하나로:** 코드가 단순하다.\n\nA로 갈까요?\n",
+   "decisions": [
+    {
+     "question": "어느 쪽으로 할까요?",
+     "options": [
+      "A. 나누기",
+      "B. 하나로"
+     ],
+     "recommend": "A. 나누기"
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "plain_numbered_with_trailing_mark",
+   "text": "다음 중 하나를 골라 주세요.\n1. 그대로 둔다\n2. 뒤쪽만 조금 맵게 (추천)\n3. 처음부터 넣는다\n",
+   "decisions": [
+    {
+     "question": "다음 중 하나를 골라 주세요.",
+     "options": [
+      "그대로 둔다",
+      "뒤쪽만 조금 맵게",
+      "처음부터 넣는다"
+     ],
+     "recommend": "뒤쪽만 조금 맵게"
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "two_list_decisions",
+   "text": "배포를 지금 할까요?\n- **A. 지금 (추천):** 오늘 낸다.\n- **B. 내일:** 하루 더 본다.\n\n이름은 어떻게 할까요?\n- **A. 그대로:** 바꾸지 않는다.\n- **B. 새 이름 (추천):** 짧게 바꾼다.\n",
+   "decisions": [
+    {
+     "question": "배포를 지금 할까요?",
+     "options": [
+      "A. 지금",
+      "B. 내일"
+     ],
+     "recommend": "A. 지금"
+    },
+    {
+     "question": "이름은 어떻게 할까요?",
+     "options": [
+      "A. 그대로",
+      "B. 새 이름"
+     ],
+     "recommend": "B. 새 이름"
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "trailing_extra_question_stays_other",
+   "text": "어느 쪽으로 할까요?\n- **A. 지금 (추천):** 오늘 낸다.\n- **B. 내일:** 하루 더 본다.\n\n그리고 푸시도 할까요? 원격은 그대로입니다.\n",
+   "decisions": [
+    {
+     "question": "어느 쪽으로 할까요?",
+     "options": [
+      "A. 지금",
+      "B. 내일"
+     ],
+     "recommend": "A. 지금"
+    }
+   ],
+   "problems": false,
+   "other": "yesno"
+  },
+  {
+   "name": "ambiguous_single_option",
+   "text": "어느 쪽으로 할까요?\n- **A. 나누기 (추천):** 설정 둘을 따로 둔다.\n",
+   "decisions": [],
+   "problems": false
+  },
+  {
+   "name": "ambiguous_mixed_heads",
+   "text": "어느 쪽으로 할까요?\n- **A. 나누기 (추천):** 따로 둔다.\n2. **하나로:** 단순하다.\n",
+   "decisions": [],
+   "problems": false
+  },
+  {
+   "name": "ambiguous_bullet_inside",
+   "text": "어느 쪽으로 할까요?\n- **A. 나누기 (추천):** 따로 둔다.\n- **B. 하나로:** 단순하다.\n- 참고로 둘 다 시험은 통과했다.\n",
+   "decisions": [],
+   "problems": false
+  },
+  {
+   "name": "ambiguous_two_recommend_marks",
+   "text": "어느 쪽으로 할까요?\n- **A. 나누기 (추천):** 따로 둔다.\n- **B. 하나로 (추천):** 단순하다.\n",
+   "decisions": [],
+   "problems": false
+  },
+  {
+   "name": "ambiguous_not_from_first",
+   "text": "어느 쪽으로 할까요?\n- **B. 나누기 (추천):** 따로 둔다.\n- **C. 하나로:** 단순하다.\n",
+   "decisions": [],
+   "problems": false
+  },
+  {
+   "name": "ambiguous_skipped_label",
+   "text": "어느 쪽으로 할까요?\n- **A. 나누기 (추천):** 따로 둔다.\n- **C. 하나로:** 단순하다.\n",
+   "decisions": [],
+   "problems": false
+  },
+  {
+   "name": "items_are_questions",
+   "text": "두 가지를 정해 주세요.\n1. 지금 올릴까요? (추천)\n2. 표시를 숨길까요?\n",
+   "decisions": [],
+   "problems": false
+  },
+  {
+   "name": "items_are_indirect_questions",
+   "text": "정하실 것은 두 가지입니다. 골라 주세요.\n1. 판 수를 고정할지\n2. 따로 순위를 매길지 (추천)\n",
+   "decisions": [],
+   "problems": false
+  },
+  {
+   "name": "context_not_asking",
+   "text": "**고치는 방법**\n- **A. 주울 때마다 올리기 (추천):** 값을 붙인다.\n- **B. 동전 줄이기:** 덜 풍성하다.\n",
+   "decisions": [],
+   "problems": false
+  },
+  {
+   "name": "context_statement_paragraph",
+   "text": "정해 주셔야 할 것이 있다.\n\n지금은 둘이 함께 적용됩니다.\n\n- **A. 나누기 (추천):** 따로 둔다.\n- **B. 하나로:** 단순하다.\n",
+   "decisions": [],
+   "problems": false
+  },
+  {
+   "name": "steps_without_recommend_is_problem",
+   "text": "두 가지 중 하나를 골라 주시면 됩니다.\n1. 예산을 올린다.\n2. 기준을 내린다.\n",
+   "decisions": [],
+   "problems": true
+  },
+  {
+   "name": "unlabeled_bullets_not_read",
+   "text": "어느 쪽으로 할까요?\n- 그대로 두기 (추천)\n- 지금 덜어 내기\n",
+   "decisions": [],
+   "problems": false
+  },
+  {
+   "name": "labels_in_code_fence",
+   "text": "어느 쪽으로 할까요?\n```\n- **A. 나누기 (추천):** 따로 둔다.\n- **B. 하나로:** 단순하다.\n```\n",
+   "decisions": [],
+   "problems": false
+  },
+  {
+   "name": "heading_form_two_questions",
+   "text": "### 질문\n배포를 지금 할까요?\n\n### 배경\n시험은 통과했다.\n\n### 보기: 지금 배포 (추천)\n오늘 낸다.\n\n### 보기: 내일 배포\n하루 더 본다.\n\n### 추천\n위험이 낮다.\n\n### 질문\n이름을 바꿀까요?\n\n### 배경\n길다.\n\n### 보기: 바꾼다 (추천)\n짧게.\n\n### 보기: 둔다\n그대로.\n\n### 추천\n읽기 쉽다.\n",
+   "decisions": [
+    {
+     "question": "배포를 지금 할까요?",
+     "options": [
+      "지금 배포",
+      "내일 배포"
+     ],
+     "recommend": "지금 배포"
+    },
+    {
+     "question": "이름을 바꿀까요?",
+     "options": [
+      "바꾼다",
+      "둔다"
+     ],
+     "recommend": "바꾼다"
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "heading_form_second_question_without_options",
+   "text": "### 질문\n배포를 지금 할까요?\n\n### 배경\n시험은 통과했다.\n\n### 보기: 지금 배포 (추천)\n오늘 낸다.\n\n### 보기: 내일 배포\n하루 더 본다.\n\n### 추천\n위험이 낮다.\n\n### 질문\n이름도 바꿀까요?\n",
+   "decisions": [
+    {
+     "question": "배포를 지금 할까요?",
+     "options": [
+      "지금 배포",
+      "내일 배포"
+     ],
+     "recommend": "지금 배포"
+    }
+   ],
+   "problems": false,
+   "other": "yesno"
+  },
+  {
+   "name": "question_with_version_number",
+   "text": "그래서 1.1.0을 어떻게 할지 정해 주세요.\n\n- **A. 바로 다시 내기 (추천):** 작은 고침을 넣는다.\n- **B. 다음 판으로 내기:** 손볼 것이 없다.\n",
+   "decisions": [
+    {
+     "question": "그래서 1.1.0을 어떻게 할지 정해 주세요.",
+     "options": [
+      "A. 바로 다시 내기",
+      "B. 다음 판으로 내기"
+     ],
+     "recommend": "A. 바로 다시 내기"
+    }
+   ],
+   "problems": false,
+   "other": ""
+  }
+ ]
+}

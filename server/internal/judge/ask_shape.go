@@ -5,11 +5,12 @@ import (
 	"strings"
 )
 
-// 묻기 꼴 - 모델 응답 글이 사람에게 무엇을 묻고 끝났나를 가르는 순수 규칙이다. 결정 꼴(### 질문 / ### 보기 …)은 여기서 보지 않는다 -
-// 그 판정은 보드의 결정 읽기(board.ChatAskOf)가 하고, 결정 덩이를 뺀 나머지 글을 이 함수에 넘겨 「다른 질문」을 잰다.
+// 묻기 꼴 - 모델 응답 글이 사람에게 무엇을 묻고 끝났나를 가르는 순수 규칙이다. 결정(결정 꼴 머리 · 표지 붙은 보기 목록)은 여기서 보지
+// 않는다 - 그 판정은 보드의 결정 읽기(board.ChatAskOf)가 하고, 결정 덩이를 뺀 나머지 글을 이 함수에 넘겨 「다른 질문」을 잰다. 보드의
+// 목록 읽기도 이 파일의 문장 자르기 · 문장 점수(Sentences · AskScore · IndirectAsk)로 「묻는 말」을 잰다 - 한 판정이다.
 //
-// ★ 응답 전체를 문단마다 점수 매기고 최댓값을 본다. 문턱(AskShapeThreshold)은 손 표본 실측 전의 잠정값이다 - 표지는 카드가 아니고
-//   다음 사람 프롬프트에 저절로 지워지므로, 거짓 양성의 값은 「질문 대기」 한 줄과 일반 지시어 exact 한 번 막힘이다(안전 쪽).
+// ★ 응답 전체를 문단마다 점수 매기고 최댓값을 본다. 표지는 카드가 아니고 다음 사람 프롬프트에 저절로 지워지므로, 거짓 양성의 값은
+//   「질문 대기」 한 줄과 일반 지시어 exact 한 번 막힘이다(안전 쪽).
 
 // AskShapeKind 는 응답의 묻기 꼴이다.
 type AskShapeKind string
@@ -21,29 +22,108 @@ const (
 	ShapeProse  AskShapeKind = "prose"  // 보기를 못 읽은 고르는 질문 · 열린 질문
 )
 
-// AskShapeThreshold 는 문단 점수가 질문으로 서는 문턱이다(잠정).
+// AskShapeThreshold 는 문단 점수가 질문으로 서는 문턱이다. 손 표본 실측에서 문턱 값만으로는 재현이 안 올라 문형(요청형 결정 · 끝 괄호 ·
+// 뒤 문장 감점)을 고쳤고 문턱은 그대로 둔다. 대기 턴 표지는 겹치지 않는 표본으로 합격선을 넘기 전까지 계측만 한다(그리지 않는다).
 const AskShapeThreshold = 2
 
 var (
-	// koAskEndRE 는 물음표 없이도 묻는 한국어 끝맺음이다(높임 · 반말).
-	koAskEndRE = regexp.MustCompile(`(까요|습니까|ㅂ니까|나요|는지요|실래요|을까|ㄹ까|할까|될까|인가요|건가요|겠어요|어때요|어떨까)$`)
+	// koAskEndRE 는 물음표 없이도 묻는 한국어 끝맺음이다(높임 · 반말). ㅂ 받침 + 니까(합니까) · ㄹ 받침 + 까(할까 · 둘까)는 음절로
+	// 잰다(askEnding) - 완성형 글자에 낱자 「ㅂ」 · 「ㄹ」은 나오지 않는다.
+	koAskEndRE = regexp.MustCompile(`(까요|나요|는지요|실래요|인가요|건가요|겠어요|어때요)$`)
+	// askRequestRE 는 결정을 맡기는 요청형 문장이다(「~할지 정해 주세요」 · 「골라 주세요」 · 「정해 주셔야 합니다」). 행동 요청(「로그인해
+	// 주세요」)은 동사가 정해 · 알려 · 말씀해 · 골라가 아니라 들지 않는다.
+	askRequestRE = regexp.MustCompile(`((지|중에서|중 하나를?|쪽으로)\s*(정해|알려|말씀해|골라)\s*주(세요|시면|십시오)|(골라|정해)\s*주(세요|시면)|정해\s*주셔야\s*(합니다|해요))`)
 	// altRE 는 고르는 질문의 갈래 낱말이다 - 있으면 예/아니오가 아니라 산문 고르기다.
 	altRE = regexp.MustCompile(`(?i)(아니면|또는|혹은|중에|중 어느|어느 쪽|어느 것|어떤 걸|어떤 것|어떤 쪽|할지|\bor\b|\bwhich\b|\bvs\b)`)
 	// whRE 는 열린 질문 낱말이다 - 예/아니오로 답할 수 없다.
 	whRE = regexp.MustCompile(`(?i)(무엇|어떤|어느|뭘|뭐가|뭐로|뭐를|어떻게|언제|어디|왜|누구|몇|얼마|\bwhat\b|\bhow\b|\bwhen\b|\bwhere\b|\bwhy\b|\bwho\b)`)
-	// sentenceRE 는 문장 끝(마침표 · 느낌표 · 물음표 뒤 공백 또는 끝)으로 문장을 자른다.
-	sentenceRE   = regexp.MustCompile(`[^.!?。！？]*[.!?。！？]+(\s+|$)|[^.!?。！？]+$`)
+	// sentenceRE 는 문장 끝(마침표 · 느낌표 · 물음표 뒤 공백 또는 끝)으로 문장을 자른다. 부호 뒤가 공백이 아니면(「1.1.0」 · 「v2.3」)
+	// 문장 안이다 - 거기서 끊으면 앞 조각을 버린다.
+	sentenceRE   = regexp.MustCompile(`(?s).*?[.!?。！？]+(?:\s+|$)|.+$`)
 	inlineCodeRE = regexp.MustCompile("`[^`\n]*`")
 	listItemRE   = regexp.MustCompile(`^\s*([-*•]|\d+[.)])\s+`)
+	// tailParenRE 는 문장 끝 괄호 덧말(「확정할까요? (추천)」)이고, parenOnlyRE 는 괄호 덧말만인 문장이다 - 둘 다 묻기를 가리지 않게 걷는다.
+	tailParenRE = regexp.MustCompile(`\s*[(（][^()（）]*[)）]\s*$`)
+	parenOnlyRE = regexp.MustCompile(`^[(（][^()（）]*[)）][.!?。]?$`)
 )
+
+// 한글 음절 받침 번호(유니코드 완성형 배열)다.
+const (
+	jongRieul = 8  // ㄹ
+	jongBieup = 17 // ㅂ
+)
+
+// jong 은 한글 음절 r 의 받침 번호다(음절이 아니면 -1).
+func jong(r rune) int {
+	if r < 0xAC00 || r > 0xD7A3 {
+		return -1
+	}
+	return int(r-0xAC00) % 28
+}
+
+// askEnding 은 s 가 묻는 끝맺음으로 끝나나다.
+func askEnding(s string) bool {
+	if koAskEndRE.MatchString(s) {
+		return true
+	}
+	rs := []rune(s)
+	n := len(rs)
+	switch {
+	case n >= 3 && rs[n-2] == '니' && rs[n-1] == '까' && jong(rs[n-3]) == jongBieup: // 합니까 · 있습니까
+		return true
+	case n >= 2 && rs[n-1] == '까' && jong(rs[n-2]) == jongRieul: // 할까 · 둘까 · 어떨까
+		return true
+	}
+	return false
+}
+
+// IndirectAsk 는 s 가 간접 물음(「~할지」 · 「~인지」 · 「~하는지」)으로 끝나나다 - 보기가 아니라 정할 거리다. 순수 함수다.
+func IndirectAsk(s string) bool {
+	rs := []rune(strings.TrimRight(strings.TrimSpace(s), ".:：!"))
+	n := len(rs)
+	if n < 2 || rs[n-1] != '지' {
+		return false
+	}
+	p := rs[n-2]
+	return jong(p) == jongRieul || p == '는' || p == '은' || p == '인' || p == '던'
+}
+
+// AskScore 는 문장 하나의 묻기 점수다: 물음표 · 요청형 결정 문장 · 묻는 끝맺음(물음표 없는 「~할까요.」)이면 2, 아니면 0. 굵게 표지와 끝
+// 괄호 덧말은 걷고 잰다. 순수 함수다. 묻는 끝맺음을 1점으로 두면 물음표 없는 중간 문단 질문이 문턱 밑으로 빠져 「다른 질문」을 놓친다
+// (일반 지시어 exact 를 막지 못하는 쪽 - 안전하지 않은 쪽).
+func AskScore(sentence string) int {
+	trim := func(s string) string { return strings.TrimRight(s, ".!。！ ") }
+	bare := trim(strings.TrimSpace(strings.ReplaceAll(sentence, "**", "")))
+	bare = trim(tailParenRE.ReplaceAllString(bare, ""))
+	switch {
+	case strings.HasSuffix(bare, "?") || strings.HasSuffix(bare, "？"):
+		return 2
+	case askRequestRE.MatchString(bare):
+		return 2
+	case askEnding(bare):
+		return 2
+	}
+	return 0
+}
+
+// Sentences 는 글을 문장으로 자른다(인라인 코드 · 괄호 덧말만인 문장 뺌). 순수 함수다.
+func Sentences(text string) []string {
+	var out []string
+	for _, s := range sentenceRE.FindAllString(inlineCodeRE.ReplaceAllString(text, ""), -1) {
+		if s = strings.TrimSpace(s); s != "" && !parenOnlyRE.MatchString(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
 
 // AskShape 는 응답 글 text 의 묻기 꼴이다(결정 꼴 밖). 순수 함수다. 문단마다 askParagraph 점수를 매겨 최댓값이 문턱 이상이면 그 문단의
 // 꼴, 아니면 ShapeNone 이다. 같은 점수면 뒤 문단이다(끝에 남긴 질문이 기다리는 질문이다).
 func AskShape(text string) AskShapeKind {
 	paras := askParagraphs(text)
 	best, kind := 0, ShapeNone
-	for i, p := range paras {
-		s, k := askParagraph(p, i == len(paras)-1)
+	for _, p := range paras {
+		s, k := askParagraph(p)
 		if s >= best && s >= AskShapeThreshold {
 			best, kind = s, k
 		}
@@ -82,37 +162,28 @@ func askParagraphs(text string) [][]string {
 }
 
 // askParagraph 는 문단 하나의 점수와 꼴이다. 마지막 묻는 문장을 본다:
-//   - 물음표로 끝나면 2, 묻는 끝맺음만이면 1
-//   - 그 문장 뒤에 문단이 이어지면 -1(스스로 묻고 답하는 글), 응답의 마지막 문단의 마지막 문장이면 +1
+//   - 그 문장의 AskScore(묻는 문장은 모두 2 - 그래서 문단 자리 가점 없이도 문턱에 닿고, 같은 점수면 뒤 문단이 이긴다)
+//   - 그 뒤에 문장이 둘 이상 이어지면 -1(스스로 묻고 답하는 글 - 한 줄 덧붙임은 감점하지 않는다)
 //
 // 꼴은 그 문장(과 문단에 목록 줄이 둘 이상이면 산문 고르기)으로 가른다: 갈래 낱말 · 열린 질문 낱말이면 산문, 아니면 예/아니오.
-func askParagraph(lines []string, last bool) (int, AskShapeKind) {
+func askParagraph(lines []string) (int, AskShapeKind) {
 	items := 0
 	for _, l := range lines {
 		if listItemRE.MatchString(l) {
 			items++
 		}
 	}
-	joined := inlineCodeRE.ReplaceAllString(strings.Join(lines, " "), "")
-	sents := sentenceRE.FindAllString(joined, -1)
+	sents := Sentences(strings.Join(lines, " "))
 	for i := len(sents) - 1; i >= 0; i-- {
-		s := strings.TrimSpace(sents[i])
-		score := 0
-		switch bare := strings.TrimRight(s, ".!。！ "); {
-		case strings.HasSuffix(bare, "?") || strings.HasSuffix(bare, "？"):
-			score = 2
-		case koAskEndRE.MatchString(bare):
-			score = 1
-		default:
+		score := AskScore(sents[i])
+		if score == 0 {
 			continue
 		}
-		if i < len(sents)-1 {
+		if len(sents)-1-i >= 2 {
 			score--
-		} else if last {
-			score++
 		}
 		kind := ShapeYesNo
-		if items >= 2 || altRE.MatchString(s) || whRE.MatchString(s) {
+		if items >= 2 || altRE.MatchString(sents[i]) || whRE.MatchString(sents[i]) {
 			kind = ShapeProse
 		}
 		return score, kind

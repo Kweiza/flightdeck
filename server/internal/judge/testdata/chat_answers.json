@@ -851,7 +851,7 @@
    }
   },
   {
-   "name": "self_identifying_name_despite_other_question",
+   "name": "self_identifying_name_other_question_needs_presentation",
    "prompt": {
     "text": "모든 질문으로 해"
    },
@@ -872,8 +872,8 @@
     "other": "yesno"
    },
    "want": {
-    "kind": "exact",
-    "interp": "exact",
+    "kind": "candidate",
+    "reason": "other",
     "targets": [
      {
       "item": "q1",
@@ -2267,6 +2267,1236 @@
     "kind": "none",
     "reason": "nomatch",
     "targets": []
+   }
+  },
+  {
+   "name": "ko_da_hae_not_third",
+   "prompt": {
+    "text": "다해"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "지금 배포 (추천)",
+       "내일 배포",
+       "배포 안 함"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "ko_da_haejwo_not_third",
+   "prompt": {
+    "text": "다해줘"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "지금 배포 (추천)",
+       "내일 배포",
+       "배포 안 함"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "ko_da_alone_not_third",
+   "prompt": {
+    "text": "다"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "지금 배포 (추천)",
+       "내일 배포",
+       "배포 안 함"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "ko_dayo_not_third",
+   "prompt": {
+    "text": "다요"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "지금 배포 (추천)",
+       "내일 배포",
+       "배포 안 함"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "ko_ga_not_first_by_order",
+   "prompt": {
+    "text": "가"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "지금 배포 (추천)",
+       "내일 배포",
+       "배포 안 함"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "ko_gayo_not_first",
+   "prompt": {
+    "text": "가요"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "지금 배포 (추천)",
+       "내일 배포",
+       "배포 안 함"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "ko_naga_not_second",
+   "prompt": {
+    "text": "나가"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "지금 배포 (추천)",
+       "내일 배포",
+       "배포 안 함"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "ko_letter_head_with_ro",
+   "prompt": {
+    "text": "나로 해"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "가. 지금",
+       "나. 나중",
+       "다. 안 함"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "나. 나중"
+     }
+    ]
+   }
+  },
+  {
+   "name": "ko_letter_head_naga_not_choice",
+   "prompt": {
+    "text": "나가"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "가. 지금",
+       "나. 나중",
+       "다. 안 함"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "ko_letter_head_gayo_not_choice",
+   "prompt": {
+    "text": "가요"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "가. 지금",
+       "나. 나중",
+       "다. 안 함"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "ko_letter_head_da_excluded",
+   "prompt": {
+    "text": "다"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "가. 지금",
+       "나. 나중",
+       "다. 안 함"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "ask_letter",
+   "prompt": {
+    "text": "A?"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "ask"
+   }
+  },
+  {
+   "name": "ask_number",
+   "prompt": {
+    "text": "1번?"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "ask"
+   }
+  },
+  {
+   "name": "ask_recommend",
+   "prompt": {
+    "text": "추천대로?"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "ask"
+   }
+  },
+  {
+   "name": "ask_letter_yo",
+   "prompt": {
+    "text": "A요?"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "ask"
+   }
+  },
+  {
+   "name": "ask_fullwidth",
+   "prompt": {
+    "text": "A로 해？"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "ask"
+   }
+  },
+  {
+   "name": "ask_self_name",
+   "prompt": {
+    "text": "지금 올림?"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "지금 올림",
+       "나중에 올림"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": false,
+    "cards": []
+   },
+   "want": {
+    "kind": "none",
+    "reason": "ask"
+   }
+  },
+  {
+   "name": "ask_short_name_with_ending",
+   "prompt": {
+    "text": "진행해?"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "진행",
+       "중단"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [],
+    "other": "yesno"
+   },
+   "want": {
+    "kind": "none",
+    "reason": "ask"
+   }
+  },
+  {
+   "name": "short_name_stale_card_other_question",
+   "prompt": {
+    "text": "진행해"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "qx",
+      "options": [
+       "진행",
+       "중단"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [],
+    "other": "yesno"
+   },
+   "want": {
+    "kind": "none",
+    "reason": "other"
+   }
+  },
+  {
+   "name": "short_name_haja_stale_card_other_question",
+   "prompt": {
+    "text": "진행하자"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "qx",
+      "options": [
+       "진행",
+       "중단"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [],
+    "other": "yesno"
+   },
+   "want": {
+    "kind": "none",
+    "reason": "other"
+   }
+  },
+  {
+   "name": "short_name_bare_stale_card_other_question",
+   "prompt": {
+    "text": "진행"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "qx",
+      "options": [
+       "진행",
+       "중단"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [],
+    "other": "yesno"
+   },
+   "want": {
+    "kind": "none",
+    "reason": "other"
+   }
+  },
+  {
+   "name": "short_name_not_presented",
+   "prompt": {
+    "text": "진행"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "qx",
+      "options": [
+       "진행",
+       "중단"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": []
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "noprez",
+    "targets": [
+     {
+      "item": "qx",
+      "choice": "진행"
+     }
+    ]
+   }
+  },
+  {
+   "name": "short_name_presented",
+   "prompt": {
+    "text": "진행"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "qx",
+      "options": [
+       "진행",
+       "중단"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "qx"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "qx",
+      "choice": "진행"
+     }
+    ]
+   }
+  },
+  {
+   "name": "general_two_presented_one_fits_number",
+   "prompt": {
+    "text": "3번"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "qa",
+      "options": [
+       "가볍게",
+       "무겁게"
+      ]
+     },
+     {
+      "item": "qb",
+      "options": [
+       "하나",
+       "둘",
+       "셋 (추천)"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "qa",
+     "qb"
+    ]
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "multi",
+    "targets": [
+     {
+      "item": "qb",
+      "choice": "셋 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "general_two_presented_one_fits_letter",
+   "prompt": {
+    "text": "C"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "qa",
+      "options": [
+       "가볍게",
+       "무겁게"
+      ]
+     },
+     {
+      "item": "qb",
+      "options": [
+       "하나",
+       "둘",
+       "셋 (추천)"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "qa",
+     "qb"
+    ]
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "multi",
+    "targets": [
+     {
+      "item": "qb",
+      "choice": "셋 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "general_two_presented_one_has_recommend",
+   "prompt": {
+    "text": "추천대로"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "qa",
+      "options": [
+       "가볍게",
+       "무겁게"
+      ]
+     },
+     {
+      "item": "qb",
+      "options": [
+       "하나",
+       "둘",
+       "셋 (추천)"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "qa",
+     "qb"
+    ]
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "multi",
+    "targets": [
+     {
+      "item": "qb",
+      "choice": "셋 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "number_head_vs_order_tie",
+   "prompt": {
+    "text": "1"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "2단계 전부",
+       "1단계만 (추천)"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "multi",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "number_head_beyond_order_tie",
+   "prompt": {
+    "text": "3번"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "3만 원",
+       "5만 원 (추천)"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "multi",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_tail_make_jwo",
+   "prompt": {
+    "text": "1번으로 만들어줘"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "대상 지정 선물 (추천)",
+       "운영자 직접 지급"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "대상 지정 선물 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_tail_continue",
+   "prompt": {
+    "text": "A로 계속해"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "A안 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_tail_negative",
+   "prompt": {
+    "text": "A로 안해"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "verb_tail_needs_ro",
+   "prompt": {
+    "text": "B를 빼줘"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "verb_tail_two_words",
+   "prompt": {
+    "text": "A로 하지 말자"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "number_list_all",
+   "prompt": {
+    "text": "1,2,3 모두 해"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "multi"
+   }
+  },
+  {
+   "name": "number_list_check",
+   "prompt": {
+    "text": "1,2 확인해봐"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "multi"
+   }
+  },
+  {
+   "name": "yes_word_outside_design",
+   "prompt": {
+    "text": "네"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "yes_word_outside_design_joa",
+   "prompt": {
+    "text": "좋아"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch"
+   }
+  },
+  {
+   "name": "self_identifying_name_other_question_presented",
+   "prompt": {
+    "text": "모든 질문으로 해"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "고르는 질문만 (추천)",
+       "모든 질문"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ],
+    "other": "yesno"
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "모든 질문"
+     }
+    ]
+   }
+  },
+  {
+   "name": "batch_with_recent_card",
+   "prompt": {
+    "text": "둘 다 추천대로"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q2",
+      "options": [
+       "X (추천)",
+       "Y"
+      ]
+     }
+    ],
+    "recent_chosen": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ],
+      "chosen": "A안 (추천)",
+      "via": "board"
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1",
+     "q2"
+    ]
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "batch",
+    "targets": [
+     {
+      "item": "q2",
+      "choice": "X (추천)"
+     },
+     {
+      "item": "q1",
+      "choice": "A안 (추천)",
+      "prior": "A안 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "short_name_not_in_word_lists_not_presented",
+   "prompt": {
+    "text": "중단"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "qy",
+      "options": [
+       "계속",
+       "중단"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": []
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "noprez",
+    "targets": [
+     {
+      "item": "qy",
+      "choice": "중단"
+     }
+    ]
+   }
+  },
+  {
+   "name": "short_name_not_in_word_lists_other_question",
+   "prompt": {
+    "text": "중단해"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "qy",
+      "options": [
+       "계속",
+       "중단"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [],
+    "other": "yesno"
+   },
+   "want": {
+    "kind": "none",
+    "reason": "other"
    }
   }
  ]
