@@ -395,6 +395,15 @@ var catalog = [][2]string{
 	{"  바이너리 캐시 ", "  binary cache "},
 	{"  머신 ", "  machine "},
 	{"  창 비콘 ", "  window beacon "},
+	// doctor 이 머신 절의 사람 손 줄(cmd/fd 의 humanDoctorLine). 조각은 이 줄에만 나온다.
+	{"  사람 손 판정 ", "  human-driven verdict "},
+	{" · 하네스 관측 실패 ", " · harness probe failed "},
+	{" · 하네스 사슬 ", " · harness chain "},
+	{" · 끔(legacy, ", " · off (legacy, "},
+	{" · 받는 소켓 있음", " · receiving socket present"},
+	{" · 받는 소켓 없음", " · no receiving socket"},
+	{"human_driven 값 {} 를 모른다 - 켠 채로 둔다(끄려면 {})", "unknown human_driven value {1} - left on (set {2} to turn it off)"},
+	{"FD_HUMAN_WRAPPERS 의 {} 를 못 읽었다(꼴: entrypoint:부모실행파일)", "could not read {1} in FD_HUMAN_WRAPPERS (form: entrypoint:parent-executable)"},
 	// fd doctor 의 첨부 줄(cmd/fd 의 attachDoctorLines). 까닭(값 쪽)을 먼저, 머리를 나중에 바꾼다.
 	{" - 세션 스크래치 없음: FD_SESSION 으로 세션을 정해 그 세션의 cc 를 입증 못 한다", " - no session scratch: FD_SESSION picks the session, so its cc cannot be proven"},
 	{" - 세션 스크래치 없음: 훅 세션과 --cc-session 이 다르다", " - no session scratch: the hook session and --cc-session differ"},

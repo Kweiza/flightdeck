@@ -3,7 +3,9 @@ package window
 import (
 	"errors"
 	"os"
+	"reflect"
 	"testing"
+	"time"
 )
 
 // fakeTable 은 가짜 프로세스 표다. 시험이 진짜 /proc 을 안 건드리게 하는 씰이다.
@@ -62,10 +64,92 @@ func TestProcSealAgreesWithTheRuntime(t *testing.T) {
 		t.Fatalf("PPidOf(self) = %d, os.Getppid() = %d", pp, os.Getppid())
 	}
 	st, err := StartedOf(os.Getpid())
+	if errors.Is(err, ErrUnsupported) {
+		t.Skip("부모는 읽지만 시작 시각은 아직 안 읽는 플랫폼이다(darwin - proc_other.go) - 오류를 냈으므로 계약은 지켜졌다")
+	}
 	if err != nil {
 		t.Fatalf("StartedOf: %v", err)
 	}
 	if st == "" {
 		t.Fatal("StartedOf 가 빈 문자열을 냈다 — 빈 값은 모든 비콘을 통과시킨다")
+	}
+}
+
+// fakeProcs 는 가짜 프로세스 표 씰이다: 부모 · 실행 경로 · argv.
+func fakeProcs(pp map[int]int, exec map[int]string, argv map[int][]string) ProcSeal {
+	return ProcSeal{
+		PPid: fakeTable(pp),
+		Exec: func(pid int) (string, error) {
+			if e, ok := exec[pid]; ok {
+				return e, nil
+			}
+			return "", errors.New("못 읽음")
+		},
+		Argv: func(pid int) ([]string, error) {
+			if a, ok := argv[pid]; ok {
+				return a, nil
+			}
+			return nil, errors.New("못 읽음")
+		},
+	}
+}
+
+// 훅(100) → bash(200) → claude(300) → 래퍼(400) → 앱(500) → 1
+var obsTable = map[int]int{100: 200, 200: 300, 300: 400, 400: 500, 500: 1}
+
+func TestObserveClaudeValidatesThePIDAgainstTheChain(t *testing.T) {
+	seal := fakeProcs(obsTable, map[int]string{400: "/opt/w/wrapper-exec"}, map[int][]string{300: {"claude", "--verbose"}})
+	o := ObserveClaude(100, "300", seal, 24)
+	if o.Why != "" || o.PID != 300 || o.Host != "/opt/w/wrapper-exec" || !reflect.DeepEqual(o.Argv, []string{"claude", "--verbose"}) ||
+		!reflect.DeepEqual(o.Chain, []int{100, 200, 300}) {
+		t.Fatalf("검증된 하네스 관측 = %+v", o)
+	}
+	// ★ 사슬에 없는 pid(물려받은 남의 환경)는 쓰지 않는다 - 그 pid 의 argv · 부모를 읽지 않는다.
+	for _, env := range []string{"999", "600"} {
+		if o := ObserveClaude(100, env, seal, 24); o.Why != ClaudeNotAncestor || o.PID != 0 || o.Argv != nil || o.Host != "" {
+			t.Fatalf("사슬 밖 CLAUDE_PID=%s → %+v, 관측 실패여야 한다", env, o)
+		}
+	}
+	// 깊이 상한 밖이면 사슬에 없는 것이다.
+	if o := ObserveClaude(100, "300", seal, 2); o.Why != ClaudeNotAncestor {
+		t.Fatalf("깊이 2 → %+v", o)
+	}
+	for _, env := range []string{"", "abc", "0", "1", "-5"} {
+		if o := ObserveClaude(100, env, seal, 24); o.Why != ClaudeNoPID {
+			t.Fatalf("CLAUDE_PID=%q → %+v", env, o)
+		}
+	}
+}
+
+func TestObserveClaudeParentFailures(t *testing.T) {
+	argv := map[int][]string{300: {"claude", "-p"}}
+	// 부모 실행 경로를 못 읽어도 argv 는 낸다(-p 판정은 부모 없이 선다).
+	o := ObserveClaude(100, "300", fakeProcs(obsTable, nil, argv), 24)
+	if o.Why != ClaudeNoParent || o.Host != "" || !reflect.DeepEqual(o.Argv, argv[300]) || o.PID != 300 {
+		t.Fatalf("부모 못 읽음 = %+v", o)
+	}
+	// 입양(부모 pid 1).
+	o = ObserveClaude(100, "300", fakeProcs(map[int]int{100: 200, 200: 300, 300: 1}, map[int]string{1: "/sbin/launchd"}, argv), 24)
+	if o.Why != ClaudeAdopted || o.Host != "" {
+		t.Fatalf("입양 = %+v", o)
+	}
+	// argv 를 못 읽으면 nil(부모는 그대로 읽는다).
+	o = ObserveClaude(100, "300", fakeProcs(obsTable, map[int]string{400: "/w"}, nil), 24)
+	if o.Why != "" || o.Argv != nil || o.Host != "/w" {
+		t.Fatalf("argv 못 읽음 = %+v", o)
+	}
+}
+
+func TestObserveClaudeWithinBudget(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	seal := fakeProcs(obsTable, map[int]string{400: "/w"}, nil)
+	slow := seal
+	slow.PPid = func(pid int) (int, error) { <-block; return seal.PPid(pid) }
+	if o := ObserveClaudeWithin(20*time.Millisecond, 100, "300", slow, 24); o.Why != ClaudeBudget || o.PID != 0 {
+		t.Fatalf("예산 초과 = %+v", o)
+	}
+	if o := ObserveClaudeWithin(time.Second, 100, "300", seal, 24); o.Why != "" || o.Host != "/w" {
+		t.Fatalf("예산 안 = %+v", o)
 	}
 }

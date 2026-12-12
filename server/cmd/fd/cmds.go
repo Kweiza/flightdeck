@@ -19,6 +19,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/observe"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/window"
 )
 
 // 클라이언트 서브명령 — **전부 REST 를 친다.** 서비스 계층을 직접 부르지 않는다.
@@ -1563,6 +1564,8 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 	// 이 자리를 거쳐 오는데(07e5df4), 워크트리 불일치 알림을 본 사람이 여기를 못 보면
 	// 자기 셸 채널의 워크트리만 보고 MCP 의 것은 못 본다. 그 불일치가 불일치의 전부인데.
 	fmt.Fprintf(out, "  창 비콘 %s (%s)\n", a.beaconDir, a.beaconSrc)
+	// 사람 손 판정(DESIGN 「사람 손」): 이 셸의 하네스(CLAUDE_PID)를 훅과 같은 함수로 잰다. 오판이 보이면 여기서 근거 · 사슬을 본다.
+	fmt.Fprintln(out, a.humanDoctorLine(window.ExecPathOf))
 	// fd agent 는 fd agent status 와 같은 줄이다(agentHealthLines - 잠금 판정 · 서비스 기록, 폴더 · 파일을 만들지 않는다).
 	for _, l := range agentHealthLines(observeAgentHealth(context.Background(), a.env, false)) {
 		fmt.Fprintln(out, "  "+map[bool]string{true: "! ", false: ""}[l.Warn]+l.Text)

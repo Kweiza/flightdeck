@@ -35,16 +35,6 @@ import (
 // EnvMessagingSocket 은 Claude Code 가 훅 환경에 주는 그 세션의 inbox 소켓이다.
 const EnvMessagingSocket = "CLAUDE_CODE_MESSAGING_SOCKET"
 
-// sessionAttended 는 사람이 연 세션인가다. -p · SDK 작업자는 CLAUDE_CODE_SESSION_ATTENDED=0, 터미널 세션은 1
-// (없으면 entrypoint 가 cli 인지로 본다).
-func sessionAttended(get func(string) (string, bool)) bool {
-	if v, ok := get("CLAUDE_CODE_SESSION_ATTENDED"); ok {
-		return strings.TrimSpace(v) == "1"
-	}
-	v, _ := get("CLAUDE_CODE_ENTRYPOINT")
-	return strings.TrimSpace(v) == "cli"
-}
-
 // modeFromArgs 는 claude 명령줄에서 권한 모드다. 못 정하면 "". 순수 함수다.
 func modeFromArgs(args string) string {
 	words := strings.Fields(args)
@@ -121,13 +111,18 @@ func (a *App) inboxMode(ctx context.Context, p HookPayload) string {
 
 // coordinatorSkip 은 이 세션을 조정 세션(사람이 띄운 claude 세션 - 받는 소켓이 있다)으로 치지 않을 까닭이다(칠 것이면 ""). 소켓도
 // 함께 낸다. 로컬 받는 곳 적기(receiverTurn)와 배너 첫 줄의 꼬리(조정 역할)가 같이 쓴다. 판정은 judge.CoordinatorWhy 하나다 - 여기는
-// 이 프로세스의 환경을 로컬 관측(CoordLocal)으로 옮기는 겉이다(서버의 사다리 후보와 같은 함수).
-func coordinatorSkip(env func(string) (string, bool), harness string) (socket, why string) {
-	attended := sessionAttended(env)
-	sock, _ := env(EnvMessagingSocket)
+// 이 프로세스의 관측을 로컬 관측(CoordLocal)으로 옮기는 겉이다(서버의 사다리 후보와 같은 함수). 사람이 연 세션인가는 사람 손 판정의
+// 라우팅 값이다(a.routingAttended - 훅당 한 번 잰 값, 모름은 옛 규칙). claude 가 아닌 하네스는 재지 않는다(하네스 검사가 먼저 거절한다).
+func (a *App) coordinatorSkip() (socket, why string) {
+	var attended *bool
+	if a.harness == model.HarnessClaude {
+		v := a.routingAttended()
+		attended = &v
+	}
+	sock, _ := a.env(EnvMessagingSocket)
 	sock = strings.TrimSpace(sock)
 	v := judge.CoordinatorWhy(judge.CoordinatorInput{
-		Source: judge.CoordLocal, Harness: harness, Attended: &attended, HasSocket: sock != "",
+		Source: judge.CoordLocal, Harness: a.harness, Attended: attended, HasSocket: sock != "",
 	})
 	if !v.OK() {
 		return "", v.Why
@@ -169,8 +164,8 @@ func (a *App) launchObservation(ctx context.Context) launchObs {
 	}
 	var o launchObs
 	if a.harness == model.HarnessClaude {
-		attended := sessionAttended(a.env)
-		o.Observed, o.Attended = true, &attended
+		// 사람 손 판정의 원장 값이다: 모름이면 nil - 세션 열기가 띄움 기록(MarkLaunched)을 건너뛰어 앞 값을 덮지 않는다.
+		o.Observed, o.Attended = true, a.human().Verdict.Attended()
 		o.Rel = a.launchRel(ctx)
 	}
 	a.launch = &o
@@ -368,7 +363,7 @@ func (a *App) receiverTurn(p HookPayload) receiverTurn {
 	if !agentSupported {
 		return receiverTurn{}
 	}
-	sock, why := coordinatorSkip(a.env, a.harness)
+	sock, why := a.coordinatorSkip()
 	cc := a.ccSessionID(p.SessionID)
 	server := a.cli.Endpoint.Server
 	if why != "" || !ccShape.MatchString(cc) || server == "" {
@@ -409,8 +404,12 @@ func (a *App) registerReceiver(ctx context.Context, t receiverTurn, event, fdSes
 			return recvFailed
 		}
 		obs := a.launchObservation(ctx)
+		// ★ 받는 곳의 attended 는 라우팅 값이다(띄움 관측의 원장 값이 아니다): 이 기록은 coordinatorSkip 을 지난 세션만 쓰고, fd agent 가
+		// 그대로 서버 사다리 후보로 올린다(scanSessions 는 다시 판정하지 않는다). 모름을 nil 로 실으면 서버가 옛 등록 호환(legacy_row)으로
+		// 읽어 판정이 로컬과 갈린다.
+		attended := a.routingAttended()
 		reg = sessionReg{CC: t.cc, FdSession: fdSession, Socket: t.socket, SockID: &id, Mode: mode(), Project: a.proj.ID,
-			Worktree: a.proj.Worktree, LaunchObserved: obs.Observed, LaunchRel: obs.Rel, Attended: obs.Attended}
+			Worktree: a.proj.Worktree, LaunchObserved: obs.Observed, LaunchRel: obs.Rel, Attended: &attended}
 	}
 	res, err := regApply(t.dir, event, t.k, reg, a.now())
 	if err != nil {

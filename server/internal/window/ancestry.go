@@ -1,6 +1,12 @@
 package window
 
-import "errors"
+import (
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
 
 // ErrUnsupported 는 이 플랫폼에서 계보를 읽을 수 없다는 뜻이다.
 //
@@ -36,4 +42,90 @@ func Ancestors(pid int, ppidOf func(int) (int, error), max int) []int {
 		cur = pp
 	}
 	return out
+}
+
+// ── 하네스 관측(사람 손 판정의 재료) ──
+
+// ProcSeal 은 하네스 관측이 읽는 OS 씰 셋이다. 시험이 가짜 프로세스 표를 꽂는다.
+type ProcSeal struct {
+	PPid func(int) (int, error)
+	Exec func(int) (string, error)
+	Argv func(int) ([]string, error)
+}
+
+// OSProcs 는 이 플랫폼의 씰이다(못 읽는 플랫폼은 셋 다 ErrUnsupported).
+func OSProcs() ProcSeal { return ProcSeal{PPid: PPidOf, Exec: ExecPathOf, Argv: ArgvOf} }
+
+// 관측 실패 까닭(ClaudeObs.Why)이다. 빈 글이면 하네스와 그 부모를 다 읽었다.
+const (
+	ClaudeNoPID       = "no_claude_pid"       // 환경에 CLAUDE_PID 가 없거나 pid 꼴이 아니다
+	ClaudeNotAncestor = "claude_not_ancestor" // 그 pid 가 이 프로세스의 조상 사슬에 없다(물려받은 남의 환경 · 미지원 플랫폼)
+	ClaudeNoParent    = "no_parent"           // 하네스의 부모 pid · 실행 경로를 못 읽었다(권한 · 사라짐)
+	ClaudeAdopted     = "adopted"             // 하네스의 부모가 pid 1 이다(부모가 죽어 입양됐다)
+	ClaudeBudget      = "budget"              // 예산 안에 못 끝냈다
+)
+
+// ClaudeObs 는 하네스(Claude Code) 프로세스 관측이다. PID 가 0 이면 하네스를 검증하지 못했다.
+//
+// Argv 는 하네스의 구조화된 argv 다(nil = 못 읽음). Host 는 하네스 **부모**의 실행 파일 경로다(빈 글 = 못 읽음 - Why 가 말한다).
+// Chain 은 이 프로세스에서 하네스까지의 pid 사슬이다(진단용).
+type ClaudeObs struct {
+	PID   int
+	Argv  []string
+	Host  string
+	Chain []int
+	Why   string
+}
+
+// ObserveClaude 는 환경이 알려 준 하네스 pid(claudeEnv - CLAUDE_PID 값)를 이 프로세스(self)의 조상 사슬로 검증하고, 그 하네스의 argv 와
+// 부모 실행 경로를 읽는다. 순수 함수다 - 프로세스 표는 seal 로 받는다.
+//
+// ★ 이름으로 「처음 만나는 claude」를 찾지 않는다. 환경은 자식에게 물려가므로 CLAUDE_PID 만 믿으면 남의 하네스를 잴 수 있고, 이름으로
+// 찾으면 claude 가 띄운 claude 에서 엉뚱한 쪽을 잡는다. 환경이 준 pid 가 **내 조상**일 때만 쓴다.
+// ★ argv 는 부모를 못 읽어도 낸다 - 「-p 로 띄운 무인 세션」은 부모 없이도 판정된다(judge.HumanDriven 의 규칙 2 가 규칙 3 앞이다).
+func ObserveClaude(self int, claudeEnv string, seal ProcSeal, maxDepth int) ClaudeObs {
+	pid, err := strconv.Atoi(strings.TrimSpace(claudeEnv))
+	if err != nil || pid <= 1 {
+		return ClaudeObs{Why: ClaudeNoPID}
+	}
+	chain := Ancestors(self, seal.PPid, maxDepth)
+	at := slices.Index(chain, pid)
+	if at < 0 {
+		return ClaudeObs{Why: ClaudeNotAncestor}
+	}
+	o := ClaudeObs{PID: pid, Chain: chain[:at+1]}
+	if argv, err := seal.Argv(pid); err == nil && len(argv) > 0 {
+		o.Argv = argv
+	}
+	pp, err := seal.PPid(pid)
+	switch {
+	case err != nil || pp <= 0:
+		o.Why = ClaudeNoParent
+		return o
+	case pp == 1:
+		o.Why = ClaudeAdopted
+		return o
+	}
+	host, err := seal.Exec(pp)
+	if err != nil || strings.TrimSpace(host) == "" {
+		o.Why = ClaudeNoParent
+		return o
+	}
+	o.Host = host
+	return o
+}
+
+// ObserveClaudeWithin 은 ObserveClaude 를 예산 budget 안에서만 기다린다. 넘으면 Why 가 ClaudeBudget 인 빈 관측이다(훅은 짧게 사는
+// 프로세스라 늦게 끝나는 고루틴은 그대로 버린다 - 결과는 안 쓴다).
+func ObserveClaudeWithin(budget time.Duration, self int, claudeEnv string, seal ProcSeal, maxDepth int) ClaudeObs {
+	done := make(chan ClaudeObs, 1)
+	go func() { done <- ObserveClaude(self, claudeEnv, seal, maxDepth) }()
+	t := time.NewTimer(budget)
+	defer t.Stop()
+	select {
+	case o := <-done:
+		return o
+	case <-t.C:
+		return ClaudeObs{Why: ClaudeBudget}
+	}
 }

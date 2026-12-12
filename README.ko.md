@@ -440,13 +440,21 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
 - **받는 곳 파일**: fd 훅(SessionStart · UserPromptSubmit)이 세션을 연 김에 `<상태 폴더>/sessions/<서버 이름>/<세션 id>.json` 에 그 세션의
   받는 곳을 적고, agent 는 그 파일로 서버가 고른 세션을 소켓에 잇는다. 넷이 모두 맞을 때만 적는다: 훅과 agent 가 **같은 상태 폴더**(같은
   `FD_STATE_DIR`) · 설정(`config.json`)에 **서버 항목**이 있음(`FD_URL` 만으로는 안 적는다 - 서버 이름이 폴더 이름이다) · **사람이 연**
-  Claude Code 세션(`CLAUDE_CODE_SESSION_ATTENDED=1` - `claude -p` · SDK 작업자 · 다른 하네스는 안 적는다) · `CLAUDE_CODE_MESSAGING_SOCKET`
+  Claude Code 세션(아래 「사람이 연 세션」 - `claude -p` · SDK 작업자 · 다른 하네스는 안 적는다) · `CLAUDE_CODE_MESSAGING_SOCKET`
   이 실제 소켓. 서버에 못 닿아 원장 세션 id 를 모르면 안 적고 다음 프롬프트가 다시 적는다. 세션이 끝나면(SessionEnd - `/clear` · 종료 · resume, 사유를 가리지 않는다) 끝 표지를 남기고, 죽은 세션의
   파일은 agent 가 한 시간 뒤 지운다. 폴더는 0700, 파일은 0600 이고 남의 것 · 심볼릭은 읽지 않는다. 받는 곳은 이 파일 하나다 - 원장에는
   적지 않고, 옛 보드 설정 폴더(`~/.config/flightdeck-board`)가 남아 있든 없든 같다. 결과는 조정 세션 배너 첫 줄 끝에 붙는다:
   ` · 이 세션: 프로젝트 조정(보드 알림 받는 곳 등록됨)` - 적을 자리가 아니면(설정에 서버 항목이 없다 · 서버에 못 닿아 세션 id 를 모른다 ·
   fd agent 가 못 도는 OS · 더 늦은 차례가 이미 적었다) `건너뜀`, 적으려다 못 했으면(폴더 · 잠금 · 쓰기 실패, 소켓 자리에 소켓이 없다)
   `등록 못 함` 이다. 「등록됨」은 agent 가 읽을 자리에 적었다는 것이지 울림 확인이 아니다 - agent 가 도는지는 `fd agent status` 다.
+- **사람이 연 세션**: 사람이 프롬프트를 치는 세션인가를 훅이 한 번 잰다. 터미널 대화형 세션(`CLAUDE_CODE_SESSION_ATTENDED=1`)은 예,
+  `claude -p` 로 띄운 세션은 아니오, 그리고 알려진 데스크톱 래퍼가 **직접** 띄운 세션(환경의 `CLAUDE_CODE_ENTRYPOINT` 와 그 Claude Code
+  프로세스 부모의 실행 파일 이름이 같은 짝 - 기본 `orca` · `orca-provider-exec`)도 예다. 래퍼 세션이 셸로 띄운 claude 는 부모가 셸이라
+  아니다(환경을 물려받아도). 훅은 환경의 `CLAUDE_PID` 가 자기 조상일 때만 그 프로세스를 잰다(macOS · 리눅스). 못 재면(윈도 · 권한)
+  「모름」이고, 모름은 원장의 띄움 기록을 덮지 않으며 받는 곳은 예전 규칙(`CLAUDE_CODE_SESSION_ATTENDED`, 없으면 entrypoint 가 `cli`)으로
+  정한다. 다른 래퍼를 더하려면 설정 폴더(`config.json` 옆)의 `human.json` 에 `{"human_wrappers":[{"entrypoint":"…","parent":"…"}]}`
+  또는 환경 `FD_HUMAN_WRAPPERS=entrypoint:부모실행파일`. 오판이면 `"human_driven": "legacy"`(또는 `~/.claude/settings.json` 의
+  `env.FD_HUMAN_DRIVEN=legacy`)로 예전 판정으로 돌아간다. `fd doctor` 의 이 머신 절이 판정 · 근거 · 사슬을 한 줄로 낸다.
 - **무엇이 울리나**: agent 는 60초마다(받는 곳 파일이 바뀌면 곧) 소켓에 아무것도 쓰지 않는 연결로 세션이 살아 있는지 재고, 살아 있는 세션
   목록을 서버에 맡긴다. 서버가 받는 계정마다 그 카드의 받는 세션 사다리(board/README 「세션에 알림」의 ① ~ ⑤ - 후보는 그 계정 기기들이 맡긴 살아 있는
   세션)에서 살아 있는 첫 칸을 고르면 그 세션이 있는 기기의 agent 가 그 세션에 한 줄을 쓴다. 서버 보드의 진행 화면 · 칸반 갈래 머리 · 카드

@@ -731,8 +731,8 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   잰다(깨진 UTF-8 · U+FFFD · 제어 문자와 줄 · 문단 구분자 · 역슬래시 · 앞뒤 `/` · 빈 성분 · `.` · `..` · 512 바이트 · 64 성분, 그리고 받은
   값이 `path.Clean` 으로 안 바뀌는가). 훅은 거기 걸리면 관측 실패(NULL)로 적고, 세션 열기는 거절하지 않고 배너 갈래만 안 싣는다(경고
   로그는 입구 · 사유 코드 · 바이트 수만 - 원문은 그 기기의 경로다). 기기 세션 목록 PUT 은 그 꼴을 못 지난 값을 400 `bad_sessions` 로
-  거절한다(아래 「기기 API」). fd 훅이 선언 하네스가 claude 일 때만 잰다(codex 훅은 부모 환경을 물려받는다 - 생략). `attended` 는 환경
-  (`CLAUDE_CODE_SESSION_ATTENDED`, 없으면 entrypoint), `launch_rel` 은 `CLAUDE_PROJECT_DIR` 에서 `git rev-parse --path-format=absolute
+  거절한다(아래 「기기 API」). fd 훅이 선언 하네스가 claude 일 때만 잰다(codex 훅은 부모 환경을 물려받는다 - 생략). `attended` 는 사람 손
+  판정(「14. 하네스 축」의 「⑥ 사람 손」 - 받는 곳 파일에는 라우팅 값), `launch_rel` 은 `CLAUDE_PROJECT_DIR` 에서 `git rev-parse --path-format=absolute
   --git-common-dir --show-prefix`, 그리고 **세션 워크트리에서 같은 명령을 같은 실행기로** 한 번 더(합계 2초 · 출력마다 4 KiB · 출력
   파이프 대기 200ms, 두 번 모두 훅 환경의 GIT_DIR · GIT_WORK_TREE · GIT_COMMON_DIR · GIT_INDEX_FILE · 개체 자리 ·
   GIT_CEILING_DIRECTORIES 를 지운 환경 - `gitreader.Env`, `measureLaunchRel`이 실행기 하나로 두 자리를 잰다 - 세션 쪽만 훅 환경을
@@ -820,7 +820,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     `actor_session` 을 싣고, 계획이 칸을 고른 뒤 그 칸에서 그 세션만 뺀다(아래 「계획」). 워크스페이스 루트는 전달 칸이지 받는 계정이 아니다.
   - **띄움 기록**(증분 030 - `session.launched_at` · `launched_rel` · `launched_attended` 와 부분 색인 `session_launched(project,
     launched_at)`): 「띄운」의 근거다. 세션 열기 요청(`POST /api/v1/sessions` - 신규 · 재개 둘 다)이 띄움 관측(`attended` - claude 의
-    SessionStart 훅만 싣는다)을 실었을 때만 **그 열기 Tx 안에서** 세 칸을 덮는다(`Tx.MarkLaunched` - 띄운 자리는 `CanonicalLaunchRel` 을
+    SessionStart 훅만 싣는다 - 사람 손 판정이 「모름」이면 안 싣는다)을 실었을 때만 **그 열기 Tx 안에서** 세 칸을 덮는다(`Tx.MarkLaunched` - 띄운 자리는 `CanonicalLaunchRel` 을
     못 지나면 NULL). 관측 없는 열기(MCP · CLI) · 받는 곳 적기 · 신호는 띄움이 아니다. 위 `launch_rel` · `attended` 와 칸을 따로 둔 까닭:
     그 둘은 받는 곳 소켓을 분류하던 관측이라 옛 받는 곳 적기 하나가 썼고(소켓 없는 세션은 비어 있었다 - 0.104 에서 그 길을 걷어 굳었다),
     띄움은 소켓과 무관한 사실이다 - 한 칸에 쓰는 자리 둘을 두면 한쪽이 다른 쪽의 뜻을 덮는다. 미상값 규칙은 한 줄이다(`judge.LaunchedCoordinator`): **하네스 claude 이고
@@ -6378,6 +6378,51 @@ trusted_hash` 로 0.137 도 똑같이 쓴다. ⚠️ 이 절의 앞선 초안은
 search·git·terminal·title·state·threads·config·auth·mcp·sandbox·updates·network·websocket·
 reachability) 어디에도 훅이 없다(전량 확인). codex 를 호출해서 확인하는 설계는 값이 0이고,
 이 침묵을 잡을 자리는 `fd doctor` 뿐이다.
+
+### ⑥ 사람 손 — 사람이 프롬프트를 치는 세션인가 (2026-12-12)
+
+「사람이 연 세션」(받는 곳 파일 · 조정 세션 배너 · 띄움 기록의 `attended`)은 하네스의 입력 모드가 아니라 **사람이 프롬프트를 치는가**로
+판정한다. `CLAUDE_CODE_SESSION_ATTENDED` 는 입력 모드만 말한다: 데스크톱 래퍼는 stream-json 으로 claude 를 띄우므로 사람이 치는 세션도
+`0` 이다. 그렇다고 값을 넓히면 래퍼 세션이 띄운 `claude -p` 작업자까지 조정 세션이 된다 - 래퍼의 환경(`CLAUDE_CODE_ENTRYPOINT` 따위)은
+모든 자손에게 물려가므로 환경만으로는 둘을 못 가른다.
+
+**관측(훅 프로세스 하나에 한 번 - `App.human`).** 훅은 환경의 `CLAUDE_PID` 가 **자기 조상 사슬에 있을 때만** 그 pid 를 하네스로 믿고
+(`window.ObserveClaude` - 이름으로 「처음 만나는 claude」를 찾지 않는다, 깊이 24 · 예산 50ms), 그 하네스의 **구조화된 argv** 와 **부모의
+실행 파일 경로**를 읽는다. darwin 은 `sysctl kern.proc.pid` · `kern.procargs2`(첫 칸이 실행 경로 - `ps comm` 은 16자에서 잘린다), 리눅스는
+`/proc/<pid>/stat` · `exe` · `cmdline`, 그 밖(윈도 등)은 `ErrUnsupported` 다. darwin 의 시작 시각(`StartedOf`)은 아직 안 읽는다 - 그 값이
+나오는 순간 창 비콘이 darwin 에서 심기기 시작하므로 따로 켤 일이다.
+
+**판정(`judge.HumanDriven` - 순수 함수, 위에서 처음 맞는 것).**
+
+1. `ATTENDED == "1"` → 예(`env`). 하네스는 자기 값을 스스로 정해 대화형 세션 안에서 띄운 `claude -p` 의 훅에는 `0` 이 온다 - 상속으로
+   새지 않으므로 좁히지 않는다.
+2. argv 의 옵션 토큰(`--` 앞, 낱말 하나가 정확히)에 `-p` · `--print` → 아니오(`print`). 프롬프트는 argv 한 칸에 통째로 오므로 글 속의
+   `-p` 는 옵션이 아니다.
+3. 하네스 · 그 부모를 못 쟀거나 부모가 입양 뿌리(`launchd` · `init` · `systemd`) → 모름(`unobserved`).
+4. entrypoint 와 부모 실행 파일의 basename 이 **같은 래퍼 짝**에 둘 다 맞음 → 예(`wrapper`). 기본 짝은 `orca` · `orca-provider-exec`
+   하나이고, 셸로 띄운 claude 는 부모가 셸이라 안 맞는다(entrypoint 를 물려받아도).
+5. 그 밖 → 옛 규칙(`legacy` - `ATTENDED` 가 있으면 그 값, 없으면 entrypoint 가 `cli` 인가).
+
+`CLAUDE_CODE_CHILD_SESSION` 은 안 쓴다 - claude 가 자기 자식(훅 · 셸)에게 늘 `1` 로 주어 아무것도 못 가른다. 래퍼가 자기 세션에 스스로
+넣는 프롬프트(자동 실행 · 다른 세션이 보낸 글)는 세션 단위 신호로 사람 글과 못 가른다 - 같은 세션이기 때문이다. 그것은 프롬프트
+단위의 출처가 가를 몫이고, 세션 단위 거짓 양성의 피해는 라우팅(받는 곳)뿐이다.
+
+**쓰는 법(모름의 규율).** 띄움 기록(`MarkLaunched`)은 예 → 참, 아니오 → 거짓, **모름 → 관측을 안 싣는다**(세션 열기가 띄움 기록을
+건너뛰어 앞 값을 덮지 않는다). 받는 곳 · 배너(조정 세션인가 - `coordinatorSkip`)는 모름이면 옛 규칙의 값으로 메운다(오늘 동작 그대로).
+받는 곳 파일의 `attended` 는 이 라우팅 값이다 - fd agent 는 그 파일을 다시 판정하지 않고 그대로 서버 사다리 후보로 올리므로, 모름을
+NULL 로 실으면 서버가 옛 등록 호환으로 읽어 로컬 판정과 갈린다. SessionStart 에서 `coordinatorSkip` 이 여러 번 불려도 하네스 관측은
+한 번이다(값이 갈리면 받는 곳 등록과 띄움 기록이 어긋난다). 판정은 라우팅만 가르고 권한 근거가 아니다 - 같은 기기 자격을 나눠 쓰는
+프로세스의 자기 관측이다.
+
+**설정.** 래퍼 짝은 설정 폴더(`config.json` 옆)의 `human.json`(`{"human_wrappers":[{"entrypoint":"…","parent":"…"}]}`)이나 환경
+`FD_HUMAN_WRAPPERS=entrypoint:부모실행파일[,…]` 로 **더한다**(기본은 못 뺀다). 끄는 손잡이는 `human.json` 의 `"human_driven": "legacy"`
+또는 환경 `FD_HUMAN_DRIVEN=legacy` 이고(환경이 이긴다), 그러면 하네스를 재지 않고 규칙 5 하나로 판정한다. 환경은
+`~/.claude/settings.json` 의 `env` 로 준다 - 데스크톱 래퍼는 셸 프로필을 안 읽는다. `config.json` 에 두지 않는 까닭: 그 파일은 옛 판 ·
+새 판 `fd setup` 이 판 1 꼴로 다시 써 모르는 칸이 지워진다. `human.json` 은 fd 가 읽기만 한다. `fd doctor` 의 이 머신 절이 판정 · 근거 ·
+하네스까지의 사슬(실행 파일 basename) · 받는 소켓 유무를 한 줄로 낸다.
+
+**언제 듣나.** 이미 떠 있는 세션의 띄움 기록은 다음 SessionStart(재개 포함)에서 바로잡히고, 받는 곳은 다음 프롬프트에 고쳐진다. 이미
+적힌 사람 차례를 소급해 바꾸지 않는다.
 
 ### 아직 아님
 

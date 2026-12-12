@@ -515,7 +515,7 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	//   끌어오면 그 화면이 멤버 수만큼 길어지고, 배너는 사람이 안 부른 자리라 길어지면
 	//   그대로 소음이 된다 — 워크스페이스 한 줄은 RenderBoard 의 배너가 이미 낸다.
 	// 배너 첫 줄의 조정 역할: 이 프로세스가 조정 세션이고(로컬 관측) 이번 열기가 띄운 자리를 서버에서 갈래로 받았을 때만(캐시 아님).
-	if _, why := coordinatorSkip(a.env, a.harness); why == "" && err == nil && !stale {
+	if _, why := a.coordinatorSkip(); why == "" && err == nil && !stale {
 		in.FirstLineTail = coordinatorBannerTail(res.Launch, recv)
 	}
 
@@ -529,7 +529,7 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 		in.Board = mcpsrv.RenderBoard(v, mcpsrv.BoardRenderOptions{Self: in.SessionID, Now: a.now()})
 		in.BoardStale = !reachable
 		in.Asks, in.Blocked = v.Asks, v.Blocked
-		if _, why := coordinatorSkip(a.env, a.harness); why == "" && fresh {
+		if _, why := a.coordinatorSkip(); why == "" && fresh {
 			in.FirstLineTail += subprojectBannerTail(v.SubprojectHealth) // 캐시된 보드의 낡음은 지금 경고가 아니다
 		}
 	}

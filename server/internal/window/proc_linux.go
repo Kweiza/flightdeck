@@ -63,6 +63,27 @@ func StartedOf(pid int) (string, error) {
 	return f[19], nil
 }
 
+// ExecPathOf 는 /proc/<pid>/exe 가 가리키는 실행 파일 경로다. ps comm 은 15자에서 잘려 쓰지 않는다.
+func ExecPathOf(pid int) (string, error) {
+	p, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+	if err != nil {
+		return "", fmt.Errorf("/proc/%d/exe 를 못 읽었다: %w", pid, err)
+	}
+	return p, nil
+}
+
+// ArgvOf 는 /proc/<pid>/cmdline 을 NUL 로 가른 구조화된 argv 다(끝 NUL 하나만 뗀다 - 빈 인자는 빈 문자열로 남는다).
+func ArgvOf(pid int) ([]string, error) {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err != nil {
+		return nil, fmt.Errorf("/proc/%d/cmdline 을 못 읽었다: %w", pid, err)
+	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("/proc/%d/cmdline 이 비었다(좀비 · 커널 스레드)", pid)
+	}
+	return strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00"), nil
+}
+
 // statFields 는 /proc/<pid>/stat 을 3번 필드부터 자른 조각으로 낸다.
 func statFields(pid int) ([]string, error) {
 	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")

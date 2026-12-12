@@ -526,7 +526,7 @@ fd agent run             # run it in the foreground without a service (ends on C
   `<state folder>/sessions/<server name>/<session id>.json` as they open the session, and the agent uses that file to reach the
   session the server picked. They write only when all four hold: the hooks and the agent use **the same state folder** (the same
   `FD_STATE_DIR`) · the settings (`config.json`) have a **server entry** (`FD_URL` alone is not enough - the server name is the
-  folder name) · a **person opened** the Claude Code session (`CLAUDE_CODE_SESSION_ATTENDED=1` - not `claude -p`, SDK workers or
+  folder name) · a **person opened** the Claude Code session (see "Person-opened sessions" below - not `claude -p`, SDK workers or
   other harnesses) · `CLAUDE_CODE_MESSAGING_SOCKET` is a real socket. If the server is unreachable and the ledger session id is
   unknown, nothing is written and the next prompt writes it. When the session ends (SessionEnd - `/clear` · exit · resume, whatever the reason) it leaves an end marker, and the agent removes a dead session's
   file after an hour. Folders are 0700, files 0600, and someone else's file or a symlink is not read. This file is the only
@@ -537,6 +537,17 @@ fd agent run             # run it in the foreground without a service (ends on C
   a later turn already wrote it), `등록 못 함` (could not register) when writing failed (folder · lock · write failure, no socket at
   the socket path). "Registered" means it was written where the agent reads, not that a ring was confirmed - whether the agent runs
   is `fd agent status`.
+- **Person-opened sessions**: the hook measures once whether a person types the prompts in this session. An interactive terminal
+  session (`CLAUDE_CODE_SESSION_ATTENDED=1`) is yes, a session launched with `claude -p` is no, and a session launched **directly** by
+  a known desktop wrapper (the environment's `CLAUDE_CODE_ENTRYPOINT` and the executable name of that Claude Code process's parent
+  form one pair - default `orca` · `orca-provider-exec`) is also yes. A claude the wrapper session starts from a shell is not, because
+  its parent is the shell (even though it inherits the environment). The hook measures that process only when the environment's
+  `CLAUDE_PID` is its own ancestor (macOS · Linux). If it cannot measure (Windows · permissions) the answer is "unknown": unknown does
+  not overwrite the ledger's launch record, and the receiver falls back to the old rule (`CLAUDE_CODE_SESSION_ATTENDED`, else whether
+  the entrypoint is `cli`). To add another wrapper, put `{"human_wrappers":[{"entrypoint":"…","parent":"…"}]}` in `human.json` in the
+  settings folder (next to `config.json`) or set `FD_HUMAN_WRAPPERS=entrypoint:parent-executable`. If it misjudges,
+  `"human_driven": "legacy"` (or `env.FD_HUMAN_DRIVEN=legacy` in `~/.claude/settings.json`) returns to the old judgment. The "this
+  machine" section of `fd doctor` prints the verdict, its reason and the chain on one line.
 - **What rings**: every 60 seconds (right away when a receiver file changes) the agent checks whether each session is alive with a
   connection that writes nothing to the socket, and hands the list of live sessions to the server. When the server picks, for each
   receiving account, the first live rung of that card's receiving-session ladder (① - ⑤ in board/README "Telling sessions" - the

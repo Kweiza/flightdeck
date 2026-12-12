@@ -39,6 +39,8 @@ type App struct {
 	// launch 는 이 프로세스의 띄운 자리 · 사람이 연 세션인가 관측이다(launchObservation 이 한 번 재어 둔다 - 훅 하나가 세션 열기와
 	// 로컬 받는 곳 적기에 같은 관측을 싣는다). nil 이면 아직 안 쟀다.
 	launch *launchObs
+	// humanRes 는 이 프로세스의 사람 손 판정이다(human 이 한 번 재어 둔다 - 받는 곳 · 배너 · 띄움 관측이 같은 값을 쓴다). nil 이면 아직 안 쟀다.
+	humanRes *humanResult
 	// lang 은 훅이 세션에 넣는 글의 언어다(FD_LANG). 훅 stdout 은 JSON 계약이라
 	// 줄 단위 writer 로 못 감싸고, JSON 을 만들기 전의 글에 입힌다(hook.go).
 	lang       lang.Lang
