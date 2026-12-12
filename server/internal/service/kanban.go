@@ -98,6 +98,41 @@ type KanbanCard struct {
 	// Thumbs 는 칸반 카드의 그림 썸네일이다(본문 그림 줄 가운데 이 카드의 참조가 있고 저장된 바이트가 그림인 것, 앞 KanbanThumbsMax 개 -
 	// kanbanThumbs). 칸반 한 장(board.json)만 싣는다. 없으면 null, 참조 대조를 못 읽었으면 null 이고 실패 한 줄(attachments)이다.
 	Thumbs []KanbanMedia `json:"thumbs"`
+	// Delivery 는 「전달 미확인」 표지다: 이 카드의 보드 답이 받을 대화에 출력 시도만 judge.DeliveryBadgeEmits 번 이상 되고 수령이 없다
+	// (store.UnconfirmedDeliveries - 놓침을 사람이 본다). 칸반 한 장(board.json)만 싣는다. 없으면 null, 못 읽었으면 null 이고 실패 한
+	// 줄(deliveries)이다.
+	Delivery *KanbanDelivery `json:"delivery_unconfirmed"`
+}
+
+// KanbanDelivery 는 카드의 「전달 미확인」 전달 줄 하나다(출력 시도가 가장 많은 것).
+type KanbanDelivery struct {
+	ID         string    `json:"id"`
+	EmitCount  int64     `json:"emit_count"`
+	LastEmitAt time.Time `json:"last_emit_at"`
+}
+
+// axisDeliveries 는 보드 답 전달 상태의 파생 축이다(못 읽으면 「전달 미확인」 표지를 모른다 - 「다 닿았다」가 아니다).
+const axisDeliveries = "deliveries"
+
+// kanbanDeliveries 는 칸반 카드마다 「전달 미확인」 표지를 싣는다(열린 전달 줄만 센다 - 카드 상태와 무관하다).
+func (s *Service) kanbanDeliveries(ctx context.Context, project string, cards []KanbanCard, d *derive) {
+	ids := make([]string, 0, len(cards))
+	for _, c := range cards {
+		ids = append(ids, c.ID)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	rows, err := s.st.UnconfirmedDeliveries(ctx, project, ids)
+	if err != nil {
+		d.fail(axisDeliveries, err)
+		return
+	}
+	for i := range cards {
+		if r, ok := rows[cards[i].ID]; ok {
+			cards[i].Delivery = &KanbanDelivery{ID: r.ID, EmitCount: r.EmitCount, LastEmitAt: r.LastEmitAt}
+		}
+	}
 }
 
 // KanbanAfter 는 선행 조건 하나다 - Item · Job · SHA 셋 중 정확히 하나가 찬다. 카드 선행이면 프로젝트를 늘 채운다(원장의 「빈 값 = 같은
@@ -235,6 +270,7 @@ func (s *Service) KanbanQuery(ctx context.Context, in BoardQueryInput) (KanbanVi
 	s.setUnfilled(project, q.owed)
 	view.Sent = s.kanbanSent(ctx, project, q.view.At, q.d)
 	s.kanbanThumbs(ctx, project, view.Cards, q.d)
+	s.kanbanDeliveries(ctx, project, view.Cards, q.d)
 	view.Derived = q.d.result(q.view.At)
 	return view, nil
 }

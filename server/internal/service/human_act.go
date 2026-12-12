@@ -765,7 +765,7 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 		return err
 	}
 	if in.chat() && !an.Closed && board.ClosesOnChatAnswer(cur.Labels) {
-		if res.CloseSkipped, err = s.closeAnsweredAsk(t, az.actor, cur, in.Session, at); err != nil {
+		if res.CloseSkipped, err = s.closeAnsweredAsk(t, az.actor, cur, in.Session, store.CloseViaChat, at); err != nil {
 			return err
 		}
 	}
@@ -796,9 +796,10 @@ func checkPickedIn(in HumanActInput, body string, options []string) error {
 	return nil
 }
 
-// closeAnsweredAsk 는 채팅이 연 물음 카드(board.ClosesOnChatAnswer)를 그 대화의 답과 같은 Tx 에서 닫는다 - 답을 친 대화가 곧 받는 쪽이라 전달
-// 단계가 없다. 남이 쥔 카드면 닫지 않고 그 까닭을 낸다(부수 쓰기의 거절이 본체 - 답 기록 - 를 되감지 않게).
-func (s *Service) closeAnsweredAsk(t *store.Tx, p auth.Principal, cur model.Item, session string, at time.Time) (string, error) {
+// closeAnsweredAsk 는 채팅 · 도구가 연 물음 카드(board.ClosesOnChatAnswer)를 답이 그 물은 대화에 닿은 쓰기와 같은 Tx 에서 닫는다: 그 대화의
+// 채팅 답(via store.CloseViaChat - 답을 친 대화가 곧 받는 쪽이라 전달 단계가 없다), 또는 보드 답의 수령(store.CloseViaDelivery -
+// DeliveryReceived). 남이 쥔 카드면 닫지 않고 그 까닭을 낸다(부수 쓰기의 거절이 본체 - 답 · 수령 기록 - 를 되감지 않게).
+func (s *Service) closeAnsweredAsk(t *store.Tx, p auth.Principal, cur model.Item, session, via string, at time.Time) (string, error) {
 	held, err := t.Claimed(cur.Project, cur.ID)
 	if err != nil {
 		return "", err
@@ -807,6 +808,6 @@ func (s *Service) closeAnsweredAsk(t *store.Tx, p auth.Principal, cur model.Item
 		return "선점 중인 카드라 닫지 않았다 - 답은 적었다", nil
 	}
 	_, err = t.CloseItem(model.ItemRef{Project: cur.Project, Item: cur.ID}, model.ItemDone, "",
-		store.Closer{Via: store.CloseViaChat, Actor: p, SessionID: session, At: at})
+		store.Closer{Via: via, Actor: p, SessionID: session, At: at})
 	return "", err
 }

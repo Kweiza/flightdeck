@@ -607,12 +607,14 @@ func (at askedTurn) open() judge.AskedOpen {
 // RecordHumanAct 는 사람 동작(고르기 · 했어) 노트 judgmentID 가 항목에 남았다는 기록을 같은 트랜잭션에 넣는다. 어떤 노트가 사람
 // 동작인지는 부른 쪽(service 의 board.HumanNoteAct)이 가린다.
 func (t *Tx) RecordHumanAct(project, itemID, judgmentID, act string) error {
-	return t.RecordHumanActAs(project, itemID, judgmentID, act, HumanActMeta{})
+	_, err := t.RecordHumanActAs(project, itemID, judgmentID, act, HumanActMeta{})
+	return err
 }
 
 // RecordHumanActAs 는 RecordHumanAct 에 출처(meta - 채팅이면 쓴 대화 · 순번 · 해석 · 가린 인용)를 싣는다. 출처 칸은 동작 기록 payload 에만
-// 남는다 - 읽기는 humanActMetaOf 한 자리다(보드 · fd show · notices 의 최근 고름 · /act 의 「같은 대화의 나중 말」 판정).
-func (t *Tx) RecordHumanActAs(project, itemID, judgmentID, act string, meta HumanActMeta) error {
+// 남는다 - 읽기는 humanActMetaOf 한 자리다(보드 · fd show · notices 의 최근 고름 · /act 의 「같은 대화의 나중 말」 판정). 그 기록의 id 를
+// 낸다(보드 답 전달 줄이 어느 고르기인지 가리키는 값 - EnqueueAnswerDelivery).
+func (t *Tx) RecordHumanActAs(project, itemID, judgmentID, act string, meta HumanActMeta) (int64, error) {
 	return t.recordHumanActAt(time.Now(), false, project, itemID, judgmentID, act, meta, nil)
 }
 
@@ -653,7 +655,7 @@ func metaOfTurn(h model.HumanTurn) HumanActMeta {
 //
 // carry 가 nil 이 아니면 이동이 이어 남기는 기록이다: 옛 차례의 물은 세션 칸과 경계 표지를 싣는다(turnMark).
 func (t *Tx) recordHumanActAt(at time.Time, atUnknown bool, project, itemID, judgmentID, act string, meta HumanActMeta,
-	carry *turnMark) error {
+	carry *turnMark) (int64, error) {
 	fields := map[string]any{"judgment": judgmentID, "mode": act}
 	if atUnknown {
 		fields["at_unknown"] = true
@@ -664,9 +666,9 @@ func (t *Tx) recordHumanActAt(at time.Time, atUnknown bool, project, itemID, jud
 	}
 	body, err := humanTurnPayload(itemID, fields)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return t.insertEvent(at, project, "", EventItemHumanAct, body)
+	return t.insertEventID(at, project, "", EventItemHumanAct, body)
 }
 
 // HumanTurn 은 쓰기 트랜잭션 안에서 읽은 항목의 사람 차례 세대다(잠금 아래의 재판정).
@@ -947,5 +949,6 @@ func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 		note = old.Note.ID // 이긴 노트를 그대로 가리킨다 - 옮긴 뒤에도 고른 보기가 같다
 	}
 	at, unknown := oldAt.BackAt(it.CreatedAt, time.Now().UTC())
-	return t.recordHumanActAt(at, unknown, toProject, itemID, note, act, metaOfTurn(old), &mark)
+	_, err = t.recordHumanActAt(at, unknown, toProject, itemID, note, act, metaOfTurn(old), &mark)
+	return err
 }

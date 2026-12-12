@@ -36,7 +36,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 42
+const SchemaVersion = 43
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -1522,6 +1522,9 @@ var downVolatileTables = map[string]string{
 	// 대화의 띄움 관측(증분 041)은 물은 대화 사다리의 자격 재료다 - 비면 모든 대화가 부적격(모름)이고 다음 SessionStart 가 다시 채운다. 비우는
 	// 것이 옳기도 하다: 옛 판이 칸에만 남긴 띄움을 다시 올린 뒤 낡은 관측이 가리지 않는다.
 	"conversation_launch": "대화의 마지막 띄움 관측 - 비면 물은 대화 자격이 모름이고 다음 SessionStart 가 다시 채운다",
+	// 보드 답의 전달 상태(증분 043)는 받을 대화마다의 출력 시도 · 수령 표지다 - 42 는 이 표를 모르고 답은 계정 알림으로 그대로 닿는다. 비우면
+	// 다시 올린 뒤 그 전의 답은 전달 줄 없이(계정 알림만) 남는다. id 가 무작위라 다시 올린 원장이 옛 수령 표지의 번호를 다시 내지 않는다.
+	"answer_delivery": "보드 답의 전달 상태 - 비면 그 전의 답은 계정 알림으로만 닿고 다음 보드 고르기가 다시 채운다",
 }
 
 const observationVolatile = "기기마다의 관측 그림자 - 수집기의 다음 관측이 다시 채운다"

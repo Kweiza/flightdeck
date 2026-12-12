@@ -174,6 +174,10 @@ func TestMoveItemDefersForeignKeys(t *testing.T) {
 		// 카드 본문의 첨부 참조(증분 032 - 카드 좌표를 갖는다). 첨부 행 FK 는 없다.
 		pgExec(t, s, `INSERT INTO attachment_ref(sha256, project, item_id, name, created_at) VALUES (?, ?, ?, '', ?)`,
 			strings.Repeat("ab", 32), "from", "it", fmtTime(time.Now().UTC()))
+		// 보드 답의 전달 줄(증분 043 - 카드 좌표를 갖는다). 받을 대화는 세션 a 의 대화다.
+		pgExec(t, s, `INSERT INTO answer_delivery(id, project, item_id, turn, act_event_id, judgment_id, choice, machine_id, cc_session_id, state,
+			emit_count, created_at) SELECT 'abcdef012345', ?, ?, 1, 1, 'j', 'A', machine_id, cc_session_id, 'pending', 0, ? FROM session WHERE id = ?`,
+			"from", "it", fmtTime(time.Now().UTC()), a.ID)
 		if err := s.Tx(ctx, func(x *Tx) error {
 			rec, e := x.Notify(NotifyWrite{Project: "from", ItemID: "it", Kind: "comment"})
 			if e == nil && (rec == nil || rec.Targets != 1) {

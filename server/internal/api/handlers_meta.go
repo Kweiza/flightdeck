@@ -112,6 +112,10 @@ type HealthzBody struct {
 	// opts_hash · candidate · take_queue)과 정정 · 후보 동작, 여럿 고름(choices), 결과 칸 outcome 을 받는가다 - 능력 표지라 늘 참이다. 옛
 	// 서버는 모르는 칸을 버리고 보드 고르기로 적으므로 클라이언트는 이 표지가 있을 때만 채팅 답을 보낸다.
 	ActBinding bool `json:"act_binding"`
+	// Deliveries 는 이 서버가 보드 답의 전달 상태(notices asks 의 deliveries 칸 · POST /api/v1/deliveries/{id}/emitted · /received - 수령은
+	// 묻기 카드 닫기와 한 Tx)를 계정 알림 확인과 따로 두는가다 - 능력 표지라 늘 참이다. 옛 서버에는 그 칸 · 경로가 없다(404 no_route). 훅의
+	// 보드 답 주입 · 수령 보고는 이 칸이 참인 서버에서만 켠다.
+	Deliveries bool `json:"deliveries"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -252,6 +256,7 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		DecisionTurn:     true,
 		Asks:             true,
 		ActBinding:       true,
+		Deliveries:       true,
 		DeviceStreamV:    streamVersion,
 		Observations:     true,
 	}

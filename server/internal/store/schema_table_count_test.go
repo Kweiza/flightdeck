@@ -70,6 +70,7 @@ func declaredIn(t *testing.T, sources map[string]string) []string {
 // 표를 더하거나 지우는 단위는 **이 목록을 고친다.**
 var wantTables = []string{
 	"account",         // 증분 020 - 사람 계정(로그인 · 역할)
+	"answer_delivery", // 증분 043 - 보드 답 하나의 받을 대화 전달 상태(출력 시도 · 수령 · 닫기)
 	"attachment",      // 증분 032 - 첨부 바이트 하나를 올린 계정 하나
 	"attachment_ref",  // 증분 032 - 카드 · 판단이 첨부를 참조한다
 	"board_view",      // 증분 028 - 서버 보드의 저장된 보기(공용 · 개인)
@@ -129,7 +130,7 @@ var wantTables = []string{
 // 이름 목록을 통째로 못박는다(수만 세지 않는다). 표 하나를 지우고 하나를 더하면
 // 수는 그대로인데 데이터 모델은 달라지고, 그 변경이 리뷰에서 안 보이면 안 된다.
 //
-// PG 사다리의 선언(48)에서 증분이 걷은 표(1 - 038 의 session_inbox)를 뺀 것 = wantTables(47). DESIGN 「데이터 모델」 절의 「테이블 N개」가
+// PG 사다리의 선언(50)에서 증분이 걷은 표(1 - 038 의 session_inbox)를 뺀 것 = wantTables(49). DESIGN 「데이터 모델」 절의 「테이블 N개」가
 // 이 수다.
 func TestDeclaredTablesMatchDesign(t *testing.T) {
 	if got := pgDeclaredTables(t); !slices.Equal(got, wantTables) {

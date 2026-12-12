@@ -258,14 +258,16 @@ func TestActOnSessionRefusesBeforeAnyWrite(t *testing.T) {
 // accountWriteGate 는 사람이 치는 계정 쓰기(서브 프로젝트 정의 · 고정 · 카드 부모)가 함께 지나는 잠금 밖 관문 하나다 - 입구의 인가
 // (permit)와 actOnSession 을 그 순서로 부르고 그 밖의 일을 안 한다(authz.go). subprojectWriteGate · setParentGate 는 그것에 입구의
 // 거절 꼴만 실어 부르는 얇은 감싸개다. authorizeHumanActTx 는 사람 동작의 인가 진입점 하나다 - 계정 권한(authorizeHumanAct)과 채팅 답의 대화
-// 증명(judge.AsksProof - 세션 행이 그 기기 토큰의 것 · 지금 cc) · 물은 대화 관문을 차례로 잰다(그 밖의 일을 안 한다).
+// 증명(judge.AsksProof - 세션 행이 그 기기 토큰의 것 · 지금 cc) · 물은 대화 관문을 차례로 잰다(그 밖의 일을 안 한다). deliveryOfMine 은
+// 보드 답 전달 보고의 인가 진입점 하나다 - 같은 대화 증명(proveConversation)과 그 대화가 그 전달 줄의 받을 대화인가(judge.DeliveryMine)를
+// 잰다(그 밖의 일을 안 한다 - 판정의 대상인 전달 줄을 읽을 뿐이다).
 var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeRegistration", "AuthorizeReclaim", "CanActOnSession",
-	"authorizeHumanAct", "authorizeHumanActTx", "accountWriteGate", "subprojectWriteGate", "setParentGate"}
+	"authorizeHumanAct", "authorizeHumanActTx", "accountWriteGate", "subprojectWriteGate", "setParentGate", "deliveryOfMine"}
 
 // sessionWriteRoots 는 세션을 받는 store 쓰기에 닿는 서비스 공개 메서드 전부다 - 손으로 고른 것이 아니라 소스에서 낸 목록을 잠근
 // 것이다(TestSessionWritesAuthorizeFirst). 늘거나 줄면 빨개진다: 새 메서드면 인가가 앞서는지와 api 의 ownership_test.go 표를 함께 본다.
 var sessionWriteRoots = []string{
-	"AckNotification", "AddAsk", "AddItem", "AddWorkspace", "AmendItem", "Beat", "CutAfter", "DropItem", "Finish", "Handoff", "HumanAct", "Land",
+	"AckNotification", "AddAsk", "AddItem", "AddWorkspace", "AmendItem", "Beat", "CutAfter", "DeliveryReceived", "DropItem", "Finish", "Handoff", "HumanAct", "Land",
 	"LandLeave", "LandReport", "LeaveClaim", "MoveItem", "Note", "OpenSession", "Pick", "PinSubproject", "Prescriptions", "Reclaim", "ReclaimClaim",
 	"Rekey", "ReleaseLane", "ReleaseLaneRow", "ReviseSubprojects", "SetItemParent", "SetLabels", "SetState",
 }
@@ -275,6 +277,8 @@ var guardNotFirst = map[string]string{
 	"HumanAct": "사람 동작이다 - 판정의 대상(지금 주체 · 항목의 지금 담당자)을 쓰기 잠금 안에서 읽은 뒤에 판정하고, 그 앞은 읽기뿐이다(노트는 세션 없이 쓴다)",
 	"Handoff": "사람 동작이다 - 카드마다 판정의 대상(지금 주체 · 항목의 지금 담당자, 풀 쥠의 지금 점유자)을 쓰기 잠금 안에서 읽은 뒤에 판정하고, " +
 		"그 앞은 꼴 검증 · 점유 세션 신호 읽기뿐이다(넘기기는 세션 없이 쓴다)",
+	"DeliveryReceived": "꼴(400)을 인가보다 먼저 잰다 - 그 앞은 요청 칸만 보는 순수 판정이다(읽기 · 쓰기 0). 쓰기 Tx 의 첫 일이 인가(deliveryOfMine - " +
+		"대화 증명 · 받을 대화)이고, 그 뒤 묻기 카드 닫기가 보고하는 대화의 세션을 닫은 쪽으로 적는다",
 	"ReclaimClaim":   "REST · CLI 입구다 - 본체 Reclaim 을 기대값 · 키 없이 부르는 한 줄이고, 판정은 그 안에 있다",
 	"ReleaseLaneRow": "REST · CLI 입구다 - 본체 ReleaseLane 을 기대값 · 키 없이 부르는 한 줄이고, 판정은 그 안에 있다",
 	"Reclaim":        "사람 동작이다 - 판정의 대상(관측한 점유자)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",

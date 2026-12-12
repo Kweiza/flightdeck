@@ -533,16 +533,11 @@ func (s *Service) authorizeHumanActTx(ctx context.Context, t *store.Tx, in Human
 //     자신을 받을 대화로 세울 때만 지나고, 넘기기 재료를 낸다(쓰기는 판정이 끝난 뒤 같은 Tx 의 HandAsker). 닫힌 카드 · 끝난 차례는 맡지 않는다.
 //  4. 그 밖은 409 asker_only(넘겨받은 물은 세션이면 handed_off) - 다른 대화가 물은 카드에 이 대화가 답을 적지 않는다.
 func (s *Service) authorizeChatAnswer(ctx context.Context, t *store.Tx, p auth.Principal, in HumanActInput, it model.Item) (chatAuthz, error) {
-	authMachine := store.AuthMachineOf(p)
-	var row judge.CardSession
-	var found bool
-	if authMachine != "" {
-		var err error
-		if row, found, err = store.SessionConversationIn(ctx, t.Reader(), in.Session); err != nil {
-			return chatAuthz{}, err
-		}
+	row, why, err := proveConversation(ctx, t.Reader(), store.AuthMachineOf(p), in.Session, in.SessionCC)
+	if err != nil {
+		return chatAuthz{}, err
 	}
-	if why := judge.AsksProof(authMachine, row, found, in.SessionCC); why != "" {
+	if why != "" {
 		return chatAuthz{}, &HumanActForbiddenError{Action: in.Action,
 			Reason: fmt.Sprintf("채팅 답은 그 기기 토큰의 세션 행 · 그 행의 지금 대화(session · session_cc)로만 적는다(%s)", why)}
 	}

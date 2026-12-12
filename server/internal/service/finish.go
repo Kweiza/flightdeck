@@ -1186,7 +1186,11 @@ func (s *Service) addNoteTxAs(t *store.Tx, actor, itemID string, j model.Judgmen
 	cards := noteCards(saved)
 	if act := board.TurnAct(saved); act != "" {
 		for _, c := range cards {
-			if err := t.RecordHumanActAs(c.Project, c.Item, saved.ID, act, meta); err != nil {
+			actID, err := t.RecordHumanActAs(c.Project, c.Item, saved.ID, act, meta)
+			if err != nil {
+				return saved, nil, err
+			}
+			if err := enqueueChoiceDelivery(t, c, actID, saved, act, meta); err != nil {
 				return saved, nil, err
 			}
 		}
@@ -1212,6 +1216,22 @@ func (s *Service) addNoteTxAs(t *store.Tx, actor, itemID string, j model.Judgmen
 		}
 	}
 	return saved, first, nil
+}
+
+// enqueueChoiceDelivery 는 고르기 기록 하나의 보드 답 전달 줄을 같은 Tx 에 쓴다(store.EnqueueAnswerDelivery - 그 차례의 물은 대화가 있고 답을
+// 쓴 대화가 그 대화가 아닐 때만). 고르기가 남는 길(보드 /act · 옛 /judgments 노트 · 채팅 답)이 모두 이 한 자리(addNoteTxAs)를 지난다 - 한
+// 길만 걸면 다른 길의 답이 물은 대화에 안 닿는다. 했어는 답이 아니라 전달하지 않는다.
+func enqueueChoiceDelivery(t *store.Tx, c model.ItemRef, actID int64, note model.Judgment, act string, meta store.HumanActMeta) error {
+	if act != board.ActChoose {
+		return nil
+	}
+	w := store.DeliveryWrite{Project: c.Project, Item: c.Item, ActEvent: actID, Judgment: note.ID,
+		Choice: board.ChosenOf(model.HumanTurn{Acted: board.ActChoose, Note: &note}), At: note.At}
+	if model.HumanActVia(meta.Via) == model.HumanActViaChat {
+		w.WriterMachine, w.WriterCC = meta.Machine, meta.CC
+	}
+	_, err := t.EnqueueAnswerDelivery(w)
+	return err
 }
 
 // noteCards 는 노트가 건 카드들이다(링크 순, 같은 카드는 한 번 - 프로젝트가 비면 판단의 프로젝트).

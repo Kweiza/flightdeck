@@ -266,6 +266,12 @@ func ClassifyError(err error) Classified {
 		return c
 	}
 
+	// 보드 답 전달 보고(service.DeliveryEmitted · DeliveryReceived)의 거절. 모두 아무것도 쓰기 전이다. 상태 · 코드는 서비스가 정한 것 그대로다.
+	var delivery *service.DeliveryRefusedError
+	if errors.As(err, &delivery) {
+		return Classified{Status: delivery.Status, Code: delivery.Code, Message: delivery.Error(), Guidance: delivery.Guidance}
+	}
+
 	// 회수 셋(service.Reclaim · ReleaseLane · DropItem)의 꼴 거절 · 낡은 화면 거절. 둘 다 아무것도 쓰기 전이다.
 	var recoverBad *service.RecoverBadRequestError
 	if errors.As(err, &recoverBad) {

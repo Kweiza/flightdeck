@@ -1,0 +1,187 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+
+	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 보드 답의 전달 보고 - POST /api/v1/deliveries/{id}/emitted · /received. 받을 대화의 훅(분리 자식)이 출력 시도와 수령을 원장에 적는다.
+//
+// ★ 받을 대화만 쓴다: 요청의 (session, session_cc) 가 그 기기 토큰의 세션 행 · 그 행의 지금 대화여야 하고(proveConversation - notices 의
+//   asks · 채팅 답과 같은 증명), 그 대화가 그 전달 줄의 받을 대화여야 한다(judge.DeliveryMine). 증명이 안 서면 403, 남의 줄 · 없는 줄은
+//   둘 다 404 다(남의 대화에 전달 줄이 있는지를 알려 주지 않는다). 거절은 모두 쓰기 앞이다.
+// ★ 수령과 묻기 카드 닫기는 한 Tx 다 - 「받았는데 안 닫힘」 · 「닫혔는데 수령 없음」이 원장에 남지 않는다. 같은 수령의 되풀이는 쓰기 0 이다.
+// ★ 계정 알림의 확인과 독립이다: 이 보고는 알림 확인을 안 하고, 알림 확인은 전달 상태를 안 바꾼다(judge 의 delivery.go 머리).
+
+// DeliveryInput 은 전달 보고 하나다. 칸은 원값 그대로 쓴다(다듬으면 다른 대화의 줄을 친다).
+//   - ID: 전달 줄 id(수령 표지 #d<id> 의 값). Session · SessionCC: 보고하는 대화. Receipt: 수령 근거(received 만 - transcript · action).
+type DeliveryInput struct {
+	ID, Session, SessionCC, Receipt string
+}
+
+// DeliveryResult 는 전달 보고의 결과다(같은 Tx 에서 쓴 뒤 다시 읽은 줄). Unchanged 면 쓰지 않았다(끝난 줄 - 응답의 상태를 보고 그 줄의
+// 출력을 멈춘다). CloseSkipped 는 수령은 적었지만 묻기 카드를 닫지 못한 까닭이다(남이 쥔 카드).
+type DeliveryResult struct {
+	Delivery     store.Delivery `json:"delivery"`
+	Unchanged    bool           `json:"unchanged"`
+	CloseSkipped string         `json:"close_skipped,omitempty"`
+}
+
+// 전달 보고의 거절 코드다.
+const (
+	CodeDeliveryForbidden  = "delivery_forbidden"  // 403 - 대화 증명이 안 선다(기기 토큰 아님 · 남의 세션 행 · 지난 cc)
+	CodeDeliveryNotFound   = "not_found"           // 404 - 없는 줄 · 남의 대화 몫 줄
+	CodeDeliverySuperseded = "delivery_superseded" // 409 - 받을 대화가 바뀐 · 새 답이 덮은 줄의 수령
+	CodeDeliveryBadInput   = "bad_delivery"        // 400 - 보고하는 대화 칸이 없다 · 수령 근거 꼴이 아니다
+)
+
+// DeliveryRefusedError 는 전달 보고의 거절이다(쓰기 0). Status 는 HTTP 상태다.
+type DeliveryRefusedError struct {
+	Status                 int
+	Code, Reason, Guidance string
+}
+
+func (e *DeliveryRefusedError) Error() string { return "전달 보고 거절: " + e.Reason }
+
+// checkDeliveryInput 은 원장을 읽기 전에 잴 수 있는 꼴이다. 순수 함수다. received 면 수령 근거가 있어야 한다.
+func checkDeliveryInput(in DeliveryInput, received bool) error {
+	if in.ID == "" || in.Session == "" || in.SessionCC == "" {
+		return &DeliveryRefusedError{Status: http.StatusBadRequest, Code: CodeDeliveryBadInput,
+			Reason:   "전달 보고는 줄 id 와 보고하는 대화(session · session_cc)를 싣는다",
+			Guidance: "notices 의 asks.deliveries 가 준 id 와 그 대화의 session · session_cc 를 실어라."}
+	}
+	if received && !judge.ReceiptOK(in.Receipt) {
+		return &DeliveryRefusedError{Status: http.StatusBadRequest, Code: CodeDeliveryBadInput,
+			Reason:   fmt.Sprintf("모르는 수령 근거 %q 다", clip(in.Receipt, 32)),
+			Guidance: "receipt 는 transcript(대화 기록에서 수령 표지를 찾음) · action(그 대화가 카드에 동작함) 중 하나다."}
+	}
+	return nil
+}
+
+// DeliveryEmitted 는 받을 대화의 출력 시도 하나를 적는다(열린 줄 → emitted, 시도 수 +1). 끝난 줄이면 쓰기 0(Unchanged).
+func (s *Service) DeliveryEmitted(ctx context.Context, in DeliveryInput) (DeliveryResult, error) {
+	if err := checkDeliveryInput(in, false); err != nil {
+		return DeliveryResult{}, err
+	}
+	var out DeliveryResult
+	err := s.st.Tx(ctx, func(t *store.Tx) error {
+		d, err := s.deliveryOfMine(ctx, t, in)
+		if err != nil {
+			return err
+		}
+		step := judge.DeliveryEmitStep(d.State)
+		out.Unchanged = step.Unchanged
+		if !step.Unchanged {
+			if err := t.SetDeliveryEmitted(d.ID, s.now()); err != nil {
+				return err
+			}
+		}
+		return s.deliveryReread(t, d.ID, &out)
+	})
+	if err != nil {
+		return DeliveryResult{}, err
+	}
+	return out, nil
+}
+
+// DeliveryReceived 는 받을 대화의 수령을 적는다: 열린 줄을 받음(received)으로 끝내고, 그 카드가 묻기 카드(board.ClosesOnChatAnswer)면 같은
+// Tx 에서 닫는다(closed). 이미 받음 · 닫힘이면 쓰기 0(Unchanged - 같은 수령의 되풀이). 덮인 줄이면 409(쓰기 0). 판정은
+// judge.DeliveryReceiveStep 하나다(카드의 열림 · 선점은 이 Tx 에서 다시 읽은 값).
+func (s *Service) DeliveryReceived(ctx context.Context, in DeliveryInput) (DeliveryResult, error) {
+	if err := checkDeliveryInput(in, true); err != nil {
+		return DeliveryResult{}, err
+	}
+	p := principalOf(ctx)
+	var out DeliveryResult
+	err := s.st.Tx(ctx, func(t *store.Tx) error {
+		d, err := s.deliveryOfMine(ctx, t, in)
+		if err != nil {
+			return err
+		}
+		it, err := t.GetItem(d.Project, d.Item)
+		if err != nil {
+			return err
+		}
+		held, err := t.Claimed(d.Project, d.Item)
+		if err != nil {
+			return err
+		}
+		step := judge.DeliveryReceiveStep(d.State, board.ClosesOnChatAnswer(it.Labels), it.State.Closed(), held)
+		if step.Superseded {
+			return &DeliveryRefusedError{Status: http.StatusConflict, Code: CodeDeliverySuperseded,
+				Reason:   "받을 대화가 바뀌었거나 같은 카드의 새 답이 덮은 줄이다",
+				Guidance: "이 줄의 출력을 멈춰라 - 지금 받을 몫은 notices 의 asks.deliveries 에 있다."}
+		}
+		out.Unchanged = step.Unchanged
+		if step.Unchanged {
+			return s.deliveryReread(t, d.ID, &out)
+		}
+		now := s.now()
+		if err := t.SetDeliveryReceived(d.ID, step.Next, in.Receipt, now); err != nil {
+			return err
+		}
+		if s.deliveryCloseGap != nil {
+			if err := s.deliveryCloseGap(); err != nil {
+				return err
+			}
+		}
+		switch {
+		case step.Close:
+			skipped, err := s.closeAnsweredAsk(t, p, it, in.Session, store.CloseViaDelivery, now)
+			if err != nil {
+				return err
+			}
+			if skipped != "" { // 판정과 같은 Tx 라 선점은 그대로다 - 여기 닿으면 판정 재료와 닫기 재료가 어긋났다
+				return fmt.Errorf("전달 줄 %s 의 묻기 카드 닫기가 판정과 달리 건너뛰었다: %s", d.ID, skipped)
+			}
+		case step.Held:
+			out.CloseSkipped = "선점 중인 카드라 닫지 않았다 - 수령은 적었다"
+		}
+		return s.deliveryReread(t, d.ID, &out)
+	})
+	if err != nil {
+		return DeliveryResult{}, err
+	}
+	return out, nil
+}
+
+// deliveryOfMine 은 보고하는 대화의 증명(proveConversation)을 세운 뒤 그 대화 몫 전달 줄을 이 Tx 에서 읽는다. 증명 실패는 403, 없는 줄 ·
+// 남의 줄은 404 다(줄을 읽기 전에 증명부터 - 증명 없는 주체는 줄이 있는지 가늠하지 못한다).
+func (s *Service) deliveryOfMine(ctx context.Context, t *store.Tx, in DeliveryInput) (store.Delivery, error) {
+	row, why, err := proveConversation(ctx, t.Reader(), store.AuthMachineOf(principalOf(ctx)), in.Session, in.SessionCC)
+	if err != nil {
+		return store.Delivery{}, err
+	}
+	if why != "" {
+		return store.Delivery{}, &DeliveryRefusedError{Status: http.StatusForbidden, Code: CodeDeliveryForbidden,
+			Reason:   fmt.Sprintf("전달 보고는 그 기기 토큰의 세션 행 · 그 행의 지금 대화(session · session_cc)로만 한다(%s)", why),
+			Guidance: "받은 대화의 훅이 그 대화의 session · session_cc 로 보낸다 - 계정 기기 토큰(fd login)이 필요하다."}
+	}
+	d, found, err := t.DeliveryOf(in.ID)
+	if err != nil {
+		return store.Delivery{}, err
+	}
+	if !found || !judge.DeliveryMine(row, in.SessionCC, d.Machine, d.CC) {
+		return store.Delivery{}, &DeliveryRefusedError{Status: http.StatusNotFound, Code: CodeDeliveryNotFound,
+			Reason: "그런 전달 줄이 이 대화에 없다", Guidance: "notices 의 asks.deliveries 가 준 id 를 그 대화에서 그대로 보내라."}
+	}
+	return d, nil
+}
+
+// deliveryReread 는 같은 Tx 에서 쓴 뒤의 줄을 다시 읽어 out 에 싣는다.
+func (s *Service) deliveryReread(t *store.Tx, id string, out *DeliveryResult) error {
+	d, found, err := t.DeliveryOf(id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("전달 줄 %s 가 같은 Tx 에서 사라졌다", clip(id, 64))
+	}
+	out.Delivery = d
+	return nil
+}

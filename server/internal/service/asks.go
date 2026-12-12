@@ -55,6 +55,26 @@ type NoticeAsks struct {
 	QueueTruncated  bool        `json:"queue_takeable_truncated"`
 	RecentTruncated bool        `json:"recent_chosen_truncated"`
 	Unknown         bool        `json:"asks_unknown"`
+	// Deliveries 는 이 대화가 받을 보드 답 가운데 아직 안 닿은 것(전달 줄 pending · emitted - store.OpenDeliveriesIn)이다. 만든 순서다.
+	// DeliveriesTruncated 는 그 목록이 상한(judge.AsksCap)에 닿았다는 것이다(다른 목록과 같은 꼴 · 같은 상한 · 목록별 표지).
+	Deliveries          []AskDelivery `json:"deliveries"`
+	DeliveriesTruncated bool          `json:"deliveries_truncated"`
+}
+
+// AskDelivery 는 이 대화가 받을 보드 답 하나다(같은 읽기 스냅숏의 전달 줄 · 카드).
+//   - ID: 수령 표지(#d<id>)와 전달 보고(POST /api/v1/deliveries/{id}/emitted · /received)의 열쇠. Choice: 고른 답(여럿이면 묶음 열쇠).
+//   - State · EmitCount: 전달 상태(pending · emitted)와 출력 시도 수. ChosenAt: 그 답이 이 대화 몫이 된 때(고름 · 넘겨받음).
+//   - Closes: 수령하면 서버가 같은 Tx 에서 그 카드를 닫는다(채팅 · 도구가 연 묻기 카드). 거짓이면 작업 카드라 받은 대화가 pick 해 처리한다.
+type AskDelivery struct {
+	ID        string    `json:"id"`
+	Project   string    `json:"project"`
+	Item      string    `json:"item"`
+	Title     string    `json:"title"`
+	Choice    string    `json:"choice"`
+	State     string    `json:"state"`
+	EmitCount int64     `json:"emit_count"`
+	ChosenAt  time.Time `json:"chosen_at"`
+	Closes    bool      `json:"closes"`
 }
 
 // AskCard 는 물음 카드 하나다. 모두 같은 읽기 스냅숏의 값이다.
@@ -92,7 +112,7 @@ var askLabels = statusSpellings(judge.StatusHuman)
 
 // emptyAsks 는 목록이 빈 asks 칸이다(JSON 에서 null 이 아니라 빈 배열).
 func emptyAsks(forCC string) *NoticeAsks {
-	return &NoticeAsks{ForCC: forCC, Open: []AskCard{}, QueueTakeable: []AskCard{}, RecentChosen: []AskChosen{}}
+	return &NoticeAsks{ForCC: forCC, Open: []AskCard{}, QueueTakeable: []AskCard{}, RecentChosen: []AskChosen{}, Deliveries: []AskDelivery{}}
 }
 
 // NoticeAsks 는 대화 (session 행, cc) 몫의 물음이다. 쓰지 않는다. 증명이 안 서면 빈 목록 + 거절 표지, 읽기가 실패하거나 하위 기한을
@@ -125,15 +145,11 @@ func (s *Service) NoticeAsks(ctx context.Context, session, cc string) *NoticeAsk
 
 // noticeAsksIn 은 NoticeAsks 의 몸이다(한 읽기 스냅숏 t).
 func (s *Service) noticeAsksIn(ctx context.Context, t *store.Tx, authMachine, session, cc string, now time.Time) (*NoticeAsks, error) {
-	var row judge.CardSession
-	var found bool
-	if authMachine != "" {
-		var err error
-		if row, found, err = store.SessionConversationIn(ctx, t.Reader(), session); err != nil {
-			return nil, err
-		}
+	row, why, err := proveConversation(ctx, t.Reader(), authMachine, session, cc)
+	if err != nil {
+		return nil, err
 	}
-	if why := judge.AsksProof(authMachine, row, found, cc); why != "" {
+	if why != "" {
 		out := emptyAsks(AsksForCCRefused)
 		out.Refused = string(why)
 		return out, nil
@@ -146,7 +162,51 @@ func (s *Service) noticeAsksIn(ctx context.Context, t *store.Tx, authMachine, se
 	if err := a.recentChosen(ctx); err != nil {
 		return nil, err
 	}
+	if err := a.deliveries(ctx, row.Machine, cc); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// deliveries 는 deliveries 를 채운다: 대화 (machine, cc) 몫의 열린 전달 줄을 상한 + 1 줄까지 읽어 넘치면 잘림 표지를 세우고, 줄마다 카드의
+// 제목 · 묻기 카드 여부를 같은 스냅숏에서 읽는다(전달 줄은 카드 외래 키라 카드가 있다).
+func (a *asksRead) deliveries(ctx context.Context, machine, cc string) error {
+	rows, err := store.OpenDeliveriesIn(ctx, a.t.Reader(), machine, cc, judge.AsksCap+1)
+	if err != nil {
+		return err
+	}
+	if len(rows) > judge.AsksCap {
+		a.out.DeliveriesTruncated, rows = true, rows[:judge.AsksCap]
+	}
+	for _, d := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		it, err := a.t.GetItem(d.Project, d.Item)
+		if err != nil {
+			return err
+		}
+		a.out.Deliveries = append(a.out.Deliveries, AskDelivery{ID: d.ID, Project: d.Project, Item: d.Item,
+			Title: board.ClipRunes(it.Title, store.NotifyTitleRunes), Choice: d.Choice, State: d.State, EmitCount: d.EmitCount,
+			ChosenAt: d.CreatedAt, Closes: board.ClosesOnChatAnswer(it.Labels)})
+	}
+	return nil
+}
+
+// proveConversation 은 요청의 대화 증명이다(judge.AsksProof): 토큰의 기계 authMachine(store.AuthMachineOf - 기기 토큰이 아니면 빈 글)이면
+// 요청의 세션 행을 r 에서 읽어, 그 행이 그 기계 것이고 그 행의 지금 cc 가 밝힌 cc 와 같을 때만 선다. 선 대화를 쓰는 세 자리 - notices 의
+// asks(for_cc), 채팅 답(/act via chat), 보드 답 전달 보고(출력 시도 · 수령) - 가 이 하나를 지난다(같은 판정 · 같은 읽기). 기기 토큰이 아니면
+// 세션 행을 읽지 않는다(남의 세션 행이 있는지를 묻지 않는다).
+func proveConversation(ctx context.Context, r store.Reader, authMachine, session, cc string) (judge.CardSession, judge.AsksRefusal, error) {
+	var row judge.CardSession
+	var found bool
+	if authMachine != "" {
+		var err error
+		if row, found, err = store.SessionConversationIn(ctx, r, session); err != nil {
+			return judge.CardSession{}, "", err
+		}
+	}
+	return row, judge.AsksProof(authMachine, row, found, cc), nil
 }
 
 // asksRead 는 asks 한 번의 읽기 재료다(같은 스냅숏 t · 같은 부른 대화 · 같은 now).

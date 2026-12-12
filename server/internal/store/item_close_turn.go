@@ -32,10 +32,11 @@ const EventItemChildrenClosed = "item.children_closed"
 // 닫는 입구(Closer.Via). 이벤트에 실려 웹 폐기 · 세션의 마무리 · store 직접 호출을 가른다(알림 원장의 자기 알림 빼기가 이것과 행위자를
 // 본다).
 const (
-	CloseViaFinish = "finish" // 세션의 마무리(service 의 Finish)
-	CloseViaWeb    = "web"    // 화면의 항목 폐기
-	CloseViaDirect = "direct" // store 를 직접 부른 자리(시험 · 도구 - SetItemState · FinishItem)
-	CloseViaChat   = "chat"   // 채팅이 연 물음 카드를 그 대화의 답과 같은 Tx 에서 닫음(service 의 humanAnswerTx)
+	CloseViaFinish   = "finish"   // 세션의 마무리(service 의 Finish)
+	CloseViaWeb      = "web"      // 화면의 항목 폐기
+	CloseViaDirect   = "direct"   // store 를 직접 부른 자리(시험 · 도구 - SetItemState · FinishItem)
+	CloseViaChat     = "chat"     // 채팅이 연 물음 카드를 그 대화의 답과 같은 Tx 에서 닫음(service 의 humanAnswerTx)
+	CloseViaDelivery = "delivery" // 물음 카드를 보드 답의 수령과 같은 Tx 에서 닫음(service 의 DeliveryReceived)
 )
 
 // Closer 는 항목을 닫는 쪽이다: 입구 · 주체(행위자 이름 · 계정) · 세션(없으면 빈 글).

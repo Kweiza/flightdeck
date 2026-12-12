@@ -493,6 +493,9 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/v1/items/{id}/assign", s.handleAssignItem)
 	// 사람 동작(칸반의 고르기 · 했어 · 옮기기 · 댓글) - 꼬리표와 노트를 한 Tx 에서, 화면이 본 표지와 맞대고. handlers_items.go 의 actRequest.
 	mux.HandleFunc("POST /api/v1/items/{id}/act", s.handleHumanAct)
+	// 보드 답의 전달 보고(handlers_delivery.go) - 받을 대화의 훅이 출력 시도 · 수령을 적는다(수령은 묻기 카드 닫기와 한 Tx).
+	mux.HandleFunc("POST /api/v1/deliveries/{id}/emitted", s.handleDeliveryEmitted)
+	mux.HandleFunc("POST /api/v1/deliveries/{id}/received", s.handleDeliveryReceived)
 	// 본문 제자리 수정. 축은 title·body·paths 셋뿐이다 — handlers_items.go 의 amendRequest 참고.
 	mux.HandleFunc("POST /api/v1/items/{id}/amend", s.handleAmendItem)
 	// 조건부 개정(fd attach --backfill 전용) - 지금 본문 해시가 기대값일 때만. 옛 서버에는 이 경로가 없어 쓰기가 404 로 실패한다.

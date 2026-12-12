@@ -143,12 +143,12 @@ func TestNoticesCarryAsksOnlyForAProvenConversation(t *testing.T) {
 	if !ok || asks["for_cc"] != "refused" || asks["refused"] != "no_device" || asks["asks_unknown"] != false {
 		t.Fatalf("무인증 주체의 asks: %s", asked.Body.String())
 	}
-	for _, k := range []string{"open_truncated", "queue_takeable_truncated", "recent_chosen_truncated"} { // 목록마다 잘림 표지가 늘 있다
+	for _, k := range []string{"open_truncated", "queue_takeable_truncated", "recent_chosen_truncated", "deliveries_truncated"} { // 목록마다 잘림 표지가 늘 있다
 		if v, has := asks[k]; !has || v != false {
 			t.Errorf("거절된 asks 의 %s: %v(있음 %v)", k, v, has)
 		}
 	}
-	for _, k := range []string{"open", "queue_takeable", "recent_chosen"} {
+	for _, k := range []string{"open", "queue_takeable", "recent_chosen", "deliveries"} {
 		if v, ok := asks[k].([]any); !ok || len(v) != 0 {
 			t.Errorf("거절된 asks 의 %s 가 빈 배열이 아니다: %s", k, asked.Body.String())
 		}
@@ -171,5 +171,27 @@ func TestNoticesCarryAsksOnlyForAProvenConversation(t *testing.T) {
 	h := e.do(http.MethodGet, "/healthz", nil)
 	if v, ok := decodeBody(t, h)["asks"].(bool); !ok || !v {
 		t.Fatalf("healthz asks: %s", h.Body.String())
+	}
+	if v, ok := decodeBody(t, h)["deliveries"].(bool); !ok || !v {
+		t.Fatalf("healthz deliveries: %s", h.Body.String())
+	}
+}
+
+// 보드 답 전달 보고(POST /api/v1/deliveries/{id}/emitted · /received)는 대화 칸이 없으면 400 bad_delivery, 대화 증명이 안 서는 주체(여기서는
+// 무인증 - 기기 토큰이 아니다)는 줄이 있든 없든 403 delivery_forbidden 이다(줄이 있는지 가늠하지 못한다). 받을 대화 판정 · 상태 옮김은
+// service 의 delivery_test 가 잰다.
+func TestDeliveryRoutesRefuseBeforeTheLedger(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-dl-1")
+	for _, verb := range []string{"emitted", "received"} {
+		path := "/api/v1/deliveries/abcdef012345/" + verb
+		w := e.do(http.MethodPost, path, map[string]any{"session_id": sess}, withKey("dl-"+verb+"-1"))
+		if ev, _ := decodeBody(t, w)["error"].(map[string]any); w.Code != http.StatusBadRequest || ev["code"] != "bad_delivery" {
+			t.Errorf("%s 대화 칸 없음: %d %s, want 400 bad_delivery", verb, w.Code, w.Body.String())
+		}
+		w = e.do(http.MethodPost, path, map[string]any{"session_id": sess, "session_cc": "cc-dl-1", "receipt": "transcript"}, withKey("dl-"+verb+"-2"))
+		if ev, _ := decodeBody(t, w)["error"].(map[string]any); w.Code != http.StatusForbidden || ev["code"] != "delivery_forbidden" {
+			t.Errorf("%s 기기 토큰 아님: %d %s, want 403 delivery_forbidden", verb, w.Code, w.Body.String())
+		}
 	}
 }
