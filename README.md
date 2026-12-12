@@ -113,8 +113,9 @@ where `ps` and shell history can read it; `--token "$(cat …)"` is still the va
 > The `/fd-setup` skill can do steps 1 and 2 for you — it asks whether this machine is the server or a
 > client, and installs only what is missing, after your approval.
 
-- **A new ledger has no accounts.** A human's turn (`status:human`, a worker's `FD_OWNER`) needs an assignee, so with no account at all the
-  server refuses that write with 409 `no_assignee_account`. Create the first admin on the server host with `fd admin bootstrap --login <name>`; that account becomes the default assignee.
+- **A new ledger has no accounts.** A human's turn (`status:human`, a worker's `FD_OWNER`, a card with a decision field - add · finish followup)
+  needs an assignee, so with no account at all the server refuses that write with 409 `no_assignee_account` (a finish's decision followup
+  alone is skipped and the judgment stays). Create the first admin on the server host with `fd admin bootstrap --login <name>`; that account becomes the default assignee.
 
 - **Server on another machine?** On each device, get a device token with `fd login https://<server>:7420` (a server with accounts; see
   "Moving to the accounts stage" below). For a transition-stage server without accounts yet, give the shared token on standard input:

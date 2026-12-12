@@ -2094,7 +2094,7 @@ func RenderAdd(r service.AddItemResult) string {
 	}
 	// 결정 칸 카드는 서버가 사람 차례로 들인다 - 꼬리표를 손으로 안 달았어도 들었다는 것을 같은 자리에서 말한다.
 	if r.Turn == service.TurnEntered {
-		b.WriteString("사람 차례로 들였다(결정 칸)\n")
+		b.WriteString(decisionTurnLine + "\n")
 	}
 	if len(it.Paths) > 0 {
 		fmt.Fprintf(&b, "경로 %d: %s\n", len(it.Paths), strings.Join(it.Paths, ", "))
@@ -2284,6 +2284,20 @@ func parentTurnLines(t *model.ParentTurn) string {
 	return b.String()
 }
 
+// decisionTurnLine 은 결정 칸 카드가 사람 차례로 들었다는 줄이다 - add(RenderAdd) · finish 후속(RenderFinish)이 같은 문구를 낸다.
+const decisionTurnLine = "사람 차례로 들였다(결정 칸)"
+
+// enteredFollowups 는 만든 후속 가운데 결정 칸으로 사람 차례에 든 것의 id 다(만든 순서). 순수 함수다.
+func enteredFollowups(r service.FinishResult) []string {
+	var out []string
+	for _, f := range r.Followups {
+		if r.FollowupTurns[f.ID] == service.TurnEntered {
+			out = append(out, f.ID)
+		}
+	}
+	return out
+}
+
 // RenderFinish 는 마무리 결과다. 순수 함수다.
 func RenderFinish(r service.FinishResult) string {
 	var b strings.Builder
@@ -2302,6 +2316,10 @@ func RenderFinish(r service.FinishResult) string {
 			ids = append(ids, f.ID)
 		}
 		fmt.Fprintf(&b, "후속 %d건 등록: %s (판단에 이어졌다)\n", len(ids), strings.Join(ids, ", "))
+		// 결정 칸 후속은 서버가 사람 차례로 들인다 - add 의 같은 줄(RenderAdd)과 같은 문구로 어느 후속인지 말한다.
+		if turned := enteredFollowups(r); len(turned) > 0 {
+			fmt.Fprintf(&b, "%s: %s\n", decisionTurnLine, strings.Join(turned, ", "))
+		}
 		// ★ 창작 후속이 **하나라도** 있으면 낸다(2026-08-21 개정 — 앞선 판은 버스트 ≥3 에만 냈다).
 		//
 		// 뒤집은 근거는 문구가 아니라 **도달률**이다. 거르는 기준(service.TriageGuidance)은

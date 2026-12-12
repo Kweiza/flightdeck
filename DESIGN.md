@@ -4215,7 +4215,8 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   계획에서 정해지고, 진입 기록(`item.human_turn` - 물은 대화 사다리)이 store 의 `AddItem` 에서 등록과 같은 Tx 에 남는다. 계획 뒤나 store 에서 더하면
   담당자 없는 사람 차례가 생긴다(스키마 트리거가 거절한다).
 - **담당자를 정할 수 없으면** `planLabelWrite` 의 규칙 그대로다: add 는 `status:human` 을 단 add 와 같은 409(`no_assignee_account` ·
-  `assignee_disabled`, 원장 변화 0), finish 는 그 후속만 건너뛰고 판단은 남긴다(`item.followup_skipped`).
+  `assignee_disabled`, 원장 변화 0), finish 는 그 후속만 건너뛰고 판단은 남긴다(`item.followup_skipped`). 그래서 계정이 하나도 없는 원장
+  (부트스트랩 전)에서는 결정 칸 카드를 만들 수 없다 - 담당자 없는 사람 차례를 만들지 않는 규칙(V3)이 이기고, 첫 관리자를 만들면 같은 요청이 선다.
 - **이미 사람 상태면 그대로**다 - 꼬리표를 함께 줘도(옛 철자 포함) 같은 결과 · 진입 기록 하나, 세션 차례(`status:human-done` · `human-ask`)로 둔 카드를
   되돌리지 않는다. **`status:running` 이 있는 결정 카드**는 꼬리표만 더하고 보드 열은 `board.Column` 순서(닫힘 · 진행 중이 먼저)대로 진행 중이다(의도).
   선점도 같다 - 쥔 카드는 사람 상태가 남아도 진행 중 열이다.

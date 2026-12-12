@@ -52,6 +52,13 @@ func TestCardRoutes(t *testing.T) {
 	e := newEnv(t, nil)
 	cardOwner(e)
 	sess := e.openSession("cc-1")
+	t.Run("POST /items - 결정 칸 없는 등록은 turn 칸째 빠진다(사람 차례 꼬리표를 줘도)", func(t *testing.T) {
+		w := e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "session_id": sess, "id": "plain-human",
+			"title": "t", "body": "b", "labels": []string{"status:human"}})
+		if w.Code != http.StatusCreated || strings.Contains(w.Body.String(), `"turn"`) {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+	})
 	t.Run("POST /items/card - body 없이 decision 만", func(t *testing.T) {
 		w := e.write(http.MethodPost, "/api/v1/items/card", map[string]any{"project": testProject, "session_id": sess, "id": "dec",
 			"title": "고를 일", "decision": cardDecision()})

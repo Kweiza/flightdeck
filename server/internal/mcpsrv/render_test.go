@@ -1889,3 +1889,15 @@ func TestRenderAddSaysTheDecisionTurn(t *testing.T) {
 		t.Fatalf("turn 없는 등록이 사람 차례를 말한다:\n%s", got)
 	}
 }
+
+// TestRenderFinishSaysTheDecisionTurn 은 결정 칸으로 사람 차례에 든 후속만 그 줄에 오르는지 잰다.
+func TestRenderFinishSaysTheDecisionTurn(t *testing.T) {
+	r := service.FinishResult{Followups: []model.Item{{ID: "dec"}, {ID: "plain"}}, FollowupTurns: map[string]string{"dec": service.TurnEntered}}
+	if got := RenderFinish(r); !strings.Contains(got, "사람 차례로 들였다(결정 칸): dec\n") {
+		t.Fatalf("결정 후속의 사람 차례 줄이 없다:\n%s", got)
+	}
+	r.FollowupTurns = nil
+	if got := RenderFinish(r); strings.Contains(got, "사람 차례로 들였다") {
+		t.Fatalf("turn 없는 마무리가 사람 차례를 말한다:\n%s", got)
+	}
+}

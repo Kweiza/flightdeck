@@ -29,8 +29,6 @@ judgments, so a decision belongs in the card body (the decision field).
   option section - `### 질문` · `### 보기: name` · line-initial `질문:` · a `보기:` list) is refused even when exact (`decision_handwritten`,
   with what the server read returned as JSON). Plain text the board does not read as a decision, such as 「## 배경」 or 「질문: 왜 느린가?」,
   passes. 2-9 options, up to 6 judges.
-  A new card with a decision field (add · finish followup) is put into the human turn (`status:human`) by the server - no separate
-  human-state label is needed (one already there is kept). A card that gets a decision through amend is not put in.
 
       {"question": "what has to be decided, and why now",
        "background": "current state · numbers · comparison · what is blocked",
@@ -38,6 +36,9 @@ judgments, so a decision belongs in the card body (the decision field).
                    {"name": "Option B", "body": "..."}],
        "recommend": {"name": "Option B", "why": "which option and why"},
        "judges": [{"judge": "Claude", "pick": "Option B", "why": "one line"}, {"judge": "Codex", "pick": "Option A", "why": "one line"}]}
+
+  A new card with a decision field (add · finish followup) is put into the human turn (`status:human`) by the server - no separate
+  human-state label is needed (one already there is kept). A card that gets a decision through amend is not put in.
 
 - **Person · preview · link · commit = the `lines` field.** `{"human": ["what · where · button"], "preview": ["https://..."],
   "link": [{"name": "console", "url": "https://..."}], "commit": ["<sha>"]}`. Leave a key out to keep those lines; `[]` removes them all.

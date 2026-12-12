@@ -44,6 +44,7 @@ func TestAddDecisionCardEntersHumanTurn(t *testing.T) {
 		{"dec-owner", []string{"status:owner", "m"}, decisionCard(), []string{judge.StatusHuman, "m"}, store.OwnerAccountID, TurnEntered, 1},
 		{"dec-done", []string{judge.StatusHumanDone}, decisionCard(), []string{judge.StatusHumanDone}, "", "", 0},
 		{"plain", []string{"m"}, nil, []string{"m"}, "", "", 0},
+		{"human-plain", []string{judge.StatusHuman}, nil, []string{judge.StatusHuman}, store.OwnerAccountID, "", 1},
 		{"lines-only", nil, &board.CardFields{Lines: &board.LinesInput{Human: &[]string{"확인해 줘"}}}, []string{}, "", "", 0},
 	}
 	for _, c := range cases {
@@ -173,7 +174,7 @@ func decisionFinishFixture(t *testing.T, withOwner bool) (*Service, *store.Store
 	addItem(t, s, "p", "w", nil, nil)
 	claimed(t, s, "p", me.Session.ID, "w")
 	if withOwner {
-		rawExec(t, st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('owner', 'owner', 'owner', 'admin', '2026-01-01T00:00:00.000000Z')`)
+		ccOwner(t, st)
 	}
 	return s, st, me.Session.ID
 }
