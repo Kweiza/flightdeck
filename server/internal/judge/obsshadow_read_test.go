@@ -148,21 +148,27 @@ func TestShadowSummaryDedupAndVersions(t *testing.T) {
 	checkVerdicts(t, "중복 · 다른 판", s, nil)
 }
 
-// TestShadowSummaryKeepsV3BatchesOut 는 3판 배치가 지금 판 합산 · 덮음에 안 섞이는지다. 3판은 관측 뒤 떨어진 스트림도 허브가 봤음으로 세어
-// 기기 몫 quiet 가 늘 0 이었다(정지 구간이 slow_cadence · stale 로 갔다) - 같은 칸을 지금 판과 더하면 S5 의 미확인이 부푼다. 3 은 그 옛 판의
-// 번호 그대로다(ShadowVersion 에서 빼서 지으면 판을 안 올린 변이가 산다).
-func TestShadowSummaryKeepsV3BatchesOut(t *testing.T) {
-	f := goodFixture(ShadowLabProject)
-	old := NewShadowTally()
-	o := old.PickOf("other", "idle")
-	o.Devices, o.Unknown = 50, map[string]int64{WhySlowCadence: 50}
-	tl, _ := json.Marshal(ShadowTallyLine{V: 2, ShadowV: 3, Boot: "v3", Batch: 1, AliveS: 600, Scope: "lab", ShadowTally: old})
-	sl, _ := json.Marshal(ShadowServerLine{V: 2, ShadowV: 3, Boot: "v3", Batch: 1, AliveS: 600})
-	f.extra = [][2]string{{ShadowLabProject, string(tl)}, {"", string(sl)}}
-	s := f.sum()
-	if s.OtherV["3"] != 2 || s.Tally.Pick["other/idle"] != nil || s.CoverageS != 7*86400 || s.Batches != 1 {
-		t.Fatalf("3판 배치: 다른 판 %v · other/idle %v · 덮음 %d · 배치 %d - 따로 2 · 없음 · 604800 · 1 이어야 한다", s.OtherV,
-			s.Tally.Pick["other/idle"], s.CoverageS, s.Batches)
+// TestShadowSummaryKeepsRetiredVersionsOut 는 옛 판 배치가 지금 판 합산 · 덮음에 안 섞이는지다. 기기 몫(other/idle)의 같은 칸이 판마다 다른
+// 재료로 셌다 - 같은 칸을 지금 판과 더하면 S5 의 미확인이 부푼다.
+//   - 3판은 관측 뒤 떨어진 스트림도 허브가 봤음으로 세어 quiet 가 늘 0 이었다(정지 구간이 slow_cadence · stale 로 갔다).
+//   - 4판은 허브가 안 들리는 기기의 스트림을 안 끊어, 앞단 프록시 뒤에서 잠든 기기가 끊길 때까지 「지금 붙어 있음」 - slow_cadence · stale 였다.
+//
+// 판 번호는 옛 판의 번호 그대로다(ShadowVersion 에서 빼서 지으면 판을 안 올린 변이가 산다).
+func TestShadowSummaryKeepsRetiredVersionsOut(t *testing.T) {
+	for _, v := range []int{3, 4} {
+		f := goodFixture(ShadowLabProject)
+		old := NewShadowTally()
+		o := old.PickOf("other", "idle")
+		o.Devices, o.Unknown = 50, map[string]int64{WhySlowCadence: 50}
+		boot := "v" + strconv.Itoa(v)
+		tl, _ := json.Marshal(ShadowTallyLine{V: 2, ShadowV: v, Boot: boot, Batch: 1, AliveS: 600, Scope: "lab", ShadowTally: old})
+		sl, _ := json.Marshal(ShadowServerLine{V: 2, ShadowV: v, Boot: boot, Batch: 1, AliveS: 600})
+		f.extra = [][2]string{{ShadowLabProject, string(tl)}, {"", string(sl)}}
+		s := f.sum()
+		if s.OtherV[strconv.Itoa(v)] != 2 || s.Tally.Pick["other/idle"] != nil || s.CoverageS != 7*86400 || s.Batches != 1 {
+			t.Fatalf("%d판 배치: 다른 판 %v · other/idle %v · 덮음 %d · 배치 %d - 따로 2 · 없음 · 604800 · 1 이어야 한다", v, s.OtherV,
+				s.Tally.Pick["other/idle"], s.CoverageS, s.Batches)
+		}
 	}
 }
 

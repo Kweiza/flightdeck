@@ -365,7 +365,8 @@ type Hub struct {
 	// holds 는 COMMIT 왕복 중인 자격증명 끝(끝 보류)이다 - 그사이 등록되는 맞는 구독도 보류한다.
 	holds map[*endHold]struct{}
 	// born 은 허브가 만들어진 시각, attachedAt 은 기기마다 스트림이 마지막으로 **붙은**(승격한) 시각이다(관측 그림자의 「조용함」 확인 -
-	// StreamSnapshot). 떨어진 시각은 적지 않는다. clock 은 두 시각과 관측의 받은 시각(received_at - Stamp)을 함께 찍는 시계다.
+	// StreamSnapshot). 큰 값으로만 오르고(Promote), 떨어진 시각은 적지 않는다. clock 은 두 시각과 관측의 받은 시각(received_at - Stamp)을
+	// 함께 찍는 시계다.
 	born       time.Time
 	attachedAt map[string]time.Time
 	clock      *stampClock
@@ -494,7 +495,9 @@ func (h *Hub) Candidate(owner StreamOwner) (*Sub, error) {
 // 스트림이 기기 상한 이상이면 가장 오래된 것부터 evicted 로 민다. 다른 기기 · 다른 계정은 절대 안 민다.
 //
 // 붙은 시각과 승격의 단조 시각은 잠금 **밖에서** 먼저 찍는다 - 허브 잠금은 커밋 길에서도 잡히므로 그 안에서 시계(시험 빌드는 파일을 읽는다)를
-// 부르지 않는다. 거절되면 찍은 시각은 버린다.
+// 부르지 않는다. 거절되면 찍은 시각은 버린다. 그래서 같은 기기의 승격 둘은 찍은 순서와 잠금을 얻은 순서가 엇갈릴 수 있다 - 붙은 시각은
+// 잠금 안에서 **큰 값만** 적는다(먼저 찍고 늦게 잠금을 얻은 승격이 더 늦은 붙음을 지우면, 그 사이에 찍힌 받은 시각 R 뒤의 붙음이 R 앞으로
+// 보여 관측 그림자가 거짓 quiet 를 낸다). 시계가 뒤로 간 구간은 찍기 시계의 역행 표시(Replayed)가 따로 「모름」으로 가른다.
 func (h *Hub) Promote(c *Sub) (int, error) {
 	at, mono := h.clock.stamp(), h.mono()
 	h.mu.Lock()
@@ -522,7 +525,9 @@ func (h *Hub) Promote(c *Sub) (int, error) {
 	c.kind, c.cand, c.slot, c.promoted = subDevice, false, true, mono
 	h.cands--
 	h.slots++
-	h.attachedAt[c.owner.Machine] = at
+	if at.After(h.attachedAt[c.owner.Machine]) {
+		h.attachedAt[c.owner.Machine] = at
+	}
 	return evicted, nil
 }
 

@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -282,5 +283,76 @@ func TestHubStreamSeenClockBack(t *testing.T) {
 	r2 := h.Stamp()
 	if s, k := h.StreamSnapshot().Seen("m-kim", r2); s || !k {
 		t.Fatalf("회복 뒤 받은 시각: seen %v known %v - 조용함(seen 거짓 · known 참)이어야 한다", s, k)
+	}
+}
+
+// TestHubAttachedAtKeepsLatest 는 같은 기기의 승격 둘이 엇갈릴 때다: Promote 는 붙은 시각을 잠금 밖에서 먼저 찍으므로, 먼저 찍은 승격(t1)이
+// 늦게 잠금을 얻으면 그사이 더 늦게 찍고 먼저 적은 승격(t2)의 붙은 시각을 덮을 수 있다 - 그 사이에 받은 시각 R(t1 < R < t2)이 찍혔으면 R 뒤의
+// 붙음이 R 앞으로 보여 조용함이 거짓이 된다. 붙은 시각은 큰 값으로만 오른다.
+//
+// 엇갈림은 시간 대기 없이 만든다: 첫 승격을 별도 고루틴에서 부르고, 붙은 시각을 찍은 뒤 · 허브 잠금 앞에서 뜨는 단조 표본(mono)의 첫 호출에서
+// 세운다. 찍기 시계 안에서 세우면 그 잠금을 쥔 채라 둘째 승격의 찍기도 함께 막힌다. 끼움 안에서 찍기가 이미 됐는지(찍기 시계의 최대)를 재서,
+// Promote 가 단조 표본을 찍기 앞으로 옮기면(엇갈림을 못 만든다) 이 시험이 빨갛다. 역행 표시(Replayed)가 0 이라 이것은 시계 역행 길이 아니다.
+func TestHubAttachedAtKeepsLatest(t *testing.T) {
+	clk := &obsClock{}
+	clk.set(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	h := NewHub(4, clk.now)
+	kim := StreamOwner{Account: "kim", Machine: "m-kim"}
+	first, err := h.Candidate(kim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := h.Candidate(kim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gapHigh, release := make(chan time.Time, 1), make(chan struct{})
+	var monoCalls atomic.Int32
+	h.mono = func() time.Time {
+		if monoCalls.Add(1) == 1 {
+			h.clock.mu.Lock() // 찍기 시계의 잠금은 잎이다 - Promote 는 찍기를 마치고 이것을 놓은 뒤 단조 표본을 뜬다
+			gapHigh <- h.clock.high
+			h.clock.mu.Unlock()
+			<-release
+		}
+		return monoBase
+	}
+	clk.step(time.Second)
+	t1 := clk.now()
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := h.Promote(first)
+		firstDone <- err
+	}()
+	var high time.Time
+	select {
+	case high = <-gapHigh:
+	case <-time.After(streamWait):
+		close(release)
+		t.Fatalf("첫 승격이 단조 표본 끼움에 %v 안에 안 왔다", streamWait)
+	}
+	if !high.Equal(t1) {
+		close(release)
+		t.Fatalf("끼움에서 찍기 시계의 최대 %v - 첫 승격이 붙은 시각(%v)을 찍은 뒤여야 엇갈림이 선다", high, t1)
+	}
+	clk.step(time.Second)
+	t2 := clk.now()
+	if _, err := h.Promote(second); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatal(err)
+	}
+	snap := h.StreamSnapshot()
+	if at := snap.Attached["m-kim"]; !at.Equal(t2) || !snap.Replayed.IsZero() {
+		t.Fatalf("붙은 시각 %v · 역행 %v - 늦은 승격의 %v · 역행 없음이어야 한다(먼저 찍은 %v 로 되돌아가면 안 된다)", at, snap.Replayed, t2, t1)
+	}
+	// 둘 다 떨어진 뒤, t1 과 t2 사이의 받은 시각 R 에서 본 허브: t2 의 붙음은 R 뒤다 - 조용함이 아니다.
+	h.Unsubscribe(first)
+	h.Unsubscribe(second)
+	if s, k := h.StreamSnapshot().Seen("m-kim", t1.Add(time.Millisecond)); !s || !k {
+		t.Fatalf("R(t1 과 t2 사이) 뒤 붙었다 떨어짐: seen %v known %v - 둘 다 참이어야 한다", s, k)
 	}
 }

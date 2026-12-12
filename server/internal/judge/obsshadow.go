@@ -23,8 +23,11 @@ const (
 	// ShadowVersion 은 obs.shadow.tally · obs.disagree 의 shadow_v 다. 3: pick 버전 고르기가 시계 창이 아니라 커밋 번호다(ambiguous ·
 	// no_version 칸이 없다), 순수 축 예정이 추출 때 선다, S4 분모가 git 몫이 있어야 양성인 쌍이다(발자국만 양성은 footprint_positive),
 	// 서버 줄 batches 가 차분이다. 4: 기기 몫 quiet 의 허브 재료(HubSeen)가 「마지막 관측 뒤 새로 붙음 · 지금 붙어 있음」만 본다 - 3 은
-	// 관측 뒤 떨어진 스트림도 봤음으로 세어 quiet 가 늘 0 이었다(정지 구간이 unknown 으로 갔다). 판이 다른 줄은 합산 · 덮음에서 빠진다.
-	ShadowVersion = 4
+	// 관측 뒤 떨어진 스트림도 봤음으로 세어 quiet 가 늘 0 이었다(정지 구간이 unknown 으로 갔다). 5: 허브가 240초 넘게 안 들린 기기의 스트림을
+	// 끊어(api 「안 들리는 기기」) 「지금 붙어 있음」 재료가 바뀌었다 - 앞단 프록시 뒤에서 잠든 기기는 4 에서 연결이 닫힐 때까지 slow_cadence ·
+	// stale 이던 것이 5 에서는 quiet 일 수 있고, REST 만 막힌 살아 있는 기기도 끊긴 뒤 다시 붙기 전에는 quiet 다. 허브의 붙은 시각은 큰 값으로만
+	// 오른다. 판정식(ObsDeviceState)은 그대로다. 판이 다른 줄은 합산 · 덮음에서 빠진다.
+	ShadowVersion = 5
 
 	ShadowSlot          = 120 * time.Second // 추출 칸: 열쇠마다 이 칸의 첫 커밋 관측이 예정이다
 	ShadowJobDeadline   = 20 * time.Second  // 관측 쌍 · pick 작업 하나의 기한
