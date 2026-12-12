@@ -145,27 +145,26 @@ func TestAskerLadderEntryAndQueue(t *testing.T) {
 	}
 }
 
-// 앞 차례 칸이 서나(PreviousStands): 앞 차례를 정한 기록이 띄운 대화 칸 쌍을 남겼으면 그 쌍이 지금과 같을 때만 선다 - 다른 대화가 카드를
-// 실제로 다시 띄웠으면(쌍이 바뀜) 쓴 대화 유무와 무관하게 안 선다, 안 바뀌었으면 작업자 쓰기에도 선다. 쌍을 모르는 옛 기록은 이 판 앞
-// 규칙(세션 없는 쓰기에만)이다. cc 가 다른 같은 세션의 다시 띄움(/clear 뒤)도 바뀐 것이다.
+// 앞 차례 칸이 서나(PreviousStands): 앞 차례를 정한 기록이 띄움 표지를 실었으면 그 표지가 지금과 같을 때만 선다 - 카드를 실제로 다시
+// 띄웠으면(누가 띄웠든 표지가 바뀜) 쓴 대화 유무와 무관하게 안 선다, 안 바뀌었으면 작업자 쓰기에도 선다. 표지를 모르는 옛 기록은 이 판 앞
+// 규칙(세션 없는 쓰기에만)이다.
 func TestPreviousStandsTable(t *testing.T) {
-	a, b := Dispatch{By: "a", CC: "cc-a"}, Dispatch{By: "b", CC: "cc-b"}
+	a, none := "mark-a", ""
 	cases := []struct {
 		name         string
 		sessionWrite bool
-		marked       *Dispatch
-		now          Dispatch
+		marked       *string
+		now          string
 		want         bool
 	}{
-		{"쌍 같음 · 작업자 쓰기 → 선다", true, &a, a, true},
-		{"쌍 같음 · 세션 없는 쓰기 → 선다", false, &a, a, true},
-		{"다른 대화가 다시 띄움 · 작업자 쓰기 → 안 선다", true, &a, b, false},
-		{"다른 대화가 다시 띄움 · 세션 없는 쓰기 → 안 선다", false, &a, b, false},
-		{"같은 세션의 다른 cc 가 다시 띄움 → 안 선다", true, &a, Dispatch{By: "a", CC: "cc-a2"}, false},
-		{"띄운 대화 없던 차례 뒤 처음 띄움 → 안 선다", true, &Dispatch{}, a, false},
-		{"띄운 대화 없음 그대로 → 선다", true, &Dispatch{}, Dispatch{}, true},
-		{"쌍 모름 · 작업자 쓰기 → 안 선다(옛 규칙)", true, nil, a, false},
-		{"쌍 모름 · 세션 없는 쓰기 → 선다(옛 규칙)", false, nil, b, true},
+		{"표지 같음 · 작업자 쓰기 → 선다", true, &a, a, true},
+		{"표지 같음 · 세션 없는 쓰기 → 선다", false, &a, a, true},
+		{"다시 띄움(표지 바뀜) · 작업자 쓰기 → 안 선다", true, &a, "mark-b", false},
+		{"다시 띄움(표지 바뀜) · 세션 없는 쓰기 → 안 선다", false, &a, "mark-b", false},
+		{"띄운 적 없던 차례 뒤 처음 띄움 → 안 선다", true, &none, a, false},
+		{"띄운 적 없음 그대로 → 선다", true, &none, "", true},
+		{"표지 모름 · 작업자 쓰기 → 안 선다(옛 규칙)", true, nil, a, false},
+		{"표지 모름 · 세션 없는 쓰기 → 선다(옛 규칙)", false, nil, "mark-b", true},
 	}
 	for _, c := range cases {
 		if got := PreviousStands(c.sessionWrite, c.marked, c.now); got != c.want {
@@ -174,8 +173,9 @@ func TestPreviousStandsTable(t *testing.T) {
 	}
 }
 
-// 띄운 대화 칸 쌍(LadderDispatcher)과 후속이 물려받을 쌍(Heritable): 카드 자신의 띄운 세션이 먼저다. 진입 사다리만 물려받은 쌍을 쓰고(고정
-// 주소일 때만) 대기열 사다리는 안 쓴다. 물려받을 쌍은 고정 주소만 - cc 가 빈 옛 띄움은 넘기지 않고 물려받은 쌍으로 내려간다.
+// 띄운 대화 칸 쌍(LadderDispatcher)과 후속이 물려받을 쌍(Heritable): 고정 주소인 카드 자신의 띄운 쌍이 먼저, 다음은 고정 주소인 물려받은 쌍
+// (진입 사다리만 - 대기열 사다리는 안 쓴다)이다 - 두 판정의 순서가 같다. 물려받을 쌍은 고정 주소만이고, 사다리는 둘 다 아니면 cc 가 빈 옛
+// 자신의 띄움을 그대로 쓴다(이 판 앞 동작).
 func TestDispatchPairs(t *testing.T) {
 	own, inh := Dispatch{By: "o", CC: "cc-o"}, Dispatch{By: "i", CC: "cc-i"}
 	oldOwn := Dispatch{By: "o"} // 증분 035 앞의 띄움 - 띄운 순간의 cc 모름
@@ -187,7 +187,7 @@ func TestDispatchPairs(t *testing.T) {
 	}{
 		{"자신의 띄움이 먼저", own, inh, own, own, own},
 		{"물려받기만 - 진입만 쓴다", Dispatch{}, inh, inh, Dispatch{}, inh},
-		{"cc 없는 옛 자신의 띄움 - 사다리는 그 세션(지금 cc), 물려받기는 아래 쌍", oldOwn, inh, oldOwn, oldOwn, inh},
+		{"cc 없는 옛 자신의 띄움 · 물려받은 쌍 있음 - 진입 · 물려받기는 물려받은 쌍, 대기열은 그 세션(지금 cc)", oldOwn, inh, inh, oldOwn, inh},
 		{"cc 없는 옛 띄움뿐 - 물려받을 것 없음", oldOwn, Dispatch{}, oldOwn, oldOwn, Dispatch{}},
 		{"cc 없는 물려받은 쌍은 안 쓴다", Dispatch{}, Dispatch{By: "i"}, Dispatch{}, Dispatch{}, Dispatch{}},
 		{"둘 다 없음", Dispatch{}, Dispatch{}, Dispatch{}, Dispatch{}, Dispatch{}},

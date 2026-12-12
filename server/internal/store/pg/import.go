@@ -372,6 +372,7 @@ var pgOnlyColumns = []AddedColumn{
 	{Table: "item", Col: ref(txt("created_cc")), Since: 40},
 	{Table: "item", Col: ref(txt("inherited_by")), Since: 40},
 	{Table: "item", Col: ref(txt("inherited_cc")), Since: 40},
+	{Table: "item", Col: txt("dispatched_mark"), Since: 40},
 }
 
 // AddedIndex 는 내릴 수 있는 증분(AdditionOf)이 더한 인덱스 하나다: 그 인덱스가 걸린 표와 Postgres 가 그것을 되읽는 꼴

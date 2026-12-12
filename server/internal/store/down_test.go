@@ -48,7 +48,7 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 	wantCols := []string{"item.subproject_pin", "project_subproject_revision.pinned_open", "project_subproject_revision.pinned_closed",
 		"session.launch_rel", "session.attended", "item.parent_project", "item.parent_id",
 		"session.launched_at", "session.launched_rel", "session.launched_attended",
-		"item.dispatched_cc", "notification.turn", "notification_attempt.cc_session_id", "item.created_cc", "item.inherited_by", "item.inherited_cc"}
+		"item.dispatched_cc", "notification.turn", "notification_attempt.cc_session_id", "item.created_cc", "item.inherited_by", "item.inherited_cc", "item.dispatched_mark"}
 	wantTables := []string{"project_subproject", "project_subproject_revision", "board_view", "board_view_pref", "notification", "notification_target",
 		"device_report", "device_session", "notification_attempt", "attachment", "attachment_ref",
 		"observation_repo", "observation_worktree", "observation_want", "observation_answer", "server_secret",

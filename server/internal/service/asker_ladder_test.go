@@ -118,7 +118,7 @@ func TestReentryKeepsTheHandedAsker(t *testing.T) {
 	relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone)
 	relabel(t, f.st, "p", "card", worker, "owner", judge.StatusHuman) // 넘기기 바로 뒤 다시 띄움 없는 작업자 정정(앞 차례를 정한 기록이 넘기기)
 	if got := shown(askedOf(t, f.st, "p", "card"), f.names()); got != "sub@m/cc-s" {
-		t.Fatalf("넘기기 뒤 작업자 정정의 물은 대화 = %s, want 넘겨받은 sub@m/cc-s(넘기기가 남긴 띄운 대화 칸 쌍이 그대로다)", got)
+		t.Fatalf("넘기기 뒤 작업자 정정의 물은 대화 = %s, want 넘겨받은 sub@m/cc-s(넘기기가 실은 띄움 표지가 그대로다)", got)
 	}
 	relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone)
 	relabel(t, f.st, "p", "card", "", "owner", judge.StatusHuman) // 보드 정정
@@ -129,6 +129,20 @@ func TestReentryKeepsTheHandedAsker(t *testing.T) {
 	relabel(t, f.st, "p", "card", worker, "owner", judge.StatusHuman) // 다시 띄움 없는 작업자 정정
 	if got := shown(askedOf(t, f.st, "p", "card"), f.names()); got != "sub@m/cc-s" {
 		t.Fatalf("넘기기 뒤 다시 띄움 없는 작업자 정정의 물은 대화 = %s, want 넘겨받은 sub@m/cc-s(띄운 대화로 되돌아가지 않는다)", got)
+	}
+	relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone)
+	var origin string
+	if err := f.st.DB().QueryRow(`SELECT dispatched_by FROM item WHERE project = 'p' AND id = 'card'`).Scan(&origin); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.Tx(ctx(), func(tx *store.Tx) error { // 처음 띄운 대화 자신이 같은 cc 로 카드를 다시 띄운다(새 작업자)
+		return tx.SetLabels("p", "card", origin, store.LabelWrite{Labels: []string{judge.StatusRunning}, DispatchedBy: strp(origin)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	relabel(t, f.st, "p", "card", worker, "owner", judge.StatusHuman)
+	if got := askedOf(t, f.st, "p", "card"); got.Asker == nil || got.Asker.ID != origin || got.Asker.CC != "cc-d" {
+		t.Fatalf("같은 대화가 다시 띄운 카드의 작업자 물음 = %s, want 다시 띄운 origin/cc-d(띄운 쌍이 같아도 다시 띄움이다)", shown(got, f.names()))
 	}
 	relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone)
 	if err := f.st.Tx(ctx(), func(tx *store.Tx) error { // root 가 카드를 다시 띄운다(status:running 을 새로 단다)
@@ -310,5 +324,36 @@ func TestFinishReadsTheHeritableDispatchOnlyForNewFollowups(t *testing.T) {
 		Followups: []FollowupInput{{ID: "with-next", Title: "다음", Body: "b"}}})
 	if err == nil || !strings.Contains(err.Error(), "inherited_cc") {
 		t.Fatalf("후속을 만드는 마무리 = %v, want 물려받을 띄운 대화 읽기의 실패(inherited_cc)", err)
+	}
+}
+
+// 이동한 카드도 앞 차례 칸이 같은 규칙이다: 넘긴 차례를 다른 프로젝트로 옮긴 뒤(이동이 이어 남긴 기록이 앞 차례를 정한다) 다시 띄움 없는 작업자
+// 정정은 넘겨받은 대화가 받는다 - 이동은 카드의 띄움 표지를 그대로 옮긴다.
+func TestMovedHandedTurnKeepsThePreviousAsker(t *testing.T) {
+	f := newBellFixture(t)
+	ask(t, f.st, "p", "card", f.id["proj"], "owner")
+	if err := f.st.Tx(ctx(), func(tx *store.Tx) error {
+		open, err := tx.AskedTurn("p", "card")
+		if err != nil {
+			return err
+		}
+		_, err = tx.HandAsker(store.HandoffWrite{Project: "p", Item: "card", From: open,
+			To: judge.CardSession{ID: f.id["sub"], Machine: "m", CC: "cc-s"}, Via: judge.HandedBoard, By: "owner"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.MoveItem(ctx(), store.MoveWrite{Project: "p", ItemID: "card", To: "r"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := shown(askedOf(t, f.st, "r", "card"), f.names()); got != "sub@m/cc-s" {
+		t.Fatalf("전제: 옮긴 차례의 물은 대화 = %s", got)
+	}
+	no := false
+	worker := f.launchWorker(t, "worker", "r", "cc-w", model.HarnessClaude, &no)
+	relabel(t, f.st, "r", "card", "", "", judge.StatusHumanDone)
+	relabel(t, f.st, "r", "card", worker, "owner", judge.StatusHuman)
+	if got := shown(askedOf(t, f.st, "r", "card"), f.names()); got != "sub@m/cc-s" {
+		t.Fatalf("이동 뒤 다시 띄움 없는 작업자 정정의 물은 대화 = %s, want 넘겨받은 sub@m/cc-s", got)
 	}
 }

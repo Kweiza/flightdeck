@@ -273,17 +273,18 @@ func (d Dispatch) pinned() bool { return d.By != "" && d.CC != "" }
 
 // LadderDispatcher 는 사다리 ladder 의 띄운 대화 칸에 설 쌍이다. 순수 함수다. own 은 카드 자신의 띄운 쌍(item.dispatched_by · dispatched_cc),
 // inherited 는 후속이 원래 카드에서 물려받은 쌍(item.inherited_by · inherited_cc - 증분 040)이다.
-//   - 카드 자신의 띄운 세션이 있으면 그것이다(cc 가 빈 옛 띄움은 이 판 앞처럼 그 세션 행의 지금 cc 로 짓는다 - 그 카드를 띄운 것은 사실이다).
-//   - 없으면 진입 사다리만 물려받은 쌍을 쓴다(고정 주소일 때만). 대기열 사다리는 안 쓴다 - 물려받은 대화는 새 차례의 배달 주소일 뿐이고,
+//   - 카드 자신의 띄운 쌍이 고정 주소면 그것이다.
+//   - 아니면 진입 사다리는 물려받은 쌍을 쓴다(고정 주소일 때만 - Heritable 과 같은 순서). 대기열 사다리는 안 쓴다 - 물려받은 대화는 새 차례의 배달 주소일 뿐이고,
 //     이미 대기열에 있는 답을 누가 집을 수 있는지(pick 대기열의 받을 대화)를 넓히지 않는다.
+//   - 둘 다 아니면 카드 자신의 띄운 세션 그대로다(cc 가 빈 옛 띄움은 이 판 앞처럼 그 세션 행의 지금 cc 로 짓는다 - 그 카드를 띄운 것은 사실이다).
 func LadderDispatcher(own, inherited Dispatch, ladder Ladder) Dispatch {
 	switch {
-	case own.By != "":
+	case own.pinned():
 		return own
 	case ladder == LadderEntry && inherited.pinned():
 		return inherited
 	}
-	return Dispatch{}
+	return own
 }
 
 // Heritable 은 후속 카드가 원래 카드에서 물려받을 띄운 쌍이다. 순수 함수다. 원래 카드 자신의 띄운 쌍, 없으면 원래 카드가 물려받은 쌍이다 -
@@ -299,12 +300,14 @@ func Heritable(own, inherited Dispatch) Dispatch {
 	return Dispatch{}
 }
 
-// PreviousStands 는 앞 차례의 물은 대화 칸이 이번 진입 사다리에 서나다. 순수 함수다. marked 는 앞 차례의 물은 대화를 정한 기록(진입 · 넘기기)이
-// 그때 남긴 띄운 대화 칸의 쌍이다(nil 이면 그 기록이 쌍을 안 남겼다 - 이 판 앞의 기록 · 이동이 이어 남긴 기록), now 는 지금 띄운 대화 칸의 쌍이다.
-//   - 쌍을 알면: 그 사이 띄운 대화 칸이 바뀌지 않았을 때만 선다. 다른 대화가 카드를 실제로 다시 띄웠으면 그 대화가 받는다(앞 차례 대화가
-//     아니다). 바뀌지 않았으면 쓴 대화가 조정 대화가 아닌 작업자의 정정도 넘겨받은 앞 차례 대화로 간다(띄운 대화로 되돌아가지 않는다).
+// PreviousStands 는 앞 차례의 물은 대화 칸이 이번 진입 사다리에 서나다. 순수 함수다. marked 는 앞 차례의 물은 대화를 정한 기록(진입 · 넘기기 ·
+// 이동이 이어 남긴 기록)이 그때 실은 카드의 띄움 표지다(item.dispatched_mark - 띄우는 쓰기마다 새로 정한다, 빈 글은 띄운 적 없음. nil 이면 그
+// 기록이 표지를 안 실었다 - 이 판 앞의 기록), now 는 지금 표지다.
+//   - 표지를 알면: 그 사이 카드를 다시 띄우지 않았을 때만 선다. 누가(처음 띄운 대화 자신이든 다른 대화든) 카드를 실제로 다시 띄웠으면
+//     띄운 대화가 받는다(앞 차례 대화가 아니다). 다시 띄우지 않았으면 쓴 대화가 조정 대화가 아닌 작업자의 정정도 넘겨받은 앞 차례 대화로
+//     간다(띄운 대화로 되돌아가지 않는다). 띄운 세션 행이 지워져 띄운 세션 칸만 빈 것은 다시 띄움이 아니다(표지가 그대로다).
 //   - 모르면: 이 판 앞 규칙 그대로 세션 없는 쓰기(보드 정정 · 재진입)에만 선다.
-func PreviousStands(sessionWrite bool, marked *Dispatch, now Dispatch) bool {
+func PreviousStands(sessionWrite bool, marked *string, now string) bool {
 	if marked == nil {
 		return !sessionWrite
 	}

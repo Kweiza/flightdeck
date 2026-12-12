@@ -56,13 +56,13 @@ func (t *Tx) HandAsker(w HandoffWrite) (int64, error) {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	// 그 순간 띄운 대화 칸 쌍을 함께 싣는다(진입 기록과 같은 칸) - 넘긴 뒤의 정정이 그 사이 다른 대화가 다시 띄웠는지 잰다(judge.PreviousStands).
+	// 그 순간 카드의 띄움 표지를 함께 싣는다(진입 기록과 같은 칸) - 넘긴 뒤의 정정이 그 사이 카드를 다시 띄웠는지 잰다(judge.PreviousStands).
 	row, err := t.ladderRowOf(w.Project, w.Item)
 	if err != nil {
 		return 0, err
 	}
 	fields := map[string]any{handoffTurnKey: w.From.Turn, turnAskerKey: turnAskerOfSession(&w.To), handoffViaKey: w.Via, handoffByKey: w.By,
-		turnDispatchKey: dispatchField(judge.LadderDispatcher(row.own, row.inherited, judge.LadderEntry))}
+		turnDispatchKey: row.mark}
 	if w.From.Asked.Only {
 		fields[handoffFromKey] = turnAskerOfSession(w.From.Asked.Asker)
 	}

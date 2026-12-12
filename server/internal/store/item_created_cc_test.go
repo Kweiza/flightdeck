@@ -262,8 +262,12 @@ func TestEntryLadderStopsAtTheFirstFitRung(t *testing.T) {
 		t.Fatal(err)
 	}
 	asker := model.TurnAsker{Session: coord, Machine: "m", CC: "cc-c"}
+	var mark string
+	if err := s.db.QueryRowContext(ctx, `SELECT dispatched_mark FROM item WHERE project = 'p' AND id = 'c'`).Scan(&mark); err != nil || mark == "" {
+		t.Fatalf("전제: 띄운 카드의 띄움 표지 %q(%v)", mark, err)
+	}
 	if err := s.Tx(ctx, func(tx *Tx) error {
-		return tx.insertHumanTurnEntry("p", "c", "", turnMark{known: true, asker: &asker, dispatch: &judge.Dispatch{By: disp, CC: "cc-d"}})
+		return tx.insertHumanTurnEntry("p", "c", "", turnMark{known: true, asker: &asker, dispatch: &mark})
 	}); err != nil {
 		t.Fatal(err)
 	}
