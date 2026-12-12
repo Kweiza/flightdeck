@@ -431,8 +431,8 @@ stderr - stdout 은 서버 응답 그대로다).
   끊기지만 같은 토큰으로 다시 붙으면 된다. 그 기기에서 4분 넘게 인가를 지난 요청이 하나도 없으면 서버가 스트림을 끊는다(`: bye unheard`) -
   살아 있는 `fd agent` 는 1분마다 세션 목록을 올려 보통 안 끊기고, 끊겨도 곧 다시 붙어 미확인 알림 · 시도를 다시 읽는다. 세션 목록을 안
   올리는 다른 수신기는 4~5분마다 다시 붙게 된다. 기기 하나에 스트림 넷까지이고 다섯째가 가장 오래된 것을 민다. 서버 전체 자리가 차면 503
-  `stream_full`, 서버가 내려가는 중이면 503 `server_draining`, 잠깐 못 받으면 503 `stream_retry` · `stream_unavailable` 이다(모두
-  `Retry-After`). 본문을 실은 요청은 400 `stream_body` 다. 이 스트림을 아는 서버인지는 `/healthz` 의 `device_stream_v`(지금 2 - 2 부터
+  `stream_full`, 서버가 내려가는 중이면 503 `server_draining`, 잠깐 못 받으면 503 `stream_retry` · `stream_unavailable`, 입장 재판정이
+  원장 자리를 기한(5초) 안에 못 얻으면 503 `auth_unavailable` 이다(모두 `Retry-After`). 본문을 실은 요청은 400 `stream_body` 다. 이 스트림을 아는 서버인지는 `/healthz` 의 `device_stream_v`(지금 2 - 2 부터
   `plan` 과 기기 API)로 가른다(없으면 404 가 서버의 것인지 앞단 프록시의 것인지 알 수 없다). 서버 쪽 수는 `/metrics` 의 `flightdeck_device_stream*` 과
   `flightdeck_db_begin_seconds` 다.
 

@@ -156,30 +156,66 @@ func (f *streamFixture) dial(t *testing.T, base, path string, hdr ...string) (*d
 	return f.dialWith(t, http.DefaultClient, base, path, hdr...)
 }
 
-// dialWith 는 dial 이고 클라이언트를 고른다(HTTP/2 시험).
+// dialWith 는 dial 이고 클라이언트를 고른다(HTTP/2 시험). dialStream 에 t.Fatal(머리를 못 받음)과 스트림 정리(t.Cleanup)만 더한다.
 func (f *streamFixture) dialWith(t *testing.T, client *http.Client, base, path string, hdr ...string) (*devStream, int, string) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+	d, rep, err := dialStream(context.Background(), client, base+path, hdr...)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if d != nil {
+		t.Cleanup(d.cancel)
+	}
+	return d, rep.status, rep.body
+}
+
+// streamReply 는 머리 전에 거절된 스트림 요청의 답이다. code 는 본문이 fd 오류 꼴일 때의 코드다(아니면 빈 글).
+type streamReply struct {
+	status                 int
+	retryAfter, body, code string
+}
+
+// dialStream 은 url 의 스트림 요청 하나다(hdr 는 이름 · 값 쌍). t 를 안 쓰므로 고루틴에서도 부른다. 200 이면 읽는 스트림을(정리는 부르는
+// 쪽 몫), 아니면 상태 · Retry-After · 본문 · fd 오류 코드를 낸다. 응답 머리는 streamWait 안에 와야 한다 - 고른 클라이언트와 상관없이
+// 여기서 건다(머리를 안 주고 매달리는 회귀가 꾸러미 기한까지 멈추지 않게). 머리를 못 받았으면(전송 실패 · 머리 기한) 오류다.
+func dialStream(ctx context.Context, client *http.Client, url string, hdr ...string) (*devStream, streamReply, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		cancel()
+		return nil, streamReply{}, err
 	}
 	for i := 0; i+1 < len(hdr); i += 2 {
 		req.Header.Add(hdr[i], hdr[i+1])
 	}
+	late := time.AfterFunc(streamWait, cancel)
 	resp, err := client.Do(req)
+	if !late.Stop() { // 머리 기한이 먼저 울렸다 - 문맥이 이미 끊겼으니 그 뒤에 온 머리도 쓰지 않는다
+		if err == nil {
+			resp.Body.Close()
+		}
+		return nil, streamReply{}, fmt.Errorf("응답 머리가 %v 안에 안 왔다", streamWait)
+	}
 	if err != nil {
 		cancel()
-		t.Fatal(err)
+		return nil, streamReply{}, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		cancel()
-		return nil, resp.StatusCode, string(b)
+	rep := streamReply{status: resp.StatusCode, retryAfter: resp.Header.Get("Retry-After")}
+	if resp.StatusCode == http.StatusOK {
+		return readDevStream(resp, cancel), rep, nil
 	}
-	t.Cleanup(cancel)
-	return readDevStream(resp, cancel), http.StatusOK, ""
+	defer cancel()
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return nil, rep, fmt.Errorf("거절 본문을 못 읽었다: %w", err)
+	}
+	rep.body = string(b)
+	var eb ErrorBody
+	if json.Unmarshal(b, &eb) == nil {
+		rep.code = eb.Error.Code
+	}
+	return nil, rep, nil
 }
 
 // readDevStream 은 200 스트림 응답을 끝까지 읽는 고루틴을 띄운다. t 를 안 쓰므로 시험 고루틴 밖(동시 다시 붙기)에서도 부른다 - cancel 의

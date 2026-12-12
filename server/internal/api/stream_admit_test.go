@@ -301,6 +301,13 @@ func (f *streamFixture) dialAsync(t *testing.T, path, tok string) <-chan dialed 
 	return out
 }
 
+// cands 는 허브의 후보 수다(잠금 아래).
+func (f *streamFixture) cands() int {
+	f.e.srv.hub.mu.Lock()
+	defer f.e.srv.hub.mu.Unlock()
+	return f.e.srv.hub.cands
+}
+
 func (f *streamFixture) fillStreamSlots() func() {
 	for range cap(f.e.srv.streamSem) {
 		f.e.srv.streamSem <- struct{}{}
@@ -390,6 +397,37 @@ func TestStreamAdmissionInsideTheDBBudget(t *testing.T) {
 		defer h.mu.Unlock()
 		return h.slots == 0 && h.cands == 0 && len(h.subs) == 0
 	})
+}
+
+// 입장 재판정이 스트림 DB 자리를 예산(streamBudget - 자리 대기 포함) 안에 못 얻으면 판정하지 못한 것이다: 401 로 접지 않고 503
+// auth_unavailable 이고, 다른 머리 전 일시 거절과 같은 Retry-After(ready 의 retry 초)를 단다 - 기기 스트림 · 화면 /events 둘 다. 몰림에서
+// 자리를 기다리다 기한을 넘긴 입장도 관문 코드와 같은 물러섬 지시를 받는다. 거절된 기기 후보는 자리를 돌려주고, 자리가 나면 같은 토큰으로
+// 곧 붙는다.
+//
+// ★ 깨움은 예산 만료 하나뿐이다(자리는 시험이 쥔다) - 걸린 시간을 재지 않고 천장(dialStream 의 머리 기한 streamWait) 안에 답이 온 것으로 잰다.
+func TestStreamAdmissionBudgetOverrunRetryAfter(t *testing.T) {
+	f := newStreamFixture(t, nil, func(e *env) { e.srv.streamBudget = 50 * time.Millisecond })
+	free := f.fillStreamSlots()
+	t.Cleanup(free)
+	want := strconv.FormatInt(int64(streamRetry/time.Second), 10)
+	for _, c := range []struct{ path, tok string }{{"/api/v1/stream", f.kim}, {"/events?project=" + testProject, f.lee}} {
+		d, rep, err := dialStream(context.Background(), http.DefaultClient, f.ts.URL+c.path, "Authorization", "Bearer "+c.tok)
+		if err != nil {
+			t.Fatalf("%s: %v", c.path, err)
+		}
+		if d != nil {
+			d.cancel()
+			t.Fatalf("%s: 자리 없이 섰다", c.path)
+		}
+		if rep.status != http.StatusServiceUnavailable || rep.code != "auth_unavailable" || rep.retryAfter != want {
+			t.Errorf("%s: %d %q Retry-After %q - 503 auth_unavailable · Retry-After %s 여야 한다", c.path, rep.status, rep.code, rep.retryAfter, want)
+		}
+	}
+	if c := f.cands(); c != 0 {
+		t.Fatalf("기한을 넘긴 입장 뒤 후보 %d - 0 이어야 한다", c)
+	}
+	free()
+	f.open(t, f.kim)
 }
 
 // 클라이언트가 머리 전에 끊으면(초기 읽기가 표 잠금에 막힌 동안) 닫힘은 client 이고 db 가 아니다.

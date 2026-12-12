@@ -259,7 +259,8 @@ func TestObsShadowQuietThroughTheRealHub(t *testing.T) {
 // TestObsShadowUnheardCutQuietUntilReattach 는 끊긴 뒤 다시 붙기 전의 순서다: R 뒤 그 기기에서 아무 요청도 없이 T 를 넘기면 박자의 재인가가
 // 스트림을 끊고, 그 뒤 pick 은 quiet 다. 잠든 · 망이 끊긴 기기와 REST 만 인증 입구에 못 닿는 살아 있는 기기는 서버에 같은 모양이라, 뒤의 경우라면
 // 이 quiet 는 거짓이다(서버는 못 가른다 - 알려진 비용). 그 사이의 박자(T/2)는 재인가가 성공해도 맥박이 아니다(스트림 자신의 재인가로 살아남지
-// 않는다). 이어서 기기가 다시 붙으면 그 붙음이 R 뒤라 seen 이고 다음 pick 은 slow_cadence 다 - 거짓 quiet 는 다시 붙기 전까지다.
+// 않는다). 이어서 기기가 다시 붙으면 다시 붙은 스트림이 지금 붙어 있어 seen 이고 다음 pick 은 slow_cadence 다 - 거짓 quiet 는 다시 붙기
+// 전까지다(둘째 pick 은 붙어 있음 갈래로 seen 이다 - 붙은 시각이 R 뒤라 seen 인 갈래는 「R 뒤 다시 붙었다 잠듦 + 박자」 장면이 잰다).
 func TestObsShadowUnheardCutQuietUntilReattach(t *testing.T) {
 	q := newQuietFix(t)
 	d := q.observed(t)

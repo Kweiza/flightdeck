@@ -183,11 +183,15 @@ const (
 // streamRefusals 는 거절 지표의 라벨 전부다(/metrics 가 늘 다 낸다).
 var streamRefusals = []string{refuseFull, refuseDraining, refuseRetry, refuseDB}
 
+// streamRetryAfter 는 머리 전 일시 거절(드레인 · 재시도 · 원장 · 입장 재판정의 자리 대기 기한)의 Retry-After(초)다 - ready 의 retry
+// (streamRetry)와 같은 값이라 agent 백오프의 아래 경계가 거절 길에서도 하나다.
+var streamRetryAfter = strconv.FormatInt(int64(streamRetry/time.Second), 10)
+
 // refuseStream 은 머리 전 503 거절이다. 갈래마다 코드 · Retry-After 가 있다(Retry-After 는 agent 백오프의 아래 경계 - 지터는 그 위로만).
 func (s *server) refuseStream(w http.ResponseWriter, r *http.Request, why string) {
 	s.met.streamRefused(why)
 	c := Classified{Status: http.StatusServiceUnavailable}
-	after := "2"
+	after := streamRetryAfter
 	switch why {
 	case refuseFull:
 		after = "30"
@@ -202,6 +206,17 @@ func (s *server) refuseStream(w http.ResponseWriter, r *http.Request, why string
 	}
 	w.Header().Set("Retry-After", after)
 	s.writeError(w, r, c)
+}
+
+// refuseAdmitAuth 는 스트림 입장(기기 후보 · 화면 /events)의 자리 안 재판정(slotAuth)이 통과 못 한 것을 답한다. 꼴(401 · 503
+// auth_unavailable)은 게이트와 같은 refuseAuth 한 자리이고, 판정하지 못한 503(자리 대기 기한 넘김 · 원장 장애)에만 다른 머리 전 일시
+// 거절과 같은 Retry-After 를 단다 - 몰림에서 자리를 기다리다 기한을 넘긴 입장도 관문 코드와 같은 물러섬 지시를 받는다(게이트의 일반
+// 요청은 그대로다).
+func (s *server) refuseAdmitAuth(w http.ResponseWriter, r *http.Request, d auth.Decision) {
+	if d.Unavailable {
+		w.Header().Set("Retry-After", streamRetryAfter)
+	}
+	s.refuseAuth(w, r, d)
 }
 
 // withStreamSlot 은 스트림의 DB 일 하나를 자리(세마포어) 안에서 돌린다. 기한(streamBudget)은 자리 대기까지 포함한다 - 끝 · 드레인에
@@ -379,7 +394,7 @@ func (s *server) admitOnce(w http.ResponseWriter, r *http.Request) (*admitted, b
 			return nil, false
 		case !d.OK:
 			drop()
-			s.refuseAuth(w, r, d)
+			s.refuseAdmitAuth(w, r, d)
 			return nil, false
 		case !service.CanUseNotifications(d.Principal).OK || d.Principal.AccountID != p.AccountID || d.Principal.MachineID != p.MachineID:
 			drop()

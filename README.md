@@ -519,8 +519,9 @@ session to receive, that conversation becomes the receiver. Over REST it is `POS
   `fd agent` uploads its session list every minute and normally stays connected, and if it is cut it soon reconnects and re-reads
   its unacknowledged notifications and attempts. Another receiver that never uploads a session list ends up reconnecting every four
   to five minutes. One device keeps at most four streams; a fifth pushes out the oldest. When the server's stream slots are full the
-  answer is 503 `stream_full`, while the server is shutting down 503 `server_draining`, and when it briefly cannot admit you 503
-  `stream_retry` or `stream_unavailable` (all with `Retry-After`). A request that carries a body gets 400 `stream_body`. Whether a
+  answer is 503 `stream_full`, while the server is shutting down 503 `server_draining`, when it briefly cannot admit you 503
+  `stream_retry` or `stream_unavailable`, and when the admission recheck cannot get a ledger slot in time (5 seconds) 503
+  `auth_unavailable` (all with `Retry-After`). A request that carries a body gets 400 `stream_body`. Whether a
   server knows this stream at all is the `device_stream_v` field in `/healthz` (now 2 - from 2 on there are `plan` and the device
   API; without the field, a 404 could come from the server or from a proxy in front of it). Server-side counts are the
   `flightdeck_device_stream*` and `flightdeck_db_begin_seconds` series in `/metrics`.

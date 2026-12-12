@@ -528,7 +528,7 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	// 재인가 동안 끝이 표시됐으면(철회 · 드레인 - 그 끝이 재인가를 깨웠을 수도 있다) 판정과 무관하게 머리를 쓰고, 관문이 성립 줄
 	// 대신 작별을 첫 줄로 낸다. 끝 없이 거절된 판정만 거절 응답이다.
 	if !d.OK && gate.ended() == "" {
-		s.refuseAuth(w, r, d)
+		s.refuseAdmitAuth(w, r, d)
 		return
 	}
 	expiresAt := d.Principal.ExpiresAt

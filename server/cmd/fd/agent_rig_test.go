@@ -76,6 +76,8 @@ type streamConn struct {
 	once    sync.Once
 }
 
+// write 는 프레임 글 하나를 보낼 차례에 싣고, close 는 연결을 맺는다. close 앞에 실은 글은 모두 쓰인 뒤에 닫힌다(serveStream) - 「쓰고 닫기」가
+// 시험의 차례 그대로다.
 func (c *streamConn) write(s string) { c.send <- s }
 func (c *streamConn) close()         { c.once.Do(func() { close(c.end) }) }
 
@@ -108,7 +110,7 @@ type fakeDevice struct {
 	attemptsFn func(q url.Values) *fakeReply
 	reportFn   func(n int, rep fakeReport) *fakeReply
 	noteFn     func(id int64) *fakeReply
-	unackedFn  func(q url.Values) *fakeReply
+	unackedFn  func(q url.Values) *fakeReply // nil 응답이면 빈 목록
 	healthzFn  func() *fakeReply
 
 	conns chan *streamConn
@@ -220,8 +222,10 @@ func (f *fakeDevice) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fn := f.unackedFn
 		f.mu.Unlock()
 		if fn != nil {
-			f.reply(w, fn(q))
-			return
+			if rep := fn(q); rep != nil {
+				f.reply(w, rep)
+				return
+			}
 		}
 		f.reply(w, jsonReply(http.StatusOK, map[string]any{"notifications": []any{}, "unacked": 0, "more": false, "next": 0}))
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/notifications/"):
@@ -351,15 +355,31 @@ func (f *fakeDevice) serveStream(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, ready)
 	fl.Flush()
 	f.conns <- c
+	emit := func(s string) bool {
+		if _, err := io.WriteString(w, s); err != nil {
+			return false
+		}
+		fl.Flush()
+		return true
+	}
 	for {
 		select {
 		case s := <-c.send:
-			if _, err := io.WriteString(w, s); err != nil {
+			if !emit(s) {
 				return
 			}
-			fl.Flush()
 		case <-c.end:
-			return
+			// 닫기 앞에 실은 글을 다 쓰고 맺는다 - 한 select 가 둘 다 준비된 것을 무작위로 고르면 닫기가 앞 글을 앞지른다.
+			for {
+				select {
+				case s := <-c.send:
+					if !emit(s) {
+						return
+					}
+				default:
+					return
+				}
+			}
 		case <-r.Context().Done():
 			return
 		case <-f.quit:

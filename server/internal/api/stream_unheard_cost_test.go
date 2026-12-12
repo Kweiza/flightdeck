@@ -28,8 +28,10 @@ const blockedREST = "192.0.2.80:4711"
 const roomyBurst = 1000
 
 // S1: REST 만 막힌 살아 있는 기기는 끊긴다(알려진 오탐). 스트림은 알림을 받는 중이고 그 기기의 REST 는 속도 제한 429 로만 돌아온다 - 429 는 인증
-// 입구 앞이라 주체를 몰라 맥박이 아니고, 데이터 프레임도 맥박이 아니다. 비용은 다시 붙기 한 번과 원장 다시 읽기다: 같은 Last-Event-ID 로 다시 붙으면
-// 끊긴 사이 커밋된 알림이 재생되고, 미확인 전체에는 끊기 앞 · 뒤 알림이 모두 남아 있다.
+// 입구 앞이라 주체를 몰라 맥박이 아니고, 데이터 프레임도 맥박이 아니다. 잃는 것은 없다: 같은 Last-Event-ID 로 다시 붙으면 끊긴 사이 커밋된
+// 알림이 재생되고, 미확인 전체에는 끊기 앞 · 뒤 알림이 모두 남아 있다. 다시 붙는 **때**는 이 시험이 재지 않는다 - 한도가 원인인 오탐이면 같은
+// 기기의 스트림 GET 도 같은 버킷이라 429 이고(한도 429 에는 Retry-After 가 없어 agent 는 일반 백오프로 거듭 붙는다), 버킷이 다시 차야 붙는다.
+// 여기서는 재생 성질만 보려고 막히지 않은 버킷에서 다시 붙는다.
 //
 // 잠그는 것: 「살아 있는 agent 는 안 끊긴다」는 무조건이 아니다(REST 가 인증 입구에 닿는 동안만). 한도를 인증 뒤로 옮기거나 429 를 맥박으로 세는
 // 날 이 시험이 빨개진다 - 그때는 오탐 문구(DESIGN 「안 들리는 기기」 · README 의 기기 스트림 줄)도 같이 고친다.
@@ -45,6 +47,8 @@ func TestUnheardFalsePositiveWhenOnlyRESTIsRefused(t *testing.T) {
 	wantNotify(t, d, n1, "막히기 전 알림")
 
 	u.mono.step(unheardT - time.Second)
+	key := heardKey{account: "kim", machine: "m-kim"}
+	before := u.e.srv.hub.lastHeard(key) // 스트림을 연 GET 의 맥박 - 429 둘이 이것을 안 옮기는지만 잰다
 	blocked := withRemote(blockedREST)
 	for name, w := range map[string]int{
 		"미확인 맞추기":   u.e.do(http.MethodGet, "/api/v1/notifications?state=unacked", nil, bearer(u.kim), blocked).Code,
@@ -54,8 +58,8 @@ func TestUnheardFalsePositiveWhenOnlyRESTIsRefused(t *testing.T) {
 			t.Fatalf("%s %d - 인증 앞 속도 제한 429 여야 한다", name, w)
 		}
 	}
-	if got := u.e.srv.hub.lastHeard(heardKey{account: "kim", machine: "m-kim"}); !got.Equal(monoBase) {
-		t.Fatalf("마지막 맥박이 출발 + %v (0 이면 없음 %t) - 스트림을 연 때(출발 + 0)여야 한다(429 는 맥박이 아니다)", got.Sub(monoBase), got.IsZero())
+	if got := u.e.srv.hub.lastHeard(key); !got.Equal(before) {
+		t.Fatalf("429 둘 뒤 마지막 맥박 %s - 앞 %s 그대로여야 한다(429 는 맥박이 아니다)", heardAt(got), heardAt(before))
 	}
 	n2 := u.ring(t, u.kim2, "s1-b")
 	wantNotify(t, d, n2, "REST 가 막힌 동안의 알림")
@@ -81,6 +85,14 @@ func TestUnheardFalsePositiveWhenOnlyRESTIsRefused(t *testing.T) {
 			t.Errorf("지표에 %q 가 없다", l)
 		}
 	}
+}
+
+// heardAt 은 마지막 맥박을 출발(monoBase)에서 잰 글로 낸다(없으면 「없음」).
+func heardAt(at time.Time) string {
+	if at.IsZero() {
+		return "없음"
+	}
+	return "출발 + " + at.Sub(monoBase).String()
 }
 
 // wantNotify 는 d 의 다음 데이터 프레임이 알림 n 의 notify 라는 것이다.
@@ -113,8 +125,10 @@ func unackedIDs(t *testing.T, u *unheardFix) []int64 {
 }
 
 // S3: 서버 전체 자리가 찼을 때 돌아온 기기는 자기 유령을 못 민다. 기기 X(m-kim)의 옛 연결(유령) 하나와 기기 Y(m-lee) 하나로 자리 2 가 찼다.
-// X 가 다시 붙으면 503 stream_full 이다 - Promote 가 같은 기기 밀기보다 전체 자리를 먼저 재서 유령이 안 밀린다. 그리고 그 거절된 다시 붙기 GET 은
-// 인증 뒤라 맥박이어서, 유령은 승격 뒤 T 를 넘겨도 안 끊긴다. X 가 다시 붙기를 그만둔 뒤 T 를 넘겨야 풀린다.
+// X 가 다시 붙으면 503 stream_full 이다 - Promote 가 같은 기기 밀기보다 전체 자리를 먼저 재서 유령이 안 밀린다(거절된 후보는 후보 자리를
+// 돌려준다). 그리고 그 거절된 다시 붙기 GET 은 인증 뒤라 맥박이어서, 유령은 승격 뒤 T 를 넘겨도 안 끊긴다. X 가 통째로 말이 없어진 뒤(다시 붙기도
+// REST 도 멈춘 뒤 - 살아 있는 agent 는 세션 목록 PUT 이 1분마다 맥박이라, 자리가 찬 동안 그 유령은 풀리지 않는다) T 를 넘겨야 풀린다. 이 시험이
+// 보이는 맥박은 다시 붙기 GET 하나다.
 //
 // 잠그는 것(알려진 한계 - 설계 I3): 「자리가 차도 자기 유령은 풀린다」는 지금 거짓이다. 포화 때 자기 유령 밀기를 넣는 날 이 시험을 뒤집는다.
 func TestUnheardOwnGhostStaysWhenServerIsFull(t *testing.T) {
@@ -125,7 +139,7 @@ func TestUnheardOwnGhostStaysWhenServerIsFull(t *testing.T) {
 
 	tr := &http.Transport{}
 	t.Cleanup(tr.CloseIdleConnections)
-	d, rep, err := dialStream(context.Background(), &http.Client{Transport: tr}, u.ts.URL, u.kim)
+	d, rep, err := dialStream(context.Background(), &http.Client{Transport: tr}, u.ts.URL+"/api/v1/stream", "Authorization", "Bearer "+u.kim)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,6 +149,10 @@ func TestUnheardOwnGhostStaysWhenServerIsFull(t *testing.T) {
 	}
 	if rep.status != http.StatusServiceUnavailable || rep.code != "stream_full" || rep.retryAfter != "30" {
 		t.Fatalf("X 의 다시 붙기 %+v - 503 stream_full · Retry-After 30 이어야 한다", rep)
+	}
+	// 거절은 후보 등록 → 재판정 → 승격(full) → 놓기 뒤에 쓴다 - 답을 받은 지금 후보 자리는 돌아와 있다.
+	if c := u.cands(); c != 0 {
+		t.Fatalf("거절된 다시 붙기 뒤 후보 %d - 0 이어야 한다(승격에서 거절된 후보가 자리를 돌려준다)", c)
 	}
 	m := u.metrics(t)
 	for _, l := range []string{"flightdeck_device_stream_evictions_total 0", `flightdeck_device_stream_refused_total{reason="full"} 1`,
@@ -147,8 +165,7 @@ func TestUnheardOwnGhostStaysWhenServerIsFull(t *testing.T) {
 		t.Fatalf("붙어 있는 기기 %v - X 의 유령과 Y 가 그대로여야 한다", live)
 	}
 	if got, want := u.e.srv.hub.lastHeard(heardKey{account: "kim", machine: "m-kim"}), monoBase.Add(unheardT-time.Second); !got.Equal(want) {
-		t.Fatalf("X 의 마지막 맥박이 출발 + %v (0 이면 없음 %t) - 거절된 다시 붙기의 때(출발 + %v)여야 한다(인증 뒤라 맥박이다)",
-			got.Sub(monoBase), got.IsZero(), want.Sub(monoBase))
+		t.Fatalf("X 의 마지막 맥박 %s - 거절된 다시 붙기의 때(%s)여야 한다(인증 뒤라 맥박이다)", heardAt(got), heardAt(want))
 	}
 
 	// 자리 포화는 위에서 다 쟀다 - Y 를 내보내 박자를 유령 하나만 받게 한다.
@@ -158,44 +175,10 @@ func TestUnheardOwnGhostStaysWhenServerIsFull(t *testing.T) {
 	u.mono.step(2 * time.Second) // 승격 뒤 T + 1초, 거절된 다시 붙기 뒤 2초
 	u.survives(t, ghost, "다시 붙기 거절이 맥박이 된 유령")
 	u.mono.step(unheardT - time.Second) // 거절된 다시 붙기 뒤 T + 1초
-	u.cut(t, ghost, "다시 붙기를 그만둔 X 의 유령")
+	u.cut(t, ghost, "통째로 말이 없어진 X 의 유령")
 	if _, recs := u.unheardLogs(t); len(recs) != 1 || recs[0]["floor"] != floorHeard || recs[0]["silent_s"] != float64(241) {
 		t.Fatalf("끊기 INFO 줄 %v - 바닥 heard · silent_s 241 하나여야 한다", recs)
 	}
-}
-
-// streamReply 는 머리 전에 거절된 스트림 요청의 답이다.
-type streamReply struct {
-	status           int
-	retryAfter, code string
-}
-
-// dialStream 은 tok 의 기기 스트림 요청 하나다(Last-Event-ID 는 hdr 로). t 를 안 쓰므로 고루틴에서도 부른다. 200 이면 읽는 스트림을(정리는
-// 부르는 쪽 몫), 아니면 상태 · Retry-After · fd 오류 코드를 낸다. 머리를 못 받았으면(전송 실패 · 머리 기한) 오류다.
-func dialStream(ctx context.Context, client *http.Client, base, tok string, hdr ...string) (*devStream, streamReply, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/stream", nil)
-	if err != nil {
-		cancel()
-		return nil, streamReply{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	for i := 0; i+1 < len(hdr); i += 2 {
-		req.Header.Add(hdr[i], hdr[i+1])
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		cancel()
-		return nil, streamReply{}, err
-	}
-	rep := streamReply{status: resp.StatusCode, retryAfter: resp.Header.Get("Retry-After")}
-	if resp.StatusCode == http.StatusOK {
-		return readDevStream(resp, cancel), rep, nil
-	}
-	defer cancel()
-	defer resp.Body.Close()
-	rep.code, err = fdCode(resp.Body)
-	return nil, rep, err
 }
 
 // fdCode 는 fd 오류 본문의 코드다.
@@ -243,7 +226,7 @@ func (h *herd) note(r herdReply) {
 func (h *herd) attach(i, round int, refused *atomic.Int32) bool {
 	dev, what := h.devs[i], fmt.Sprintf("기기 %d · %d판", i, round)
 	t0 := time.Now()
-	d, rep, err := dialStream(context.Background(), h.streams, h.base, dev.tok, "Last-Event-ID", "0")
+	d, rep, err := dialStream(context.Background(), h.streams, h.base+"/api/v1/stream", "Authorization", "Bearer "+dev.tok, "Last-Event-ID", "0")
 	h.note(herdReply{what: what + " · 스트림", streamReply: rep, took: time.Since(t0), err: err})
 	if d == nil {
 		refused.Add(1)
@@ -306,12 +289,14 @@ func (h *herd) call(what, key, method, path, tok string, body any) {
 	h.note(r)
 }
 
-// herdRefusals 는 몰림에서 받아도 되는 503 거절 코드(스트림 입장 관문)다. 그 밖에 받아도 되는 거절은 속도 제한 429 뿐이고, 어느 쪽이든
-// Retry-After 를 달아야 한다(check).
+// herdRefusals 는 몰림에서 받아도 되는 거절 코드(스트림 입장 관문의 503)다 - 모두 Retry-After 를 단다(check). 속도 제한 429 는 없다: 이
+// 시험은 한도를 끄고 돌고, 한도의 429 에는 Retry-After 가 없다(한도를 켠 몰림이면 그 429 는 이 목록 밖의 다른 비용이다). 자리 대기가 예산을
+// 넘긴 입장의 503 auth_unavailable 도 Retry-After 를 달지만 여기서는 안 난다 - 예산을 천장 밖으로 미뤄 두었다
+// (TestStreamAdmissionBudgetOverrunRetryAfter 가 잰다).
 var herdRefusals = []string{"stream_full", "stream_retry", "stream_unavailable"}
 
-// check 는 지금까지의 응답을 잰다: 모두 클라이언트 기한 안 · 결과 모름 없음 · 500 없음 · 거절은 503(입장 관문 코드) 또는 429 이고 Retry-After 를
-// 단다. 거절 코드별 수를 낸다.
+// check 는 지금까지의 응답을 잰다: 모두 클라이언트 기한 안 · 결과 모름 없음 · 500 없음 · 거절은 503(입장 관문 코드)이고 Retry-After 를 단다.
+// 거절 코드별 수를 낸다.
 func (h *herd) check(t *testing.T) map[string]int {
 	t.Helper()
 	h.mu.Lock()
@@ -324,11 +309,10 @@ func (h *herd) check(t *testing.T) map[string]int {
 		case r.took > streamWait:
 			t.Errorf("%s: %v 걸렸다 - 클라이언트 기한 %v 안이어야 한다", r.what, r.took, streamWait)
 		case r.status == http.StatusOK:
-		case (r.status == http.StatusServiceUnavailable && slices.Contains(herdRefusals, r.code) || r.status == http.StatusTooManyRequests) &&
-			r.retryAfter != "":
+		case r.status == http.StatusServiceUnavailable && slices.Contains(herdRefusals, r.code) && r.retryAfter != "":
 			codes[r.code]++
 		default:
-			t.Errorf("%s: %d %q Retry-After %q - 몰림의 거절은 503(%v) 또는 429 이고 Retry-After 를 단다", r.what, r.status, r.code,
+			t.Errorf("%s: %d %q Retry-After %q - 몰림의 거절은 503(%v)이고 Retry-After 를 단다", r.what, r.status, r.code,
 				r.retryAfter, herdRefusals)
 		}
 	}
@@ -338,20 +322,28 @@ func (h *herd) check(t *testing.T) map[string]int {
 
 // S4: 한꺼번에 다시 붙기(몰림). 후보 상한 + 16 기기가 붙어 있다가 단조가 T 를 넘고 박자마다 모두 unheard 로 끊긴다. 그 뒤 모두가 동시에 agent
 // 순서로 다시 붙는다. 「동시」는 시간으로 맞추지 않는다: 스트림 DB 자리를 쥐어 두면 입장이 재판정 앞에서 줄을 서므로 후보 상한이 차고 나머지는 곧
-// stream_full 이다(수로 확인한 뒤 자리를 푼다). 거절된 기기는 Retry-After 를 기다리지 않고 곧 한 번 더 붙는다.
+// stream_full 이다(수로 확인한 뒤 자리를 푼다). 거절된 기기는 Retry-After 를 기다리지 않고 곧 한 번 더 붙는다. 스트림 DB 자리 대기의 기한
+// (streamBudget)은 천장(streamWait) 밖으로 미뤄 둔다 - 시험이 자리를 쥔 시간 · 부하로 줄이 늦어져도 맞는 동작이 기한 넘김 거절로 갈리지
+// 않고 줄만 잰다(기한을 넘긴 입장의 답은 TestStreamAdmissionBudgetOverrunRetryAfter 가 따로 잰다).
 //
 // 잠그는 것: 「다시 붙기 한 번」은 단일 기기의 비용이고, 몰림은 있는 입장 관문(후보 상한 · 스트림 DB 자리 · Retry-After)이 받는다 - 모든 응답이
-// 클라이언트 기한 안 · 500 없음 · 거절은 Retry-After 를 단 관문 코드, 둘째 판 뒤 자리 전부 · 후보 0(처리기 · 후보 자리가 새지 않는다). 걸린
-// 시간은 기록만 한다(단정하지 않는다 - 부하에서 늦음만으로 지지 않게).
+// 클라이언트 기한 안 · 500 없음 · 거절은 Retry-After 를 단 관문 코드, 둘째 판 뒤 자리 전부 · 후보 0(승격 길에서 처리기 · 후보 자리가 새지
+// 않는다 - 거절 길의 후보 반환은 S3 가 잰다). 걸린 시간은 기록만 한다(단정하지 않는다 - 부하에서 늦음만으로 지지 않게).
 func TestUnheardHerdReconnect(t *testing.T) {
 	const extra = 16
 	n := deviceStreamCandidates + extra
-	u := newUnheardFix(t, nil, nil)
+	u := newUnheardFix(t, nil, func(e *env) { e.srv.streamBudget = time.Hour }) // 스트림을 열기 전이다
 	u.e.member("herd")
-	tr := &http.Transport{ResponseHeaderTimeout: streamWait, MaxIdleConnsPerHost: n}
+	tr := &http.Transport{MaxIdleConnsPerHost: n} // 스트림의 머리 기한은 dialStream 이, REST 는 클라이언트 기한이 건다
 	t.Cleanup(tr.CloseIdleConnections)
 	h := &herd{base: u.ts.URL, streams: &http.Client{Transport: tr}, rest: &http.Client{Transport: tr, Timeout: streamWait}}
+	// 다시 붙기 고루틴을 다 거둔 뒤에 연 스트림을 닫는다 - 중간에 진 회차에도 아직 도는 attach 가 h.opened 에 덧붙이는 것과 겹치지 않게(자리를
+	// 쥔 채 지면 release 정리가 이것보다 먼저 돌아 줄이 풀린다 - 정리는 등록의 역순이다).
+	var wg sync.WaitGroup
 	t.Cleanup(func() {
+		wg.Wait()
+		h.mu.Lock()
+		defer h.mu.Unlock()
 		for _, d := range h.opened {
 			d.cancel()
 		}
@@ -388,21 +380,15 @@ func TestUnheardHerdReconnect(t *testing.T) {
 		t.Fatalf("끊긴 뒤 자리 %d - 0 이어야 한다", got)
 	}
 
-	cands := func() int {
-		u.e.srv.hub.mu.Lock()
-		defer u.e.srv.hub.mu.Unlock()
-		return u.e.srv.hub.cands
-	}
 	attached := make([]bool, n)
 	var refused atomic.Int32
-	var wg sync.WaitGroup
 	release := u.fillStreamSlots()
 	t.Cleanup(release)
 	for i := range n {
 		wg.Go(func() { attached[i] = h.attach(i, 1, &refused) })
 	}
 	waitFor(t, "후보 상한이 차고 나머지는 거절된다", streamWait, func() bool {
-		return cands() == deviceStreamCandidates && refused.Load() == extra
+		return u.cands() == deviceStreamCandidates && refused.Load() == extra
 	})
 	t0 := time.Now()
 	release()
@@ -433,7 +419,7 @@ func TestUnheardHerdReconnect(t *testing.T) {
 			t.Fatalf("기기 %d 가 둘째 판에도 못 붙었다(거절 %v)", i, codes2)
 		}
 	}
-	if c := cands(); c != 0 {
+	if c := u.cands(); c != 0 {
 		t.Fatalf("둘째 판 뒤 후보 %d - 0 이어야 한다", c)
 	}
 	m := u.metrics(t)

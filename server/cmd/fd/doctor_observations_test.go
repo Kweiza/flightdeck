@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,27 @@ import (
 
 // fd doctor --observations(설계 T-B4): 렌더는 순수 함수(골든 - 통과 · 미달 · 판정 불가 · n/a · 분모 표시), --resolve 는 지문을 이 기기에서만
 // 맞추고 서버에 원문을 안 보낸다.
+
+// README 두 벌의 관측 그림자 판(「`shadow_v`, 지금 N」 · 「`shadow_v`, now N」)은 손으로 맞춘 값이다 - judge.ShadowVersion 을 올리고 README 를
+// 잊으면 빨갛다(구가 없거나 둘이어도 빨갛다).
+func TestREADMEShadowVersionIsCurrent(t *testing.T) {
+	root := pluginRoot(t)
+	want := strconv.Itoa(judge.ShadowVersion)
+	for _, c := range []struct{ readme, phrase string }{{"README.ko.md", "(`shadow_v`, 지금 "}, {"README.md", "(`shadow_v`, now "}} {
+		raw, err := os.ReadFile(filepath.Join(root, c.readme))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(raw), c.phrase); n != 1 {
+			t.Errorf("%s 에 %q 가 %d 번 - 한 번이어야 한다", c.readme, c.phrase, n)
+			continue
+		}
+		_, rest, _ := strings.Cut(string(raw), c.phrase)
+		if got, _, _ := strings.Cut(rest, ")"); got != want {
+			t.Errorf("%s 의 관측 그림자 판 %q - judge.ShadowVersion(%s)이어야 한다", c.readme, got, want)
+		}
+	}
+}
 
 // shadowDoctorSummary 는 서버가 낼 응답을 judge 의 같은 합산으로 짓는다(서버와 같은 꼴 - 손으로 지은 JSON 이 아니다).
 func shadowDoctorSummary(project string, recent []judge.ShadowRecent) judge.ShadowSummary {

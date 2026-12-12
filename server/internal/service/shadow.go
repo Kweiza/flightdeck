@@ -154,6 +154,8 @@ type obsShadow struct {
 	cutHook func()
 	// pickHook 은 pick 배경 계산의 첫머리에 부르는 시험 끼움이다 - T_cap 과 배경 계산 사이에 허브가 바뀌어도 판정이 T_cap 의 사실로 남음을 잰다.
 	pickHook func()
+	// pickMerged 는 pick 작업의 계수를 누계에 합친 직후 부르는 시험 끼움이다 - 누계에 보인 작업의 자리가 이미 비었음을 잰다.
+	pickMerged func()
 
 	mu        sync.Mutex
 	rings     map[shadowKey]*shadowRing
@@ -266,7 +268,12 @@ func (sh *obsShadow) pairLoop() {
 }
 
 // pickLoop 는 pick 작업만 돈다 - pick 의 배경 읽기(버전 대조)가 앞에서 도는 관측 쌍 작업(최대 작업 기한)을 기다리면 그 사이 들어온 관측이
-// superseded 로 빠진다. 자리가 하나라 pick 작업도 한 번에 하나다.
+// superseded 로 빠진다. 자리가 하나라 배경 계산도 한 번에 하나다.
+//
+// ★ 자리를 돌려준 **뒤에** 계수를 누계에 합친다 - 누계에 이 작업이 보이면 자리는 이미 비었다(앞 pick 의 done 을 누계로 보고 다음 pick 을
+// 부르는 쪽이 자리 반환을 스케줄 운에 기대지 않는다). 그사이 다음 pick 이 자리를 잡아도 그 작업은 대기열(1)에 서서 이 일꾼이 이벤트까지 쓴
+// 뒤에 돈다 - 자리 하나 · 대기열 하나라 endPick 의 넣기는 막히지 않는다. 패닉한 작업도 그때까지 센 계수는 합친다(합치기를 defer 로 두던 때와
+// 같다).
 func (sh *obsShadow) pickLoop() {
 	defer sh.workers.Done()
 	for {
@@ -274,11 +281,25 @@ func (sh *obsShadow) pickLoop() {
 		case <-sh.stop:
 			return
 		case c := <-sh.pickQ:
-			sh.guard(func() { sh.runPick(c) })
+			out := &pickOut{t: judge.NewShadowTally()}
+			sh.guard(func() { sh.runPick(c, out) })
 			<-sh.pickSem
+			sh.guard(func() {
+				sh.merge(c.project, out.t)
+				if sh.pickMerged != nil {
+					sh.pickMerged()
+				}
+				sh.emit(c.project, out.events)
+			})
 			sh.idle.Done()
 		}
 	}
+}
+
+// pickOut 은 pick 배경 계산 하나가 채우는 계수 · 불일치 이벤트다(pickLoop 가 자리를 돌려준 뒤 합치고 쓴다).
+type pickOut struct {
+	t      *judge.ShadowTally
+	events []judge.ShadowDisagree
 }
 
 // guard 는 작업 하나를 돌리고 그 패닉을 거둔다 - 그림자는 운영 서버를 넘어뜨리지 않는다(그 작업의 계수만 잃는다: 예정 > 결말이 유실로 남는다).
@@ -1217,20 +1238,16 @@ func (sh *obsShadow) endPick(c *pickCapture, ok bool) {
 	sh.pickQ <- c // 자리 1 · 채널 1 - 막히지 않는다
 }
 
-// runPick 은 pick 하나의 배경 계산이다(4.2). pick 일꾼이 pick 직후 돌린다(관측 쌍 작업 뒤에 줄 서지 않는다).
-func (sh *obsShadow) runPick(c *pickCapture) {
+// runPick 은 pick 하나의 배경 계산이다(4.2). pick 일꾼이 pick 직후 돌린다(관측 쌍 작업 뒤에 줄 서지 않는다). 계수 · 이벤트는 out 에 채운다 -
+// 누계에 합치고 쓰는 것은 자리를 돌려준 뒤의 pickLoop 몫이다.
+func (sh *obsShadow) runPick(c *pickCapture, out *pickOut) {
 	if sh.pickHook != nil {
 		sh.pickHook()
 	}
 	s := sh.s
 	ctx, cancel := context.WithTimeout(sh.ctx, sh.deadline)
 	defer cancel()
-	t := judge.NewShadowTally()
-	var events []judge.ShadowDisagree
-	defer func() {
-		sh.merge(c.project, t)
-		sh.emit(c.project, events)
-	}()
+	t := out.t
 	// 판정 대상 카드만 센다 - 요청 세션 자신 · 같은 대화의 카드는 겹침 판정이 안 보므로 기기 몫 상태에도 안 든다.
 	cards := map[string]*pickCard{}
 	for id, card := range c.cards {
@@ -1407,7 +1424,7 @@ func (sh *obsShadow) runPick(c *pickCapture) {
 		class := judge.ShadowMissClass(judge.ShadowResolutionArtifact(ov.Pairs, untracked), lag, ds.age)
 		t.Missed[class]++
 		if class != judge.MissResolution {
-			events = append(events, judge.ShadowDisagree{V: 2, ShadowV: judge.ShadowVersion, Boot: sh.boot,
+			out.events = append(out.events, judge.ShadowDisagree{V: 2, ShadowV: judge.ShadowVersion, Boot: sh.boot,
 				MachineFP: judge.ShadowFP(c.project, card.machine), Role: ds.role, Scope: judge.ShadowScope(c.project), Axis: "pick",
 				Class: class, WorktreeFP: judge.ShadowFP(c.project, card.worktree), NOnlyMount: len(ov.Pairs), ObsAgeMS: ds.age.Milliseconds()})
 		}

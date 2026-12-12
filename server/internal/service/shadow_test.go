@@ -1012,3 +1012,43 @@ func TestShadowPickReadsTheHubAtCapture(t *testing.T) {
 		t.Fatalf("T_cap 에 떨어져 있던 기기: %+v - 누계 quiet 1 · slow_cadence 1 이어야 한다", *pc)
 	}
 }
+
+// pick 일꾼은 자리를 돌려준 뒤에 계수를 누계에 합친다: 누계에 앞 pick 의 done 이 보이는 순간 다음 pick 은 자리를 잡는다(busy 로 안 빠진다).
+// 누계로 차례를 재는 쪽(앞 pick 의 done 을 보고 다음 pick 을 부르는 시험)이 자리 반환을 스케줄 운에 기대지 않게 하는 순서다.
+//
+// ★ 시간으로 맞추지 않는다: 앞 작업을 누계를 합친 직후의 끼움(pickMerged)에 세워 두고, 그동안 시험 고루틴이 다음 pick 을 부른다 - 자리 반환이
+// 합치기 뒤로 가면 그 pick 이 늘 busy 다.
+func TestShadowPickFreesTheSlotBeforeTheTally(t *testing.T) {
+	repo, wt := newRepoWithWorktree(t, "feat")
+	merged, gate := make(chan struct{}, 2), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(open) // 중간에 져도 일꾼을 세워 두지 않는다
+	f := newShadowFix(t, "m1", repo, func(r string) ShadowReader { return gitreader.New(r) },
+		withShadowTune(func(sh *obsShadow) { sh.pickMerged = func() { merged <- struct{}{}; <-gate } }))
+	me := openSession(t, f.s, "p", repo, wt, "cc-1", "나")
+	f.clk.step(time.Second)
+	f.put(t, f.dev, 1, 0, shSHA(1), shWT(repo, shSHA(2), "main"))
+	pick := func(id string) {
+		t.Helper()
+		addItem(t, f.s, "p", id, []string{"a.go"}, nil)
+		if _, err := f.s.Pick(ctx(), PickInput{Project: "p", SessionID: me.Session.ID, ItemID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pick("x")
+	select {
+	case <-merged:
+	case <-time.After(10 * time.Second):
+		t.Fatal("앞 pick 의 배경 계산이 누계를 합치지 않았다")
+	}
+	if j := f.metrics(t).PickJobs; j["done"] != 1 {
+		t.Fatalf("앞 pick 을 합친 누계 %v - done 1 이어야 한다", j)
+	}
+	pick("y") // 앞 작업은 아직 끼움에 서 있다(이벤트 · idle 전)
+	open()
+	f.sh.idle.Wait()
+	if j := f.metrics(t).PickJobs; j["done"] != 2 || j["busy"] != 0 {
+		t.Fatalf("pick 작업 %v - 앞 pick 의 done 이 보인 뒤의 pick 은 자리를 잡아야 한다(done 2 · busy 0)", j)
+	}
+}
