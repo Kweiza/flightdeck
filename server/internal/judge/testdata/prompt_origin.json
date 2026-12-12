@@ -1,0 +1,120 @@
+{
+ "about": "PromptOrigin 의 금 표. 머리 꼴은 실측한 하네스 글 꼴을 일반화한 예문이다(작업 알림 기상 턴 · 대화형 하위 작업자 되돌림 · 대화 사이 봉투 · 오케스트레이터 보내기 머리 · system-reminder 만으로 된 글). received 를 생략하면 참이다.",
+ "cases": [
+  {
+   "name": "task_notification_background_shell",
+   "prompt": "<task-notification>\n<task-id>t1</task-id>\n<tool-use-id>u1</tool-use-id>\n<status>completed</status>",
+   "human": "yes",
+   "want": "harness"
+  },
+  {
+   "name": "task_notification_subagent",
+   "prompt": "<task-notification>\n<task-id>t2</task-id>\n<summary>done</summary>",
+   "human": "yes",
+   "want": "harness"
+  },
+  {
+   "name": "task_notification_leading_space",
+   "prompt": "  \n<task-notification>\n<task-id>t3</task-id>",
+   "human": "yes",
+   "want": "harness"
+  },
+  {
+   "name": "subagent_handback_interactive",
+   "prompt": "<agent-message from=\"agent-1\">\n[Subagent hand-back] The text below is the final report of a subagent.",
+   "human": "yes",
+   "want": "harness"
+  },
+  {
+   "name": "cross_session_envelope",
+   "prompt": "<cross-session-message from-name=\"sender\" from-mode=\"prompting\">\nhello\n</cross-session-message>",
+   "human": "yes",
+   "want": "harness"
+  },
+  {
+   "name": "orchestrator_send_header",
+   "prompt": "──── From: SESSION_ID:abc ────\n일을 넘긴다",
+   "human": "yes",
+   "want": "harness"
+  },
+  {
+   "name": "system_reminder_only",
+   "prompt": "<system-reminder>\n메모\n</system-reminder>",
+   "human": "yes",
+   "want": "harness"
+  },
+  {
+   "name": "system_reminder_two_blocks",
+   "prompt": "<system-reminder>a</system-reminder>\n\n<system-reminder>b</system-reminder>",
+   "human": "yes",
+   "want": "harness"
+  },
+  {
+   "name": "system_reminder_then_human_text",
+   "prompt": "<system-reminder>a</system-reminder>\nA로 해",
+   "human": "yes",
+   "want": "human"
+  },
+  {
+   "name": "human_text_between_reminders",
+   "prompt": "<system-reminder>a</system-reminder> A로 해 <system-reminder>b</system-reminder>",
+   "human": "yes",
+   "want": "human"
+  },
+  {
+   "name": "typed_plain",
+   "prompt": "A로 해",
+   "human": "yes",
+   "want": "human"
+  },
+  {
+   "name": "typed_plain_mentions_tag_later",
+   "prompt": "이거 <task-notification> 이 뭐야?",
+   "human": "yes",
+   "want": "human"
+  },
+  {
+   "name": "slash_command",
+   "prompt": "<command-name>/review</command-name>\n<command-message>review</command-message>",
+   "human": "yes",
+   "want": "human"
+  },
+  {
+   "name": "worker_session_plain",
+   "prompt": "작업을 시작해",
+   "human": "no",
+   "want": "human"
+  },
+  {
+   "name": "empty",
+   "prompt": "",
+   "human": "yes",
+   "want": "unknown"
+  },
+  {
+   "name": "blank",
+   "prompt": "   \n ",
+   "human": "yes",
+   "want": "unknown"
+  },
+  {
+   "name": "hand_unknown",
+   "prompt": "A로 해",
+   "human": "unknown",
+   "want": "unknown"
+  },
+  {
+   "name": "hand_unset",
+   "prompt": "A로 해",
+   "human": "",
+   "want": "unknown"
+  },
+  {
+   "name": "not_received",
+   "prompt": "",
+   "human": "yes",
+   "received": false,
+   "want": "unknown"
+  }
+ ]
+}

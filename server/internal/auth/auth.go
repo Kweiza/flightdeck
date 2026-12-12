@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -140,6 +141,71 @@ func RedactTokens(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// SecretMask 는 RedactSecrets 가 비밀 자리에 두는 글이다.
+const SecretMask = "•••"
+
+var (
+	// secretHeadRE 는 널리 쓰는 서비스 토큰의 머리(sk- · ghp_ 등 · xox?-) 뒤 본문이다. 머리는 남기고 본문을 가린다. 앞 글자가 영숫자면
+	// 낱말 안이라(risk-… ) 토큰 머리가 아니다.
+	secretHeadRE = regexp.MustCompile(`(^|[^A-Za-z0-9_])(sk-|gh[pousr]_|github_pat_|xox[a-z]-)[A-Za-z0-9_\-]{4,}`)
+	// secretWordRE · secretWordKoRE 는 「비밀 낱말 + 구분(:, =, 공백) + 값 한 낱말」이다. 낱말은 남기고 값을 가린다. 구분은 줄을 넘지
+	// 않는다 - 가림이 한 줄 안에서 끝나야 자르기 경계(QuoteSnippet)를 넘는 비밀 조각이 없다.
+	secretWordRE   = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|api[_-]?key|key)([ \t]*[:=][ \t]*|[ \t]+)[^\s•]+`)
+	secretWordKoRE = regexp.MustCompile(`(암호|비밀번호|비번|패스워드|토큰)(은|는|이|가|을|를)?([ \t]*[:=][ \t]*|[ \t]+)[^\s•]+`)
+	// mailRE 는 메일 주소다. 로컬 부분만 가린다(도메인은 남는다).
+	mailRE = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@((?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,})`)
+	// blobRunRE 는 base64 · hex 글자로만 된 덩어리 후보다(blobSecret 이 다시 고른다).
+	blobRunRE = regexp.MustCompile(`[A-Za-z0-9+/=_\-]{32,}`)
+)
+
+// RedactSecrets 는 사람이 친 글(채팅 답 인용 · 프롬프트 머리)을 원장에 실기 전에 비밀 꼴을 가린다. 순수 함수다. 가리는 것:
+//   - fd 예약 접두 토큰(RedactTokens - 접두만 남는다)
+//   - 서비스 토큰 머리(sk- · ghp_ · gho_ · ghu_ · ghs_ · ghr_ · github_pat_ · xox?-) 뒤 본문
+//   - 비밀 낱말(암호 · 비밀번호 · 토큰 · password · token · key …) 뒤 `:` · `=` · 공백 다음 한 낱말
+//   - 메일 주소의 로컬 부분
+//   - 32자 이상의 base64 · hex 덩어리(hex 는 숫자 · 글자를 함께, base64 는 대 · 소문자 · 숫자를 함께 품을 때 - 케밥 꼴 카드 id · 경로
+//     낱말은 남긴다. 32자 hex 키를 놓치지 않게 「넘는」이 아니라 「이상」이다)
+//
+// 가린 자리는 SecretMask 다. 모자라게 가리기보다 넘치게 가린다(값이 아닌 낱말이 가려져도 인용이 짧아질 뿐이다). 모든 꼴이 한 줄 안에서
+// 끝난다.
+func RedactSecrets(s string) string {
+	s = RedactTokens(s)
+	s = secretHeadRE.ReplaceAllString(s, "${1}${2}"+SecretMask)
+	s = secretWordRE.ReplaceAllString(s, "${1}${2}${3}"+SecretMask)
+	s = secretWordKoRE.ReplaceAllString(s, "${1}${2}${3}"+SecretMask)
+	s = mailRE.ReplaceAllString(s, SecretMask+"@${1}")
+	return blobRunRE.ReplaceAllStringFunc(s, func(run string) string {
+		if blobSecret(run) {
+			return SecretMask
+		}
+		return run
+	})
+}
+
+// blobSecret 은 base64 · hex 글자 덩어리 run 이 비밀 꼴인가다: hex 글자만이면 숫자와 글자를 함께, 아니면 대문자 · 소문자 · 숫자를 함께 품는다.
+func blobSecret(run string) bool {
+	var upper, lower, digit, nonHex bool
+	for i := 0; i < len(run); i++ {
+		c := run[i]
+		switch {
+		case c >= '0' && c <= '9':
+			digit = true
+		case c >= 'a' && c <= 'z':
+			lower = true
+			nonHex = nonHex || c > 'f'
+		case c >= 'A' && c <= 'Z':
+			upper = true
+			nonHex = nonHex || c > 'F'
+		default:
+			nonHex = true
+		}
+	}
+	if !nonHex && digit && (upper || lower) {
+		return true
+	}
+	return upper && lower && digit
 }
 
 // kindAt 은 s 가 예약 접두로 시작하는가다.

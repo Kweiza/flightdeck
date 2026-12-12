@@ -1,0 +1,80 @@
+{
+ "about": "AskShape 의 금 표(결정 꼴 밖 글). 예문은 지어낸 것이다. 문턱은 잠정값이라 표가 바뀔 수 있다.",
+ "cases": [
+  {
+   "name": "none_plain_report",
+   "text": "커밋을 만들었다. 시험은 모두 통과했다.",
+   "want": ""
+  },
+  {
+   "name": "yesno_polite_end",
+   "text": "커밋을 만들었다.\n\n푸시할까요?",
+   "want": "yesno"
+  },
+  {
+   "name": "yesno_without_mark",
+   "text": "다음 단계로 넘어갈까요",
+   "want": "yesno"
+  },
+  {
+   "name": "prose_alternative",
+   "text": "지금 올릴까요, 아니면 내일 올릴까요?",
+   "want": "prose"
+  },
+  {
+   "name": "prose_open_question",
+   "text": "어떤 이름으로 지을까요?",
+   "want": "prose"
+  },
+  {
+   "name": "prose_list_then_question",
+   "text": "방법이 둘 있다:\n- 캐시를 지운다\n- 서버를 다시 띄운다\n어느 쪽이 좋을까요?",
+   "want": "prose"
+  },
+  {
+   "name": "rhetorical_mid_paragraph",
+   "text": "왜 실패했을까? 원인은 잠금 순서였다. 고쳤다.",
+   "want": ""
+  },
+  {
+   "name": "question_in_code_block",
+   "text": "결과다.\n\n```\nok = ready ? 1 : 0\nwhat?\n```\n\n끝났다.",
+   "want": ""
+  },
+  {
+   "name": "question_in_blockquote",
+   "text": "> 진행할까요?\n\n답을 받아 진행했다.",
+   "want": ""
+  },
+  {
+   "name": "fd_confirm_line_echo",
+   "text": "[fd 확인 #c0000beef] q1 를 'B' 로 적을까요? 그대로면 「예」\n\n다른 일은 없다.",
+   "want": ""
+  },
+  {
+   "name": "english_yesno",
+   "text": "Done.\n\nShall I push?",
+   "want": "yesno"
+  },
+  {
+   "name": "english_which",
+   "text": "Which branch should I use?",
+   "want": "prose"
+  },
+  {
+   "name": "middle_paragraph_question",
+   "text": "먼저 이것을 묻는다: 이름을 바꿀까요?\n\n그동안 시험을 돌리겠다.",
+   "want": "yesno"
+  },
+  {
+   "name": "url_with_query_not_question",
+   "text": "문서는 https://example.com/a?b=1 에 있다.",
+   "want": ""
+  },
+  {
+   "name": "inline_code_question_ignored",
+   "text": "`x ? y : z` 꼴로 고쳤다.",
+   "want": ""
+  }
+ ]
+}
