@@ -32,6 +32,9 @@ var claimedWriteFields = map[string]string{
 	"handleRemoveProject.actor":     "프로젝트 지우기의 자기 신고 - project.removed 의 claimed_actor 로만 남는다",
 	"openSessionRequest.machine_id": "기기가 정해지지 않은 전환 단계 주체(공용 토큰 · 무인증)만 읽는다 - 기기 토큰이면 버리고 claimed_machine 으로 남긴다",
 	"openSessionRequest.hostname":   "기기가 정해지지 않은 전환 단계 주체만 읽는다 - 기기 토큰이면 이름은 기기 행의 것이다",
+	"actRequest.via": "답의 출처 갈래(board · chat)다 - 주체는 토큰에서 온다. chat 은 대화 증명(그 기기 토큰의 세션 행 · 지금 cc)과 물은 " +
+		"대화 관문을 지나야 받는다(TestChatAnswerNeedsProofAndAsker)",
+	"uiActRequest.via": "화면 쓰기는 actRequest 를 품는다 - 화면 세션은 기기가 없어 chat 증명이 안 선다(403, TestChatAnswerNeedsProofAndAsker)",
 }
 
 func TestWriteBodiesCarryNoActorOrObservationFields(t *testing.T) {

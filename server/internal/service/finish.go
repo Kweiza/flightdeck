@@ -1166,6 +1166,13 @@ func (s *Service) Note(ctx context.Context, in NoteInput) (NoteResult, error) {
 // 동작(HumanAct, 새 길 /act)이 같은 길로 쓴다 - 판단을 쓰는 자리가 둘이면 이벤트 꼴이 갈리고, 한 길만 기록 · 알림을 남기면 다른 길로 쓴
 // 고르기가 그 차례를 닫거나 받는 사람을 깨우지 못한다. 알림은 링크한 첫 카드의 것을 돌려준다(새 길은 카드 하나다).
 func (s *Service) addNoteTx(t *store.Tx, actor, itemID string, j model.Judgment) (model.Judgment, *store.NotifyRecord, error) {
+	return s.addNoteTxAs(t, actor, itemID, j, store.HumanActMeta{}, false)
+}
+
+// addNoteTxAs 는 addNoteTx 에 사람 동작 기록의 출처(meta - 채팅 답의 쓴 대화 · 순번 등)와 알림 끄기(silent - 물은 대화 자신의 채팅 답)를
+// 싣는다. 사람 동작(service 의 HumanAct)만 meta · silent 를 싣는다.
+func (s *Service) addNoteTxAs(t *store.Tx, actor, itemID string, j model.Judgment, meta store.HumanActMeta,
+	silent bool) (model.Judgment, *store.NotifyRecord, error) {
 	t.LogEvent("judgment.note", j.Project, j.SessionID, map[string]any{
 		"mode": string(j.Kind), "bytes": len(j.Body), "item": clip(itemID, 64),
 	})
@@ -1176,13 +1183,13 @@ func (s *Service) addNoteTx(t *store.Tx, actor, itemID string, j model.Judgment)
 	cards := noteCards(saved)
 	if act := board.TurnAct(saved); act != "" {
 		for _, c := range cards {
-			if err := t.RecordHumanAct(c.Project, c.Item, saved.ID, act); err != nil {
+			if err := t.RecordHumanActAs(c.Project, c.Item, saved.ID, act, meta); err != nil {
 				return saved, nil, err
 			}
 		}
 	}
 	act := board.HumanNoteAct(saved)
-	if act == "" {
+	if act == "" || silent {
 		return saved, nil, nil
 	}
 	if s.notifyGap != nil {

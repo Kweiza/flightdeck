@@ -24,8 +24,10 @@ func TestHandAskerHasTwoEntrances(t *testing.T) {
 		}
 	}
 	sort.Strings(hand)
-	if !slices.Equal(hand, []string{"pickExplicit", "writeHandoff"}) {
-		t.Fatalf("HandAsker 를 부르는 함수가 %v 다(기대 [pickExplicit writeHandoff])", hand)
+	// humanAnswerTx 는 채팅 답의 대기열 인수(take_queue)다 - pick 대기열과 같은 판정(queueJudge)이 그 대화 자신을 받을 대화로 세울 때만
+	// authorizeChatAnswer 가 넘기기 재료를 내고, 답과 같은 Tx 에서 쓴다.
+	if !slices.Equal(hand, []string{"humanAnswerTx", "pickExplicit", "writeHandoff"}) {
+		t.Fatalf("HandAsker 를 부르는 함수가 %v 다(기대 [humanAnswerTx pickExplicit writeHandoff])", hand)
 	}
 	w := calls["writeHandoff"]
 	if !w["reserveReclaim"] || !w["reclaimTx"] {

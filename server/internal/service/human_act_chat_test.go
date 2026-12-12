@@ -1,0 +1,481 @@
+package service
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 채팅 답(/act 의 via chat)과 한 Tx 충돌 갈래 · 정정 · 후보 · 여럿 고름을 실제 원장(PG)으로 잰다. 대화는 gateFixture 의 것이다 - proj(기계 m ·
+// cc-p, 소유자 기기 토큰 ownerDevice 의 세션 행), sub(기계 m · cc-s, 살아 있는 다른 대화).
+
+// lastMark 는 카드의 마지막 물은 차례의 세대다(닫힌 카드도 - 정산이 본 asked_mark 와 같은 읽기).
+func lastMark(t *testing.T, st *store.Store, item string) int64 {
+	t.Helper()
+	var m int64
+	if err := st.Tx(ctx(), func(tx *store.Tx) error {
+		o, err := tx.LastAskedTurn("p", item)
+		m = o.Mark
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// shownView 는 화면이 상세에서 본 표지다.
+func (f *gateFixture) shownView(t *testing.T, id string) board.View {
+	t.Helper()
+	r, err := f.s.ShowItem(ctx(), ShowInput{Project: "p", ItemID: id})
+	if err != nil || r.View == nil {
+		t.Fatalf("%s 표지: %v", id, err)
+	}
+	return *r.View
+}
+
+// chatIn 은 대화 (sess, cc) 가 순번 seq 로 보낸 채팅 답이다 - 화면 표지 · 지금 세대 · 지금 보기 지문을 결박으로 싣는다.
+func (f *gateFixture) chatIn(t *testing.T, id, action, choice, sess, cc string, seq int64) HumanActInput {
+	t.Helper()
+	in := actIn(id, action, f.shownView(t, id))
+	in.Choice, in.Via, in.Interp = choice, model.HumanActViaChat, "exact"
+	in.Session, in.SessionCC, in.Seq = sess, cc, seq
+	m := lastMark(t, f.st, id)
+	in.ExpectMark = &m
+	in.OptsHash = judge.OptsHash(board.DirectivesOf(f.itemOf(t, id).Body, board.Bases{}).Choices)
+	return in
+}
+
+// evN 은 카드 id 의 kind 이벤트 수다(커밋된 것).
+func (f *gateFixture) evN(t *testing.T, kind, id string) int {
+	t.Helper()
+	return countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = $1 AND (payload::json ->> 'item') = $2 AND payload NOT LIKE '%rolled_back%'`,
+		kind, id)
+}
+
+// answerMarks 는 카드 id 의 답 쓰기 자국이다: 동작 기록 · 고르기 노트 · 진입 · 엇갈림 · 후보 · 넘기기 · 알림 수.
+type answerMarks struct{ acts, notes, turns, conflicts, candidates, handoffs, notifies int }
+
+func (f *gateFixture) marksOf(t *testing.T, id string) answerMarks {
+	t.Helper()
+	return answerMarks{
+		acts:       f.evN(t, store.EventItemHumanAct, id),
+		notes:      countRows(t, f.st, `SELECT count(*) FROM judgment_link WHERE target_kind = 'item' AND target_id = $1`, id),
+		turns:      f.evN(t, store.EventItemHumanTurn, id),
+		conflicts:  f.evN(t, store.EventItemAnswerConflict, id),
+		candidates: f.evN(t, store.EventItemAnswerCandidate, id),
+		handoffs:   f.evN(t, "item.asker_handoff", id),
+		notifies:   countRows(t, f.st, `SELECT count(*) FROM notification WHERE project = 'p' AND item_id = $1`, id),
+	}
+}
+
+func wantCode(t *testing.T, what string, err error, code string) {
+	t.Helper()
+	var ce *HumanActConflictError
+	var be *HumanActBadRequestError
+	switch {
+	case errors.As(err, &ce) && ce.Code == code, errors.As(err, &be) && be.Code == code:
+	default:
+		t.Fatalf("%s: %T %v, want %s", what, err, err, code)
+	}
+}
+
+// 채팅 답은 대화 증명(그 기기 토큰의 세션 행 · 그 행의 지금 cc)이 서야 하고(403), 그 차례의 물은 대화여야 한다(409 asker_only). 거절은
+// 원장을 안 쓴다. 물은 대화의 채팅 답은 chosen 이고, 출처(via chat · 기계 · cc · 순번)를 동작 기록에 남기며 알림을 안 만든다(답을 친 대화가
+// 곧 받는 쪽이다). 감사(actor_field_audit_test 의 via 사유)가 이 시험 이름을 가리킨다.
+func TestChatAnswerNeedsProofAndAsker(t *testing.T) {
+	f := newAckFixture(t)
+	proj, sub := f.id["proj"], f.id["sub"]
+	f.askCard(t, "p", "a", proj)
+	f.beat(t, proj)
+	f.beat(t, sub)
+	before := f.marksOf(t, "a")
+
+	var fe *HumanActForbiddenError
+	for _, c := range []struct {
+		name string
+		do   func() error
+	}{
+		{"지난 cc", func() error {
+			_, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-old", 1)))
+			return err
+		}},
+		{"남의 기계 토큰", func() error {
+			_, err := actResult(f.s.HumanAct(farDevice(), f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-p", 1)))
+			return err
+		}},
+		{"기기 토큰 아님", func() error {
+			_, err := actResult(f.s.HumanAct(ctx(), f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-p", 1)))
+			return err
+		}},
+	} {
+		if err := c.do(); !errors.As(err, &fe) {
+			t.Errorf("%s: %T %v, want 403 HumanActForbiddenError", c.name, err, err)
+		}
+	}
+	_, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "a", board.ActChoose, "가", sub, "cc-s", 1)))
+	asAskerOnly(t, "다른 대화의 채팅 답", err)
+	if got := f.marksOf(t, "a"); got != before {
+		t.Fatalf("거절이 원장을 썼다 %+v → %+v", before, got)
+	}
+
+	res, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "a", board.ActChoose, "나 (추천)", proj, "cc-p", 4)))
+	if err != nil || res.Outcome != OutcomeChosen || res.View.Chosen != "나 (추천)" || res.Notification != nil {
+		t.Fatalf("물은 대화의 채팅 답 = %q 고른 %q 알림 %v: %v", res.Outcome, res.View.Chosen, res.Notification, err)
+	}
+	if got := f.marksOf(t, "a"); got.acts != before.acts+1 || got.notes != before.notes+1 || got.notifies != before.notifies {
+		t.Errorf("채팅 답의 자국 %+v → %+v, want 동작 · 노트 하나씩 · 알림 0", before, got)
+	}
+	var via, cc, machine, seq string
+	if err := f.st.DB().QueryRow(`SELECT payload::json->>'via', payload::json->>'cc', payload::json->>'machine', payload::json->>'seq' FROM event
+		WHERE kind = 'item.human_act' AND (payload::json ->> 'item') = 'a' ORDER BY id DESC LIMIT 1`).Scan(&via, &cc, &machine, &seq); err != nil {
+		t.Fatal(err)
+	}
+	if via != "chat" || cc != "cc-p" || machine != "m" || seq != "4" {
+		t.Errorf("동작 기록의 출처 %s/%s/%s/%s, want chat/cc-p/m/4", via, cc, machine, seq)
+	}
+}
+
+// 고른 차례의 다른 답은 카드가 닫혔어도 item_closed 가 아니라 200 conflict 다: 확정 값 · 동작 기록 · 사람 상태는 그대로이고 엇갈림 기록
+// 하나만 더한다. 같은 답은 same(쓰기 0), 고름 없이 닫힌 카드는 item_closed 다.
+func TestChatAnswerOnClosedCardConflictsInsteadOfClosed(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	if err := f.st.AddItem(ctx(), model.Item{Project: "p", ID: "a", Title: "t", Body: askBody, CreatedSession: proj,
+		Labels: []string{judge.StatusHuman, board.SrcChatAsk}, Assignee: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	f.askCard(t, "p", "shut", proj)
+	f.beat(t, proj)
+	boardSaw := f.shownView(t, "a") // 보드가 채팅 답 전에 열어 둔 화면
+
+	res, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-p", 1)))
+	if err != nil || res.Outcome != OutcomeChosen || res.CloseSkipped != "" || !f.itemOf(t, "a").State.Closed() {
+		t.Fatalf("채팅이 연 물음의 채팅 답 = %q 닫힘 %v 건넘 %q: %v - 같은 Tx 에서 닫혀야 한다", res.Outcome, f.itemOf(t, "a").State, res.CloseSkipped, err)
+	}
+	before := f.marksOf(t, "a")
+
+	res, err = actResult(f.s.HumanAct(ownerDevice(), choose("a", "나 (추천)", boardSaw)))
+	if err != nil || res.Outcome != OutcomeConflict || res.View.Chosen != "가" || !res.View.Acted || res.Judgment != nil {
+		t.Fatalf("닫힌 뒤 보드의 다른 답 = %q 고른 %q: %v, want 200 conflict · 가", res.Outcome, res.View.Chosen, err)
+	}
+	if got := f.marksOf(t, "a"); got.conflicts != before.conflicts+1 || got.acts != before.acts || got.notes != before.notes ||
+		got.turns != before.turns {
+		t.Errorf("엇갈림의 자국 %+v → %+v, want 엇갈림 기록 하나만", before, got)
+	}
+	var kept, late, lateVia string
+	if err := f.st.DB().QueryRow(`SELECT payload::json->>'kept', payload::json->>'late', payload::json->>'late_via' FROM event
+		WHERE kind = 'item.answer_conflict' AND (payload::json ->> 'item') = 'a'`).Scan(&kept, &late, &lateVia); err != nil {
+		t.Fatal(err)
+	}
+	if kept != "가" || late != "나 (추천)" || lateVia != "board" {
+		t.Errorf("엇갈림 기록 kept %q late %q late_via %q", kept, late, lateVia)
+	}
+	if v := f.shownView(t, "a"); v.Chosen != "가" || !v.Acted {
+		t.Errorf("엇갈림 뒤 표지의 고른 값 %q - 확정 값 그대로여야 한다", v.Chosen)
+	}
+
+	mid := f.marksOf(t, "a")
+	res, err = actResult(f.s.HumanAct(ownerDevice(), choose("a", "가", boardSaw)))
+	if err != nil || res.Outcome != OutcomeSame || !res.Unchanged {
+		t.Fatalf("닫힌 뒤 같은 답 = %q: %v, want same", res.Outcome, err)
+	}
+	if got := f.marksOf(t, "a"); got != mid {
+		t.Errorf("same 이 원장을 썼다 %+v → %+v", mid, got)
+	}
+
+	f.finish(t, proj, "shut")
+	_, err = actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "shut", board.ActChoose, "가", proj, "cc-p", 2)))
+	wantCode(t, "고름 없이 닫힌 카드의 채팅 답", err, CodeItemClosed)
+}
+
+// 낡은 결박(차례 · 세대 · 보기 지문 · 후보 토큰)은 409 이고 원장을 안 쓴다.
+func TestChatAnswerStaleBindingWritesNothing(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "a", proj)
+	f.beat(t, proj)
+	before := f.marksOf(t, "a")
+	for _, c := range []struct {
+		name, code string
+		bend       func(*HumanActInput)
+	}{
+		{"차례", CodeTurnChanged, func(in *HumanActInput) { v := *in.ExpectedTurn + 1; in.ExpectedTurn = &v }},
+		{"세대", CodeMarkChanged, func(in *HumanActInput) { v := *in.ExpectMark + 1; in.ExpectMark = &v }},
+		{"보기 지문", CodeOptsChanged, func(in *HumanActInput) { in.OptsHash = "other" }},
+		{"후보 토큰", CodeCandidateStale, func(in *HumanActInput) { in.Candidate = "c0000beef" }},
+	} {
+		in := f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-p", 1)
+		c.bend(&in)
+		_, err := actResult(f.s.HumanAct(ownerDevice(), in))
+		wantCode(t, c.name, err, c.code)
+	}
+	unbound := f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-p", 1)
+	unbound.ExpectMark = nil
+	_, err := actResult(f.s.HumanAct(ownerDevice(), unbound))
+	wantCode(t, "세대 없는 채팅 답", err, CodeBindingMissing)
+	if got := f.marksOf(t, "a"); got != before {
+		t.Errorf("낡은 결박이 원장을 썼다 %+v → %+v", before, got)
+	}
+}
+
+// 같은 대화(기계, cc)의 채팅끼리는 나중 말(순번이 큰 답)이 이긴다 - 정정(새 차례 + 그 차례의 고르기). 앞선 순번은 outran(쓰기 0).
+// 보드가 낀 엇갈림은 먼저 값을 지킨다. 정정 뒤 show · 보드 · notices 의 최근 고름이 같은 값을 읽는다.
+func TestChatAnswerSameConversationLaterWins(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "a", proj)
+	f.beat(t, proj)
+	if res, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-p", 5))); err != nil ||
+		res.Outcome != OutcomeChosen {
+		t.Fatalf("첫 채팅 답 = %q: %v", res.Outcome, err)
+	}
+	m0 := f.marksOf(t, "a")
+	res, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "a", board.ActChoose, "나 (추천)", proj, "cc-p", 3)))
+	if err != nil || res.Outcome != OutcomeOutran || res.View.Chosen != "가" {
+		t.Fatalf("앞선 순번 = %q 고른 %q: %v, want outran", res.Outcome, res.View.Chosen, err)
+	}
+	if got := f.marksOf(t, "a"); got != m0 {
+		t.Errorf("outran 이 원장을 썼다 %+v → %+v", m0, got)
+	}
+	res, err = actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "a", board.ActChoose, "나 (추천)", proj, "cc-p", 7)))
+	if err != nil || res.Outcome != OutcomeCorrected || res.View.Chosen != "나 (추천)" {
+		t.Fatalf("늦은 순번 = %q 고른 %q: %v, want corrected", res.Outcome, res.View.Chosen, err)
+	}
+	if got := f.marksOf(t, "a"); got.turns != m0.turns+1 || got.acts != m0.acts+1 || got.conflicts != 0 {
+		t.Errorf("정정의 자국 %+v → %+v, want 새 차례 · 동작 하나씩", m0, got)
+	}
+	if v := f.shownView(t, "a"); v.Chosen != "나 (추천)" {
+		t.Errorf("정정 뒤 show 의 고른 값 %q", v.Chosen)
+	}
+	asks := f.s.NoticeAsks(ownerDevice(), proj, "cc-p")
+	if len(asks.RecentChosen) != 1 || asks.RecentChosen[0].View.Chosen != "나 (추천)" || asks.RecentChosen[0].Via != model.HumanActViaChat ||
+		asks.RecentChosen[0].ViaCC != "cc-p" {
+		t.Errorf("정정 뒤 notices 최근 고름 %+v", asks.RecentChosen)
+	}
+	kb, err := f.s.KanbanItem(ctx(), "p", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := kb.Card.Decision; d == nil || d.Chosen != "나 (추천)" {
+		t.Errorf("정정 뒤 보드 상세의 고른 값 %+v", d)
+	}
+
+	// 보드의 답 뒤 채팅의 다른 답은 엇갈림 - 보드가 낀 차례는 먼저 값을 지킨다.
+	f.askCard(t, "p", "b", proj)
+	f.chooseOn(t, "p", "b", "가")
+	res, err = actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "b", board.ActChoose, "나 (추천)", proj, "cc-p", 9)))
+	if err != nil || res.Outcome != OutcomeConflict || res.View.Chosen != "가" {
+		t.Fatalf("보드 답 뒤 채팅 = %q 고른 %q: %v, want conflict", res.Outcome, res.View.Chosen, err)
+	}
+	// 보드의 정정은 정정이다.
+	res, err = actResult(f.s.HumanAct(ownerDevice(), actInChoice("b", board.ActCorrect, "나 (추천)", f.shownView(t, "b"))))
+	if err != nil || res.Outcome != OutcomeCorrected || res.View.Chosen != "나 (추천)" {
+		t.Fatalf("보드 정정 = %q 고른 %q: %v", res.Outcome, res.View.Chosen, err)
+	}
+}
+
+func actInChoice(id, action, choice string, v board.View) HumanActInput {
+	in := actIn(id, action, v)
+	in.Choice = choice
+	return in
+}
+
+// 충돌 · 후보 사건은 동작 기록(item.human_act)이 아니다 - 차례의 동작(Acted) · 고른 값(turnChoice)이 그대로다. 후보는 카드의 지금 후보를
+// 덮고, 옛 토큰을 실은 고르기는 candidate_stale 이다.
+func TestChatCandidateIsNotAnAct(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "a", proj)
+	f.beat(t, proj)
+	m0 := f.marksOf(t, "a")
+	for i, tok := range []string{"c0000000a", "c0000000b"} {
+		in := f.chatIn(t, "a", board.ActCandidate, "가", proj, "cc-p", int64(i+1))
+		in.Candidate = tok
+		res, err := actResult(f.s.HumanAct(ownerDevice(), in))
+		if err != nil || res.Outcome != OutcomeCandidate || res.View.Acted || res.View.Chosen != "" {
+			t.Fatalf("후보 %s = %q 동작 %v 고른 %q: %v", tok, res.Outcome, res.View.Acted, res.View.Chosen, err)
+		}
+	}
+	if got := f.marksOf(t, "a"); got.candidates != 2 || got.acts != m0.acts || got.notes != m0.notes || got.turns != m0.turns {
+		t.Errorf("후보의 자국 %+v → %+v, want 후보 기록만 둘", m0, got)
+	}
+	stale := f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-p", 3)
+	stale.Candidate = "c0000000a"
+	_, err := actResult(f.s.HumanAct(ownerDevice(), stale))
+	wantCode(t, "덮인 후보 토큰", err, CodeCandidateStale)
+	in := f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-p", 4)
+	in.Candidate = "c0000000b"
+	if res, err := actResult(f.s.HumanAct(ownerDevice(), in)); err != nil || res.Outcome != OutcomeChosen {
+		t.Fatalf("지금 후보의 고르기 = %q: %v", res.Outcome, err)
+	}
+
+	// 확정 뒤 엇갈림 · 후보 · 같은 답은 동작 기록 · 고른 값을 안 바꾼다.
+	f.askCard(t, "p", "b", proj)
+	f.chooseOn(t, "p", "b", "가")
+	b0, v0 := f.marksOf(t, "b"), f.shownView(t, "b")
+	in = f.chatIn(t, "b", board.ActChoose, "나 (추천)", proj, "cc-p", 5)
+	if res, err := actResult(f.s.HumanAct(ownerDevice(), in)); err != nil || res.Outcome != OutcomeConflict {
+		t.Fatalf("엇갈림 = %q: %v", res.Outcome, err)
+	}
+	in = f.chatIn(t, "b", board.ActCandidate, "나 (추천)", proj, "cc-p", 6)
+	in.Candidate = "c0000000c"
+	if res, err := actResult(f.s.HumanAct(ownerDevice(), in)); err != nil || res.Outcome != OutcomeCandidate {
+		t.Fatalf("확정 뒤 후보 = %q: %v", res.Outcome, err)
+	}
+	if got, v := f.marksOf(t, "b"), f.shownView(t, "b"); got.acts != b0.acts || got.notes != b0.notes || got.turns != b0.turns ||
+		v.Chosen != v0.Chosen || v.Acted != v0.Acted || v.Turn != v0.Turn {
+		t.Errorf("엇갈림 · 후보 뒤 동작 %+v → %+v, 표지 %+v → %+v - 그대로여야 한다", b0, got, v0, v)
+	}
+}
+
+// 받을 세션 없음의 차례는 take_queue 로 이 대화가 같은 Tx 에서 맡고 답한다(넘기기 기록 + 확정). take_queue 없이는 asker_only 이고, 쓰는
+// 사이가 끊기면 넘기기 · 노트가 함께 되감긴다.
+func TestChatAnswerTakesTheQueueInOneTx(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "q1", "")
+	f.beat(t, proj)
+	_, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "q1", board.ActChoose, "가", proj, "cc-p", 1)))
+	asAskerOnly(t, "take_queue 없는 대기열 차례", err)
+
+	before := f.marksOf(t, "q1")
+	f.s.humanActGap = func() error { return errors.New("노트 앞에서 끊김") }
+	in := f.chatIn(t, "q1", board.ActChoose, "가", proj, "cc-p", 2)
+	in.TakeQueue = true
+	_, err = actResult(f.s.HumanAct(ownerDevice(), in))
+	f.s.humanActGap = nil
+	if err == nil {
+		t.Fatal("끊긴 쓰기가 성공했다")
+	}
+	if got := f.marksOf(t, "q1"); got != before {
+		t.Fatalf("끊긴 Tx 가 남겼다 %+v → %+v - 넘기기 · 노트가 함께 되감겨야 한다", before, got)
+	}
+
+	res, err := actResult(f.s.HumanAct(ownerDevice(), in))
+	if err != nil || res.Outcome != OutcomeChosen || res.View.Chosen != "가" {
+		t.Fatalf("대기열 인수 답 = %q: %v", res.Outcome, err)
+	}
+	if got := f.marksOf(t, "q1"); got.handoffs != before.handoffs+1 || got.acts != before.acts+1 || got.notes != before.notes+1 {
+		t.Errorf("대기열 인수의 자국 %+v → %+v, want 넘기기 · 동작 · 노트 하나씩", before, got)
+	}
+}
+
+// 여럿 고름 카드는 보기 묶음을 받고 순서와 무관하게 같은 답이다. 여럿 고름 줄이 없는 카드의 묶음은 400 이다.
+func TestChatAnswerMultiChoice(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	if err := f.st.AddItem(ctx(), model.Item{Project: "p", ID: "m", Title: "t", Body: askBody + board.MultiChoiceLine + "\n",
+		CreatedSession: proj, Labels: []string{judge.StatusHuman}, Assignee: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	f.askCard(t, "p", "one", proj)
+	f.beat(t, proj)
+	in := f.chatIn(t, "m", board.ActChoose, "", proj, "cc-p", 1)
+	in.Choices = []string{"나 (추천)", "가"}
+	res, err := actResult(f.s.HumanAct(ownerDevice(), in))
+	if want := "가" + board.ChoiceSep + "나 (추천)"; err != nil || res.Outcome != OutcomeChosen || res.View.Chosen != want {
+		t.Fatalf("여럿 고름 = %q 고른 %q: %v, want %q", res.Outcome, res.View.Chosen, err, want)
+	}
+	in = f.chatIn(t, "m", board.ActChoose, "", proj, "cc-p", 2)
+	in.Choices = []string{"가", "나 (추천)"}
+	if res, err := actResult(f.s.HumanAct(ownerDevice(), in)); err != nil || res.Outcome != OutcomeSame {
+		t.Fatalf("순서만 다른 같은 묶음 = %q: %v, want same", res.Outcome, err)
+	}
+	in = f.chatIn(t, "one", board.ActChoose, "", proj, "cc-p", 3)
+	in.Choices = []string{"가", "나 (추천)"}
+	_, err = actResult(f.s.HumanAct(ownerDevice(), in))
+	wantCode(t, "여럿 고름 아닌 카드의 묶음", err, CodeBadChoice)
+}
+
+// 다른 프로젝트로 옮긴 카드의 차례는 채팅 답의 출처(via · 기계 · cc · 순번)를 잇는다 - 옮긴 뒤 같은 대화의 나중 말이 여전히 정정이다.
+func TestChatAnswerSourceSurvivesMove(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "mv", proj)
+	f.beat(t, proj)
+	if _, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "mv", board.ActChoose, "가", proj, "cc-p", 3))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.MoveItem(ctx(), store.MoveWrite{Project: "p", ItemID: "mv", To: "q"}); err != nil {
+		t.Fatal(err)
+	}
+	var via, cc, machine, seq string
+	if err := f.st.DB().QueryRow(`SELECT payload::json->>'via', payload::json->>'cc', payload::json->>'machine', payload::json->>'seq' FROM event
+		WHERE project = 'q' AND kind = 'item.human_act' AND (payload::json ->> 'item') = 'mv' ORDER BY id DESC LIMIT 1`).Scan(&via, &cc, &machine,
+		&seq); err != nil {
+		t.Fatal(err)
+	}
+	if via != "chat" || cc != "cc-p" || machine != "m" || seq != "3" {
+		t.Errorf("옮긴 차례의 출처 %s/%s/%s/%s, want chat/cc-p/m/3", via, cc, machine, seq)
+	}
+}
+
+// judgeAnswer 의 판정 순서를 표로 잰다(순수). 고른 차례는 닫힘보다 먼저 가르고, 같은 대화는 기계 · cc 가 둘 다 같아야 한다.
+func TestJudgeAnswerOrder(t *testing.T) {
+	v := board.View{Mark: board.Mark{Rev: 1, Column: board.ColumnHuman}, Turn: 10, HumanState: board.HumanTodo}
+	base := func(action string) HumanActInput {
+		rev, col, turn, hs := v.Rev, v.Column, v.Turn, v.HumanState
+		return HumanActInput{Action: action, ExpectedRev: &rev, ExpectedColumn: &col, ExpectedTurn: &turn, ExpectedHumanState: &hs}
+	}
+	chatIn := func(seq int64) HumanActInput {
+		in := base(board.ActChoose)
+		in.Via, in.Seq = model.HumanActViaChat, seq
+		return in
+	}
+	chosenBy := func(via, machine, cc string, seq int64) model.HumanTurn {
+		note := &model.Judgment{Title: board.ChoiceTitle("가"), Body: board.ChoicePrefix + "가"}
+		return model.HumanTurn{Acted: board.ActChoose, Note: note, Via: via, ViaMachine: machine, ViaCC: cc, ViaSeq: seq}
+	}
+	me := judge.CardSession{Machine: "m", CC: "cc"}
+	cases := []struct {
+		name string
+		in   HumanActInput
+		key  string
+		now  answerNow
+		want answerVerdict
+		code string
+	}{
+		{"열린 차례", base(board.ActChoose), "가", answerNow{View: v}, verdictChoose, ""},
+		{"고른 뒤 닫힌 카드의 다른 답", base(board.ActChoose), "나", answerNow{View: v, Closed: true, Turn: chosenBy("board", "", "", 0)}, verdictConflict, ""},
+		{"고른 뒤 닫힌 카드의 같은 답", base(board.ActChoose), "가", answerNow{View: v, Closed: true, Turn: chosenBy("board", "", "", 0)}, verdictSame, ""},
+		{"고름 없이 닫힘", base(board.ActChoose), "가", answerNow{View: v, Closed: true}, "", CodeItemClosed},
+		{"했어로 끝나고 닫힘", base(board.ActChoose), "가", answerNow{View: v, Closed: true, Turn: model.HumanTurn{Acted: board.ActDone}}, "", CodeItemClosed},
+		{"같은 대화 늦은 순번", chatIn(5), "나", answerNow{View: v, Writer: me, Turn: chosenBy("chat", "m", "cc", 3)}, verdictCorrect, ""},
+		{"같은 대화 앞선 순번", chatIn(2), "나", answerNow{View: v, Writer: me, Turn: chosenBy("chat", "m", "cc", 3)}, verdictOutran, ""},
+		{"다른 cc", chatIn(5), "나", answerNow{View: v, Writer: me, Turn: chosenBy("chat", "m", "cc2", 3)}, verdictConflict, ""},
+		{"다른 기계", chatIn(5), "나", answerNow{View: v, Writer: me, Turn: chosenBy("chat", "m2", "cc", 3)}, verdictConflict, ""},
+		{"보드 답 뒤 채팅", chatIn(5), "나", answerNow{View: v, Writer: me, Turn: chosenBy("board", "", "", 0)}, verdictConflict, ""},
+		{"정정", base(board.ActCorrect), "나", answerNow{View: v, Turn: chosenBy("board", "", "", 0)}, verdictCorrect, ""},
+	}
+	for _, c := range cases {
+		got, err := judgeAnswer(c.in, c.key, c.now)
+		if c.code != "" {
+			wantCode(t, c.name, err, c.code)
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%s: %q %v, want %q", c.name, got, err, c.want)
+		}
+	}
+}
+
+// 인용은 비밀 꼴을 가린 **뒤** 60자로 자른다 - 경계에 걸친 토큰의 앞부분이 남지 않는다. 제어 문자는 빈칸이 된다.
+func TestAnswerQuoteRedactsBeforeClipping(t *testing.T) {
+	long := strings.Repeat("가", 61)
+	if got := []rune(answerQuote(long)); len(got) > AnswerQuoteRunes {
+		t.Errorf("61자 인용이 %d 자로 남았다", len(got))
+	}
+	tok := "fdd_" + strings.Repeat("A", 43)
+	q := answerQuote(strings.Repeat("가", 50) + tok)
+	if strings.Contains(q, "AAAA") || !strings.Contains(q, "fdd_") {
+		t.Errorf("경계에 걸친 토큰의 인용 %q - 접두만 남기고 가려야 한다", q)
+	}
+	if q := answerQuote("a\x00b\nc"); strings.ContainsAny(q, "\x00\n") {
+		t.Errorf("제어 문자가 남았다 %q", q)
+	}
+}

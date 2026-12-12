@@ -93,3 +93,17 @@ func OptsHash(options []string) string {
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
+
+// CandidateTokenOK 는 채팅 답 후보 토큰의 꼴인가다: 「c」 뒤 소문자 16진 8자(hash(cc, seq, 카드, 차례, 보기 집합)의 앞자리 - 클라이언트가
+// 짓는다). 순수 함수다. 서버는 토큰을 짓지 않고 꼴만 재 저장 · 대조한다 - 같은 꼴이어야 확인 줄에 실린 토큰을 글자 그대로 맞댈 수 있다.
+func CandidateTokenOK(tok string) bool {
+	if len(tok) != 9 || tok[0] != 'c' {
+		return false
+	}
+	for _, r := range tok[1:] {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}

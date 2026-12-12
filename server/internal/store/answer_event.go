@@ -1,0 +1,90 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/judge"
+)
+
+// 채팅 답의 곁 기록 둘 - 엇갈림(item.answer_conflict)과 후보(item.answer_candidate). 둘 다 사람 동작(/act)의 쓰기 Tx 안에서 insertEvent 로
+// 남는다(커밋 뒤 예약 LogEvent 가 아니다 - 후보는 「지금 후보 토큰」이라는 상태를 싣고, 예약은 쓰기 실패를 삼킨다).
+//
+// ★ 둘은 사람 동작 기록(EventItemHumanAct)이 **아니다**. 그래서 사람 차례 세대(humanTurnOf - 마지막 동작 · 고른 보기)와 물은 차례 경계
+// (askedTurnOf)는 이 둘을 안 읽는다 - 엇갈림을 적어도 확정 값(turnChoice)은 그대로이고, 후보를 적어도 사람 상태 · 고른 보기가 안 바뀐다.
+// ★ 「지금 후보」는 그 차례(사람 차례 진입 id - view.turn) 뒤의 마지막 후보 기록이다. 정정(새 차례)이 들어가면 앞 차례의 후보는 저절로 낡는다.
+// 항목 키 색인(증분 042 의 event_answer_candidate_by_item)을 탄다 - 전역 쓰기 잠금 안의 읽기라 프로젝트 이력에 비례하지 않게.
+const (
+	EventItemAnswerConflict  = "item.answer_conflict"
+	EventItemAnswerCandidate = "item.answer_candidate"
+)
+
+// AnswerConflict 는 엇갈림 기록 하나다: 차례 Turn 에 이미 확정된 값(Kept · 그 출처 KeptVia · 채팅이면 KeptCC)을 그대로 두고, 늦게 온 다른
+// 답(Late · 출처 LateVia · 채팅이면 LateMachine · LateCC)과 가린 인용(Quote)을 남긴다.
+type AnswerConflict struct {
+	Turn                int64
+	Kept, KeptVia       string
+	KeptCC              string
+	Late, LateVia       string
+	LateMachine, LateCC string
+	Quote               string
+}
+
+// RecordAnswerConflict 는 엇갈림 기록 한 줄을 이 Tx 에 넣는다.
+func (t *Tx) RecordAnswerConflict(project, itemID, session string, c AnswerConflict, at time.Time) error {
+	body, err := humanTurnPayload(itemID, map[string]any{"turn": c.Turn, "kept": c.Kept, "kept_via": c.KeptVia, "kept_cc": c.KeptCC,
+		"late": c.Late, "late_via": c.LateVia, "late_machine": c.LateMachine, "late_cc": c.LateCC, "quote": c.Quote})
+	if err != nil {
+		return err
+	}
+	return t.insertEvent(at, project, session, EventItemAnswerConflict, body)
+}
+
+// AnswerCandidate 는 후보 기록 하나다: 차례 Turn · 세대 Mark 에서 대화(Machine, CC)의 순번 Seq 답이 보기 Choice 를 가리킨다고 본 후보와 그
+// 후보 토큰(ID - judge.CandidateTokenOK 꼴, 비밀이 아니라 확인 줄과 맞대는 이름표다)이다.
+type AnswerCandidate struct {
+	Turn, Mark  int64
+	ID          string
+	Choice      string
+	Machine, CC string
+	Seq         int64
+	Quote       string
+}
+
+// RecordAnswerCandidate 는 후보 기록 한 줄을 이 Tx 에 넣는다 - 그 차례의 「지금 후보」를 덮는다(CurrentCandidate).
+func (t *Tx) RecordAnswerCandidate(project, itemID, session string, c AnswerCandidate, at time.Time) error {
+	if !judge.CandidateTokenOK(c.ID) {
+		return fmt.Errorf("후보 토큰 꼴이 아니다(project=%q item=%q)", clip(project, 64), clip(itemID, 64))
+	}
+	body, err := humanTurnPayload(itemID, map[string]any{"turn": c.Turn, "mark": c.Mark, "token": c.ID, "choice": c.Choice,
+		"machine": c.Machine, "cc": c.CC, "seq": c.Seq, "quote": c.Quote})
+	if err != nil {
+		return err
+	}
+	return t.insertEvent(at, project, session, EventItemAnswerCandidate, body)
+}
+
+// currentCandidateSQL 은 카드의 차례 진입 id 뒤 마지막 후보 기록이다(event_answer_candidate_by_item 의 범위 끝 한 행 - kind 는 글자 그대로,
+// 023 의 ★).
+const currentCandidateSQL = `SELECT payload FROM event
+	WHERE project = ? AND kind = 'item.answer_candidate' AND (payload::json ->> 'item') = ? AND id > ?
+	ORDER BY id DESC LIMIT 1`
+
+// CurrentCandidate 는 카드의 차례 turn(사람 차례 진입 id) 뒤의 마지막 후보 토큰이다. 없으면 빈 글이다. 기록의 토큰 칸을 못 읽으면 빈 글이다 -
+// 못 읽은 후보로 승격을 세우지 않는다(요청의 토큰과 맞지 않아 candidate_stale 로 접힌다). 읽기 오류는 오류다.
+func (t *Tx) CurrentCandidate(project, itemID string, turn int64) (string, error) {
+	var payload string
+	switch err := t.tx.QueryRowContext(t.ctx, currentCandidateSQL, project, itemID, turn).Scan(&payload); {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("지금 후보 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	}
+	tok, ok, err := payloadTopString(payload, "token")
+	if err != nil || !ok || !judge.CandidateTokenOK(tok) {
+		return "", nil
+	}
+	return tok, nil
+}

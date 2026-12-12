@@ -66,6 +66,13 @@ func (t *Tx) logHumanTurnEntry(project, itemID string, before, after []string, w
 	if !judge.EntersHumanTurn(before, after) {
 		return nil
 	}
+	return t.EnterHumanTurn(project, itemID, writer)
+}
+
+// EnterHumanTurn 은 카드 (project, itemID)에 사람 차례 진입 기록 한 줄을 이 Tx 에 넣는다 - 꼬리표 쓰기의 진입(logHumanTurnEntry)과 꼬리표를
+// 바꾸지 않는 진입(사람 동작의 정정 - 「새 차례 + 그 차례의 고르기」를 한 Tx 로)이 같은 사다리 · 같은 꼴로 쓴다. writer 는 그 쓰기의 세션
+// id 다(세션 없는 쓰기면 빈 글 - 그러면 사다리 2 의 앞 차례 물은 대화가 이어진다).
+func (t *Tx) EnterHumanTurn(project, itemID, writer string) error {
 	m, mark, err := t.askerMaterial(project, itemID, writer, judge.LadderEntry)
 	if err != nil {
 		return err
@@ -600,7 +607,44 @@ func (at askedTurn) open() judge.AskedOpen {
 // RecordHumanAct 는 사람 동작(고르기 · 했어) 노트 judgmentID 가 항목에 남았다는 기록을 같은 트랜잭션에 넣는다. 어떤 노트가 사람
 // 동작인지는 부른 쪽(service 의 board.HumanNoteAct)이 가린다.
 func (t *Tx) RecordHumanAct(project, itemID, judgmentID, act string) error {
-	return t.recordHumanActAt(time.Now(), false, project, itemID, judgmentID, act, nil)
+	return t.RecordHumanActAs(project, itemID, judgmentID, act, HumanActMeta{})
+}
+
+// RecordHumanActAs 는 RecordHumanAct 에 출처(meta - 채팅이면 쓴 대화 · 순번 · 해석 · 가린 인용)를 싣는다. 출처 칸은 동작 기록 payload 에만
+// 남는다 - 읽기는 humanActMetaOf 한 자리다(보드 · fd show · notices 의 최근 고름 · /act 의 「같은 대화의 나중 말」 판정).
+func (t *Tx) RecordHumanActAs(project, itemID, judgmentID, act string, meta HumanActMeta) error {
+	return t.recordHumanActAt(time.Now(), false, project, itemID, judgmentID, act, meta, nil)
+}
+
+// HumanActMeta 는 사람 동작 기록의 출처 칸이다. Via 가 채팅(model.HumanActViaChat)이 아니면 다른 칸은 싣지 않는다(보드 동작은 지금 꼴 그대로).
+//   - Machine · CC: 그 답을 쓴 대화(기계, cc) - 같은 대화의 채팅끼리만 「나중 말이 이긴다」를 가르는 열쇠다.
+//   - Seq: 그 대화 안의 프롬프트 순번(클라이언트의 접수 순번) - 같은 대화의 두 답 가운데 나중 말을 가른다.
+//   - Interp · Quote: 해석 갈래(exact · batch · confirmed · tool)와 가린 뒤 자른 인용(서버가 다시 가린 값).
+type HumanActMeta struct {
+	Via, Machine, CC, Interp, Quote string
+	Seq                             int64
+}
+
+// put 은 출처 칸을 payload 칸 fields 에 싣는다. 보드 출처(빈 글 포함)는 아무것도 안 싣는다 - 출처 칸 없는 기록은 보드로 읽힌다(humanActMetaOf).
+func (m HumanActMeta) put(fields map[string]any) {
+	if model.HumanActVia(m.Via) != model.HumanActViaChat {
+		return
+	}
+	fields[humanActViaKey] = model.HumanActViaChat
+	fields[humanActCCKey] = m.CC
+	fields[humanActMachineKey] = m.Machine
+	fields[humanActSeqKey] = m.Seq
+	if m.Interp != "" {
+		fields[humanActInterpKey] = m.Interp
+	}
+	if m.Quote != "" {
+		fields[humanActQuoteKey] = m.Quote
+	}
+}
+
+// metaOfTurn 은 읽은 사람 차례의 출처를 기록 꼴로 되돌린다 - 이동의 잇기(carryHumanTurn)가 옛 동작의 출처를 새 프로젝트로 그대로 옮긴다.
+func metaOfTurn(h model.HumanTurn) HumanActMeta {
+	return HumanActMeta{Via: h.Via, Machine: h.ViaMachine, CC: h.ViaCC, Seq: h.ViaSeq}
 }
 
 // recordHumanActAt 은 RecordHumanAct 의 몸이다(기록 시각 at). 이동의 잇기(carryHumanTurn)가 옛 기록의 시각을 그대로 싣는다 - 차례의
@@ -608,11 +652,13 @@ func (t *Tx) RecordHumanAct(project, itemID, judgmentID, act string) error {
 // payload 의 at_unknown 이 그 사실을 행에 남긴다(「기록 없음」으로 넣은 하한과 가른다).
 //
 // carry 가 nil 이 아니면 이동이 이어 남기는 기록이다: 옛 차례의 물은 세션 칸과 경계 표지를 싣는다(turnMark).
-func (t *Tx) recordHumanActAt(at time.Time, atUnknown bool, project, itemID, judgmentID, act string, carry *turnMark) error {
+func (t *Tx) recordHumanActAt(at time.Time, atUnknown bool, project, itemID, judgmentID, act string, meta HumanActMeta,
+	carry *turnMark) error {
 	fields := map[string]any{"judgment": judgmentID, "mode": act}
 	if atUnknown {
 		fields["at_unknown"] = true
 	}
+	meta.put(fields)
 	if carry != nil {
 		carry.put(fields)
 	}
@@ -755,7 +801,8 @@ func humanTurnRecords(ctx context.Context, q Reader, project, itemID string) (mo
 	if mode, ok, _ := payloadTopString(payload, "mode"); ok && mode != "" {
 		out.Acted = mode
 	}
-	out.Via, out.ViaCC = humanActViaOf(payload)
+	m := humanActMetaOf(payload)
+	out.Via, out.ViaCC, out.ViaMachine, out.ViaSeq = m.Via, m.CC, m.Machine, m.Seq
 	id, ok, _ := payloadTopString(payload, "judgment")
 	if !ok || id == "" {
 		return out, at, nil // 노트 없이 이어 남긴 기록이다 - 고른 보기를 모른다
@@ -771,21 +818,35 @@ func humanTurnRecords(ctx context.Context, q Reader, project, itemID string) (mo
 	return out, at, nil
 }
 
-// 사람 동작 기록 payload 의 출처 칸이다: humanActViaKey 는 출처(model.HumanActVia), humanActCCKey 는 채팅 출처일 때 그 답을 쓴 대화의 cc.
+// 사람 동작 기록 payload 의 출처 칸이다(HumanActMeta.put 이 쓰고 humanActMetaOf 가 읽는다): via 는 출처(model.HumanActVia), 채팅이면 cc ·
+// machine 은 그 답을 쓴 대화, seq 는 그 대화 안의 순번, interp · quote 는 해석 갈래와 가린 인용.
 const (
-	humanActViaKey = "via"
-	humanActCCKey  = "cc"
+	humanActViaKey     = "via"
+	humanActCCKey      = "cc"
+	humanActMachineKey = "machine"
+	humanActSeqKey     = "seq"
+	humanActInterpKey  = "interp"
+	humanActQuoteKey   = "quote"
 )
 
-// humanActViaOf 는 사람 동작 기록 payload 의 출처와 (채팅이면) 쓴 대화의 cc 다. 순수 함수다. 출처 읽기는 이 하나다 - 보드 · fd show ·
-// notices 의 최근 고름이 같은 기록에서 같은 값을 읽는다(humanTurnRecords). 칸이 없거나 못 읽으면 보드다.
-func humanActViaOf(payload string) (via, cc string) {
+// humanActMetaOf 는 사람 동작 기록 payload 의 출처다. 순수 함수다. 출처 읽기는 이 하나다 - 보드 · fd show · notices 의 최근 고름 · /act 의
+// 「같은 대화의 나중 말」 판정이 같은 기록에서 같은 값을 읽는다(humanTurnRecords). 칸이 없거나 못 읽으면 보드다(채팅 칸은 비운다). 순번을
+// 못 읽으면 0 이다 - 0 은 어느 순번보다도 앞이라 「나중 말」을 거짓으로 세우지 않는다.
+func humanActMetaOf(payload string) HumanActMeta {
 	raw, _, _ := payloadTopString(payload, humanActViaKey)
-	if via = model.HumanActVia(raw); via != model.HumanActViaChat {
-		return via, ""
+	m := HumanActMeta{Via: model.HumanActVia(raw)}
+	if m.Via != model.HumanActViaChat {
+		return m
 	}
-	cc, _, _ = payloadTopString(payload, humanActCCKey)
-	return via, cc
+	m.CC, _, _ = payloadTopString(payload, humanActCCKey)
+	m.Machine, _, _ = payloadTopString(payload, humanActMachineKey)
+	if rawSeq, ok, err := payloadTopRaw(payload, humanActSeqKey); err == nil && ok {
+		var seq int64
+		if json.Unmarshal(rawSeq, &seq) == nil && seq > 0 {
+			m.Seq = seq
+		}
+	}
+	return m
 }
 
 // humanTurnEntrySQL · humanTurnActSQL 은 그 항목의 마지막 진입 기록(id · payload - 물은 세션)과, 진입 id 뒤의 마지막 동작 기록(payload)이다.
@@ -848,6 +909,7 @@ func legacyChoiceNote(ctx context.Context, q Reader, project, itemID string) (*m
 // 이동은 선다(다음 하한으로 가고 이어 남긴 기록에 at_unknown 을 단다). 옛 동작이 이미 at_unknown 이었으면 그 표지도 잇는다 - 두 번
 // 옮겨도 「모름」이 「앎」이 되지 않는다. 경계는 이 기록의 id 이지 시각이 아니다. 이어 남긴 진입 · 동작 기록은 옛 차례의 물은 세션 칸과
 // 경계 표지(carried_turn)를 싣는다 - 새 프로젝트에 같은 id 로 살다 떠난 옛 카드의 진입이 이 카드의 물은 세션으로 읽히지 않게(askedTurnOf).
+// 이어 남긴 동작 기록은 옛 동작의 출처(채팅이면 쓴 대화 · 순번 - HumanActMeta)도 잇는다 - 옮긴 뒤에도 같은 대화의 나중 말이 정정으로 읽힌다.
 func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 	it, err := t.GetItem(toProject, itemID)
 	if err != nil {
@@ -885,5 +947,5 @@ func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 		note = old.Note.ID // 이긴 노트를 그대로 가리킨다 - 옮긴 뒤에도 고른 보기가 같다
 	}
 	at, unknown := oldAt.BackAt(it.CreatedAt, time.Now().UTC())
-	return t.recordHumanActAt(at, unknown, toProject, itemID, note, act, &mark)
+	return t.recordHumanActAt(at, unknown, toProject, itemID, note, act, metaOfTurn(old), &mark)
 }

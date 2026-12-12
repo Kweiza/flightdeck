@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -36,9 +38,26 @@ type HumanActInput struct {
 	ExpectedTurn       *int64
 	ExpectedHumanState *string
 
-	Choice string // choose: 본문의 선택 보기 하나
+	Choice string // choose · correct · candidate: 본문의 선택 보기 하나
 	To     string // move: 옮길 열(board.ColumnWaiting · ColumnHuman · ColumnRunning)
 	Text   string // note: 댓글
+	// Choices 는 여럿 고름 카드(본문에 board.MultiChoiceLine)의 보기 묶음이다 - Choice 와 둘 중 하나만 싣는다.
+	Choices []string
+
+	// 채팅 답의 출처 · 결박 칸(Via 가 chat 일 때 - judgeChatBinding 이 꼴을, authorizeChatAnswer · judgeChoose 가 원장을 잰다).
+	//   - Via: board(빈 글도) · chat. Interp: 해석 갈래(exact · batch · confirmed · tool). Quote: 원문 인용(서버가 가린 뒤 자른다 - answerQuote).
+	//   - Session · SessionCC: 답을 쓴 대화 - 그 기기 토큰의 세션 행이고 그 행의 지금 cc 여야 한다(judge.AsksProof). Seq: 그 대화 안의 순번.
+	//   - ExpectMark: 정산이 본 물은 차례의 세대(notices asks 의 asked_mark). 차례는 화면과 같은 ExpectedTurn(view.turn)이다 - 사람 차례
+	//     진입 · 이동마다 바뀌는 값이라 asked_turn(처음 진입 id - 이동해도 그대로)이 가르는 것을 다 가르고, 넘기기는 세대가 가른다.
+	//   - OptsHash: 정산이 본 보기 지문(judge.OptsHash). Candidate: 확인 줄의 후보 토큰(있으면 카드의 지금 후보와 같아야 한다).
+	//   - TakeQueue: 받을 세션 없음 · 조용한 차례면 이 대화가 같은 Tx 에서 대기열로 맡고 답한다.
+	Via, Interp, Quote string
+	Session, SessionCC string
+	Seq                int64
+	ExpectMark         *int64
+	OptsHash           string
+	Candidate          string
+	TakeQueue          bool
 
 	// Idem 은 이 동작의 멱등 몫이다(api 가 미들웨어에서 받은 키 · 지문 - 카드 부모와 같은 업무 트랜잭션 멱등). 키가 비면(서버 안 호출)
 	// 기록을 안 읽고 안 쓴다.
@@ -65,7 +84,21 @@ type HumanActResult struct {
 	// Notification 은 이 동작이 같은 트랜잭션에 쓴 알림이다(받는 계정이 없으면 null). 재생은 첫 응답 그대로다.
 	Notification *store.NotifyRecord `json:"notification"`
 	View         board.View          `json:"view"` // 쓴 뒤의 표지 - 화면이 다음 동작의 기대값으로 쓴다
+	// Outcome 은 고르기 · 정정 · 후보의 결과다(Outcome* - 다른 동작은 빈 글). CloseSkipped 는 답과 같은 Tx 에서 닫을 카드(채팅이 연 물음)를
+	// 닫지 못한 까닭이다(남이 쥔 카드 - 답은 그대로 적는다).
+	Outcome      string `json:"outcome,omitempty"`
+	CloseSkipped string `json:"close_skipped,omitempty"`
 }
+
+// 고르기 · 정정 · 후보의 결과(HumanActResult.Outcome)다.
+const (
+	OutcomeChosen    = "chosen"    // 이 차례의 답을 적었다
+	OutcomeSame      = "same"      // 이 차례에 이미 같은 답이 있다 - 쓰기 0
+	OutcomeConflict  = "conflict"  // 이 차례에 이미 다른 답이 있다(보드 · 다른 대화) - 먼저 값을 두고 엇갈림 기록만 더했다
+	OutcomeCorrected = "corrected" // 새 차례 진입 + 그 차례의 고르기로 답을 바꿨다(정정 · 같은 대화의 나중 말)
+	OutcomeOutran    = "outran"    // 같은 대화의 더 늦은 답이 이미 적혀 있다 - 이 답은 그보다 앞의 말이라 쓰기 0
+	OutcomeCandidate = "candidate" // 후보를 카드의 지금 후보로 적었다
+)
 
 // HumanActBadRequestError 는 요청 자체가 틀린 사람 동작이다(400). 원장을 읽기 전에(보기는 본문을 읽은 뒤) 난다.
 type HumanActBadRequestError struct{ Code, Reason, Guidance string }
@@ -104,14 +137,29 @@ const (
 	CodeAlreadyChosen     = "already_chosen"
 	CodeNotHumanTurn      = "not_human_turn"
 	CodeHumanStateChanged = "human_state_mismatch"
+	CodeMarkChanged       = "mark_changed"    // 정산이 본 물은 차례 세대가 지금과 다르다(넘김 · 이동 · 다시 묻기)
+	CodeOptsChanged       = "opts_changed"    // 정산이 본 보기 지문이 지금 본문과 다르다
+	CodeCandidateStale    = "candidate_stale" // 요청의 후보 토큰이 카드의 지금 후보가 아니다(덮어쓴 · 없는 후보)
+	CodeBadVia            = "bad_via"
+	CodeBindingMissing    = "binding_missing"
+	CodeBadCandidate      = "bad_candidate"
 )
+
+// AnswerQuoteRunes 는 원장에 남기는 채팅 답 인용의 룬 상한이다(가린 뒤 자른다 - answerQuote).
+const AnswerQuoteRunes = 60
+
+// answerQuoteMaxBytes 는 받는 인용 원문의 바이트 상한이다(넘으면 400 - 가리기 전 원문이 끝없이 크지 않게).
+const answerQuoteMaxBytes = 8 << 10
+
+// 채팅 답의 해석 갈래(HumanActInput.Interp)다.
+var answerInterps = []string{"exact", "batch", "confirmed", "tool"}
 
 // HumanActCurrentCodes 는 지금 표지(current)를 싣는 409 의 코드다 - 낡은 표지 넷 · 이미 끝난 차례 · 사람 차례 아님 · 닫힘. 멱등 기록에
 // 남기지 않는다(api 의 KeepIdemResponse): 남기면 (1) 다시 묻기처럼 그 요청 밖의 동작으로 선 같은 요청이 옛 거절을 재생하고, (2) 재생은
 // 2xx 가 아니면 카드 인가를 다시 재지 않으므로 그 사이 강등된 주체가 같은 키로 옛 current(고른 보기 · 세대)를 받는다. current 를 싣는
 // 거절은 모두 humanActConflict 하나로 만들고, 그 함수가 이 목록 밖의 코드를 거절한다(시험이 잰다).
 var HumanActCurrentCodes = []string{CodeRevMismatch, CodeColumnMismatch, CodeTurnChanged, CodeHumanStateChanged, CodeAlreadyChosen,
-	CodeNotHumanTurn, CodeItemClosed}
+	CodeNotHumanTurn, CodeItemClosed, CodeMarkChanged, CodeOptsChanged, CodeCandidateStale}
 
 const staleGuidance = "화면이 본 뒤에 카드가 바뀌었다 - 상세를 다시 읽고 다시 골라라."
 
@@ -120,21 +168,49 @@ const staleGuidance = "화면이 본 뒤에 카드가 바뀌었다 - 상세를 �
 func (in HumanActInput) normalized() HumanActInput {
 	in.Project, in.ItemID, in.Action = strings.TrimSpace(in.Project), strings.TrimSpace(in.ItemID), strings.TrimSpace(in.Action)
 	in.Choice, in.To = strings.TrimSpace(in.Choice), strings.TrimSpace(in.To)
+	if len(in.Choices) > 0 {
+		cs := make([]string, len(in.Choices))
+		for i, c := range in.Choices {
+			cs[i] = strings.TrimSpace(c)
+		}
+		in.Choices = cs
+	}
+	in.Via, in.Interp = strings.TrimSpace(in.Via), strings.TrimSpace(in.Interp)
+	in.Session, in.SessionCC = strings.TrimSpace(in.Session), strings.TrimSpace(in.SessionCC)
+	in.OptsHash, in.Candidate = strings.TrimSpace(in.OptsHash), strings.TrimSpace(in.Candidate)
 	return in
+}
+
+// chat 은 채팅 답(Via chat)인가다.
+func (in HumanActInput) chat() bool { return in.Via == model.HumanActViaChat }
+
+// picked 는 고른 보기 묶음이다(Choices, 없으면 Choice 하나).
+func (in HumanActInput) picked() []string {
+	if len(in.Choices) > 0 {
+		return in.Choices
+	}
+	return []string{in.Choice}
+}
+
+// answers 는 차례의 답을 다루는 동작(고르기 · 정정 · 후보)인가다.
+func answers(action string) bool {
+	return action == board.ActChoose || action == board.ActCorrect || action == board.ActCandidate
 }
 
 // checkHumanActInput 은 원장을 읽기 전에 잴 수 있는 요청 꼴이다. 순수 함수다.
 func checkHumanActInput(in HumanActInput) error {
+	if err := checkChatBinding(in); err != nil {
+		return err
+	}
 	switch in.Action {
-	case board.ActChoose, board.ActDone:
+	case board.ActChoose, board.ActDone, board.ActCorrect, board.ActCandidate:
 		if in.ExpectedRev == nil || in.ExpectedColumn == nil || in.ExpectedTurn == nil || in.ExpectedHumanState == nil {
 			return &HumanActBadRequestError{Code: CodeExpectedMissing,
-				Reason:   "고르기 · 했어는 화면이 본 표지(expected_rev · expected_column · expected_turn · expected_human_state)를 함께 보낸다",
+				Reason:   "고르기 · 했어 · 정정 · 후보는 화면이 본 표지(expected_rev · expected_column · expected_turn · expected_human_state)를 함께 보낸다",
 				Guidance: "상세(GET /api/v1/items/{id})의 view 를 그대로 실어라 - 화면이 옛 판이면 새로 고친 뒤 다시 하라."}
 		}
-		if in.Action == board.ActChoose && in.Choice == "" {
-			return &HumanActBadRequestError{Code: CodeBadChoice, Reason: "고를 보기가 비었다",
-				Guidance: "본문의 `선택:` 줄 보기 하나를 choice 에 실어라."}
+		if answers(in.Action) {
+			return checkPicked(in)
 		}
 	case board.ActMove:
 		if in.ExpectedRev == nil || in.ExpectedColumn == nil {
@@ -157,9 +233,84 @@ func checkHumanActInput(in HumanActInput) error {
 		}
 	default:
 		return &HumanActBadRequestError{Code: CodeBadAction, Reason: fmt.Sprintf("모르는 동작 %q 다", clip(in.Action, 32)),
-			Guidance: "action 은 choose · done · move · note 중 하나다."}
+			Guidance: "action 은 choose · done · move · note · correct · candidate 중 하나다."}
 	}
 	return nil
+}
+
+// checkPicked 는 고른 보기 칸의 꼴이다(본문 대조는 원장을 읽은 뒤 - pickedKey). 순수 함수다. choice 와 choices 는 둘 중 하나만, choices 는
+// 빈 보기 · 겹친 보기가 없어야 한다.
+func checkPicked(in HumanActInput) error {
+	bad := func(reason string) error {
+		return &HumanActBadRequestError{Code: CodeBadChoice, Reason: reason,
+			Guidance: "본문의 `선택:` 줄 보기 하나를 choice 에, 여럿 고름 카드면 보기들을 choices 에 실어라."}
+	}
+	switch {
+	case in.Choice != "" && len(in.Choices) > 0:
+		return bad("choice 와 choices 를 함께 실었다")
+	case in.Choice == "" && len(in.Choices) == 0:
+		return bad("고를 보기가 비었다")
+	}
+	for i, c := range in.Choices {
+		if c == "" || slices.Contains(in.Choices[:i], c) {
+			return bad("choices 에 빈 보기나 겹친 보기가 있다")
+		}
+	}
+	return nil
+}
+
+// checkChatBinding 은 출처 · 결박 칸의 꼴이다. 순수 함수다. 채팅 답은 고르기 · 정정 · 후보만이고 결박 칸(세션 · 대화 · 순번 · 세대 · 보기
+// 지문)이 다 있어야 한다 - 결박 없는 채팅 쓰기는 어느 대화가 어느 물음에 한 답인지 원장이 다시 잴 수 없다. 후보는 채팅 답만이고 토큰이
+// 있어야 한다. 보드(빈 출처)에는 채팅 칸을 싣지 않는다.
+func checkChatBinding(in HumanActInput) error {
+	bad := func(code, reason, guidance string) error {
+		return &HumanActBadRequestError{Code: code, Reason: reason, Guidance: guidance}
+	}
+	switch in.Via {
+	case "", model.HumanActViaBoard, model.HumanActViaChat:
+	default:
+		return bad(CodeBadVia, fmt.Sprintf("모르는 출처 %q 다", clip(in.Via, 32)), "via 는 board · chat 중 하나다(비우면 board).")
+	}
+	if in.Candidate != "" && !judge.CandidateTokenOK(in.Candidate) {
+		return bad(CodeBadCandidate, "후보 토큰 꼴이 아니다", "candidate 는 확인 줄의 토큰(c 뒤 16진 8자)을 그대로 싣는다.")
+	}
+	if !in.chat() {
+		if in.Interp != "" || in.Quote != "" || in.Session != "" || in.SessionCC != "" || in.Seq != 0 || in.ExpectMark != nil ||
+			in.OptsHash != "" || in.TakeQueue || in.Action == board.ActCandidate {
+			return bad(CodeBadVia, "채팅 답 칸(interp · quote · session · session_cc · seq · expect_mark · opts_hash · take_queue)과 후보는 via chat 에만 싣는다",
+				"채팅 답이면 via 를 chat 으로 실어라.")
+		}
+		return nil
+	}
+	if !answers(in.Action) {
+		return bad(CodeBadVia, "채팅 답은 고르기 · 정정 · 후보만이다", "했어 · 옮기기 · 댓글은 보드 동작이다.")
+	}
+	if in.Interp != "" && !slices.Contains(answerInterps, in.Interp) {
+		return bad(CodeBadVia, fmt.Sprintf("모르는 해석 갈래 %q 다", clip(in.Interp, 32)), "interp 는 exact · batch · confirmed · tool 중 하나다.")
+	}
+	if len(in.Quote) > answerQuoteMaxBytes {
+		return bad(CodeBadVia, "인용이 너무 길다", "quote 는 원문 앞부분만 싣는다(서버가 가린 뒤 60자로 자른다).")
+	}
+	if in.Session == "" || in.SessionCC == "" || in.Seq <= 0 || in.ExpectMark == nil || *in.ExpectMark <= 0 || in.OptsHash == "" {
+		return bad(CodeBindingMissing, "채팅 답은 결박 칸(session · session_cc · seq · expect_mark · opts_hash)을 다 싣는다",
+			"notices 의 asks 가 준 asked_mark · opts_hash 와 답을 쓴 대화의 session · session_cc · 접수 순번을 실어라.")
+	}
+	if in.Action == board.ActCandidate && in.Candidate == "" {
+		return bad(CodeBadCandidate, "후보는 토큰을 싣는다", "candidate 에 확인 줄의 토큰을 실어라.")
+	}
+	return nil
+}
+
+// answerQuote 는 원장에 남길 채팅 답 인용이다: 깨진 UTF-8 · 제어 문자를 걷고, 비밀 꼴을 **가린 뒤** AnswerQuoteRunes 로 자른다(자른 뒤 가리면
+// 경계에 걸친 비밀의 앞부분이 남는다). 순수 함수다. 클라이언트가 가려 보내도 서버가 다시 태운다. 가림 함수를 넓힐 자리는 여기 하나다.
+func answerQuote(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(s, "\uFFFD"))
+	return board.ClipRunes(auth.RedactTokens(s), AnswerQuoteRunes)
 }
 
 // humanActConflict 는 지금 표지 now 를 싣는 409 다. current 를 싣는 거절은 모두 이 함수로 만든다 - 코드가 HumanActCurrentCodes 밖이면
@@ -206,10 +357,106 @@ func judgeHumanAct(in HumanActInput, now board.View, acted string) error {
 	return nil
 }
 
+// answerNow 는 차례의 답을 다루는 동작(고르기 · 정정 · 후보)이 잠금 아래에서 다시 읽은 재료다. 모두 같은 Tx 의 값이다.
+//   - View · Turn: 지금 표지와 그 세대(humanActView). Closed: 카드가 닫혔나.
+//   - Mark: 카드의 마지막 물은 차례의 세대(store 의 LastAskedTurn - 닫힌 카드도). OptsHash: 지금 본문 보기의 지문.
+//   - Candidate: 그 차례의 지금 후보 토큰(요청이 토큰을 실었을 때만 읽는다 - 아니면 빈 글).
+//   - Writer: 채팅 답을 쓴 대화(증명이 선 세션 행의 기계와 요청의 cc - 보드면 빈 값).
+type answerNow struct {
+	View      board.View
+	Turn      model.HumanTurn
+	Closed    bool
+	Mark      int64
+	OptsHash  string
+	Candidate string
+	Writer    judge.CardSession
+}
+
+// answerVerdict 는 judgeAnswer 의 결과 갈래다(쓰기는 부르는 쪽이 한다).
+type answerVerdict string
+
+const (
+	verdictChoose    answerVerdict = OutcomeChosen    // 아직 답 없는 열린 차례 - 지금 길(꼬리표 · 노트 · 동작 기록)
+	verdictSame      answerVerdict = OutcomeSame      // 같은 답이 이미 있다 - 쓰기 0
+	verdictConflict  answerVerdict = OutcomeConflict  // 다른 답이 이미 있다 - 엇갈림 기록만
+	verdictCorrect   answerVerdict = OutcomeCorrected // 새 차례 + 그 차례의 고르기
+	verdictOutran    answerVerdict = OutcomeOutran    // 같은 대화의 더 늦은 답이 이미 있다 - 쓰기 0
+	verdictCandidate answerVerdict = OutcomeCandidate // 후보 기록만
+)
+
+// judgeAnswer 는 고르기 · 정정 · 후보 요청 in(고른 답의 열쇠 key - board.ChoiceKey)을 잠금 아래의 재료 now 와 맞대 갈래를 낸다. 순수 함수다.
+// 판정 순서(앞에서 처음 맞는 것):
+//
+//  1. 낡은 요청: 화면 · 정산이 본 차례(expected_turn) · 세대(expect_mark) · 보기 지문(opts_hash) · 후보 토큰이 지금과 다르면 409(쓰기 0).
+//  2. 이 차례에 이미 고른 답이 있으면 - 카드가 **닫혔어도** 여기서 가른다(닫힘 검사는 그 뒤다. 채팅 답으로 확정돼 닫힌 카드를 이미 열려
+//     있던 보드가 누르면 item_closed 가 아니라 엇갈림이다): 같은 답 → same, 후보 → 후보 기록, 정정 → correct, 같은 대화(기계, cc)의
+//     채팅끼리면 순번이 더 늦은 답 → correct · 앞선 답 → outran, 그 밖(보드 · 다른 대화가 끼면) → conflict(먼저 값 유지).
+//  3. 이 차례가 「했어」로 끝났으면: 닫혔으면 item_closed, 아니면 turn_changed.
+//  4. 고름 없이 닫힌 카드 → item_closed.
+//  5. 지금 길의 표지 대조: 개정 · 열 · 사람 상태 · 사람 차례(todo).
+//  6. 후보는 후보 기록, 고르기 · 정정은 지금 길(아직 고르지 않은 차례의 정정은 고르기와 같다).
+func judgeAnswer(in HumanActInput, key string, now answerNow) (answerVerdict, error) {
+	conflict := func(code, reason string) (answerVerdict, error) {
+		return "", humanActConflict(code, reason, staleGuidance, now.View)
+	}
+	switch {
+	case *in.ExpectedTurn != now.View.Turn:
+		return conflict(CodeTurnChanged, "그사이 이 카드가 사람 차례에 다시 들어갔다(다시 묻기 · 옮기기 · 정정)")
+	case in.ExpectMark != nil && *in.ExpectMark != now.Mark:
+		return conflict(CodeMarkChanged, fmt.Sprintf("물은 차례의 세대가 바뀌었다(본 세대 %d, 지금 %d - 넘김 · 이동)", *in.ExpectMark, now.Mark))
+	case in.OptsHash != "" && in.OptsHash != now.OptsHash:
+		return conflict(CodeOptsChanged, "카드의 보기가 바뀌었다(본 지문과 지금 본문의 지문이 다르다)")
+	case in.Action != board.ActCandidate && in.Candidate != "" && in.Candidate != now.Candidate:
+		return conflict(CodeCandidateStale, "확인한 후보가 카드의 지금 후보가 아니다(새 후보가 덮었거나 후보가 없다)")
+	}
+	switch now.Turn.Acted {
+	case "":
+	case board.ActChoose:
+		switch chosen := board.ChosenOf(now.Turn); {
+		case key == chosen:
+			return verdictSame, nil
+		case in.Action == board.ActCandidate:
+			return verdictCandidate, nil
+		case in.Action == board.ActCorrect:
+			return verdictCorrect, nil
+		case in.chat() && now.Turn.Via == model.HumanActViaChat && now.Turn.ViaMachine == now.Writer.Machine &&
+			now.Turn.ViaCC == now.Writer.CC && now.Writer.Machine != "" && now.Writer.CC != "":
+			if in.Seq > now.Turn.ViaSeq {
+				return verdictCorrect, nil
+			}
+			return verdictOutran, nil
+		}
+		return verdictConflict, nil
+	default:
+		if now.Closed {
+			return conflict(CodeItemClosed, "카드가 닫혔다 - 닫힌 카드의 차례는 안 바꾼다")
+		}
+		return conflict(CodeTurnChanged, "이 차례는 이미 「했어」로 끝났다")
+	}
+	if now.Closed {
+		return conflict(CodeItemClosed, "고른 답 없이 닫힌 카드다 - 닫힌 카드의 차례는 안 바꾼다")
+	}
+	switch {
+	case *in.ExpectedRev != now.View.Rev:
+		return conflict(CodeRevMismatch, fmt.Sprintf("카드 본문이 고쳐졌다(본 개정 %d, 지금 %d)", *in.ExpectedRev, now.View.Rev))
+	case *in.ExpectedColumn != now.View.Column:
+		return conflict(CodeColumnMismatch, fmt.Sprintf("카드의 열이 바뀌었다(본 열 %s, 지금 %s)", clip(*in.ExpectedColumn, 32), now.View.Column))
+	case *in.ExpectedHumanState != now.View.HumanState:
+		return conflict(CodeHumanStateChanged, fmt.Sprintf("카드의 사람 상태가 바뀌었다(본 상태 %q, 지금 %q)",
+			clip(*in.ExpectedHumanState, 16), now.View.HumanState))
+	case now.View.HumanState != board.HumanTodo:
+		return conflict(CodeNotHumanTurn, "사람 차례(status:human) 카드가 아니다")
+	}
+	if in.Action == board.ActCandidate {
+		return verdictCandidate, nil
+	}
+	return verdictChoose, nil
+}
+
 // humanActNote 는 동작이 남길 노트의 제목 · 본문이다(board 꾸러미의 꼴 - 보드 · 서버 · HumanNoteAct 가 같은 꼴을 읽고 쓴다).
 func humanActNote(in HumanActInput) (title, body string) {
 	switch in.Action {
-	case board.ActChoose:
+	case board.ActChoose, board.ActCorrect:
 		return board.ChoiceTitle(in.Choice), board.ChoicePrefix + in.Choice
 	case board.ActDone:
 		return board.NoteTitle(board.DoneText), board.DoneText
@@ -223,7 +470,7 @@ func humanActNote(in HumanActInput) (title, body string) {
 // humanActNotifyKind 는 사람 동작의 알림 종류다(댓글은 comment).
 func humanActNotifyKind(action string) string {
 	switch action {
-	case board.ActChoose:
+	case board.ActChoose, board.ActCorrect:
 		return judge.NotifyChoose
 	case board.ActDone:
 		return judge.NotifyDone
@@ -286,25 +533,21 @@ func (s *Service) humanActOnce(ctx context.Context, in HumanActInput, attempt in
 	var out TxOutcome[HumanActResult]
 	res := HumanActResult{Action: in.Action}
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
-		now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
+		az, err := s.authorizeHumanActTx(ctx, t, in)
 		if err != nil {
 			return err
 		}
-		cur, err := t.GetItem(in.Project, in.ItemID)
-		if err != nil {
-			return err
-		}
-		owner, err := t.OwnerAccount()
-		if err != nil {
-			return err
-		}
-		if err := authorizeHumanAct(now, owner, cur.Assignee, in.Action); err != nil {
-			return err
-		}
+		now, cur := az.actor, az.item
 		if done, err := replayTxIdem(t, in.Idem, txIdemConflict(), &out); done || err != nil {
 			return err
 		}
 		seal := func() error { return sealTxIdem(s, t, in.Idem, attempt, http.StatusOK, res, &out) }
+		if answers(in.Action) {
+			if err := s.humanAnswerTx(t, in, az, &res); err != nil {
+				return err
+			}
+			return seal()
+		}
 		// 댓글은 표지를 맞대지 않는다(닫힌 카드에도 남는다) - 쓰기 전 표지를 안 읽고, 쓴 뒤 한 번만 읽는다.
 		var view board.View
 		if in.Action != board.ActNote {
@@ -321,15 +564,11 @@ func (s *Service) humanActOnce(ctx context.Context, in HumanActInput, attempt in
 				return err
 			}
 		}
-		if in.Action == board.ActChoose && !slices.Contains(board.DirectivesOf(cur.Body, board.Bases{}).Choices, in.Choice) {
-			return &HumanActBadRequestError{Code: CodeBadChoice, Reason: fmt.Sprintf("본문의 선택 보기에 없는 값 %q 다", clip(in.Choice, 80)),
-				Guidance: "본문의 `선택:` 줄 보기 하나를 그대로 실어라."}
-		}
 
 		res.Labels = HumanActLabels{Before: cur.Labels, After: cur.Labels, Added: []string{}, Removed: []string{}}
 		var add, rm []string
 		switch in.Action {
-		case board.ActChoose, board.ActDone:
+		case board.ActDone:
 			add = []string{judge.StatusHumanDone} // 사람 상태 배타가 status:human(두 철자)을 뺀다(judge.PlanHumanLabels)
 		case board.ActMove:
 			d := board.MoveLabels(in.To).Delta(cur.Labels)
@@ -340,42 +579,207 @@ func (s *Service) humanActOnce(ctx context.Context, in HumanActInput, attempt in
 			}
 			add, rm = d.Add, d.Rm
 		}
-		if len(add)+len(rm) > 0 {
-			lw, err := planLabelWrite(t, writer{p: now}, cur.Labels, cur.Assignee, add, rm)
-			if err != nil {
-				return err
-			}
-			if err := t.SetLabels(in.Project, in.ItemID, "", lw); err != nil {
-				return err
-			}
-			res.Labels.After, res.Labels.Added, res.Labels.Removed = lw.Labels, onlyIn(lw.Labels, cur.Labels), onlyIn(cur.Labels, lw.Labels)
+		if err := s.humanActLabels(t, now, cur, add, rm, &res); err != nil {
+			return err
 		}
 		if s.humanActGap != nil {
 			if err := s.humanActGap(); err != nil {
 				return err
 			}
 		}
-		title, body := humanActNote(in)
-		j, rec, err := s.addNoteTx(t, now.AccountID, in.ItemID, model.Judgment{
-			Project: in.Project, SessionID: "", At: s.now(), Kind: model.JudgmentDecision, Title: title, Body: body,
-			Links: []model.JudgmentLink{{TargetKind: "item", TargetID: in.ItemID}},
-		})
-		if err != nil {
+		if err := s.humanActNoteTx(t, now.AccountID, in, store.HumanActMeta{}, false, &res); err != nil {
 			return err
 		}
-		res.Judgment, res.Notification = &j, rec
-		after, err := t.GetItem(in.Project, in.ItemID)
-		if err != nil {
+		if err := s.humanActReread(t, in, &res); err != nil {
 			return err
 		}
-		if res.View, _, err = humanActView(t, after); err != nil {
-			return err
-		}
-		res.Item, res.Assignee = after, after.Assignee
 		return seal()
 	})
 	if err != nil {
 		return TxOutcome[HumanActResult]{}, err
 	}
 	return out, nil
+}
+
+// humanActLabels 는 사람 동작의 꼬리표 쓰기다(planLabelWrite - 이름 · 배타 · 담당자 기본값, add · label 과 같은 길). 쓸 것이 없거나 계획이
+// 지금 꼬리표와 같으면 안 쓴다. res.Labels 에 앞뒤와 바뀐 몫을 싣는다.
+func (s *Service) humanActLabels(t *store.Tx, p auth.Principal, cur model.Item, add, rm []string, res *HumanActResult) error {
+	res.Labels = HumanActLabels{Before: cur.Labels, After: cur.Labels, Added: []string{}, Removed: []string{}}
+	if len(add)+len(rm) == 0 {
+		return nil
+	}
+	lw, err := planLabelWrite(t, writer{p: p}, cur.Labels, cur.Assignee, add, rm)
+	if err != nil {
+		return err
+	}
+	if slices.Equal(lw.Labels, cur.Labels) && (lw.Assignee == nil || *lw.Assignee == cur.Assignee) && lw.DispatchedBy == nil && len(lw.Note) == 0 {
+		return nil // 이미 그 꼬리표다(정정 - 고른 카드는 이미 human-done) - 같은 값을 다시 쓰지 않는다
+	}
+	if err := t.SetLabels(cur.Project, cur.ID, "", lw); err != nil {
+		return err
+	}
+	res.Labels.After, res.Labels.Added, res.Labels.Removed = lw.Labels, onlyIn(lw.Labels, cur.Labels), onlyIn(cur.Labels, lw.Labels)
+	return nil
+}
+
+// humanActNoteTx 는 동작의 노트(addNoteTxAs, 세션 없음 - 고르기 · 했어면 사람 동작 기록도 같은 Tx 에 출처 meta 와 남는다)다. silent 면 알림을
+// 만들지 않는다(물은 대화 자신의 채팅 답 - 그 대화가 이미 답을 안다).
+func (s *Service) humanActNoteTx(t *store.Tx, actor string, in HumanActInput, meta store.HumanActMeta, silent bool, res *HumanActResult) error {
+	title, body := humanActNote(in)
+	j, rec, err := s.addNoteTxAs(t, actor, in.ItemID, model.Judgment{
+		Project: in.Project, SessionID: "", At: s.now(), Kind: model.JudgmentDecision, Title: title, Body: body,
+		Links: []model.JudgmentLink{{TargetKind: "item", TargetID: in.ItemID}},
+	}, meta, silent)
+	if err != nil {
+		return err
+	}
+	res.Judgment, res.Notification = &j, rec
+	return nil
+}
+
+// humanActReread 는 같은 Tx 에서 쓴 뒤의 항목 · 표지를 다시 읽어 res 에 싣는다.
+func (s *Service) humanActReread(t *store.Tx, in HumanActInput, res *HumanActResult) error {
+	after, err := t.GetItem(in.Project, in.ItemID)
+	if err != nil {
+		return err
+	}
+	if res.View, _, err = humanActView(t, after); err != nil {
+		return err
+	}
+	res.Item, res.Assignee = after, after.Assignee
+	return nil
+}
+
+// humanAnswerTx 는 차례의 답을 다루는 동작(고르기 · 정정 · 후보)의 판정과 쓰기다(같은 Tx, 거절은 쓰기 앞). 재료를 잠금 아래에서 다시 읽고
+// (answerNow) judgeAnswer 의 갈래대로 쓴다:
+//   - same · outran: 쓰기 0. conflict: 엇갈림 기록 하나(확정 값 · 사람 상태는 그대로). candidate: 후보 기록 하나.
+//   - chosen · corrected: 대기열 인수(take_queue - 판정이 정한 넘기기) → 정정이면 새 차례 진입 → 꼬리표(human-done) → 노트 · 동작 기록(출처
+//     meta) → 채팅이 연 물음 카드면 같은 Tx 에서 닫기.
+func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz, res *HumanActResult) error {
+	cur := az.item
+	view, turn, err := humanActView(t, cur)
+	if err != nil {
+		return err
+	}
+	options := board.DirectivesOf(cur.Body, board.Bases{}).Choices
+	if options == nil {
+		options = []string{}
+	}
+	key := board.ChoiceKey(in.picked(), options)
+	an := answerNow{View: view, Turn: turn, Closed: cur.State.Closed(), OptsHash: judge.OptsHash(options), Writer: az.chat.writer}
+	if in.ExpectMark != nil || in.Action == board.ActCandidate {
+		open, err := t.LastAskedTurn(cur.Project, cur.ID)
+		if err != nil {
+			return err
+		}
+		an.Mark = open.Mark
+	}
+	if in.Candidate != "" && in.Action != board.ActCandidate {
+		if an.Candidate, err = t.CurrentCandidate(cur.Project, cur.ID, view.Turn); err != nil {
+			return err
+		}
+	}
+	verdict, err := judgeAnswer(in, key, an)
+	if err != nil {
+		return err
+	}
+	if err := checkPickedIn(in, cur.Body, options); err != nil {
+		return err
+	}
+	res.Outcome = string(verdict)
+	res.Labels = HumanActLabels{Before: cur.Labels, After: cur.Labels, Added: []string{}, Removed: []string{}}
+	quote := ""
+	if in.chat() {
+		quote = answerQuote(in.Quote)
+	}
+	at := s.now()
+	switch verdict {
+	case verdictSame, verdictOutran:
+		res.Unchanged = true
+		res.Item, res.Assignee, res.View = cur, cur.Assignee, view
+		return nil
+	case verdictConflict:
+		late := store.AnswerConflict{Turn: view.Turn, Kept: board.ChosenOf(turn), KeptVia: turn.Via, KeptCC: turn.ViaCC, Late: key,
+			LateVia: model.HumanActVia(in.Via), LateMachine: an.Writer.Machine, LateCC: an.Writer.CC, Quote: quote}
+		if err := t.RecordAnswerConflict(cur.Project, cur.ID, in.Session, late, at); err != nil {
+			return err
+		}
+		return s.humanActReread(t, in, res)
+	case verdictCandidate:
+		if err := t.RecordAnswerCandidate(cur.Project, cur.ID, in.Session, store.AnswerCandidate{Turn: view.Turn, Mark: an.Mark,
+			ID: in.Candidate, Choice: key, Machine: an.Writer.Machine, CC: an.Writer.CC, Seq: in.Seq, Quote: quote}, at); err != nil {
+			return err
+		}
+		return s.humanActReread(t, in, res)
+	}
+	if az.chat.queue != nil {
+		if _, err := t.HandAsker(*az.chat.queue); err != nil {
+			return err
+		}
+	}
+	if verdict == verdictCorrect {
+		writerSession := ""
+		if in.chat() {
+			writerSession = in.Session
+		}
+		if err := t.EnterHumanTurn(cur.Project, cur.ID, writerSession); err != nil {
+			return err
+		}
+	}
+	if !an.Closed {
+		if err := s.humanActLabels(t, az.actor, cur, []string{judge.StatusHumanDone}, nil, res); err != nil {
+			return err
+		}
+	}
+	if s.humanActGap != nil {
+		if err := s.humanActGap(); err != nil {
+			return err
+		}
+	}
+	w := in
+	w.Choice = key
+	meta := store.HumanActMeta{Via: model.HumanActVia(in.Via)}
+	if in.chat() {
+		meta = store.HumanActMeta{Via: model.HumanActViaChat, Machine: an.Writer.Machine, CC: an.Writer.CC, Seq: in.Seq, Interp: in.Interp,
+			Quote: quote}
+	}
+	if err := s.humanActNoteTx(t, az.actor.AccountID, w, meta, in.chat() && az.chat.asker, res); err != nil {
+		return err
+	}
+	if in.chat() && !an.Closed && board.ClosesOnChatAnswer(cur.Labels) {
+		if res.CloseSkipped, err = s.closeAnsweredAsk(t, az.actor, cur, in.Session, at); err != nil {
+			return err
+		}
+	}
+	return s.humanActReread(t, in, res)
+}
+
+// checkPickedIn 은 고른 보기가 본문 보기 options 안에 있는가다(400 bad_choice). 여럿(choices)은 본문에 여럿 고름 줄이 있는 카드만 받는다.
+func checkPickedIn(in HumanActInput, body string, options []string) error {
+	if len(in.Choices) > 0 && !board.MultiChoice(body) {
+		return &HumanActBadRequestError{Code: CodeBadChoice, Reason: "여럿 고름 카드가 아니다 - choices 는 본문에 「여럿 고름」 줄이 있는 카드만 받는다",
+			Guidance: "보기 하나를 choice 에 실어라."}
+	}
+	for _, c := range in.picked() {
+		if !slices.Contains(options, c) {
+			return &HumanActBadRequestError{Code: CodeBadChoice, Reason: fmt.Sprintf("본문의 선택 보기에 없는 값 %q 다", clip(c, 80)),
+				Guidance: "본문의 `선택:` 줄 보기 하나를 그대로 실어라."}
+		}
+	}
+	return nil
+}
+
+// closeAnsweredAsk 는 채팅이 연 물음 카드(board.ClosesOnChatAnswer)를 그 대화의 답과 같은 Tx 에서 닫는다 - 답을 친 대화가 곧 받는 쪽이라 전달
+// 단계가 없다. 남이 쥔 카드면 닫지 않고 그 까닭을 낸다(부수 쓰기의 거절이 본체 - 답 기록 - 를 되감지 않게).
+func (s *Service) closeAnsweredAsk(t *store.Tx, p auth.Principal, cur model.Item, session string, at time.Time) (string, error) {
+	held, err := t.Claimed(cur.Project, cur.ID)
+	if err != nil {
+		return "", err
+	}
+	if held {
+		return "선점 중인 카드라 닫지 않았다 - 답은 적었다", nil
+	}
+	_, err = t.CloseItem(model.ItemRef{Project: cur.Project, Item: cur.ID}, model.ItemDone, "",
+		store.Closer{Via: store.CloseViaChat, Actor: p, SessionID: session, At: at})
+	return "", err
 }

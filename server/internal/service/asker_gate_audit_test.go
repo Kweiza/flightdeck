@@ -39,6 +39,10 @@ var gateSites = map[string]gateSite{
 var gateExempt = map[string]string{
 	"humanActOnce": "보드의 사람 동작(HumanAct - /act, 세션 없는 쓰기)이다. 옮기기가 차례를 끝내면 관문이 풀린다(소유자의 탈출구)",
 	"DropItem":     "화면의 폐기(웹 세션 · 사람 표면 - CloseViaWeb 과 같은 관문 밖)다. 선점이 있으면 회수 판정(CanReclaim)을 지난다",
+	"humanActLabels": "사람 동작(humanActOnce · humanAnswerTx)의 꼬리표 쓰기다. 보드 동작은 humanActOnce 와 같은 관문 밖이고, 채팅 답은 " +
+		"같은 Tx 앞의 authorizeChatAnswer 가 물은 대화(PassAsker · 대기열 인수)만 지나게 한 뒤다",
+	"closeAnsweredAsk": "채팅이 연 물음 카드를 그 대화의 답과 같은 Tx 에서 닫는다 - 채팅 답만 부르고, 같은 Tx 앞의 authorizeChatAnswer 가 " +
+		"물은 대화(PassAsker · 대기열 인수)만 지나게 한 뒤다(CloseViaChat)",
 }
 
 // gateAuditFunc 는 함수 하나에서 본 것이다.
@@ -262,7 +266,7 @@ func TestAskerGateGuardsEveryGatedWrite(t *testing.T) {
 		}
 	}
 	sort.Strings(writers)
-	if want := []string{"AckNotification", "DropItem", "Finish", "SetLabels", "humanActOnce", "pickExplicit"}; !slices.Equal(writers, want) {
+	if want := []string{"AckNotification", "DropItem", "Finish", "SetLabels", "closeAnsweredAsk", "humanActLabels", "pickExplicit"}; !slices.Equal(writers, want) {
 		t.Fatalf("관문 쓰기를 부르는 함수 %q, 소스에서 찾은 것이 %q 여야 한다(새 쓰기 길이면 관문 자리 · 관문 밖 표에 더하라)", writers, want)
 	}
 }

@@ -441,6 +441,10 @@ type HumanTurn struct {
 	// 대화의 채팅끼리만 「나중 말이 이긴다」를 가르는 재료다. 채팅이 아니면 빈 글이다.
 	Via   string
 	ViaCC string
+	// ViaMachine · ViaSeq 는 채팅 출처일 때 그 답을 쓴 대화의 기계와 그 대화 안의 순번이다(payload 의 machine · seq - 없으면 빈 글 · 0).
+	// 같은 대화(기계, cc)의 뒤 답만 앞 답을 정정한다(service 의 judgeChoose).
+	ViaMachine string
+	ViaSeq     int64
 }
 
 // 사람 동작의 출처(HumanTurn.Via)다.

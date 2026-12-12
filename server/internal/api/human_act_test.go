@@ -216,6 +216,9 @@ func TestHumanActCurrentIsNotReplayedAfterDemotion(t *testing.T) {
 	a.card(t, "card")
 	v := a.view(t, "card")
 	a.okBody(t, a.write(http.MethodPost, actPath("card"), choose(v, "A"), a.alice), "첫 고르기")
+	// 지금 표지를 싣는 409 는 낡은 차례(turn_changed)로 만든다 - 같은 차례의 둘째 고르기는 200 conflict 라 409 가 아니다.
+	stale := choose(v, "B")
+	stale["expected_turn"] = v["turn"].(float64) + 1000
 	for _, c := range []struct {
 		name    string
 		who     reqOpt
@@ -229,9 +232,9 @@ func TestHumanActCurrentIsNotReplayedAfterDemotion(t *testing.T) {
 			"UPDATE account SET role = 'admin' WHERE id = 'carol'"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			w := a.do(http.MethodPost, actPath("card"), choose(v, "B"), c.who, withKey(c.key))
+			w := a.do(http.MethodPost, actPath("card"), stale, c.who, withKey(c.key))
 			er := errorOf(t, w)
-			if w.Code != http.StatusConflict || er["code"] != service.CodeAlreadyChosen || er["current"] == nil {
+			if w.Code != http.StatusConflict || er["code"] != service.CodeTurnChanged || er["current"] == nil {
 				t.Fatalf("인가된 둘째 고르기 = %d %s", w.Code, w.Body.String())
 			}
 			a.rawExec(c.demote)
@@ -240,7 +243,7 @@ func TestHumanActCurrentIsNotReplayedAfterDemotion(t *testing.T) {
 				if restart {
 					a.restart()
 				}
-				w = a.do(http.MethodPost, actPath("card"), choose(v, "B"), c.who, withKey(c.key))
+				w = a.do(http.MethodPost, actPath("card"), stale, c.who, withKey(c.key))
 				er = errorOf(t, w)
 				if _, has := er["current"]; w.Code != http.StatusForbidden || has || w.Header().Get("Idempotency-Replayed") != "" {
 					t.Fatalf("잃은 뒤 같은 키(재기동 %v) = %d replayed=%q %s", restart, w.Code,

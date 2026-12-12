@@ -152,6 +152,35 @@ func (t *Tx) AskerGateInput(op judge.GateOp, project, item, writerSession, write
 	if err != nil {
 		return judge.GateInput{Op: op, Now: now, AuthMachine: AuthMachineOf(p)}, err
 	}
+	return t.AskerGateInputOn(op, open, project, item, writerSession, writerCC, p, now)
+}
+
+// LastAskedTurn 은 카드 (project, item)의 **마지막** 물은 차례다 - 카드가 닫혔거나 그 차례가 끝났어도(사람 상태 human-done · 닫힌 카드)
+// 그 차례의 물은 세션 · 세대를 낸다(LastTurnGatesIn 의 한 카드 쓰기 Tx 판). 채팅 답(/act via chat)이 이미 고른 · 닫힌 카드의 「같은 대화의
+// 정정」을 그 차례의 물은 대화에 묶는 데 쓴다. 카드가 없으면 빈 값이다. 이 Tx(쓰기 잠금) 안에서 읽는다.
+func (t *Tx) LastAskedTurn(project, item string) (judge.AskedOpen, error) {
+	var born string
+	switch err := t.tx.QueryRowContext(t.ctx, `SELECT created_at FROM item WHERE project = ? AND id = ?`, project, item).Scan(&born); {
+	case errors.Is(err, sql.ErrNoRows):
+		return judge.AskedOpen{}, nil
+	case err != nil:
+		return judge.AskedOpen{}, fmt.Errorf("마지막 물은 차례 카드 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(item, 64), err)
+	}
+	bornAt, err := parseTime(born)
+	if err != nil {
+		return judge.AskedOpen{}, fmt.Errorf("마지막 물은 차례 카드 생성 시각 해석 실패(project=%q item=%q): %w", clip(project, 64), clip(item, 64), err)
+	}
+	at, err := askedTurnOf(t.ctx, t.tx, project, item, bornAt)
+	if err != nil {
+		return judge.AskedOpen{}, err
+	}
+	return at.open(), nil
+}
+
+// AskerGateInputOn 은 AskerGateInput 의 몸이다 - 카드의 물은 차례 open 을 부른 쪽이 읽어 준다(지금 열린 차례 AskedTurn 또는 마지막 차례
+// LastAskedTurn). 재료 읽기 규칙은 AskerGateInput 그대로다.
+func (t *Tx) AskerGateInputOn(op judge.GateOp, open judge.AskedOpen, project, item, writerSession, writerCC string, p auth.Principal,
+	now time.Time) (judge.GateInput, error) {
 	in := open.Gate(op, nil, AuthMachineOf(p), now)
 	if !in.Asked.Only {
 		return in, nil

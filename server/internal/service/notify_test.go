@@ -115,15 +115,15 @@ func TestHumanActNotifiesInTheSameTx(t *testing.T) {
 		res.Judgment.ID); n != 1 {
 		t.Fatal("알림이 그 동작의 노트를 안 가리킨다")
 	}
-	if _, err := actResult(f.s.HumanAct(alice, choose("d", "B", v))); err == nil {
-		t.Fatal("낡은 표지를 받았다")
+	if res, err := actResult(f.s.HumanAct(alice, choose("d", "B", v))); err != nil || res.Outcome != OutcomeConflict || res.Notification != nil {
+		t.Fatalf("이미 고른 차례의 다른 고르기 = %q 알림 %+v: %v", res.Outcome, res.Notification, err)
 	}
 	if got := notifyRows(t, f.st); len(got) != 1 {
-		t.Fatalf("409 뒤 알림 = %v", got)
+		t.Fatalf("엇갈림 뒤 알림 = %v", got)
 	}
 }
 
-// 같은 표지로 동시에 고르면 성공 하나 · 노트 하나 · 알림 하나다(전역 쓰기 잠금 뒤 표지 대조).
+// 같은 표지로 동시에 고르면 고름 하나 · 노트 하나 · 알림 하나다(전역 쓰기 잠금 뒤 표지 대조 - 나머지는 same · conflict 로 쓰기 · 알림 0).
 func TestHumanActConcurrentChooseNotifiesOnce(t *testing.T) {
 	f := newActFixture(t)
 	rawExec(t, f.st, `UPDATE item SET created_by = 'bob' WHERE project = 'p' AND id = 'd'`)
@@ -136,7 +136,7 @@ func TestHumanActConcurrentChooseNotifiesOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := actResult(f.s.HumanAct(alice, choose("d", c, v))); err == nil {
+			if res, err := actResult(f.s.HumanAct(alice, choose("d", c, v))); err == nil && res.Outcome == OutcomeChosen {
 				mu.Lock()
 				ok++
 				mu.Unlock()

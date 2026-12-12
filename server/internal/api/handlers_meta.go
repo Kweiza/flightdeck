@@ -108,6 +108,10 @@ type HealthzBody struct {
 	// 대기열 인수 후보 · 최근 고름(닫힌 카드 · 고른 출처 포함), 목록별 잘림 표지, 대화 증명 for_cc)을 싣는가다 - 능력 표지라 늘 참이다. 옛 서버는 모르는 질의 인자를 버리고 칸 없이 낸다
 	// (칸 없음을 「물음 없음」으로 읽지 않는다). 훅이 그 칸에 기대는 기능은 이 칸이 참인 서버에서만 켠다.
 	Asks bool `json:"asks"`
+	// ActBinding 은 사람 동작(POST /api/v1/items/{id}/act)이 채팅 답의 출처 · 결박 칸(via · session · session_cc · seq · expect_mark ·
+	// opts_hash · candidate · take_queue)과 정정 · 후보 동작, 여럿 고름(choices), 결과 칸 outcome 을 받는가다 - 능력 표지라 늘 참이다. 옛
+	// 서버는 모르는 칸을 버리고 보드 고르기로 적으므로 클라이언트는 이 표지가 있을 때만 채팅 답을 보낸다.
+	ActBinding bool `json:"act_binding"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -247,6 +251,7 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		CreatedCC:        true,
 		DecisionTurn:     true,
 		Asks:             true,
+		ActBinding:       true,
 		DeviceStreamV:    streamVersion,
 		Observations:     true,
 	}

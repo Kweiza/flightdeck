@@ -13,7 +13,7 @@ import (
 )
 
 // 물은 세션 넘기기의 기록 · 재료(DESIGN 「넘기기와 대기열」). 판정은 judge(HandoffFit · HandoffStep · PinnedElsewhere)이고 여기는 IO 만 한다.
-// 기록은 item.asker_handoff 이벤트 한 줄이다 - 쓰는 자리는 HandAsker 하나이고, 부르는 자리(보드 넘기기 · pick 대기열)는 감사 시험이 잰다.
+// 기록은 item.asker_handoff 이벤트 한 줄이다 - 쓰는 자리는 HandAsker 하나이고, 부르는 자리(보드 넘기기 · pick 대기열 · 채팅 답의 대기열 인수)는 감사 시험이 잰다.
 
 // 넘기기 기록 payload 의 칸이다(받을 대화는 진입 기록과 같은 asker 칸 - turnAskerOf 가 같은 규칙으로 읽는다).
 //   - turn: 넘긴 차례의 처음 진입 id. 읽는 쪽은 지금 차례와 같을 때만 넘기기를 읽는다(askedTurnFrom).

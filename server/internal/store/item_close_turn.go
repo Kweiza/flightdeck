@@ -35,6 +35,7 @@ const (
 	CloseViaFinish = "finish" // 세션의 마무리(service 의 Finish)
 	CloseViaWeb    = "web"    // 화면의 항목 폐기
 	CloseViaDirect = "direct" // store 를 직접 부른 자리(시험 · 도구 - SetItemState · FinishItem)
+	CloseViaChat   = "chat"   // 채팅이 연 물음 카드를 그 대화의 답과 같은 Tx 에서 닫음(service 의 humanAnswerTx)
 )
 
 // Closer 는 항목을 닫는 쪽이다: 입구 · 주체(행위자 이름 · 계정) · 세션(없으면 빈 글).

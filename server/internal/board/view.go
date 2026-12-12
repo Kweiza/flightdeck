@@ -15,6 +15,10 @@ const (
 	ActDone   = "done"   // 사람 차례의 일을 했다(「했어」)
 	ActMove   = "move"   // 카드를 다른 열로 옮긴다
 	ActNote   = "note"   // 조정자에게 댓글을 남긴다
+	// ActCorrect 는 이미 고른 차례의 답을 바꾼다 - 새 차례 진입과 그 차례의 고르기를 한 Tx 로 한다(닫힌 카드는 다시 열지 않는다).
+	ActCorrect = "correct"
+	// ActCandidate 는 채팅 답의 후보(확정 전)를 카드의 「지금 후보」로 적는다 - 사람 상태 · 고른 보기를 바꾸지 않는다.
+	ActCandidate = "candidate"
 	// ActHandoff 는 열린 물은 차례의 받을 대화를 다른 대화로 넘긴다(POST /api/v1/handoffs · /ui/handoff - /act 의 동작이 아니다). 노트는
 	// 표시이고 정본은 넘기기 기록(store 의 EventItemAskerHandoff)이다.
 	ActHandoff = "handoff"
@@ -233,12 +237,68 @@ func ViewOf(it model.Item, claimed bool, rev int64, turn model.HumanTurn) View {
 		Chosen: turnChoice(turn)}
 }
 
-// turnChoice 는 이 세대의 고른 보기다: 이 세대에 남은 동작이 고르기면 그 동작이 남긴 노트(turn.Note)의 보기, 아니면 빈 글이다.
+// turnChoice 는 이 세대의 고른 보기다: 이 세대에 남은 동작이 고르기면 그 동작이 남긴 노트(turn.Note)의 보기, 아니면 빈 글이다. 여럿 고름은
+// 노트가 보기 순서대로 이은 글(ChoiceKey)이라 그대로 읽힌다. 정정(ActCorrect)은 새 차례 진입과 그 차례의 고르기라 이 세대가 곧 정정한 값이다.
+// 엇갈림 · 후보 기록은 사람 동작 기록이 아니어서 세대의 마지막 동작을 바꾸지 않는다(store 의 answer_event.go).
 // 지난 세대의 고르기 노트는 보지 않는다 - 노트의 때(at)는 잠금 밖에서 잰 값이라 시계가 되돌아가면 지난 세대의 노트가 더 늦을 수
 // 있고, 그러면 이 세대의 이긴 보기와 어긋난다.
 func turnChoice(turn model.HumanTurn) string {
+	return ChosenOf(turn)
+}
+
+// ChosenOf 는 세대 turn 의 고른 보기다(turnChoice - View.Chosen 과 같은 값). 사람 동작의 판정(같은 답 · 엇갈림)이 보드와 같은 함수로 읽는다.
+func ChosenOf(turn model.HumanTurn) string {
 	if turn.Acted != ActChoose || turn.Note == nil || HumanNoteAct(*turn.Note) != ActChoose {
 		return ""
 	}
 	return choiceOf(turn.Note)
+}
+
+// MultiChoiceLine 은 결정 카드가 보기를 여럿 고르게 하는 본문 줄이다(줄 전체가 이 글 - 앞뒤 공백은 걷는다, 코드 덩이 안은 예시라 안 센다).
+// 이 줄이 있는 카드만 사람 동작의 choices(여럿 고름)를 받는다.
+const MultiChoiceLine = "여럿 고름"
+
+// MultiChoice 는 본문에 여럿 고름 줄(MultiChoiceLine)이 있나다. 순수 함수다.
+func MultiChoice(body string) bool {
+	spans := lineSpans(body)
+	fenced := fencedLines(body, spans)
+	for i, sp := range spans {
+		if !fenced[i] && strings.TrimSpace(body[sp[0]:sp[1]]) == MultiChoiceLine {
+			return true
+		}
+	}
+	return false
+}
+
+// ChoiceSep 은 여럿 고른 보기를 한 글로 이을 때의 가름이다 - 고르기 노트 본문 · turnChoice · View.Chosen 이 이 꼴이다.
+const ChoiceSep = ", "
+
+// ChoiceKey 는 고른 보기 묶음 picked 를 본문의 보기 순서 options 대로 늘어놓아 ChoiceSep 으로 이은 글이다 - 고르기 노트가 남기는 값이고,
+// 같은 차례의 두 고르기가 같은 답인가(멱등 same)를 이 글로 맞댄다(고른 순서와 무관하다). 보기 하나면 그 보기 그대로다. 순수 함수다.
+// picked 의 원소는 options 안에 있다고 본다(부르는 쪽이 본문 대조를 먼저 한다) - 없는 원소는 뒤에 적힌 순서대로 붙인다.
+func ChoiceKey(picked, options []string) string {
+	ordered := make([]string, 0, len(picked))
+	for _, o := range options {
+		if slices.Contains(picked, o) && !slices.Contains(ordered, o) {
+			ordered = append(ordered, o)
+		}
+	}
+	for _, p := range picked {
+		if !slices.Contains(ordered, p) {
+			ordered = append(ordered, p)
+		}
+	}
+	return strings.Join(ordered, ChoiceSep)
+}
+
+// 채팅 · 질문 도구가 연 물음 카드의 출처 꼬리표다. 그 대화의 채팅 답(구조화된 도구 답 포함)은 답과 같은 Tx 에서 카드를 닫는다 - 답을 친
+// 대화가 곧 받는 쪽이라 전달 단계가 없다(보드로 답한 것은 전달 수령과 함께 닫는다).
+const (
+	SrcChatAsk = "src:chat-ask"
+	SrcAskTool = "src:ask-tool"
+)
+
+// ClosesOnChatAnswer 는 꼬리표 labels 의 카드가 채팅 답과 같은 Tx 에서 닫히는 물음 카드인가다(SrcChatAsk · SrcAskTool). 순수 함수다.
+func ClosesOnChatAnswer(labels []string) bool {
+	return slices.Contains(labels, SrcChatAsk) || slices.Contains(labels, SrcAskTool)
 }

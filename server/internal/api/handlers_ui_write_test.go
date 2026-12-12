@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -228,20 +227,18 @@ func TestUIConcurrentChooseOneWins(t *testing.T) {
 			}()
 		}
 		wg.Wait()
-		codes := []int{res[0].Code, res[1].Code}
-		slices.Sort(codes)
-		if !slices.Equal(codes, []int{http.StatusOK, http.StatusConflict}) {
-			t.Fatalf("%s: 상태 %v - 성공 1 · 409 1 이어야 한다: %s | %s", id, codes, res[0].Body.String(), res[1].Body.String())
+		// 같은 차례의 두 고르기는 둘 다 200 이다 - 먼저 커밋된 쪽이 chosen, 뒤 쪽은 먼저 값을 지키는 conflict(엇갈림 기록만)다.
+		if res[0].Code != http.StatusOK || res[1].Code != http.StatusOK {
+			t.Fatalf("%s: 상태 %d · %d - 둘 다 200 이어야 한다: %s | %s", id, res[0].Code, res[1].Code, res[0].Body.String(), res[1].Body.String())
 		}
-		won, lost := res[0], res[1]
-		if won.Code != http.StatusOK {
+		won, lost := decodeBody(t, res[0]), decodeBody(t, res[1])
+		if won["outcome"] != service.OutcomeChosen {
 			won, lost = lost, won
 		}
-		er := errorOf(t, lost)
-		chosen := decodeBody(t, won)["view"].(map[string]any)["chosen"]
-		cur, _ := er["current"].(map[string]any)
-		if er["code"] != service.CodeAlreadyChosen || cur == nil || cur["chosen"] != chosen {
-			t.Fatalf("%s: 진 쪽 = %v - already_chosen 과 이긴 보기(%v)의 current 여야 한다", id, er, chosen)
+		chosen := won["view"].(map[string]any)["chosen"]
+		if won["outcome"] != service.OutcomeChosen || lost["outcome"] != service.OutcomeConflict ||
+			lost["view"].(map[string]any)["chosen"] != chosen || lost["judgment"] != nil {
+			t.Fatalf("%s: 결과 %v · %v - chosen 하나와 이긴 보기(%v)를 지킨 conflict 하나여야 한다", id, won["outcome"], lost["outcome"], chosen)
 		}
 		if n := u.choiceNotes(id); n != "1" {
 			t.Fatalf("%s: 고르기 판단 %s 개 - 하나여야 한다", id, n)

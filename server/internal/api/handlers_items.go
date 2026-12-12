@@ -686,6 +686,18 @@ type actRequest struct {
 	Choice             string  `json:"choice" nul:"text"`
 	To                 string  `json:"to"`
 	Text               string  `json:"text" nul:"text"`
+	// 여럿 고름 · 채팅 답의 출처와 결박 칸(service.HumanActInput 의 같은 이름 칸 - 꼴 검사는 서비스의 checkChatBinding).
+	Choices    []string `json:"choices" nul:"text"`
+	Via        string   `json:"via"`
+	Interp     string   `json:"interp"`
+	Quote      string   `json:"quote" nul:"text"`
+	Session    string   `json:"session"`
+	SessionCC  string   `json:"session_cc"`
+	Seq        int64    `json:"seq"`
+	ExpectMark *int64   `json:"expect_mark"`
+	OptsHash   string   `json:"opts_hash"`
+	Candidate  string   `json:"candidate"`
+	TakeQueue  bool     `json:"take_queue"`
 }
 
 // input 은 경로의 항목 id 와 이 본문의 사람 동작이다. 처음 처리(handleHumanAct)와 멱등 재생의 재인가(replayAuthorized)가 이 한 함수로
@@ -696,6 +708,8 @@ func (req actRequest) input(itemID string) service.HumanActInput {
 		ExpectedRev: req.ExpectedRev, ExpectedColumn: req.ExpectedColumn, ExpectedTurn: req.ExpectedTurn,
 		ExpectedHumanState: req.ExpectedHumanState,
 		Choice:             req.Choice, To: req.To, Text: req.Text,
+		Choices: req.Choices, Via: req.Via, Interp: req.Interp, Quote: req.Quote, Session: req.Session, SessionCC: req.SessionCC,
+		Seq: req.Seq, ExpectMark: req.ExpectMark, OptsHash: req.OptsHash, Candidate: req.Candidate, TakeQueue: req.TakeQueue,
 	}
 }
 

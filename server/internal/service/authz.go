@@ -8,6 +8,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -428,7 +429,7 @@ func (e *SubprojectForbiddenError) Error() string {
 //   - 부트스트랩 · 모르는 갈래 · 모르는 동작: 거절(닫히는 쪽).
 func CanHumanAct(p auth.Principal, owner, assignee, action string) SessionAuthz {
 	switch action {
-	case board.ActChoose, board.ActDone, board.ActMove, board.ActNote, board.ActHandoff:
+	case board.ActChoose, board.ActDone, board.ActMove, board.ActNote, board.ActHandoff, board.ActCorrect, board.ActCandidate:
 	default:
 		return SessionAuthz{Reason: fmt.Sprintf("모르는 사람 동작 %q 다", clip(action, 32))}
 	}
@@ -462,7 +463,7 @@ func authorizeHumanAct(p auth.Principal, owner, assignee, action string) error {
 }
 
 // AuthorizeHumanAct 는 멱등 재생 전에 저장된 사람 동작의 성공을 **지금** 주체에게 내줘도 되는가다. 아무것도 쓰지 않는다. 항목이
-// 없으면 그 없음을 그대로 낸다.
+// 없으면 그 없음을 그대로 낸다. 판정은 처음 처리와 같은 함수(authorizeHumanActTx)다 - 채팅 답이면 대화 증명 · 물은 대화 검사까지.
 //
 // ★ 담당자 재생 판정(authorizeAssignReplay)과 달리 담당자는 원장의 **지금** 값이다. 사람 동작은 담당자를 바꾸지 않으므로 처음 처리가 본 담당자와 지금
 // 담당자가 갈리는 것은 그 사이 다른 쓰기(fd assign)가 넘긴 경우뿐이고, 그때는 넘겨받은 사람의 판정이 맞다 - 카드를 넘긴 사람이 옛
@@ -473,20 +474,111 @@ func authorizeHumanAct(p auth.Principal, owner, assignee, action string) error {
 func (s *Service) AuthorizeHumanAct(ctx context.Context, in HumanActInput) error {
 	in = in.normalized()
 	return s.st.Tx(ctx, func(t *store.Tx) error {
-		now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
-		if err != nil {
-			return err
-		}
-		cur, err := t.GetItem(in.Project, in.ItemID)
-		if err != nil {
-			return err
-		}
-		owner, err := t.OwnerAccount()
-		if err != nil {
-			return err
-		}
-		return authorizeHumanAct(now, owner, cur.Assignee, in.Action)
+		_, err := s.authorizeHumanActTx(ctx, t, in)
+		return err
 	})
+}
+
+// humanActAuthz 는 사람 동작 인가의 결과다: 쓰기 Tx 안에서 다시 읽은 지금 주체 · 항목과, 채팅 답이면 그 대화 판정(chatAuthz).
+type humanActAuthz struct {
+	actor auth.Principal
+	item  model.Item
+	chat  chatAuthz
+}
+
+// chatAuthz 는 채팅 답의 대화 판정이다: 쓴 대화(writer - 증명이 선 세션 행의 기계와 요청의 cc), 그 대화가 이 차례의 물은 대화인가(asker -
+// 대기열로 맡는 길 포함, 참이면 그 답의 알림을 안 만든다), 대기열로 맡을 때의 넘기기 쓰기 재료(queue - 판정만 하고 쓰지 않는다).
+type chatAuthz struct {
+	writer judge.CardSession
+	asker  bool
+	queue  *store.HandoffWrite
+}
+
+// authorizeHumanActTx 는 사람 동작의 인가 진입점 하나다 - 처음 처리(humanActOnce)와 멱등 재생의 재인가(AuthorizeHumanAct)가 이 함수만
+// 부른다. 지금 주체(RequireActor) · 항목(없으면 404) · 계정 권한(CanHumanAct - 403) · 채팅 답이면 대화 판정(authorizeChatAnswer - 403 ·
+// 409 asker_only)을 이 Tx(쓰기 잠금) 안에서 잰다. 아무것도 쓰지 않는다.
+func (s *Service) authorizeHumanActTx(ctx context.Context, t *store.Tx, in HumanActInput) (humanActAuthz, error) {
+	now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
+	if err != nil {
+		return humanActAuthz{}, err
+	}
+	cur, err := t.GetItem(in.Project, in.ItemID)
+	if err != nil {
+		return humanActAuthz{}, err
+	}
+	owner, err := t.OwnerAccount()
+	if err != nil {
+		return humanActAuthz{}, err
+	}
+	if err := authorizeHumanAct(now, owner, cur.Assignee, in.Action); err != nil {
+		return humanActAuthz{}, err
+	}
+	out := humanActAuthz{actor: now, item: cur}
+	if in.chat() {
+		if out.chat, err = s.authorizeChatAnswer(ctx, t, now, in, cur); err != nil {
+			return humanActAuthz{}, err
+		}
+	}
+	return out, nil
+}
+
+// authorizeChatAnswer 는 채팅 답(via chat)이 그 카드의 답을 적어도 되는가다 - 계정 권한(CanHumanAct) 위에 대화 검사를 더한다. 아무것도 쓰지
+// 않는다(대기열 인수는 판정과 쓰기 재료만 낸다).
+//
+//  1. 대화 증명(judge.AsksProof - notices 의 for_cc 와 같은 판정): 요청의 (session, session_cc) 가 그 기기 토큰의 세션 행이고 그 행의 지금
+//     대화여야 한다. 아니면 403(없는 행 · 다른 기계 · 지난 cc 를 가르지 않는다).
+//  2. 물은 차례 관문(judge.AskerGate - 쓰기 관문과 같은 함수 · 같은 재료)을 카드의 **마지막** 물은 차례(store 의 LastAskedTurn - 고른 ·
+//     닫힌 카드의 같은 대화 정정도 그 차례의 물은 대화에 묶는다)에 잰다. 그 대화가 물은 대화면(PassAsker) 지난다.
+//  3. 받을 세션 없음 · 조용함으로 열린 차례(Queued)이고 요청이 take_queue 면 pick 대기열 판정(queueJudge - pick 과 같은 함수)이 그 대화
+//     자신을 받을 대화로 세울 때만 지나고, 넘기기 재료를 낸다(쓰기는 판정이 끝난 뒤 같은 Tx 의 HandAsker). 닫힌 카드 · 끝난 차례는 맡지 않는다.
+//  4. 그 밖은 409 asker_only(넘겨받은 물은 세션이면 handed_off) - 다른 대화가 물은 카드에 이 대화가 답을 적지 않는다.
+func (s *Service) authorizeChatAnswer(ctx context.Context, t *store.Tx, p auth.Principal, in HumanActInput, it model.Item) (chatAuthz, error) {
+	authMachine := store.AuthMachineOf(p)
+	var row judge.CardSession
+	var found bool
+	if authMachine != "" {
+		var err error
+		if row, found, err = store.SessionConversationIn(ctx, t.Reader(), in.Session); err != nil {
+			return chatAuthz{}, err
+		}
+	}
+	if why := judge.AsksProof(authMachine, row, found, in.SessionCC); why != "" {
+		return chatAuthz{}, &HumanActForbiddenError{Action: in.Action,
+			Reason: fmt.Sprintf("채팅 답은 그 기기 토큰의 세션 행 · 그 행의 지금 대화(session · session_cc)로만 적는다(%s)", why)}
+	}
+	out := chatAuthz{writer: judge.CardSession{ID: row.ID, Machine: row.Machine, CC: in.SessionCC}}
+	open, err := t.LastAskedTurn(it.Project, it.ID)
+	if err != nil {
+		return chatAuthz{}, err
+	}
+	now := s.now()
+	gin, err := t.AskerGateInputOn(judge.GateLabel, open, it.Project, it.ID, in.Session, in.SessionCC, p, now)
+	if err != nil {
+		return chatAuthz{}, err
+	}
+	v := judge.AskerGate(gin)
+	switch {
+	case v.Kind == judge.PassAsker:
+		out.asker = true
+		return out, nil
+	case in.TakeQueue && v.Queued() && !it.State.Closed() && judge.AskedTurnOpen(it.Labels):
+		qv, err := s.judgeQueue(ctx, t, it.Project, it.ID, in.Session, now)
+		switch {
+		case err != nil:
+			return chatAuthz{}, err
+		case qv.unfit() != "":
+			return chatAuthz{}, &AskerUnfitError{Project: it.Project, Item: it.ID, Why: qv.unfit()}
+		case qv.keep || !qv.row.Target.Session.SameLedgerConversation(out.writer):
+			// 받을 대화가 이 대화가 아니거나(무인 작업자 → 띄운 조정 대화로 접힘) 기록 없이 집는 꼴이면 이 대화가 그 차례의 물은 대화가 되지 않는다.
+			break
+		default:
+			out.asker = true
+			out.queue = &store.HandoffWrite{Project: it.Project, Item: it.ID, From: gin.Open(), To: qv.row.Target.Session.CardSession,
+				Via: judge.HandedPick, By: p.AccountID, Session: in.Session, At: now}
+			return out, nil
+		}
+	}
+	return chatAuthz{}, askerOnly(it.Project, it.ID, gin, v)
 }
 
 // CanReadObsShadow 는 이 주체가 관측 그림자 합산(GET /api/v1/observations/shadow)을 읽어도 되는가다. 순수 함수다. **계정에 묶인 관리자**만 -

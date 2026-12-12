@@ -257,9 +257,10 @@ func TestActOnSessionRefusesBeforeAnyWrite(t *testing.T) {
 //
 // accountWriteGate 는 사람이 치는 계정 쓰기(서브 프로젝트 정의 · 고정 · 카드 부모)가 함께 지나는 잠금 밖 관문 하나다 - 입구의 인가
 // (permit)와 actOnSession 을 그 순서로 부르고 그 밖의 일을 안 한다(authz.go). subprojectWriteGate · setParentGate 는 그것에 입구의
-// 거절 꼴만 실어 부르는 얇은 감싸개다.
+// 거절 꼴만 실어 부르는 얇은 감싸개다. authorizeHumanActTx 는 사람 동작의 인가 진입점 하나다 - 계정 권한(authorizeHumanAct)과 채팅 답의 대화
+// 증명(judge.AsksProof - 세션 행이 그 기기 토큰의 것 · 지금 cc) · 물은 대화 관문을 차례로 잰다(그 밖의 일을 안 한다).
 var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeRegistration", "AuthorizeReclaim", "CanActOnSession",
-	"authorizeHumanAct", "accountWriteGate", "subprojectWriteGate", "setParentGate"}
+	"authorizeHumanAct", "authorizeHumanActTx", "accountWriteGate", "subprojectWriteGate", "setParentGate"}
 
 // sessionWriteRoots 는 세션을 받는 store 쓰기에 닿는 서비스 공개 메서드 전부다 - 손으로 고른 것이 아니라 소스에서 낸 목록을 잠근
 // 것이다(TestSessionWritesAuthorizeFirst). 늘거나 줄면 빨개진다: 새 메서드면 인가가 앞서는지와 api 의 ownership_test.go 표를 함께 본다.
