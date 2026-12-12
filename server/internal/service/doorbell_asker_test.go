@@ -147,8 +147,8 @@ func (f bellFixture) launchWorker(t *testing.T, name, project, cc, harness strin
 
 // 진입 기록의 물은 세션: 조정 세션(그 대화의 띄움 관측)이 쓰면 그 세션, 무인 작업자 · 띄움 관측 없는 세션 · 다른 하네스가 쓰면 카드를 띄운
 // 조정 세션, 세션 없는 쓰기 · 원장에 없는 세션은 첫 칸만 건너뛰어 띄운 대화로, 아래 칸이 다 없으면 「없음」. 조정 세션의 하위 작업자(같은
-// cc 의 다른 워크트리 행 - 띄움 관측 없음)는 그 조정 대화다. 이벤트 세션 칸은 원장에 있는 쓴 세션이다. 다시 물으면 새 차례이고, 조정 세션이
-// 아닌 쓰기가 다시 들이면 앞 차례의 물은 대화를 잇는다. 앞 차례가 없는 갈래는 카드마다 새로 만든다(fresh - 원래 카드처럼 띄운 세션 origin).
+// cc 의 다른 워크트리 행 - 띄움 관측 없음)는 그 조정 대화다. 이벤트 세션 칸은 원장에 있는 쓴 세션이다. 다시 물으면 새 차례이고, 세션 없는
+// 쓰기가 다시 들이면 앞 차례의 물은 대화를 잇는다(작업자의 새 물음은 띄운 대화). 앞 차례가 없는 갈래는 카드마다 새로 만든다(fresh - 원래 카드처럼 띄운 세션 origin).
 func TestHumanTurnEntryRecordsTheAsker(t *testing.T) {
 	f := newBellFixture(t)
 	var origin string
@@ -188,8 +188,8 @@ func TestHumanTurnEntryRecordsTheAsker(t *testing.T) {
 		{"원장에 없는 세션 id 는 세션 없는 쓰기와 같다", "p", fresh("p", "f-nope", origin), "01NOPE00000000000000000000", "origin@m/cc-d", ""},
 		{"세션 없는 쓰기 · 아래 칸이 다 없으면 「없음」", "q", fresh("q", "f-none", ""), "", "없음", ""},
 		{"다시 물으면 새 물은 세션", "p", "card", f.id["sub"], "sub@m/cc-s", f.id["sub"]},
-		{"작업자가 다시 들이면 앞 차례의 물은 대화를 잇는다(띄운 대화보다 먼저)", "p", "card", worker, "sub@m/cc-s", worker},
-		{"보드가 다시 들여도 앞 차례의 물은 대화를 잇는다", "p", "card", "", "sub@m/cc-s", ""},
+		{"보드가 다시 들이면(정정 · 재진입) 앞 차례의 물은 대화를 잇는다(띄운 대화보다 먼저)", "p", "card", "", "sub@m/cc-s", ""},
+		{"작업자가 다시 물으면 앞 차례가 아니라 띄운 대화", "p", "card", worker, "origin@m/cc-d", worker},
 	}
 	prev := int64(0)
 	for _, c := range cases {

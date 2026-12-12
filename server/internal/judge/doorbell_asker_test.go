@@ -98,8 +98,8 @@ func TestAskerOfTable(t *testing.T) {
 	}
 }
 
-// 진입 사다리 표: 쓴 대화 → 앞 차례의 물은 대화 → 띄운 대화 → 만든 대화 가운데 위에서 처음 조정 대화. 세션 없는 쓰기(writer nil)는 첫
-// 칸만 건너뛰고, 결박할 수 없는 기기 토큰 쓰기는 사다리 전체가 없음이다 - 둘이 다른 값이다. 대기열 사다리는 쓴 대화 → 띄운 대화뿐이고
+// 진입 사다리 표: 쓴 대화 → 앞 차례의 물은 대화 → 띄운 대화 → 만든 대화 가운데 위에서 처음 조정 대화. 앞 차례 칸은 세션 없는 쓰기(보드
+// 정정 · 재진입)에만 선다 - 세션이 쓴 물음은 지금 띄운 대화가 받는다(다시 띄운 카드의 작업자). 세션 없는 쓰기(writer nil)는 첫 칸만 건너뛰고, 결박할 수 없는 기기 토큰 쓰기는 사다리 전체가 없음이다 - 둘이 다른 값이다. 대기열 사다리는 쓴 대화 → 띄운 대화뿐이고
 // 세션 없는 쓰기는 없음이다 - 앞 차례 · 만든 대화 칸이 이미 대기열에 있는 답을 누가 집을 수 있는지 바꾸지 않는다.
 func TestAskerLadderEntryAndQueue(t *testing.T) {
 	ts := func(id, cc string, launched *bool) *TurnSession {
@@ -118,10 +118,11 @@ func TestAskerLadderEntryAndQueue(t *testing.T) {
 		entry, queue string
 	}{
 		{"쓴 대화가 먼저", AskerMaterial{Writer: coord, Previous: prev, Dispatcher: disp, Creator: made}, "w", "w"},
-		{"작업자 쓰기 → 앞 차례의 물은 대화(띄운 대화보다 먼저)", AskerMaterial{Writer: worker, Previous: prev, Dispatcher: disp, Creator: made}, "p", "d"},
-		{"앞 차례가 부적격 → 띄운 대화", AskerMaterial{Writer: worker, Previous: prevGone, Dispatcher: disp, Creator: made}, "d", "d"},
+		{"작업자 쓰기는 앞 차례를 안 잇는다 → 지금 띄운 대화(다시 띄운 카드)", AskerMaterial{Writer: worker, Previous: prev, Dispatcher: disp, Creator: made}, "d", "d"},
+		{"작업자 쓰기 · 띄운 대화 없음 → 앞 차례가 아니라 만든 대화", AskerMaterial{Writer: worker, Previous: prev, Creator: made}, "c", ""},
+		{"보드 쓰기 · 앞 차례가 부적격 → 띄운 대화", AskerMaterial{Previous: prevGone, Dispatcher: disp, Creator: made}, "d", ""},
 		{"작업자 쓰기 · 띄운 대화 없음 → 만든 대화(대기열은 없음)", AskerMaterial{Writer: worker, Creator: made}, "c", ""},
-		{"보드 쓰기(writer nil) → 첫 칸만 건너뛴다", AskerMaterial{Previous: prev, Dispatcher: disp, Creator: made}, "p", ""},
+		{"보드 쓰기(writer nil) → 첫 칸만 건너뛰고 앞 차례(띄운 대화보다 먼저)", AskerMaterial{Previous: prev, Dispatcher: disp, Creator: made}, "p", ""},
 		{"보드 쓰기 · 앞 차례 · 띄운 대화 없음 → 만든 대화", AskerMaterial{Creator: made}, "c", ""},
 		{"보드 쓰기 · 만든 대화가 작업자 → 없음", AskerMaterial{Creator: madeWorker}, "", ""},
 		{"보드 쓰기 · 기기 토큰이어도 쓴 세션이 없으면 결박할 것이 없다 → 만든 대화", AskerMaterial{Creator: made, AuthMachine: "m2"}, "c", ""},

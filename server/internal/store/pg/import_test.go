@@ -125,11 +125,13 @@ func TestPGOnlyColumnsAreTheNewColumnSteps(t *testing.T) {
 		"notification.turn bigint notification_turn_shape@35",
 		"notification_attempt.cc_session_id text @35",
 		"item.created_cc text @40",
+		"item.inherited_by text @40",
+		"item.inherited_cc text @40",
 	}
 	if !slices.Equal(fromSteps, fromCatalog) || !slices.Equal(fromCatalog, want) {
 		t.Fatalf("증분이 더한 칸 %v 와 PGOnlyColumns %v 가 다르거나 기대 %v 가 아니다", fromSteps, fromCatalog, want)
 	}
-	for _, c := range []struct{ v, want int }{{pg.ImportVersion, 0}, {24, 0}, {25, 3}, {26, 5}, {27, 7}, {29, 7}, {30, 10}, {34, 10}, {35, 13}, {39, 13}, {40, 14}} {
+	for _, c := range []struct{ v, want int }{{pg.ImportVersion, 0}, {24, 0}, {25, 3}, {26, 5}, {27, 7}, {29, 7}, {30, 10}, {34, 10}, {35, 13}, {39, 13}, {40, 16}} {
 		if got := len(pg.PGOnlyColumnsAt(c.v)); got != c.want {
 			t.Errorf("PGOnlyColumnsAt(%d) 가 %d 개다(기대 %d)", c.v, got, c.want)
 		}
@@ -156,7 +158,7 @@ func TestPGOnlyColumnsAreTheNewColumnSteps(t *testing.T) {
 	for _, c := range a.Cols[min(before, len(a.Cols)):] {
 		added = append(added, c.Name)
 	}
-	if want := []string{"subproject_pin", "parent_project", "parent_id", "dispatched_cc", "created_cc"}; len(a.Cols) != before+len(want) || len(b.Cols) != len(a.Cols) ||
+	if want := []string{"subproject_pin", "parent_project", "parent_id", "dispatched_cc", "created_cc", "inherited_by", "inherited_cc"}; len(a.Cols) != before+len(want) || len(b.Cols) != len(a.Cols) ||
 		after != before || !slices.Equal(added, want) {
 		t.Fatalf("TableOf(item) 칸 %d · %d, 옮기는 item 칸 %d → %d, 뒤에 이은 칸 %q - 더한 칸 %q 만 더한 판 순서로 뒤에 이어야 한다",
 			len(a.Cols), len(b.Cols), before, after, added, want)

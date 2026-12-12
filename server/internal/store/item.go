@@ -221,7 +221,12 @@ func (t *Tx) AddItem(it model.Item) error {
 		}
 	}
 	if it.DispatchedBy != "" {
-		if err := t.markDispatchedAt(it.Project, it.ID, it.DispatchedBy, it.DispatchedCC); err != nil {
+		if err := t.markDispatched(it.Project, it.ID, it.DispatchedBy); err != nil {
+			return err
+		}
+	}
+	if it.InheritedBy != "" {
+		if err := t.markInherited(it.Project, it.ID, it.InheritedBy, it.InheritedCC); err != nil {
 			return err
 		}
 	}

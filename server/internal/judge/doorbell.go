@@ -253,7 +253,8 @@ const (
 // AskerMaterial 은 물은 대화 사다리의 재료다(칸마다 그 대화의 판정 재료, 없으면 nil).
 //   - Writer: 사람 차례로 들인 쓰기의 세션(세션 없는 쓰기 · 원장에 없는 세션이면 nil).
 //   - Previous: 같은 카드의 바로 앞 차례의 물은 대화(넘기기로 바뀐 값 포함 - 앞 차례가 없거나 「없음」이면 nil).
-//   - Dispatcher: 카드를 띄운 세션(그 열쇠의 cc 는 띄운 순간의 대화 - item.dispatched_cc).
+//   - Dispatcher: 카드를 띄운 세션(그 열쇠의 cc 는 띄운 순간의 대화 - item.dispatched_cc). 띄운 적 없는 후속 카드는 원래 카드를 띄운
+//     대화(item.inherited_by · inherited_cc)다.
 //   - Creator: 카드를 만든 세션(그 열쇠의 cc 는 만든 순간의 대화 - item.created_cc, 없으면 nil).
 //   - AuthMachine: 기기 토큰 쓰기의 인증된 기계(그 밖의 주체는 빈 글).
 type AskerMaterial struct {
@@ -275,8 +276,9 @@ func AskerOf(m AskerMaterial, ladder Ladder) *CardSession {
 // 받을 대상 판정(HandoffFit)의 재료로도 쓴다(pick 대기열). 순수 함수다.
 //
 //   - 진입(LadderEntry): 쓴 대화 → 같은 카드 앞 차례의 물은 대화 → 띄운 대화 → 만든 대화. 무인 작업자가 물은 것의 답은 그 작업자를
-//     띄운 대화가, 보드 · 세션 없는 쓰기가 들인 차례의 답은 앞 차례에 물은 대화나 카드를 만든 대화가 받는다. 세션 없는 쓰기(Writer nil)는
-//     첫 칸만 건너뛴다.
+//     띄운 대화가, 보드 · 세션 없는 쓰기가 들인 차례의 답은 앞 차례에 물은 대화나 카드를 띄운 · 만든 대화가 받는다. 세션 없는 쓰기(Writer
+//     nil)는 첫 칸만 건너뛴다. 앞 차례 칸은 세션 없는 쓰기(보드 정정 · 재진입 - 사람이 앞 물음을 다시 연다)에만 선다 - 세션이 쓴 새
+//     물음은 그 쓰기의 대화나 지금 띄운 대화의 것이다(다른 대화가 카드를 다시 띄웠으면 그 대화가 받는다).
 //   - 대기열(LadderQueue): 쓴 대화 → 띄운 대화. 세션 없는 쓰기는 받을 대화가 없다(nil).
 //   - 기기 토큰 쓰기의 쓴 세션이 인증된 기계의 것이 아니면 사다리 전체가 nil 이다 - 쓴 세션을 그 쓰기에 결박할 수 없다(아래 칸으로도
 //     접지 않는다). 공용 토큰 · 무인증 · 서버 안 호출은 단일 소유자 신뢰 경로라 기계를 가르지 않는다.
@@ -293,7 +295,11 @@ func AskerSessionOf(m AskerMaterial, ladder Ladder) *TurnSession {
 	var rungs []*TurnSession
 	switch ladder {
 	case LadderEntry:
-		rungs = []*TurnSession{m.Writer, m.Previous, m.Dispatcher, m.Creator}
+		prev := m.Previous
+		if m.Writer != nil {
+			prev = nil
+		}
+		rungs = []*TurnSession{m.Writer, prev, m.Dispatcher, m.Creator}
 	case LadderQueue:
 		if m.Writer == nil {
 			return nil

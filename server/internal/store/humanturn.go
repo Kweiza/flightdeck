@@ -77,7 +77,7 @@ func (t *Tx) logHumanTurnEntry(project, itemID string, before, after []string, w
 }
 
 // askerMaterial 은 쓴 세션 writer 가 카드 (project, itemID)에 사람 차례 쓰기를 한다면의 물은 대화 사다리 재료(judge.AskerMaterial)를 이
-// Tx 에서 읽는다. 진입 기록(logHumanTurnEntry - LadderEntry)과 pick 대기열의 받을 대화(QueueTarget - LadderQueue)가 같은 읽기를 지난다.
+// Tx 에서 읽는다. 대기열 사다리의 띄운 대화 칸도 물려받은 띄운 대화를 쓴다(그 칸의 뜻은 그대로 「카드를 띄운 대화」다). 진입 기록(logHumanTurnEntry - LadderEntry)과 pick 대기열의 받을 대화(QueueTarget - LadderQueue)가 같은 읽기를 지난다.
 // 대기열 사다리는 앞 차례 · 만든 대화 칸을 안 쓰므로 읽지 않는다.
 func (t *Tx) askerMaterial(project, itemID, writer string, ladder judge.Ladder) (judge.AskerMaterial, error) {
 	var out judge.AskerMaterial
@@ -85,11 +85,15 @@ func (t *Tx) askerMaterial(project, itemID, writer string, ladder judge.Ladder) 
 	if err != nil {
 		return out, err
 	}
-	var disp, dispCC, made, madeCC sql.NullString
+	var disp, dispCC, inh, inhCC, made, madeCC sql.NullString
 	var born string
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT dispatched_by, dispatched_cc, created_session, created_cc, created_at FROM item
-		WHERE project = ? AND id = ?`, project, itemID).Scan(&disp, &dispCC, &made, &madeCC, &born); err != nil {
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT dispatched_by, dispatched_cc, inherited_by, inherited_cc, created_session, created_cc,
+		created_at FROM item WHERE project = ? AND id = ?`, project, itemID).Scan(&disp, &dispCC, &inh, &inhCC, &made, &madeCC, &born); err != nil {
 		return out, fmt.Errorf("사람 차례 사다리 재료 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	}
+	// 띄운 대화: 그 카드 자신의 띄운 세션, 없으면 후속이 원래 카드에서 물려받은 띄운 대화(item.inherited_by - 증분 040).
+	if str(disp) == "" {
+		disp, dispCC = inh, inhCC
 	}
 	ds, err := t.turnSession(str(disp), str(dispCC))
 	if err != nil {
@@ -236,22 +240,23 @@ func (t *Tx) logLaunched(id string, attended bool, at time.Time) error {
 // markDispatched 는 카드의 띄운 세션이 session 으로 정해진 쓰기와 같은 Tx 에서 그 세션 행의 지금 cc 를 item.dispatched_cc 에 남긴다(증분
 // 035) - 그 카드의 작업자가 나중에 물으면 물은 대화는 띄운 순간의 이 대화다(부모가 그 사이 /clear 로 rekey 돼도 바뀌지 않는다).
 func (t *Tx) markDispatched(project, itemID, session string) error {
-	return t.markDispatchedAt(project, itemID, session, "")
-}
-
-// markDispatchedAt 은 markDispatched 에 물려줄 cc 를 더한 것이다: cc 가 비지 않으면 그 값(후속 카드가 원래 카드의 띄운 대화를 그대로
-// 물려받는다), 비면 띄운 세션 행의 지금 cc 다.
-func (t *Tx) markDispatchedAt(project, itemID, session, cc string) error {
-	if cc == "" {
-		conv, _, err := t.sessionConversation(session)
-		if err != nil {
-			return err
-		}
-		cc = conv.CC
+	conv, _, err := t.sessionConversation(session)
+	if err != nil {
+		return err
 	}
-	if _, err := t.tx.ExecContext(t.ctx, `UPDATE item SET dispatched_cc = ? WHERE project = ? AND id = ?`, nullStr(cc), project,
+	if _, err := t.tx.ExecContext(t.ctx, `UPDATE item SET dispatched_cc = ? WHERE project = ? AND id = ?`, nullStr(conv.CC), project,
 		itemID); err != nil {
 		return fmt.Errorf("띄운 대화 기록 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	}
+	return nil
+}
+
+// markInherited 는 후속 카드가 원래 카드에서 물려받은 띄운 대화(세션 · 그 띄운 순간의 cc)를 같은 Tx 에서 item.inherited_by · inherited_cc
+// 에 남긴다(증분 040). 받은 값 그대로다 - 지금 값으로 다시 짓지 않는다.
+func (t *Tx) markInherited(project, itemID, session, cc string) error {
+	if _, err := t.tx.ExecContext(t.ctx, `UPDATE item SET inherited_by = ?, inherited_cc = ? WHERE project = ? AND id = ?`, session,
+		nullStr(cc), project, itemID); err != nil {
+		return fmt.Errorf("물려받은 띄운 대화 기록 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}
 	return nil
 }

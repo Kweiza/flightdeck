@@ -10,7 +10,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// 증분 040(카드를 만든 대화): 판 39 원장의 카드는 올린 뒤 만든 대화 칸이 NULL 이고(소급 없음), 올린 뒤의 등록은 만든 세션 행의 지금 cc 를
+// 증분 040(카드를 만든 대화 · 후속이 물려받은 띄운 대화): 판 39 원장의 카드는 올린 뒤 만든 대화 칸이 NULL 이고(소급 없음), 올린 뒤의 등록은 만든 세션 행의 지금 cc 를
 // 고정한다(세션 없는 등록 · 원장에 없는 세션은 NULL). 값이 있어도 40→39 는 그 칸을 비우고 내리며(쓸 때 정한 묶음 - 39 는 읽지 않는다), 내린
 // 원장은 갓 깐 39 와 같고 다시 올리면 갓 깐 40 과 같다.
 func TestMigrate040ItemCreatedCC(t *testing.T) {
@@ -37,7 +37,7 @@ func TestMigrate040ItemCreatedCC(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, it := range []model.Item{
-		{Project: "p", ID: "made", CreatedSession: sess.ID},
+		{Project: "p", ID: "made", CreatedSession: sess.ID, InheritedBy: sess.ID, InheritedCC: "cc-up"},
 		{Project: "p", ID: "none"},
 		{Project: "p", ID: "unknown", CreatedSession: "01NOPE00000000000000000000"},
 	} {
@@ -63,6 +63,9 @@ func TestMigrate040ItemCreatedCC(t *testing.T) {
 	}
 	if w := map[string]string{"old": "NULL", "made": "cc-a", "none": "NULL", "unknown": "NULL"}; !maps.Equal(got, w) {
 		t.Fatalf("만든 대화 칸 %v, want %v", got, w)
+	}
+	if n := pgCount(t, s, `SELECT count(*) FROM item WHERE inherited_by = ? AND inherited_cc = 'cc-up'`, sess.ID); n != 1 {
+		t.Fatalf("물려받은 띄운 대화가 받은 값 그대로가 아니다: %d", n)
 	}
 	if err := MigrateTo(ctx, path, 39, quietLog()); err != nil {
 		t.Fatalf("값이 있는 40→39: %v", err)

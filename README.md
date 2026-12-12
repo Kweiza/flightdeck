@@ -359,8 +359,9 @@ person launched (Claude Code opened in a terminal - the launch record the Sessio
 
 **The asking conversation.** When a card enters the human turn, the conversation that receives that turn's answer (the asking
 conversation) is the first of these that is a coordinator a person launched: the conversation of the write that opened the turn → the
-asking conversation of the same card's previous turn (the one it was handed to, if handed off on the board) → the conversation that
-dispatched the card → the conversation that created the card. A turn opened without a session, such as the board's "move to human turn",
+asking conversation of the same card's previous turn (the one it was handed to, if handed off on the board - only when the turn is
+reopened without a session, such as a board correction) → the conversation that dispatched the card → the conversation that created the
+card. A turn opened without a session, such as the board's "move to human turn",
 goes to the conversation that dispatched or created the card. A worker's followup card inherits the conversation that dispatched the
 original card. A conversation is (device, conversation id): `--resume` and compaction stay the same conversation, `/clear` starts a new one,
 and a pinned conversation qualifies by the launch observation recorded under that conversation id. Turns that entered as "no receiving

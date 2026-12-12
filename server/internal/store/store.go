@@ -1495,13 +1495,15 @@ var downVolatileColumns = map[string]string{
 	"notification.turn":                  askerBindingVolatile,
 	"notification_attempt.cc_session_id": askerBindingVolatile,
 	"item.created_cc":                    createdCCVolatile,
+	"item.inherited_by":                  createdCCVolatile,
+	"item.inherited_cc":                  createdCCVolatile,
 }
 
 const askerBindingVolatile = "물은 대화의 묶음 - 비우면 지금 값으로 짓는다(이 판 앞의 동작)"
 
-// createdCCVolatile 은 만든 대화(증분 040)의 까닭이다 - 39 는 그 칸을 읽지 않는다(사람 차례 진입 사다리에 만든 대화 칸이 없다). 이미 적힌
+// createdCCVolatile 은 증분 040 의 사다리 묶음(만든 대화 · 후속이 물려받은 띄운 대화)의 까닭이다 - 39 는 그 칸들을 읽지 않는다. 이미 적힌
 // 진입 기록의 물은 세션은 기록 payload 에 있어 비워도 바뀌지 않는다.
-const createdCCVolatile = "만든 대화의 묶음 - 39 는 읽지 않는다(진입 사다리에 만든 대화 칸이 없다)"
+const createdCCVolatile = "진입 사다리의 묶음(만든 대화 · 물려받은 띄운 대화) - 39 는 읽지 않는다"
 
 const launchVolatile = "24시간 창의 띄움 기록 - 다음 세션 열기가 다시 적는다"
 

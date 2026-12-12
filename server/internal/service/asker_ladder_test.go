@@ -92,8 +92,9 @@ func TestBoardMoveOfAWrapperCardGoesToItsCreator(t *testing.T) {
 	}
 }
 
-// 앞 차례 잇기: 물은 차례를 사람이 다른 조정 대화로 넘긴 뒤 답하고, 그 카드가 다시 사람 차례에 들면(보드 정정 · 작업자 재진입) 새 차례의
-// 물은 대화는 넘겨받은 대화다 - 띄운 대화 · 만든 대화로 다시 계산하지 않는다.
+// 앞 차례 잇기: 물은 차례를 사람이 다른 조정 대화로 넘긴 뒤 답하고, 보드가 그 카드를 다시 사람 차례에 들이면(정정 · 재진입) 새 차례의
+// 물은 대화는 넘겨받은 대화다 - 띄운 대화 · 만든 대화로 다시 계산하지 않는다. 세션이 쓴 새 물음(작업자 재진입)은 앞 차례가 아니라 지금
+// 띄운 대화다 - 다른 대화가 카드를 다시 띄웠으면 그 대화가 받는다.
 func TestReentryKeepsTheHandedAsker(t *testing.T) {
 	f := newBellFixture(t)
 	ask(t, f.st, "p", "card", f.id["proj"], "owner")
@@ -118,15 +119,21 @@ func TestReentryKeepsTheHandedAsker(t *testing.T) {
 	}
 	no := false
 	worker := f.launchWorker(t, "worker", "p", "cc-w", model.HarnessClaude, &no)
-	ask(t, f.st, "p", "card", worker, "owner")
-	if got := shown(askedOf(t, f.st, "p", "card"), f.names()); got != "sub@m/cc-s" {
-		t.Fatalf("작업자 재진입의 물은 대화 = %s, want sub@m/cc-s", got)
+	relabel(t, f.st, "p", "card", "", "", judge.StatusHumanDone)
+	if err := f.st.Tx(ctx(), func(tx *store.Tx) error { // root 가 카드를 다시 띄운다(status:running 을 새로 단다)
+		return tx.SetLabels("p", "card", f.id["root"], store.LabelWrite{Labels: []string{judge.StatusRunning}, DispatchedBy: strp(f.id["root"])})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	relabel(t, f.st, "p", "card", worker, "owner", judge.StatusHuman)
+	if got := shown(askedOf(t, f.st, "p", "card"), f.names()); got != "root@m/cc-r" {
+		t.Fatalf("다시 띄운 카드의 작업자 물음 = %s, want 다시 띄운 root@m/cc-r(앞 차례 sub 가 아니라)", got)
 	}
 }
 
 // 독립 cc 무인 작업자의 후속: 쓴 대화 · 만든 대화가 모두 작업자라도 후속은 원래 카드를 띄운 대화(띄운 세션 · 띄운 순간의 cc)를 그대로
-// 물려받는다 - 그 뒤 띄운 세션이 /clear 로 rekey 돼도 후속의 띄운 cc 는 원래 카드의 것이다. 작업자가 그 후속을 사람 차례로 들이면 물은
-// 대화는 원래 카드를 띄운 대화다.
+// 물려받는다(item.inherited_by · inherited_cc) - 그 뒤 띄운 세션이 /clear 로 rekey 돼도 물려받은 cc 는 원래 카드의 것이다. 띄운 세션 칸
+// (dispatched_by)은 안 건드린다(띄우지 않은 후속). 작업자가 그 후속을 사람 차례로 들이면 물은 대화는 원래 카드를 띄운 대화다.
 func TestFollowupInheritsTheDispatchingConversation(t *testing.T) {
 	f := newBellFixture(t)
 	proj := f.id["proj"]
@@ -143,14 +150,13 @@ func TestFollowupInheritsTheDispatchingConversation(t *testing.T) {
 		Followups: []FollowupInput{{ID: "w1-next", Title: "다음", Body: "고를 일"}}}); err != nil {
 		t.Fatal(err)
 	}
-	var by, cc, made string
-	if err := f.st.DB().QueryRow(`SELECT COALESCE(dispatched_by, ''), COALESCE(dispatched_cc, ''), COALESCE(created_cc, '') FROM item
-		WHERE project = 'p' AND id = 'w1-next'`).
-		Scan(&by, &cc, &made); err != nil {
+	var disp, by, cc, made string
+	if err := f.st.DB().QueryRow(`SELECT COALESCE(dispatched_by, ''), COALESCE(inherited_by, ''), COALESCE(inherited_cc, ''),
+		COALESCE(created_cc, '') FROM item WHERE project = 'p' AND id = 'w1-next'`).Scan(&disp, &by, &cc, &made); err != nil {
 		t.Fatal(err)
 	}
-	if by != proj || cc != "cc-p" || made != "cc-w" {
-		t.Fatalf("후속의 띄운 대화 %s/%s · 만든 대화 %s, want proj/cc-p · cc-w", f.names()[by], cc, made)
+	if disp != "" || by != proj || cc != "cc-p" || made != "cc-w" {
+		t.Fatalf("후속의 띄운 세션 %q · 물려받은 띄운 대화 %s/%s · 만든 대화 %s, want 없음 · proj/cc-p · cc-w", disp, f.names()[by], cc, made)
 	}
 	relabel(t, f.st, "p", "w1-next", worker, "owner", judge.StatusHuman)
 	if got := shown(askedOf(t, f.st, "p", "w1-next"), f.names()); got != "proj@m/cc-p" {

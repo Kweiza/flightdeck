@@ -289,9 +289,11 @@ type Item struct {
 	// DispatchedBy 는 이 카드에 status:running 을 단 세션이다(item.dispatched_by, 증분 022). 요청 본문이 아니라 그 쓰기를 부른
 	// 세션(원장에 있을 때만)에서 서버가 채운다. 비면 띄운 세션을 모른다.
 	DispatchedBy string
-	// DispatchedCC 는 DispatchedBy 와 함께 물려줄 띄운 대화의 cc 다(쓰기만 - 읽기는 안 채운다). 비면 저장 계층이 띄운 세션 행의 지금 cc 를
-	// 적는다(item.dispatched_cc, 증분 035). 후속 카드가 원래 카드의 띄운 대화를 그대로 물려받을 때만 싣는다(service 의 Finish).
-	DispatchedCC string `json:"-"`
+	// InheritedBy · InheritedCC 는 후속 카드가 원래 카드에서 물려받은 띄운 대화다(item.inherited_by · inherited_cc, 증분 040 - 쓰기만,
+	// 읽기는 안 채운다). 사람 차례 진입 사다리의 띄운 대화 칸이 그 카드 자신의 띄운 세션이 없을 때 쓴다. DispatchedBy(status:running 을
+	// 단 세션)와 따로다 - 띄우지 않은 후속은 진행 현황 · 칸반의 작업 중 사용자에 안 오른다. service 의 Finish 만 싣는다.
+	InheritedBy string `json:"-"`
+	InheritedCC string `json:"-"`
 	// SubprojectPin 은 사람이 이 카드에 고른 서브 프로젝트 이름이다(item.subproject_pin, 증분 025). 비면 자동이다(읽을 때 경로로
 	// 계산한다 - 저장하지 않는다). 원장의 NULL 이 빈 글이다 - 이름 꼴(정의와 같다)이 빈 글을 안 받으므로 둘이 섞이지 않는다.
 	// ★ JSON 에서 비면 칸째 빠진다(omitempty) - 고정 없는 카드의 응답 바이트가 이 칸 전과 같다.
