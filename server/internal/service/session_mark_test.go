@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -104,5 +105,42 @@ func TestRecordSessionMarkGatesOnTheCurrentConversation(t *testing.T) {
 	c := got[sess]
 	if c == nil || c.AskMark == nil || !strings.HasPrefix(c.AskMark.Head, "배포할까") || c.Human == nil || c.Human.Via != "wrapper" {
 		t.Fatalf("읽은 표지: %+v", c)
+	}
+}
+
+// 대화 표지 넷의 쓰기는 증분 045 의 색인 식(payload::json ->> 'cc')을 쓰기마다 푼다 - payload 의 글 값에 \u0000 이 남으면 그 쓰기(같은 Tx 의
+// prompt 신호까지)가 실패한다. 글 칸에 NUL · 제어 문자를 실어도(가림이 걷고, 원장 칸 관문이 남은 \u0000 을 바꿔 넣는다) 표지 · 프롬프트
+// 앞부분 · 그 신호가 남고, 지금 대화로 읽힌다.
+func TestSessionMarkWritesSurviveTheCCIndex(t *testing.T) {
+	f := newAckFixture(t)
+	sess := f.id["proj"]
+	nul := "널\x00글\x01끝"
+	if err := f.s.RecordSessionMark(ctx(), sess, SessionMarkInput{Kind: MarkKindAsk, CC: "cc-p", Seq: 2, Shape: board.AskShapeYesNo,
+		Head: "배포할까 " + nul}); err != nil {
+		t.Fatalf("질문 표지: %v", err)
+	}
+	if err := f.s.RecordSessionMark(ctx(), sess, SessionMarkInput{Kind: MarkKindUnlinked, CC: "cc-p", Seq: 3, Head: nul,
+		Why: "bare_named"}); err != nil {
+		t.Fatalf("미확인 표지: %v", err)
+	}
+	read := func() *board.ProgressConversation {
+		got, err := f.st.SessionMarksOf(ctx(), []store.SessionConv{{Session: sess, CC: "cc-p"}}, f.s.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got[sess]
+	}
+	if c := read(); c == nil || c.AskMark == nil || strings.ContainsAny(c.AskMark.Head, "\x00\x01") || c.Unlinked == nil {
+		t.Fatalf("읽은 표지: %+v", c)
+	}
+	if err := f.s.BeatPrompt(ctx(), sess, model.SignalPrompt, nil, &PromptHead{Seq: 4, Head: "이 카드 " + nul}); err != nil {
+		t.Fatalf("prompt 신호: %v", err)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE session_id = $1 AND kind IN ($2, $3, $4) AND (payload::json ->> 'cc') = 'cc-p'`,
+		sess, store.EventSessionAskMark, store.EventSessionUnlinked, store.EventSessionPromptHead); n != 3 {
+		t.Fatalf("지금 대화의 표지 · 앞부분 %d줄, want 3", n)
+	}
+	if c := read(); c == nil || len(c.Heads) != 1 || strings.ContainsAny(c.Heads[0].Head, "\x00\x01") {
+		t.Fatalf("읽은 앞부분: %+v", c)
 	}
 }

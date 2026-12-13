@@ -209,3 +209,27 @@ func TestAnswerFactsOfReadsTheTurnsCandidateAndConflict(t *testing.T) {
 		t.Fatalf("엇갈림: %+v", f.Conflict)
 	}
 }
+
+// TestSessionMarkNULPassesTheCCIndex 는 대화 표지 · 프롬프트 앞부분의 글 값에 U+0000 이 와도(가림을 안 거친 store 직접 쓰기) 쓰기가 서는지
+// 잠근다 - 증분 045 의 색인 식(payload::json ->> 'cc')은 쓰기마다 payload 를 풀고, 글 값의 \u0000 은 그 해석을 죽인다. 원장 칸 관문이
+// 그 글 토큰을 바꿔 넣어야 표지 쓰기(와 같은 Tx 의 신호)가 산다.
+func TestSessionMarkNULPassesTheCCIndex(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	seed(t, s, "p")
+	sess, _, err := s.OpenSession(ctx, "p", "m1", "/w/A", "cc-1", "", time.Time{})
+	if err != nil {
+		t.Fatalf("세션 등록 실패: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	markTx(t, s, sess.ID, SessionMark{Kind: EventSessionAskMark, CC: "cc-1", Seq: 1, Shape: board.AskShapeYesNo, Head: "널\x00글"}, now)
+	got, err := s.SessionMarksOf(ctx, []SessionConv{{Session: sess.ID, CC: "cc-1"}}, now)
+	if c := got[sess.ID]; err != nil || c == nil || c.AskMark == nil {
+		t.Fatalf("NUL 글 표지를 못 읽었다: %+v, %v", c, err)
+	}
+	headTx(t, s, sess.ID, "cc-1", 2, "앞\x00부분", now)
+	got, err = s.SessionMarksOf(ctx, []SessionConv{{Session: sess.ID, CC: "cc-1"}}, now)
+	if c := got[sess.ID]; err != nil || c == nil || len(c.Heads) != 1 {
+		t.Fatalf("NUL 글 앞부분을 못 읽었다: %+v, %v", c, err)
+	}
+}

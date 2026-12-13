@@ -60,6 +60,7 @@ type chatRig struct {
 	actCode     string                   // /act 거절 본문의 코드(비면 human_act_forbidden)
 	viewStatus  int                      // 0 이 아니면 카드 읽기(GET /items/{id})가 이 상태로 거절한다
 	viewRev     int                      // 카드 읽기가 내는 개정(0 이면 4)
+	sessStatus  int                      // 0 이 아니면 세션 열기(POST /sessions)가 이 상태로 거절한다
 	gates       map[string]chan struct{} // "메서드 경로꼬리" → 그 요청이 닫힐 때까지 선다(기록은 먼저 - 출시 관문 시험의 중단 끼움)
 	gateHit     chan string              // 선 요청의 "메서드 경로꼬리"
 	cardKeys    map[string]string        // 카드 열기의 멱등 키 → 처음 연 id(같은 키는 재생 - 실제 서버의 Idempotency-Replayed 와 같다)
@@ -76,6 +77,7 @@ type chatRig struct {
 	openedFree  map[string]string              // 새로 연 카드의 자유 본문(결정 칸 앞 - 질문 도구의 「여럿 고름」 줄)
 	finishes    []string                       // 닫은(POST /items/{id}/finish 가 받아들인) 카드 id(받은 순서)
 	chosen      map[string]bool                // 고른 /act 가 받아들여진 카드 - 그 카드의 닫기는 실제 서버처럼 409 already_chosen
+	pickCloses  bool                           // 참이면 고른 /act 가 실제 서버처럼 카드를 닫는다(cardClosed - autoOpen 의 열린 물음에서 빠진다)
 	cands       map[string]string              // 후보 /act 가 받아들여진 카드 → 그 후보 토큰(autoOpen 의 열린 물음에 candidate 로 싣는다 - 닫기는 거절하지 않는다: 클라이언트의 거르기를 잰다)
 }
 
@@ -200,7 +202,7 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	if strings.HasSuffix(q.URL.Path, "/signals") && bytes.Contains(body, []byte(`"mark"`)) && len(r.markQueue) > 0 {
 		markAns, r.markQueue = r.markQueue[0], r.markQueue[1:]
 	}
-	code, vst, vrev := r.actCode, r.viewStatus, r.viewRev
+	code, vst, vrev, sst := r.actCode, r.viewStatus, r.viewRev, r.sessStatus
 	var hold chan struct{}
 	holdKey := ""
 	for k, g := range r.gates {
@@ -233,6 +235,9 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 			<-gate
 		}
 		fmt.Fprint(w, hz)
+	case p == "/api/v1/sessions" && sst != 0:
+		w.WriteHeader(sst)
+		fmt.Fprint(w, `{"error":{"code":"unavailable","message":"x"}}`)
 	case p == "/api/v1/sessions":
 		var in struct {
 			CC string `json:"cc_session_id"`
@@ -290,6 +295,12 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 			switch in.Action {
 			case board.ActChoose:
 				r.chosen[item] = true
+				if r.pickCloses {
+					if r.cardClosed == nil {
+						r.cardBody, r.cardClosed = map[string]string{}, map[string]bool{}
+					}
+					r.cardClosed[item] = true
+				}
 			case board.ActCandidate:
 				if r.cands == nil {
 					r.cands = map[string]string{}

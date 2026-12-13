@@ -178,12 +178,16 @@ Enabling it attaches all of the following.
 
 | What | When |
 |---|---|
-| `SessionStart` hook | Registers the session and injects the board summary, your claims, unacknowledged notes and a **server status banner** |
+| `SessionStart`(startup\|resume\|clear\|compact\|fork) hook | Registers the session and injects the board summary, your claims, unacknowledged notes and a **server status banner** |
 | `UserPromptSubmit` hook | `prompt` signal + unacknowledged notices |
-| `PostToolUse`(Edit\|Write) hook | `tool` signal + **uncommitted footprints** — the only source for the path-overlap axis |
+| `PostToolUse`(Edit\|Write\|NotebookEdit) hook | `tool` signal + **uncommitted footprints** — the only source for the path-overlap axis |
+| `PostToolUse`(AskUserQuestion) hook | Writes the answer a person picked in the question tool to that question's decision card — a pick closes the card |
+| `PreToolUse`(Agent) hook | **Blocks** launching a worker whose prompt has no `fd:<id>` (or `fd:none`), and otherwise tags that card `status:running` — the only hook that blocks |
+| `PreToolUse`(AskUserQuestion) hook | Opens a decision card for each choice question asked through the question tool — never blocks |
+| `SubagentStop` hook | Closes the worker's card, or tags it or records a block, from the `FD_FINISH` · `FD_OWNER` · `FD_BLOCKED` lines in the worker's last message |
 | `PreCompact` hook | Leaves the coordinates as a draft judgment just before compaction |
 | `Stop` hook | Asks for prescriptions at end of turn and injects them as `additionalContext` |
-| `SessionEnd`(clear) hook | Records, as an observation, that `/clear` ended that conversation |
+| `SessionEnd` hook | Records on this machine's receiver that the conversation left this process (whatever the end reason), and only when the reason is `/clear` closes the leaving conversation's session card (not while it holds a claim) |
 | 10 MCP tools | `board` `pick` `note` `add` `finish` `alloc` `land` `label` `amend` `show` |
 | 4 skills | `fd-pickup` · `fd-handoff` · `fd-setup` · `fd-update` |
 

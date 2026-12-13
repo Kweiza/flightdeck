@@ -1332,6 +1332,8 @@ func TestDesignHookTableMatchesHooksJSON(t *testing.T) {
 		body = body[:i]
 	}
 	rows := map[string]int{}
+	limits := map[string][]string{} // 줄 머리 → 그 줄이 말한 「하네스 제한 N초」의 N
+	limitRe := regexp.MustCompile(`하네스 제한 (\d+)초`)
 	for _, line := range strings.Split(string(body), "\n") {
 		if !strings.HasPrefix(line, "| `") {
 			continue
@@ -1341,7 +1343,11 @@ func TestDesignHookTableMatchesHooksJSON(t *testing.T) {
 		if len(cells) < 3 {
 			t.Fatalf("DESIGN 훅 표의 줄 꼴이 틀렸다: %q", line)
 		}
-		rows[cells[0]+" | "+cells[1]]++
+		key := cells[0] + " | " + cells[1]
+		rows[key]++
+		for _, m := range limitRe.FindAllStringSubmatch(cells[2], -1) {
+			limits[key] = append(limits[key], m[1])
+		}
 	}
 	groups := 0
 	for ev, gs := range hf.Hooks {
@@ -1355,10 +1361,61 @@ func TestDesignHookTableMatchesHooksJSON(t *testing.T) {
 			if rows[key] != 1 {
 				t.Errorf("DESIGN 훅 표에 그룹 %q 의 줄이 %d개다 - 하나여야 한다(표: %v)", key, rows[key], rows)
 			}
+			for _, n := range limits[key] {
+				if len(g.Hooks) != 1 || n != fmt.Sprintf("%d", g.Hooks[0].Timeout) {
+					t.Errorf("DESIGN 훅 표의 그룹 %q 가 「하네스 제한 %s초」라고 말한다 - hooks.json 의 timeout 은 %v 다", key, n, g.Hooks)
+				}
+			}
 		}
 	}
 	if n := len(rows); n != groups {
 		t.Fatalf("DESIGN 훅 표의 줄 머리가 %d가지다 - hooks.json 의 그룹은 %d개다(표: %v)", n, groups, rows)
+	}
+}
+
+// TestReferenceHookTablesMatchHooksJSON 은 docs/reference 한 · 영의 「플러그인이 붙이는 것」 표가 hooks.json 의 (이벤트, matcher) 그룹마다
+// 정확히 한 줄인지 잰다(줄 머리는 「`이벤트`(matcher) 훅」 · 영문은 「hook」, matcher 없는 그룹은 괄호 없음). 질문 도구 · 작업자 훅이 들어온 뒤에도 이
+// 표는 여섯 줄(Edit|Write · SessionEnd(clear) - 없는 matcher)에 머물렀다 - DESIGN 표만 잠그면 사용자 문서가 혼자 낡는다.
+//
+// ★ 잠그는 것은 줄 머리뿐이다(위 시험과 같은 규율 - 「언제」 칸의 산문은 안 잠근다).
+func TestReferenceHookTablesMatchHooksJSON(t *testing.T) {
+	root := pluginRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "hooks", "hooks.json"))
+	if err != nil {
+		t.Fatalf("hooks.json 을 못 읽었다: %v", err)
+	}
+	var hf hooksFile
+	if err := json.Unmarshal(raw, &hf); err != nil {
+		t.Fatalf("hooks.json 을 못 읽었다: %v", err)
+	}
+	want := map[string]bool{}
+	for ev, gs := range hf.Hooks {
+		for _, g := range gs {
+			want[ev+"("+g.Matcher+")"] = true
+		}
+	}
+	row := regexp.MustCompile("^\\| `([A-Za-z]+)`(?:\\(((?:[^)\\\\]|\\\\.)*)\\))? (?:훅|hook) \\|")
+	for _, doc := range []string{"docs/reference.ko.md", "docs/reference.md"} {
+		text, err := os.ReadFile(filepath.Join(root, doc))
+		if err != nil {
+			t.Fatalf("%s 를 못 읽었다: %v", doc, err)
+		}
+		got := map[string]int{}
+		for _, line := range strings.Split(string(text), "\n") {
+			if m := row.FindStringSubmatch(line); m != nil {
+				got[m[1]+"("+strings.ReplaceAll(m[2], "\\|", "|")+")"]++
+			}
+		}
+		for k := range want {
+			if got[k] != 1 {
+				t.Errorf("%s 의 훅 표에 그룹 %s 의 줄이 %d개다 - 하나여야 한다(표: %v)", doc, k, got[k], got)
+			}
+		}
+		for k := range got {
+			if !want[k] {
+				t.Errorf("%s 의 훅 표에 hooks.json 에 없는 그룹 %s 의 줄이 있다", doc, k)
+			}
+		}
 	}
 }
 

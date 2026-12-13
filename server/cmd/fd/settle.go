@@ -144,11 +144,14 @@ func (a *App) runSettle(ctx context.Context, args []string) int {
 	ctx, cancel := context.WithTimeout(ctx, settleChildDeadline)
 	defer cancel()
 	s := &settler{a: a, state: agentRoot(a.env, homeDir(a.env)), server: *server, endpoint: endpointPrint(a.cli.Endpoint), own: *cc, now: a.now}
-	if !s.loadCaps(ctx) {
+	capsOK := s.loadCaps(ctx)
+	if *sweepOnly {
+		if capsOK {
+			s.sweep(ctx, "")
+		}
 		return 0
 	}
-	if *sweepOnly {
-		s.sweep(ctx, "")
+	if !capsOK && *stop == "" && *askq == "" {
 		return 0
 	}
 	d, err := turnDir(s.state, s.server, *cc)
@@ -157,6 +160,15 @@ func (a *App) runSettle(ctx context.Context, args []string) int {
 		return 0
 	}
 	defer d.close()
+	if !capsOK {
+		// 서버에 못 닿았다 - 아무것도 안 쓰고, 질문 도구의 앞 카드 대체만 못 한 시도로 센다(askqState 의 ★ - 매 Stop 이 빈 자식을 띄우지 않게).
+		ids := []string{*askq}
+		if *stop != "" {
+			ids = askqPending(d, s.now())
+		}
+		s.askqUnreached(d, ids)
+		return 0
+	}
 	// 대화 표지 올리기(session_marks.go)는 이 대화 몫의 끝에 한 번 - 세 갈래가 같은 길이다.
 	defer s.reportMarks(ctx, d, *cc)
 	if *stop != "" {

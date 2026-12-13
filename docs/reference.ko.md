@@ -152,12 +152,16 @@ dropped) · 물은 차례를 건드리는 `label`(사람 상태를 바꾸거나 
 
 | 무엇 | 언제 |
 |---|---|
-| `SessionStart` 훅 | 세션을 등록하고 보드 요약·내 선점·미확인·**서버 상태 배너**를 주입한다 |
+| `SessionStart`(startup\|resume\|clear\|compact\|fork) 훅 | 세션을 등록하고 보드 요약·내 선점·미확인·**서버 상태 배너**를 주입한다 |
 | `UserPromptSubmit` 훅 | `prompt` 신호 + 미확인 알림 |
-| `PostToolUse`(Edit\|Write) 훅 | `tool` 신호 + **미커밋 발자국** — 경로 겹침 축의 유일한 원천 |
+| `PostToolUse`(Edit\|Write\|NotebookEdit) 훅 | `tool` 신호 + **미커밋 발자국** — 경로 겹침 축의 유일한 원천 |
+| `PostToolUse`(AskUserQuestion) 훅 | 질문 도구에서 사람이 고른 답을 그 질문의 결정 카드에 적는다 — 고르기는 카드를 닫는다 |
+| `PreToolUse`(Agent) 훅 | 작업자 지시에 `fd:<id>`(또는 `fd:none`)가 없으면 띄우기를 **막고**, 있으면 그 카드에 `status:running` 을 단다 — 유일하게 막는 훅 |
+| `PreToolUse`(AskUserQuestion) 훅 | 질문 도구로 물은 고르는 질문을 질문마다 결정 카드로 연다 — 막지 않는다 |
+| `SubagentStop` 훅 | 작업자 마지막 말의 `FD_FINISH` · `FD_OWNER` · `FD_BLOCKED` 줄로 그 작업자의 카드를 닫거나 꼬리표 · 막힘을 단다 |
 | `PreCompact` 훅 | 압축 직전 좌표를 초안 판단으로 남긴다 |
 | `Stop` 훅 | 턴이 끝날 때 처방을 물어 `additionalContext` 로 주입한다 |
-| `SessionEnd`(clear) 훅 | `/clear` 로 대화가 떠난 것을 관측으로 남긴다 |
+| `SessionEnd` 훅 | 그 대화가 이 프로세스를 떠난 것을 이 기기의 받는 곳에 적고(끝 사유와 무관), 끝 사유가 `/clear` 일 때만 떠나는 대화의 세션 카드를 닫는다(선점이 있으면 안 닫는다) |
 | MCP 도구 10개 | `board` `pick` `note` `add` `finish` `alloc` `land` `label` `amend` `show` |
 | 스킬 4개 | `fd-pickup` · `fd-handoff` · `fd-setup` · `fd-update` |
 

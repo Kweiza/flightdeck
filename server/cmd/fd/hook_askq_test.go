@@ -606,6 +606,93 @@ func TestAskToolRetriesTheMissedSupersedeOnce(t *testing.T) {
 	}
 }
 
+// 작음(대체 앞 답): Pre 자식이 카드를 못 열었으면(돌지 못함 · 결과 모름) Post 자식이 카드를 열고 바로 답한다 - 고르기는 같은 Tx 에서 새 카드를 닫으므로,
+// 대체는 답 **앞**이어야 새 카드가 열린 물음에 보여 Esc 로 취소된 앞 카드를 닫는다. Pre 의 대체 스냅숏이 실패해 Post 자식이 다시 하는 길도
+// 같다.
+func TestAskToolSupersedesBeforeTheAnswerClosesTheNewCard(t *testing.T) {
+	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
+	ans := map[string]string{"배포 방식을 고르세요": "느린 길"}
+	for _, c := range []struct {
+		name string
+		pre  func(r *chatRig) // 둘째 호출의 Pre 자식이 겪는 일
+	}{
+		{"Pre 자식이 카드를 못 엶(돌지 못함)", func(r *chatRig) {}},
+		{"Pre 의 대체 스냅숏 실패", func(r *chatRig) {
+			r.mu.Lock()
+			r.noticesQ = []string{""}
+			r.mu.Unlock()
+			r.runChild(r.askqChildren()[1])
+		}},
+	} {
+		r := newAskqRig(t)
+		r.pickCloses = true
+		r.askq("toolu_first", qs, nil) // Esc 취소 - Post 없음
+		r.runChild(r.askqChildren()[0])
+		first, second := askToolID(chatCC, "toolu_first", 0), askToolID(chatCC, "toolu_second", 0)
+		r.askq("toolu_second", qs, nil)
+		c.pre(r)
+		if len(r.finishes) != 0 {
+			t.Fatalf("%s: Pre 자식이 이미 닫았다: %v", c.name, r.finishes)
+		}
+		r.askq("toolu_second", qs, ans)
+		kids := r.askqChildren()
+		r.runChild(kids[len(kids)-1])
+		if !slices.Equal(r.finishes, []string{first}) || !r.cardClosed[second] || len(r.actsTo(second)) != 1 {
+			t.Fatalf("%s: 닫은 카드 %v (기대 [%s]) · 새 카드 닫힘 %v · 새 카드 /act %d", c.name, r.finishes, first, r.cardClosed[second],
+				len(r.actsTo(second)))
+		}
+		if st := r.askqState("toolu_second"); !st.Done || !st.Swept {
+			t.Fatalf("%s: 끝 상태 %+v", c.name, st)
+		}
+	}
+}
+
+// 작음(빈 자식): 대체가 남은 일인데 자식이 대체까지 못 가면(서버가 꺼짐 · 세션 좌표를 못 얻음 · 이 대화의 채팅 답이 꺼짐) 그것도 못 한 시도로
+// 센다 - askqSweepTries 에 닿으면 남은 일이 아니어서 매 Stop 이 할 일 없는 자식을 띄우지 않는다.
+func TestAskToolCountsAChildThatCannotReachTheSupersede(t *testing.T) {
+	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
+	for _, c := range []struct {
+		name string
+		cut  func(r *chatRig, d *privDir)
+	}{
+		{"서버 꺼짐", func(r *chatRig, d *privDir) { r.srv.Close() }},
+		{"세션 좌표 못 얻음", func(r *chatRig, d *privDir) {
+			r.mu.Lock()
+			r.sessStatus = http.StatusServiceUnavailable
+			r.mu.Unlock()
+		}},
+		{"채팅 답 꺼짐", func(r *chatRig, d *privDir) {
+			if err := setTurnOff(d, "chat", "test", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		r := newAskqRig(t)
+		r.askq(askqID, qs, nil)
+		r.mu.Lock()
+		r.noticesQ = []string{""} // 카드는 열고 대체 스냅숏은 못 읽는다(못 한 시도 1)
+		r.mu.Unlock()
+		kid := r.askqChildren()[0]
+		r.runChild(kid)
+		d, err := turnDir(r.state, agentTestServer, chatCC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st := r.askqState(askqID); st.Items[0].Card == "" || st.Swept || st.SweepMiss != 1 {
+			t.Fatalf("%s: 스냅숏 실패 뒤 상태 %+v", c.name, st)
+		}
+		c.cut(r, d)
+		r.runChild(kid)
+		if st := r.askqState(askqID); st.Swept || st.SweepMiss != askqSweepTries {
+			t.Fatalf("%s: 대체까지 못 간 자식 뒤 상태 %+v - 못 한 시도로 세야 한다", c.name, st)
+		}
+		if got := askqPending(d, time.Now()); len(got) != 0 {
+			t.Fatalf("%s: 시도를 다 쓴 기록이 아직 남은 일 %v 다", c.name, got)
+		}
+		d.close()
+	}
+}
+
 // 카드를 다 열고 답이 없는 기록(Esc 취소)은 남은 일이 아니다 - 매 Stop 이 자식을 띄우지 않는다. 카드를 못 연 기록은 남은 일이다.
 func TestAskqPendingSkipsOpenedUnansweredCards(t *testing.T) {
 	r := newAskqRig(t)

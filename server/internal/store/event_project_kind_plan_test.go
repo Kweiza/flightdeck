@@ -64,9 +64,10 @@ const (
 	// planConflictByItem: event 를 event_answer_conflict_by_item(증분 045 - kind 'item.answer_conflict' 부분 색인)의 (project, 항목, id 하한)
 	// 범위 끝으로만 읽는다. 상세의 「답 엇갈림」 읽기(answerConflictSQL)다.
 	planConflictByItem
-	// planSessionMarkBySession: event 를 event_session_mark_by_session(증분 045 - 대화 표지 넷의 부분 색인)의 (세션, 종류 글자) 범위로만 읽고
-	// id 순서를 인덱스에서 받는다(정렬 단계가 없다 - 갈래마다 LIMIT 에서 멈춘다). 세션 묶음의 대화 표지 읽기(sessionMarksSQL)다. 세션은 묶음
-	// 열(c.sid)이라 Index Cond 에 $n 이 안 남는다 - 일반 계획 표지는 그 대신 종류가 글자인지로 본다(kind = $n 이면 이 색인을 못 탄다).
+	// planSessionMarkBySession: event 를 event_session_mark_by_session(증분 045 - 대화 표지 넷의 부분 색인)의 (세션, 종류 글자, 대화) 범위로만
+	// 읽고 id 순서를 인덱스에서 받는다(정렬 단계가 없다 - 갈래마다 LIMIT 에서 멈춘다). 세션 묶음의 대화 표지 읽기(sessionMarksSQL)다. 세션 · 대화는
+	// 묶음 열(c.sid · c.cc)이라 Index Cond 에 $n 이 안 남는다 - 일반 계획 표지는 그 대신 종류가 글자인지로 본다(kind = $n 이면 이 색인을 못
+	// 탄다). 대화가 Index Cond 에 없으면(cc 를 사후 거름) 한 세션 행에 쌓인 앞 대화들의 행을 지금 대화의 행이 나올 때까지 다 훑는다.
 	planSessionMarkBySession
 )
 
@@ -112,7 +113,8 @@ var eventPlanStatements = []eventPlanStatement{
 }
 
 // seedProjectKindEvents 는 프로젝트 스물에 걸친 합성 이벤트를 넣는다: 대부분 세션 박동 · 처방이고 마무리 · 추가는 드물다.
-// 한 프로젝트의 마무리가 LIMIT(5000)보다 훨씬 적다 - 인덱스가 없을 때 일반 계획이 표 전체를 읽는 모양이다.
+// 한 프로젝트의 마무리가 LIMIT(5000)보다 훨씬 적다 - 인덱스가 없을 때 일반 계획이 표 전체를 읽는 모양이다. 대화 표지는 세션 대부분에
+// 몇 행씩이고, 세션 하나(s3)에는 대화 마흔이 종류마다 수천 행을 쌓았다 - /clear · 재개가 잦은 오래 산 세션 행의 모양이다.
 // Postgres 는 통계가 계획을 고르므로 넣은 뒤 ANALYZE 한다. 값은 합성이다(운영 원장과 무관하다).
 const seedProjectKindEventsPG = `
 	INSERT INTO event(at, project, session_id, kind, payload)
@@ -146,6 +148,11 @@ const seedProjectKindEventsPG = `
 	       (ARRAY['session.ask_mark', 'session.unlinked', 'session.human', 'session.prompt_head'])[1 + i % 4],
 	       '{"cc":"cc' || (i % 3) || '","seq":' || i || '}'
 	FROM generate_series(1, 4000) AS i;
+	INSERT INTO event(at, project, session_id, kind, payload)
+	SELECT to_char(timestamp '2026-01-01' + i * interval '13 second', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'p03', 's3',
+	       (ARRAY['session.ask_mark', 'session.unlinked', 'session.human', 'session.prompt_head'])[1 + i % 4],
+	       '{"cc":"cc' || (i / 4 % 40) || '","seq":' || i || '}'
+	FROM generate_series(1, 16000) AS i;
 	ANALYZE event;`
 
 // planNode 는 EXPLAIN (FORMAT JSON) 의 계획 마디 하나다(쓰는 칸만).
@@ -234,8 +241,8 @@ func pgPlanFault(root planNode, want eventPlan) string {
 	case planSessionMarkBySession:
 		for _, n := range idx {
 			if n.Index != "event_session_mark_by_session" || !strings.Contains(n.IndexCond, "(session_id = c.sid)") ||
-				!strings.Contains(n.IndexCond, "(kind = 'session.") {
-				bad = append(bad, n.Type+" "+n.Index+" 가 (세션, 종류 글자) 범위가 아니다: "+n.IndexCond)
+				!strings.Contains(n.IndexCond, "(kind = 'session.") || !strings.Contains(n.IndexCond, "->> 'cc'::text) = c.cc)") {
+				bad = append(bad, n.Type+" "+n.Index+" 가 (세션, 종류 글자, 대화) 범위가 아니다: "+n.IndexCond)
 			}
 		}
 		if len(idx) != 4 {
@@ -360,6 +367,16 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 	heap := func(kids ...planNode) planNode {
 		return planNode{Type: "Bitmap Heap Scan", Relation: "event", Plans: kids}
 	}
+	// markPlan 은 대화 표지 갈래 넷의 계획이다 - 갈래마다 (세션, 종류 글자) 범위에 cc 조건(빈 글이면 없음)을 더한다.
+	const markCC = " AND (((payload)::json ->> 'cc'::text) = c.cc)"
+	markPlan := func(cc string) planNode {
+		var arms []planNode
+		for _, k := range []string{"ask_mark", "human", "prompt_head", "unlinked"} {
+			arms = append(arms, planNode{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_session_mark_by_session",
+				IndexCond: "((session_id = c.sid) AND (kind = 'session." + k + "'::text)" + cc + ")"}}})
+		}
+		return planNode{Type: "Nested Loop", Plans: []planNode{{Type: "Function Scan"}, {Type: "Append", Plans: arms}}}
+	}
 	good := map[eventPlan]planNode{
 		planProjectKindFromID: heap(pk("((project = $1) AND (kind = 'item.add'::text) AND (id >= $2))")),
 		planHumanTurnByItem: {Type: "Limit", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
@@ -377,16 +394,7 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 				IndexCond: "((project = $2) AND (kind = 'item.human_turn'::text) AND (((payload)::json ->> 'item'::text) = t.item))"},
 			{Type: "Index Scan", Index: "event_asker_handoff_by_item",
 				IndexCond: "((project = $4) AND (((payload)::json ->> 'item'::text) = t.item) AND (id > GREATEST(COALESCE(e.id, 0))))"}}},
-		planSessionMarkBySession: {Type: "Nested Loop", Plans: []planNode{{Type: "Function Scan"}, {Type: "Append", Plans: []planNode{
-			{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_session_mark_by_session",
-				IndexCond: "((session_id = c.sid) AND (kind = 'session.ask_mark'::text))"}}},
-			{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_session_mark_by_session",
-				IndexCond: "((session_id = c.sid) AND (kind = 'session.human'::text))"}}},
-			{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_session_mark_by_session",
-				IndexCond: "((session_id = c.sid) AND (kind = 'session.prompt_head'::text))"}}},
-			{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_session_mark_by_session",
-				IndexCond: "((session_id = c.sid) AND (kind = 'session.unlinked'::text))"}}},
-		}}}},
+		planSessionMarkBySession: markPlan(markCC),
 		planClaimHistory: {Type: "Sort", Plans: []planNode{heap(planNode{Type: "BitmapOr", Plans: []planNode{
 			pk("((project = $1) AND (kind = ANY ('{item.claim,item.finish}'::text[])))"),
 			pk("((project IS NULL) AND (kind = ANY ('{claim.reclaim,web.claim.reclaim}'::text[])))"),
@@ -459,7 +467,8 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 		{"대화 표지를 종류 색인으로", planNode{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_by_kind",
 			IndexCond: "(kind = 'session.ask_mark'::text)"}}}, planSessionMarkBySession},
 		{"대화 표지 범위에 종류가 없음", planNode{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_session_mark_by_session",
-			IndexCond: "(session_id = c.sid)"}}}, planSessionMarkBySession},
+			IndexCond: "((session_id = c.sid) AND (((payload)::json ->> 'cc'::text) = c.cc))"}}}, planSessionMarkBySession},
+		{"대화 표지의 대화를 사후 거름(옛 (세션, 종류, id) 색인)", markPlan(""), planSessionMarkBySession},
 		{"항목 범위를 다시 정렬", planNode{Type: "Sort", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
 			IndexCond: "((project = $1) AND (kind = 'item.human_act'::text) AND (((payload)::json ->> 'item'::text) = $2))"}}},
 			planHumanTurnByItem},

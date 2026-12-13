@@ -149,12 +149,30 @@ type askqItemState struct {
 // askqState 는 처리 상태다(자식만 쓴다). Swept 는 이 호출의 카드가 같은 질문을 물은 앞 카드의 대체를 해 봤나다(스냅숏을 읽고 닫기를 부름 -
 // best-effort, 닫기 실패는 다시 안 한다). SweepMiss 는 대체 스냅숏을 못 읽은 횟수다 - askqSweepTries 에 닿기 전까지는 카드를 다 열었어도 할 일
 // (askqWork)로 남아 다음 자식이 다시 한다.
+//
+// ★ 못 한 시도에는 대체까지 못 간 자식(서버에 못 닿음 - askqUnreached · 세션 좌표를 못 얻음 · 이 대화의 채팅 답이 꺼짐)도 센다 - 안 세면 서버가 꺼진 동안 매 Stop 이 할 일
+// 없는 자식을 띄운다.
 type askqState struct {
 	V         int             `json:"v"`
 	Items     []askqItemState `json:"items"`
 	Done      bool            `json:"done,omitempty"`
 	Swept     bool            `json:"swept,omitempty"`
 	SweepMiss int             `json:"sweep_miss,omitempty"`
+}
+
+// sweepDue 는 앞 카드 대체가 아직 할 일인가다: 이 호출이 카드를 하나라도 열었고, 대체를 해 보지 않았고, 못 한 시도가 askqSweepTries 에 안
+// 닿았다. 순수 함수다.
+func (st askqState) sweepDue() bool {
+	return !st.Swept && st.SweepMiss < askqSweepTries && slices.ContainsFunc(st.Items, func(is askqItemState) bool { return is.Card != "" })
+}
+
+// missSweep 은 대체를 못 한 시도 하나를 센다(대체가 할 일일 때만 - 셌으면 참).
+func (st *askqState) missSweep() bool {
+	if !st.sweepDue() {
+		return false
+	}
+	st.SweepMiss++
+	return true
 }
 
 // askqSweepTries 는 대체 스냅숏을 못 읽었을 때 해 보는 횟수다(처음 한 번 + 다음 자식 한 번). 그 뒤는 놓는다 - 대체는 best-effort 이고, 끝없이
@@ -448,7 +466,7 @@ func (a *App) askqAnswers(d *privDir, rec *askqRecord, in askqPayload, now time.
 
 // askqPending 는 이 대화에 남은 질문 도구 일(카드를 열 기록인데 할 일이 남음 - 기록이 turnScrapAge 안, askqWork)의 tool_use_id 다(번호
 // 순). Stop 자식이 잇는다(Pre · Post 자식이 결과 모름으로 놓은 일). 카드를 다 열었고 답이 없는 기록(Esc 취소)은 대체를 마쳤으면(또는 그
-// 스냅숏을 askqSweepTries 번 못 읽었으면) 할 일이 아니다 - 매 Stop 이 자식을 띄우지 않는다.
+// 대체를 askqSweepTries 번 못 했으면) 할 일이 아니다 - 매 Stop 이 자식을 띄우지 않는다.
 func askqPending(d *privDir, now time.Time) []string {
 	names, err := d.names()
 	if err != nil {
@@ -484,7 +502,7 @@ func askqPending(d *privDir, now time.Time) []string {
 // askqWork 는 기록 rec 에 처리 상태 st 로 보아 할 일이 남았나다: 끝나지 않은 질문 가운데 카드를 아직 못 열었거나(결과 모름) 답이 있는
 // 것, 또는 카드를 열었는데 앞 카드 대체를 아직 못 한 것(스냅숏을 못 읽음 - askqSweepTries 까지). 순수 함수다.
 func askqWork(rec askqRecord, st askqState) bool {
-	if !st.Swept && st.SweepMiss < askqSweepTries && slices.ContainsFunc(st.Items, func(is askqItemState) bool { return is.Card != "" }) {
+	if st.sweepDue() {
 		return true
 	}
 	for i, it := range rec.Questions {
@@ -540,8 +558,9 @@ var askqLockWait = func(ctx context.Context) bool {
 	}
 }
 
-// runAskq 는 질문 기록 하나를 처리한다(잠금 l 안): 질문마다 카드를 열고(이미 열었으면 그대로), 답이 있으면 적는다. 상태는 단계마다 적는다
-// (잠금을 잃었으면 적지 않고 멈춘다). 서버가 질문 도구 꼴을 모르면(옛 서버) 기록을 지운다.
+// runAskq 는 질문 기록 하나를 처리한다(잠금 l 안): 질문마다 카드를 열고(이미 열었으면 그대로), 앞 카드를 대체하고(askqSupersede), 답이
+// 있으면 적는다 - 이 순서다(아래 본문의 까닭). 상태는 단계마다 적는다(잠금을 잃었으면 적지 않고 멈춘다). 서버가 질문 도구 꼴을 모르면(옛
+// 서버) 기록을 지운다.
 func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *turnLock) {
 	var rec askqRecord
 	if readTurnJSON(d, askqPrefix+id+".json", &rec) != nil || rec.ID != id || rec.CC != cc || rec.Endpoint != s.endpoint || !rec.Cards {
@@ -579,19 +598,28 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 		}
 		return
 	}
-	if !s.chatOn(d) {
+	if !s.chatOn(d) { // 대체까지 못 간다 - 대체가 할 일이면 못 한 시도로 센다(askqState 의 ★)
+		if st.missSweep() {
+			_ = save()
+		}
 		return
 	}
 	session, ok := s.openSession(ctx, cc)
 	if !ok {
+		if st.missSweep() {
+			_ = save()
+		}
 		return
 	}
+	// 카드를 먼저 다 열고 → 앞 카드를 대체하고 → 답을 적는다. 답(고르기)은 같은 Tx 에서 새 카드를 닫으므로, 답 뒤의 대체는 새 카드를 열린
+	// 물음에서 못 봐(stillSuperseded) 앞 카드를 남긴다 - Pre 가 카드를 못 열어 Post 자식이 열고 바로 답하는 길 · Pre 의 대체 스냅숏이 실패해
+	// Post 자식이 다시 하는 길이 그렇다.
 	for i, it := range rec.Questions {
 		if ctx.Err() != nil {
 			return
 		}
 		is := &st.Items[i]
-		if is.Done {
+		if is.Done || is.Card != "" {
 			continue
 		}
 		in, why := askqDecision(it)
@@ -599,21 +627,35 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 			is.Done, is.Result = true, why
 			continue
 		}
-		if is.Card == "" {
-			card, out := s.openAskCard(ctx, session, rec, i, it, in)
-			switch out {
-			case cardRetry:
-				continue
-			case cardDropped:
-				is.Done, is.Result = true, askqRefused
-			default:
-				is.Card = card
-			}
-			if !save() {
-				return
-			}
+		card, out := s.openAskCard(ctx, session, rec, i, it, in)
+		switch out {
+		case cardRetry:
+			continue
+		case cardDropped:
+			is.Done, is.Result = true, askqRefused
+		default:
+			is.Card = card
 		}
-		if is.Done || it.Answer == nil {
+		if !save() {
+			return
+		}
+	}
+	if st.sweepDue() && ctx.Err() == nil {
+		if !s.askqSupersede(ctx, d, cc, session, rec, st) {
+			st.missSweep() // 스냅숏을 못 읽었다 - 할 일로 남아(askqWork) 다음 자식이 한 번 더 한다
+		} else {
+			st.Swept = true
+		}
+		if !save() {
+			return
+		}
+	}
+	for i, it := range rec.Questions {
+		if ctx.Err() != nil {
+			return
+		}
+		is := &st.Items[i]
+		if is.Done || is.Card == "" || it.Answer == nil {
 			continue
 		}
 		s.answerAskq(ctx, d, rec, i, it, is, session)
@@ -621,14 +663,28 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 			return
 		}
 	}
-	if !st.Swept && st.SweepMiss < askqSweepTries && ctx.Err() == nil && slices.ContainsFunc(st.Items, func(is askqItemState) bool { return is.Card != "" }) {
-		if st.Swept = s.askqSupersede(ctx, d, cc, session, rec, st); !st.Swept {
-			st.SweepMiss++ // 스냅숏을 못 읽었다 - 할 일로 남아(askqWork) 다음 자식이 한 번 더 한다
-		}
-	}
 	st.Done = !slices.ContainsFunc(st.Items, func(is askqItemState) bool { return !is.Done })
 	if save() && st.Done {
 		s.a.log.Info("settle: 질문 도구 일을 끝냈다", "event", "ask.tool", "shape", "done", "targets", len(st.Items))
+	}
+}
+
+// askqUnreached 는 서버에 못 닿은 자식(능력 표지를 못 읽음)의 몫이다: 질문 기록 ids 가운데 앞 카드 대체가 할 일인 것을 못 한 시도로 센다
+// (askqState 의 ★ - 원장에는 아무것도 안 쓴다). 처리 잠금을 남이 쥐었으면 그 기록은 건너뛴다(쥔 쪽이 한다).
+func (s *settler) askqUnreached(d *privDir, ids []string) {
+	for _, id := range ids {
+		if !askqIDShape.MatchString(id) {
+			continue
+		}
+		l, ok := takeTurnLock(d, askqPrefix+id, s.now())
+		if !ok {
+			continue
+		}
+		var st askqState
+		if readTurnJSON(d, askqPrefix+id+askqStateSuffix, &st) == nil && !st.Done && st.missSweep() && l.held() {
+			_ = writeTurnJSON(d, askqPrefix+id+askqStateSuffix, st)
+		}
+		l.release()
 	}
 }
 
