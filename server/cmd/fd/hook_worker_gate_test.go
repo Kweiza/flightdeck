@@ -94,6 +94,7 @@ func TestWorkerCloseBundleRecordsTheFirstRefusedStep(t *testing.T) {
 	h.addItem("wg-cl")
 	tu := h.launch(repo, "fd:wg-cl 하라")
 	other := maps.Clone(h.env)
+	other[claudeSessionEnv] = "cc-other-claim" // 다른 대화의 창이다(--cc-session 은 그 창의 세션 환경과 같아야 한다)
 	if code, o := h.runEnv(other, "", "pick", "wg-cl", "--cc-session", "cc-other-claim"); code != 0 {
 		t.Fatalf("전제 pick rc=%d:\n%s", code, o)
 	}
@@ -190,7 +191,9 @@ func TestWorkerCloseBundleTakesTheFinishRefusal(t *testing.T) {
 	repo := fdRepo(t, true)
 	h.addItem("wg-i1")
 	tu := h.launch(repo, "fd:wg-i1 하라")
-	if code, o := h.runEnv(maps.Clone(h.env), "", "pick", "wg-i1", "--cc-session", "cc-other-claim"); code != 0 {
+	other := maps.Clone(h.env)
+	other[claudeSessionEnv] = "cc-other-claim" // 다른 대화의 창이다
+	if code, o := h.runEnv(other, "", "pick", "wg-i1", "--cc-session", "cc-other-claim"); code != 0 {
 		t.Fatalf("전제 pick rc=%d:\n%s", code, o)
 	}
 	spy.refuseAt("wg-i1/finish", 42)

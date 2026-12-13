@@ -35,10 +35,12 @@ type ClaimVerdict struct {
 //   - itemState:  그 항목의 상태
 //   - holder:     현재 점유자의 session_id. 빈 문자열이면 미선점
 //   - requester:  잡으려는 세션
+//   - mine:       요청이 그 선점의 주인인가(Tx.ClaimOwned - judge.OwnerWriter.OwnsClaim: 같은 카드이거나 한 계정의 한 기기 안에서 같은
+//     대화의 형제 카드). holder 가 비면 안 본다
 //
 // ★ holder 를 사유에 담는 것이 이 함수의 핵심이다. "실패"만 돌려주면
 // 호출자는 누구에게 물어야 하는지 모르고, 그러면 결국 추측으로 남의 작업을 집는다.
-func JudgeClaim(itemFound bool, itemState model.ItemState, holder, requester string) ClaimVerdict {
+func JudgeClaim(itemFound bool, itemState model.ItemState, holder, requester string, mine bool) ClaimVerdict {
 	switch {
 	case requester == "":
 		return ClaimVerdict{Reason: "선점 요청자 session_id 가 비었다"}
@@ -58,11 +60,16 @@ func JudgeClaim(itemFound bool, itemState model.ItemState, holder, requester str
 	case itemState == model.ItemDropped:
 		return ClaimVerdict{Reason: "폐기된 항목이다"}
 
-	case holder != "" && holder == requester:
+	case holder != "" && mine && holder == requester:
 		// 재개 경로. 컨텍스트가 날아가 같은 워크트리로 돌아온 세션이 여기 온다 —
 		// 거절하면 핸드오프가 가장 절실한 순간에 맥락을 되찾을 길이 없어진다.
 		return ClaimVerdict{OK: true, Resume: true,
 			Reason: "이미 이 세션의 선점이다 — 맥락을 다시 낸다"}
+
+	case holder != "" && mine:
+		// 같은 대화가 다른 워크트리에서 연 형제 카드가 집은 선점이다 - 같은 주인이라 재개다(선점 행은 집은 카드에 그대로 둔다).
+		return ClaimVerdict{OK: true, Resume: true,
+			Reason: fmt.Sprintf("이미 이 대화의 선점이다(같은 대화의 다른 카드 %s 가 집었다) — 맥락을 다시 낸다", holder)}
 
 	case holder != "":
 		return ClaimVerdict{Reason: fmt.Sprintf("세션 %s 가 이미 선점하고 있다", holder)}
@@ -1153,6 +1160,12 @@ func itemClosed(project, itemID string, cur, want model.ItemState) error {
 // 쓰면 안 된다: 서비스 시계는 나노초를 담는데 행은 마이크로초로 저장돼(timeLayout)
 // "방금 만든 것"과 "다시 읽은 것"이 갈린다. atStamp 가 그 자리를 막는다.
 func (t *Tx) ClaimItem(project, itemID, sessionID string, at time.Time) (model.Claim, error) {
+	return t.ClaimItemAs(project, itemID, sessionID, "", at)
+}
+
+// ClaimItemAs 는 ClaimItem 에 요청이 밝힌 대화 cc(session_cc - 비면 밝히지 않음, judge.WriterOf)를 싣는다. 점유자가 있으면 그 선점의 주인
+// 판정(Tx.ClaimOwned)이 이 cc 로 잰다 - 같은 대화의 형제 카드면 재개, 같은 카드라도 /clear 전 대화의 늦은 요청이면 남이다.
+func (t *Tx) ClaimItemAs(project, itemID, sessionID, cc string, at time.Time) (model.Claim, error) {
 	found := true
 	var state model.ItemState
 	switch it, err := t.GetItem(project, itemID); {
@@ -1171,8 +1184,12 @@ func (t *Tx) ClaimItem(project, itemID, sessionID string, at time.Time) (model.C
 	} else if curErr != nil && !errors.Is(curErr, ErrNotFound) {
 		return model.Claim{}, curErr
 	}
-
-	if c, done, err := claimAnswer(project, itemID, JudgeClaim(found, state, holder, sessionID), cur, holder); done {
+	w := ClaimWriter{Session: sessionID, CC: cc, At: at}
+	mine, err := t.ClaimOwned(holder, w)
+	if err != nil {
+		return model.Claim{}, err
+	}
+	if c, done, err := claimAnswer(project, itemID, JudgeClaim(found, state, holder, sessionID, mine), cur, holder); done {
 		return c, err
 	}
 
@@ -1187,7 +1204,7 @@ func (t *Tx) ClaimItem(project, itemID, sessionID string, at time.Time) (model.C
 		return model.Claim{}, err
 	}
 	if !written {
-		return t.claimTakenMeanwhile(project, itemID, sessionID, state)
+		return t.claimTakenMeanwhile(project, itemID, w, state)
 	}
 	if err := t.SetItemState(project, itemID, model.ItemClaimed, ""); err != nil {
 		return model.Claim{}, err
@@ -1249,7 +1266,8 @@ func (t *Tx) writeClaim(project, itemID, sessionID string, now time.Time) (bool,
 // claimTakenMeanwhile 은 선점 upsert 가 0행으로 끝났을 때의 답이다. 반납 안 된 행이 키 자리에 있어 안 덮었다는
 // 뜻이고, 점유자 확인 뒤에 그 행이 생겼다는 뜻이라 쓰기 직렬성의 결함이다 - 경고로 남긴다. 답은 그 점유자로 같은
 // 판정(JudgeClaim · claimAnswer)을 다시 돌려 낸다: 남이면 점유자를 담은 ClaimHeldError, 자기면 이어 쥐기다.
-func (t *Tx) claimTakenMeanwhile(project, itemID, sessionID string, state model.ItemState) (model.Claim, error) {
+func (t *Tx) claimTakenMeanwhile(project, itemID string, w ClaimWriter, state model.ItemState) (model.Claim, error) {
+	sessionID := w.Session
 	live, err := t.LiveClaim(project, itemID)
 	if err != nil {
 		return model.Claim{}, fmt.Errorf("선점이 0행으로 끝났는데 살아 있는 점유자를 못 읽었다(project=%q item=%q): %w",
@@ -1258,7 +1276,11 @@ func (t *Tx) claimTakenMeanwhile(project, itemID, sessionID string, state model.
 	t.s.log.Warn("선점 확인 뒤에 살아 있는 선점이 생겼다 - 쓰기가 한 줄로 서지 않았다",
 		"project", clip(project, 64), "item", clip(itemID, 64), "holder", clip(live.SessionID, 64),
 		"requester", clip(sessionID, 64))
-	if c, done, err := claimAnswer(project, itemID, JudgeClaim(true, state, live.SessionID, sessionID), live, live.SessionID); done {
+	mine, err := t.ClaimOwned(live.SessionID, w)
+	if err != nil {
+		return model.Claim{}, err
+	}
+	if c, done, err := claimAnswer(project, itemID, JudgeClaim(true, state, live.SessionID, sessionID, mine), live, live.SessionID); done {
 		return c, err
 	}
 	// 점유자가 있는데 쓰라는 판정은 JudgeClaim 이 내지 않는다 - 나오면 판정 규칙이 바뀐 것이다.
@@ -1396,7 +1418,8 @@ func (t *Tx) Claimed(project, itemID string) (bool, error) {
 	return liveClaimed(t.ctx, t.tx, project, itemID)
 }
 
-// ReleaseClaim 은 자기 선점을 반납한다.
+// ReleaseClaim 은 자기 선점을 반납한다. 「자기」는 선점 주인 판정(Tx.ClaimOwned)이다 - 같은 카드이거나 한 계정의 한 기기 안에서 같은
+// 대화의 형제 카드.
 //
 // **남의 선점은 반납할 수 없다.** 자동 회수 코드 경로가 존재하지 않고, 강제 회수는
 // 사유를 필수로 받는 별도 함수(ForceReleaseClaim)다 — 생존 판정의 정본이 없어
@@ -1409,7 +1432,12 @@ func (t *Tx) ReleaseClaim(project, itemID, sessionID string) error {
 	if cur.ReleasedAt != nil {
 		return nil // 이미 반납됐다. 멱등하게 통과시킨다
 	}
-	if cur.SessionID != sessionID {
+	now := time.Now()
+	mine, err := t.ClaimOwned(cur.SessionID, ClaimWriter{Session: sessionID, At: now})
+	if err != nil {
+		return err
+	}
+	if !mine {
 		return &ClaimHeldError{
 			Project: project, ItemID: itemID, Holder: cur.SessionID, At: cur.At,
 			Reason: fmt.Sprintf("세션 %s 의 선점이라 세션 %s 가 반납할 수 없다 "+
@@ -1417,7 +1445,7 @@ func (t *Tx) ReleaseClaim(project, itemID, sessionID string) error {
 	}
 	if _, err := t.tx.ExecContext(t.ctx,
 		`UPDATE claim SET released_at = ? WHERE project = ? AND item_id = ?`,
-		fmtTime(time.Now()), project, itemID); err != nil {
+		fmtTime(now), project, itemID); err != nil {
 		return fmt.Errorf("선점 반납 실패(project=%q item=%q): %w",
 			clip(project, 64), clip(itemID, 64), err)
 	}
@@ -1489,15 +1517,22 @@ func (t *Tx) FinishItem(project, itemID, sessionID string, outcome model.ItemSta
 }
 
 // FinishItemAs 는 by.SessionID 세션이 항목 ref 를 끝낸다(FinishItem 과 같은 판정): 남의 살아 있는 선점이면 ClaimHeldError, 제 선점은
-// 반납하고 CloseItem 으로 닫는다. 닫은 쓰기가 부모의 「닫을 차례」를 열었으면 그 전이를 낸다(CloseItem).
+// 반납하고 CloseItem 으로 닫는다. 「제 선점」은 선점 주인 판정(Tx.ClaimOwned - by.SessionCC 가 요청이 밝힌 대화)이다: 같은 카드이거나
+// 한 계정의 한 기기 안에서 같은 대화의 형제 카드. 닫은 쓰기가 부모의 「닫을 차례」를 열었으면 그 전이를 낸다(CloseItem).
 func (t *Tx) FinishItemAs(ref model.ItemRef, outcome model.ItemState, closeReason string, by Closer) (*CloseTurn, error) {
 	project, itemID, sessionID := ref.Project, ref.Item, by.SessionID
 	if err := ValidateFinish(outcome, closeReason); err != nil {
 		return nil, err
 	}
 	cur, err := t.claimRow(project, itemID)
+	mine := false
+	if err == nil && cur.ReleasedAt == nil {
+		if mine, err = t.ClaimOwned(cur.SessionID, ClaimWriter{Session: sessionID, CC: by.SessionCC, At: by.At}); err != nil {
+			return nil, err
+		}
+	}
 	switch {
-	case err == nil && cur.ReleasedAt == nil && cur.SessionID != sessionID:
+	case err == nil && cur.ReleasedAt == nil && !mine:
 		return nil, &ClaimHeldError{
 			Project: project, ItemID: itemID, Holder: cur.SessionID, At: cur.At,
 			Reason: fmt.Sprintf("세션 %s 의 선점이라 세션 %s 가 끝낼 수 없다", cur.SessionID, sessionID)}

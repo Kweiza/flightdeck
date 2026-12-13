@@ -723,15 +723,25 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		}
 		out.LinkedFollowups = linked
 
+		// ③ 앞: 같은 대화의 형제 카드가 집은 선점을 이 카드가 끝내면(store.Tx.ClaimOwned) 집은 카드를 시도 기록에 함께 싣는다(행위 카드는
+		//   이벤트의 세션 - 형제 경유 수를 센다). 선점 행은 옮기지 않는다.
+		switch live, lerr := t.LiveClaim(in.Project, in.ItemID); {
+		case lerr == nil && live.SessionID != in.SessionID:
+			finishEv["holder_card"] = live.SessionID
+		case lerr != nil && !errors.Is(lerr, store.ErrNotFound):
+			return lerr
+		}
 		// ③ 항목 종료(선점 반납을 포함한다). 이것이 부모의 마지막 열린 자식이었으면 같은 트랜잭션에 item.children_closed 가 들어가고
 		//   (전이 판정 · 기록의 실패는 이 마무리 전체를 되감는다 - store 의 closeTurn), 꼬리 칸만 저장점에서 읽는다(parentTurnTail).
 		turn, err := t.FinishItemAs(model.ItemRef{Project: in.Project, Item: in.ItemID}, in.Outcome, in.CloseReason,
-			store.Closer{Via: store.CloseViaFinish, Actor: principalOf(ctx), SessionID: in.SessionID, At: now, HeldTurn: heldTurn})
+			store.Closer{Via: store.CloseViaFinish, Actor: principalOf(ctx), SessionID: in.SessionID, SessionCC: in.SessionCC, At: now,
+				HeldTurn: heldTurn})
 		if err != nil {
 			return err
 		}
 		if turn != nil {
-			if out.ParentTurn, err = s.parentTurnTail(ctx, t, *turn, in.SessionID); err != nil {
+			if out.ParentTurn, err = s.parentTurnTail(ctx, t, *turn,
+				store.ClaimWriter{Session: in.SessionID, CC: in.SessionCC, At: now}); err != nil {
 				return err
 			}
 		}

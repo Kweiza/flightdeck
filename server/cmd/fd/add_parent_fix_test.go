@@ -138,14 +138,14 @@ func TestAddParentCLIRefusesBeforeAnyWrite(t *testing.T) {
 
 	// --cc-session 으로 댄 세션을 못 열었다(서버 거절): 부모 add 는 등록 POST 0 · 종료 1.
 	r.set("sessrefuse")
-	code, out := r.add("--id", "kid", "--parent", "root", "--cc-session", "cc-other")
+	code, out := r.add("--id", "kid", "--parent", "root", "--cc-session", r.h.env[claudeSessionEnv])
 	if code != 1 || !strings.Contains(out, "항목을 만들지 않았다(등록 POST 0)") || !strings.Contains(out, "이 세션(--cc-session · 세션 환경)을 열지 못했다") ||
 		r.hit(sessPostKey) == 0 || r.hit(addPostKey) != 0 || r.items(t) != before {
 		t.Fatalf("세션 열기 실패 + parent rc=%d sess=%d post=%d:\n%s", code, r.hit(sessPostKey), r.hit(addPostKey), out)
 	}
 	// 부모 없는 add 도 같다(P17): 세션 축(--cc-session · 하네스 세션 환경)이 있는데 못 열었으면 빈 세션으로 보내지 않는다 - 보내면 서버가
 	// 사람이 만든 새 카드로 알린다(알림 원장의 add).
-	for name, args := range map[string][]string{"--cc-session": {"--cc-session", "cc-other"}, "세션 환경": nil} {
+	for name, args := range map[string][]string{"--cc-session": {"--cc-session", r.h.env[claudeSessionEnv]}, "세션 환경": nil} {
 		r.set("sessrefuse")
 		code, out := r.add(append([]string{"--id", "plain"}, args...)...)
 		if code != 1 || !strings.Contains(out, "세션 없는 사람 카드로 보내지 않는다") || r.hit(addPostKey) != 0 || r.items(t) != before {

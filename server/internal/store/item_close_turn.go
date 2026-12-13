@@ -44,6 +44,8 @@ type Closer struct {
 	Via       string
 	Actor     auth.Principal
 	SessionID string
+	// SessionCC 는 요청이 밝힌 대화다(session_cc - 비면 밝히지 않음, judge.WriterOf). FinishItemAs 의 선점 주인 판정(Tx.ClaimOwned)이 쓴다.
+	SessionCC string
 	// At 은 닫는 시각이다(서비스 시계 - closed_at 과 닫기 흔적의 시각). 영값이면 지금이다(store 를 직접 부르는 자리).
 	At time.Time
 	// HeldTurn 은 닫기 흔적이 확인으로 적지 않을 열린 물은 차례다(finish 의 관문 판정 - judge.CloseHeldTurn, TraceBy.HeldTurn 으로 간다).
@@ -132,14 +134,15 @@ func (t *Tx) childTally(p model.ItemRef) (total, open int, err error) {
 	return total, open, nil
 }
 
-// ParentTurnOf 는 전이 turn 의 꼬리 칸을 이 트랜잭션에서 읽는다: 부모 프로젝트가 세션 sessionID 의 읽기 범위(scope) 안인가, 안이면
-// 부모를 지금 쥔 쪽(이 세션 · 다른 세션 · 없음)과 쥔 다른 세션이 닫힌 카드인가. 범위 밖이면 쥔 쪽을 읽지 않는다. 표시용 읽기라 부른
+// ParentTurnOf 는 전이 turn 의 꼬리 칸을 이 트랜잭션에서 읽는다: 부모 프로젝트가 마무리한 쓰기 w 의 읽기 범위(scope) 안인가, 안이면
+// 부모를 지금 쥔 쪽(이 쓰기 · 다른 세션 · 없음)과 쥔 다른 세션이 닫힌 카드인가. 「이 쓰기」는 선점 주인 판정(Tx.ClaimOwned)이다 - 같은
+// 대화의 형제 카드가 쥔 부모도 Self 다. 범위 밖이면 쥔 쪽을 읽지 않는다. 표시용 읽기라 부른
 // 쪽이 저장점(Tx.Savepoint · SavepointValue)에 가둔다 - 실패하면 저장점까지만 되돌리고, 부른 쪽이 그 실패를 흡수할지 정한다. 마무리
 // (service 의 parentTurnTail)는 흡수할 수 있는 실패(범위 판정의 오류처럼 드라이버 오류가 아닌 것)만 꼬리 「못 읽었다」
 // (model.ParentTurn.Unread)로 접고 전이 · 이벤트 · 판단을 커밋한다. 드라이버 오류(Unabsorbable - SQLSTATE 가 있는 질의 실패 · 문장
 // 시한 · 연결 · 트랜잭션 실패)는 마무리 전체와 함께 되감긴다. 저장점 밖에서 받고 이어 가는 자리는 소스 감사(savepoint_guard_test.go)가
 // 잡는다.
-func (t *Tx) ParentTurnOf(turn CloseTurn, scope FamilyScope, sessionID string) (model.ParentTurn, error) {
+func (t *Tx) ParentTurnOf(turn CloseTurn, scope FamilyScope, w ClaimWriter) (model.ParentTurn, error) {
 	out := model.ParentTurn{Parent: turn.Parent, Total: turn.Total}
 	// 범위 판정은 가족 · 열린 자식과 같은 judgeScope 하나다 - 실패는 *ScopeError 라, 마무리가 되감길 때 실패 원장(service 의 logFail)이
 	// 원문(확인 못 한 프로젝트 이름 · 드라이버 글) 대신 겉말을 싣는다.
@@ -155,12 +158,18 @@ func (t *Tx) ParentTurnOf(turn CloseTurn, scope FamilyScope, sessionID string) (
 		return model.ParentTurn{}, err
 	}
 	live, err := t.LiveClaim(turn.Parent.Project, turn.Parent.Item)
+	mine := false
+	if err == nil {
+		if mine, err = t.ClaimOwned(live.SessionID, w); err != nil {
+			return model.ParentTurn{}, err
+		}
+	}
 	switch {
 	case errors.Is(err, ErrNotFound):
 		out.Holder = model.ParentHolderNone
 	case err != nil:
 		return model.ParentTurn{}, err
-	case sessionID != "" && live.SessionID == sessionID:
+	case mine:
 		out.Holder = model.ParentHolderSelf
 	default:
 		out.Holder, out.HolderSession = model.ParentHolderOther, live.SessionID

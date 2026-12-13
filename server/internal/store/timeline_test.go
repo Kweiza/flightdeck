@@ -165,6 +165,41 @@ func TestClaimFoldClosesOnLeaveAndDrop(t *testing.T) {
 	}
 }
 
+// 놓기는 그 놓기가 놓은 선점을 쥔 카드(payload holders)의 구간을 닫는다: 같은 대화의 형제 카드(행위 카드 s1b)가 s1 의 선점을 놓으면
+// s1 의 구간이 닫히고, 커밋 뒤 늦게 들어온 놓기(쥔 카드가 지금 구간의 카드가 아니다)는 다음 선점의 구간을 닫지 않는다. holders 가 없는 옛
+// 행은 행위 카드로 잰다. holders 의 글 아닌 값 · 객체 아닌 holders 는 없음이다.
+func TestClaimFoldClosesTheHoldersSpanOnASiblingsLeave(t *testing.T) {
+	t0 := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	evs := []claimEvent{
+		{1, at(0), "item.claim", "s1", "", `{"item":"a"}`},
+		{2, at(1), "claim.leave", "s1b", "", `{"items":["a"],"holders":{"a":"s1"}}`}, // 형제가 s1 의 선점을 놓았다
+		{3, at(2), "item.claim", "s2", "", `{"item":"b"}`},
+		{4, at(3), "claim.leave", "s1b", "", `{"items":["b"],"holders":{"b":"s1"}}`}, // 늦은 놓기 - b 의 지금 구간은 s2 다
+		{5, at(4), "claim.leave", "s3", "", `{"items":["b"]}`},                       // holders 없는 옛 행 - 행위 카드 s3 ≠ s2
+		{6, at(5), "claim.leave", "s3", "", `{"items":["b"],"holders":{"b":7}}`},     // 글 아닌 값은 없음 - 행위 카드로
+		{7, at(6), "claim.leave", "s3", "", `{"items":["b"],"holders":["s2"]}`},      // 객체 아닌 holders 는 없음
+		{8, at(7), "claim.leave", "s2", "", `{"items":["b"]}`},
+	}
+	fold := newClaimFold(nil)
+	for _, e := range evs {
+		if err := fold.step(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	for _, sp := range fold.spans() {
+		end := "열림"
+		if sp.End != nil {
+			end = sp.End.Sub(t0).String()
+		}
+		got = append(got, fmt.Sprintf("%s %s %s~%s", sp.Item, sp.SessionID, sp.Start.Sub(t0), end))
+	}
+	if want := []string{"a s1 0s~1s", "b s2 2s~7s"}; !slices.Equal(got, want) {
+		t.Fatalf("구간 %q(기대 %q)", got, want)
+	}
+}
+
 // claimKinds · claimNullProjectKinds 는 이력 문장의 두 IN 목록(이 프로젝트 · project 가 NULL 인 옛 회수)과 같다(문장은 계획 목록이 글 그대로
 // 재므로 상수 글로 둔다 - 두 벌이 어긋나면 접기가 못 받은 종류를 기다리거나 SQL 이 안 읽은 종류를 접기가 센다). NULL 을 받는 종류는 선점
 // 종류의 일부다.

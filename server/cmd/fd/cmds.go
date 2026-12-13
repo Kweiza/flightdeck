@@ -199,6 +199,9 @@ func (a *App) runOpen(ctx context.Context, args []string, out io.Writer) int {
 	if len(res.Claims) > 0 {
 		fmt.Fprintf(out, "이미 쥐고 있는 항목: %s\n", strings.Join(res.Claims, " "))
 	}
+	if line := mcpsrv.ConversationClaimsLine(res.ConversationClaims); line != "" {
+		fmt.Fprintln(out, line)
+	}
 	fmt.Fprintln(out, mcpsrv.FormatFreshness(res.Derived))
 	// ★ FormatFreshness 는 수만 낸다 — 못 읽은 축의 이름은 따로 낸다(그 함수 독스트링을
 	// 보라). `open` 은 세션이 처음 보는 화면이라, 이름이 없으면 유령 카드 같은 결함을
@@ -2055,6 +2058,10 @@ func (a *App) hasSessionAxis(fromFlag string) bool {
 func (a *App) sessionID(ctx context.Context, fromFlag string) (string, error) {
 	if s := strings.TrimSpace(fromFlag); s != "" {
 		a.flagCC = s // 이 쓰기의 세션 cc(첨부 허용 뿌리 - attachCC)
+		// ★ FD_SESSION 갈래보다 먼저 잰다 - 그 갈래가 먼저 돌아가면 환경과 다른 --cc-session 이 거절 없이 지나간다.
+		if r := a.ccFlagRefusal(s); r != "" {
+			return "", errors.New(r)
+		}
 	}
 	if v, ok := a.env("FD_SESSION"); ok && strings.TrimSpace(v) != "" {
 		return strings.TrimSpace(v), nil

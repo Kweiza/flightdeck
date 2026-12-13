@@ -20,14 +20,16 @@ import (
 
 // SessionStartInput 은 SessionStart 훅이 낼 additionalContext 의 재료다.
 type SessionStartInput struct {
-	Now        time.Time
-	Banner     string // 서버 상태 배너. 미도달이면 L1 문안, 도달이면 스큐 배너(없으면 빈 문자열)
-	ServerURL  string
-	SessionID  string
-	Created    bool
-	Project    string
-	Worktree   string
-	Claims     []string
+	Now       time.Time
+	Banner    string // 서버 상태 배너. 미도달이면 L1 문안, 도달이면 스큐 배너(없으면 빈 문자열)
+	ServerURL string
+	SessionID string
+	Created   bool
+	Project   string
+	Worktree  string
+	Claims    []string
+	// ConvClaims 는 같은 대화의 다른 카드가 쥔 선점 줄이다(mcpsrv.ConversationClaimsLine - 없으면 빈 글). Claims 와 따로다.
+	ConvClaims string
 	Board      string // mcpsrv.RenderBoard 결과. 캐시라면 그 사실은 Banner 가 나른다
 	BoardStale bool
 	Asks       []model.Judgment
@@ -72,8 +74,11 @@ func RenderSessionStart(in SessionStartInput) string {
 	}
 	if len(in.Claims) > 0 {
 		fmt.Fprintf(&b, "내 선점: %s — 이 세션은 이미 이것을 쥐고 있다\n", strings.Join(in.Claims, " "))
-	} else {
+	} else if in.ConvClaims == "" {
 		b.WriteString("내 선점: 없음 — 무엇을 집을지는 pick 이 고른다\n")
+	}
+	if in.ConvClaims != "" {
+		b.WriteString(in.ConvClaims + "\n")
 	}
 	if in.PastAsks != "" {
 		b.WriteString(in.PastAsks + "\n")

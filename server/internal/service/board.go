@@ -58,6 +58,9 @@ type SessionCard struct {
 	AheadKnown  bool              `json:"ahead_known"`
 	DeriveError string            `json:"derive_error,omitempty"`
 	IsSelf      bool              `json:"is_self"`
+	// SameOwner 는 부른 카드(Self)와 같은 대화의 다른 카드이고 그 선점의 주인이 부른 주체라는 표지다(store.ConversationClaims - 지목
+	// 연산의 주인 판정과 같은 함수). 그 카드의 선점은 부른 카드에서 finish · leave 할 수 있다. 표시 전용이다(IsSelf 와 같다).
+	SameOwner bool `json:"same_owner,omitempty"`
 	// Observing 는 이 카드의 git 축 중 하나 이상이 아직 첫 읽기 중이라는 뜻이다(화면의 기다림
 	// 상한을 넘어 뒤에서 이어진다). 그동안 경로가 비어 있어도 「안 막는다」가 아니라 「모른다」다.
 	Observing bool `json:"observing,omitempty"`
@@ -70,6 +73,26 @@ type SessionCard struct {
 	// 세션의 열람 범위(readScope)를 건다 - 범위 밖이거나 범위를 못 잰 선점은 싣지 않고, 세션 없는 요청에는 칸이 없다. 옛 서버 응답에도
 	// 없다 - 그때 표지만 빠지고 겹침은 같다.
 	ClaimRefs []model.ClaimRef `json:"claim_refs,omitempty"`
+}
+
+// markSameOwner 는 부른 카드 self 와 같은 대화의 다른 카드 가운데 그 선점의 주인이 부른 주체인 카드에 SameOwner 를 단다(배너의 같은 대화
+// 선점과 같은 읽기 - store.ConversationClaims). 부른 카드가 없으면 안 읽는다. 못 읽었으면 표지를 안 달고 그 사실을 파생 실패로 남긴다.
+func (s *Service) markSameOwner(ctx context.Context, self string, cards []SessionCard, d *derive) {
+	if self == "" {
+		return
+	}
+	conv, err := s.st.ConversationClaims(ctx, self, store.OwnerAuthOf(principalOf(ctx)))
+	if err != nil {
+		d.fail("conversation-claims", err)
+		return
+	}
+	mine := map[string]bool{}
+	for _, c := range conv {
+		mine[c.Card] = true
+	}
+	for i := range cards {
+		cards[i].SameOwner = mine[cards[i].View.Session.ID]
+	}
 }
 
 // splitCardsOf 는 카드에서 갈림 탐지 입력을 뽑는다.
@@ -326,6 +349,7 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 	}
 	// 같은 일의 갈래 표지 재료 - board 꼬리(MCP)가 겹침 옆에 표지를 단다. 겹침을 재는 두 자리(여기 · liveOverlapSessions)만 싣는다.
 	s.attachClaimRefs(ctx, opt.Self, cards, d)
+	s.markSameOwner(ctx, opt.Self, cards, d)
 
 	view := BoardView{Project: proj, At: now, Window: window, Sessions: cards}
 	// ★ 침묵하지 않는다. 루트를 못 읽었거나 어느 트리에도 못 붙인 카드가 있으면

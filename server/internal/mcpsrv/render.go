@@ -10,6 +10,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/shellq"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 표시 — 응답은 **사람이 읽는 텍스트**다.
@@ -81,6 +82,23 @@ func ShortID(id string) string {
 		return id
 	}
 	return string(rs[:8]) + "…"
+}
+
+// ConversationClaimsLine 은 같은 대화의 다른 카드가 쥔 선점 한 줄이다(service.SessionResult.ConversationClaims - 세션 시작 배너 · fd open ·
+// 압축 초안이 같은 줄을 낸다). 없으면 빈 글이다(못 읽은 것은 Failures 의 conversation-claims 가 말한다). 순수 함수다.
+func ConversationClaimsLine(cs []store.ConversationClaim) string {
+	if len(cs) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(cs))
+	for _, c := range cs {
+		where := ShortID(c.Card)
+		if c.Worktree != "" {
+			where += " · " + clip(c.Worktree, 60)
+		}
+		parts = append(parts, fmt.Sprintf("%s(%s)", c.Label, where))
+	}
+	return "같은 대화의 다른 카드가 쥔 선점(주인은 이 대화다 - 여기서 finish · leave 한다): " + strings.Join(parts, " ")
 }
 
 // FormatFreshness 는 파생 신선도 한 줄이다. 순수 함수다.
@@ -840,8 +858,11 @@ func lastSignal(c service.SessionCard, now time.Time) time.Time {
 func boardCard(c service.SessionCard, now time.Time, pathLimit int, detail bool, asks, blocked []model.Judgment) string {
 	v := c.View
 	mark := " "
-	if c.IsSelf {
+	switch {
+	case c.IsSelf:
 		mark = "*"
+	case c.SameOwner:
+		mark = "+" // 같은 대화의 다른 카드 - 그 선점도 부른 대화가 주인이다(service.SessionCard.SameOwner)
 	}
 	label := v.Session.Label
 	if strings.TrimSpace(label) == "" {

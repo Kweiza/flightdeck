@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -464,7 +465,9 @@ func TestLandRefusesAMissingModeLoudly(t *testing.T) {
 	ctx := context.Background()
 
 	// 세션 하나를 만들어 좌표를 얻는다(mode 말고는 전부 옳은 요청이어야 한다).
-	app := newApp(envOf(h.env), quietLogger(), h.home, strings.NewReader(""))
+	env := maps.Clone(h.env)
+	env[claudeSessionEnv] = "cc-lane-mode" // --cc-session 은 이 창의 세션 환경과 같아야 한다(ccFlagRefusal)
+	app := newApp(envOf(env), quietLogger(), h.home, strings.NewReader(""))
 	sess, err := app.sessionID(ctx, "cc-lane-mode")
 	if err != nil {
 		t.Fatalf("전제가 깨졌다 — 세션을 못 열었다: %v", err)

@@ -407,10 +407,10 @@ func TestWriteClaimLeavesALiveClaimAlone(t *testing.T) {
 			}
 			// 트랜잭션이 살아 있어 같은 자리에서 점유자를 읽고 판정한다.
 			var held *ClaimHeldError
-			if _, err := x.claimTakenMeanwhile("p", "it", b.ID, model.ItemClaimed); !errors.As(err, &held) || held.Holder != a.ID {
+			if _, err := x.claimTakenMeanwhile("p", "it", ClaimWriter{Session: b.ID}, model.ItemClaimed); !errors.As(err, &held) || held.Holder != a.ID {
 				return fmt.Errorf("남이 끼어든 자리는 점유자를 담은 ClaimHeldError 여야 한다: %v", err)
 			}
-			if cl, err := x.claimTakenMeanwhile("p", "it", a.ID, model.ItemClaimed); err != nil || cl.SessionID != a.ID {
+			if cl, err := x.claimTakenMeanwhile("p", "it", ClaimWriter{Session: a.ID}, model.ItemClaimed); err != nil || cl.SessionID != a.ID {
 				return fmt.Errorf("자기 선점이 끼어든 자리는 이어 쥐기여야 한다: %+v %v", cl, err)
 			}
 			return nil

@@ -8,6 +8,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 func convCard(id, cc, wt string, paths ...string) service.SessionCard {
@@ -143,5 +144,30 @@ func TestRenderBoardDetailShowsAckReach(t *testing.T) {
 	}
 	if !strings.Contains(quietGot, "확인율 전 역사 — 발화 대화 26") {
 		t.Fatalf("최근이 0이라고 전 역사 줄까지 사라졌다:\n%s", quietGot)
+	}
+}
+
+// 같은 대화의 다른 카드가 쥔 선점은 배너 한 줄(없으면 빈 글)이고, 보드는 부른 카드 `*` 와 같은 주인 카드 `+` 를 가른다(DESIGN 「선점의 주인은 대화다」).
+func TestConversationClaimsLineAndSameOwnerMark(t *testing.T) {
+	if got := ConversationClaimsLine(nil); got != "" {
+		t.Fatalf("선점이 없는데 줄을 냈다: %q", got)
+	}
+	got := ConversationClaimsLine([]store.ConversationClaim{{Project: "p", Item: "x", Label: "x", Card: "01ABCDEFGHJK", Worktree: "main"}})
+	if !strings.HasPrefix(got, "같은 대화의 다른 카드가 쥔 선점") || !strings.Contains(got, "x(01ABCDEF… · main)") {
+		t.Fatalf("같은 대화 선점 줄 = %q", got)
+	}
+
+	now := time.Now()
+	self, sib, other := convCard("s-self", "cc-a", "/w/x"), convCard("s-sib", "cc-a", "/w"), convCard("s-other", "cc-b", "/w")
+	self.IsSelf, sib.SameOwner = true, true
+	for i, c := range []*service.SessionCard{&self, &sib, &other} {
+		c.View.Claims = []string{"item-" + string(rune('a'+i))} // 선점 없는 카드는 보드가 안 낸다
+	}
+	out := RenderBoard(service.BoardView{Project: model.Project{ID: "p"}, At: now, Window: 2 * time.Hour,
+		Sessions: []service.SessionCard{self, sib, other}}, BoardRenderOptions{Now: now})
+	for id, mark := range map[string]string{"s-self": "*", "s-sib": "+", "s-other": " "} {
+		if !strings.Contains(out, mark+ShortID(id)) {
+			t.Errorf("%s 카드의 표지가 %q 가 아니다:\n%s", id, mark, out)
+		}
 	}
 }

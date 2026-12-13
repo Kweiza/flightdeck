@@ -64,6 +64,7 @@ var catalog = [][2]string{
 	{"옛 대화(/clear 전)가 물은 카드: 확인된 {n}장 · 일부 미조회 - 보드에서 이 대화로 넘기기 · `fd board`", "Cards asked by the previous conversation (before /clear): {1} confirmed · some not looked up - hand them to this conversation on the board · `fd board`"},
 	{"옛 대화(/clear 전)가 물은 카드 {n}장에 답이 왔거나 기다린다 - 보드에서 이 대화로 넘기기 · `fd board`", "{1} card(s) asked by the previous conversation (before /clear) have answers or are waiting - hand them to this conversation on the board · `fd board`"},
 	{"내 선점: {$}", "My claims: {1}"},
+	{"같은 대화의 다른 카드가 쥔 선점(주인은 이 대화다 - 여기서 finish · leave 한다): {$}", "Claims held by other cards of this conversation (this conversation owns them - finish or leave them here): {1}"},
 	{"잡혀 있는 작업 {n}건 (선점 기준이다 — 세션의 생사가 아니다)", "Claimed work: {1} (counted by claims — not by whether a session is alive)"},
 	{"잡혀 있는 작업이 없다 — 아무 세션도 큐 항목을 쥐고 있지 않다. 서버 장애가 아니다.", "No claimed work — no session holds a queue item. This is not a server outage."},
 	{"잡혀 있는 작업 {n}건 — 지금 아무 세션도 큐 항목을 쥐고 있지 않다. 서버 장애가 아니다.", "Claimed work: {1} — no session holds a queue item right now. This is not a server outage."},

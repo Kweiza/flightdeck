@@ -13,10 +13,10 @@ import (
 // 판정의 오류처럼 드라이버 오류가 아닌 것)면 전이 · 판단은 그대로 두고 꼬리를 「못 읽었다」(Unread)로 낸다. 드라이버 오류
 // (store.Unabsorbable - SQLSTATE 가 있는 질의 실패 · 문장 시한 · 연결 · 트랜잭션 실패)는 흡수하지 않고 올린다 - 마무리 전체(판단 · 종료 ·
 // 기록)가 함께 되감긴다.
-func (s *Service) parentTurnTail(ctx context.Context, t *store.Tx, turn store.CloseTurn, sessionID string) (*model.ParentTurn, error) {
-	scope := s.scoped(readScope(sessionID))
+func (s *Service) parentTurnTail(ctx context.Context, t *store.Tx, turn store.CloseTurn, w store.ClaimWriter) (*model.ParentTurn, error) {
+	scope := s.scoped(readScope(w.Session))
 	pt, err := store.SavepointValue(t, func(sp *store.Tx) (model.ParentTurn, error) {
-		return sp.ParentTurnOf(turn, scope, sessionID)
+		return sp.ParentTurnOf(turn, scope, w)
 	})
 	if err != nil {
 		if store.Unabsorbable(err) {

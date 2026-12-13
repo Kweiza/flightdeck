@@ -503,7 +503,7 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 	// Tx 뒤의 경고 로그가 읽는다(Beat 와 같은 모양).
 	var outside []string
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
-		v, cur, fresh, err := claimVerdictUnderLock(t, proj.ID, pre.ID, in.SessionID)
+		v, cur, fresh, err := claimVerdictUnderLock(t, proj.ID, pre.ID, store.ClaimWriter{Session: in.SessionID, CC: in.SessionCC, At: now})
 		if err != nil {
 			return err
 		}
@@ -604,7 +604,7 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 			"item": fresh.ID, "paths": len(fresh.Paths), "overlaps": len(overlaps),
 			"outside": len(outside), "dropped_paths": clipDroppedPaths(outside),
 		})
-		c, err := t.ClaimItem(proj.ID, fresh.ID, in.SessionID, now)
+		c, err := t.ClaimItemAs(proj.ID, fresh.ID, in.SessionID, in.SessionCC, now)
 		if err != nil {
 			return err
 		}
@@ -719,13 +719,19 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 	if resumed != nil {
 		res.Mode, res.Claim = PickResumed, resumed
 		res.Reason = fmt.Sprintf("이미 이 세션(%s)의 선점이다 — 맥락을 다시 낸다", in.SessionID)
+		resumeEv := map[string]any{"item": item.ID}
+		if resumed.SessionID != in.SessionID {
+			// 같은 대화의 형제 카드가 집은 선점이다(store.Tx.ClaimOwned). 선점 행은 집은 카드에 그대로 둔다 - 그 카드를 함께 적는다.
+			res.Reason = fmt.Sprintf("이미 이 대화의 선점이다(같은 대화의 다른 카드 %s 가 집었다) — 맥락을 다시 낸다", resumed.SessionID)
+			resumeEv["holder_card"] = resumed.SessionID
+		}
 		// 판단을 못 읽어도 **재개 자체를 실패시키지 않는다.** 이 갈래에 도달했다는 것은
 		// 원장이 이미 "이 세션이 쥐고 있다"고 말했다는 뜻이다. 여기서 오류를 올리면
 		// 묶음 경로의 구성원 루프가 그것을 "못 집었다(claim-failed)"로 받아 적고
 		// (rejectionOf), 세션은 **자기가 쥔 항목을 안 쥔 줄 알게 된다** — 만료도
 		// 세션 종료 반납도 없는 판이라 그 항목은 그대로 아무도 못 집는 상태가 된다.
 		s.notesOrNote(ctx, proj.ID, item.ID, &res, d)
-		s.st.LogEvent(ctx, "item.resume", proj.ID, in.SessionID, map[string]any{"item": item.ID})
+		s.st.LogEvent(ctx, "item.resume", proj.ID, in.SessionID, resumeEv)
 		res.Derived = d.result(now)
 		s.log.InfoContext(ctx, "선점 재개", "project", proj.ID, "session_id", in.SessionID, "item", item.ID)
 		return res, nil
@@ -746,9 +752,9 @@ const (
 )
 
 // claimVerdictUnderLock 은 쓰기 잠금 안에서 항목 · 살아 있는 점유자를 다시 읽어 선점 판정(store.JudgeClaim - ClaimItem 과 같은 함수)을
-// 낸다: Resume 이면 cur 가 그 선점이고, OK 면 실제 새 선점(점유자 없는 claimed 의 복구 선점 포함), 아니면 거절이다(사유는 ClaimItem 이
-// 같은 판정으로 타입을 붙여 낸다). 항목이 없으면 found=false 판정이다.
-func claimVerdictUnderLock(t *store.Tx, project, itemID, sessionID string) (store.ClaimVerdict, model.Claim, model.Item, error) {
+// 낸다: Resume 이면 cur 가 그 선점이고(같은 카드 또는 같은 대화의 형제 카드 - store.Tx.ClaimOwned), OK 면 실제 새 선점(점유자 없는 claimed
+// 의 복구 선점 포함), 아니면 거절이다(사유는 ClaimItem 이 같은 판정으로 타입을 붙여 낸다). 항목이 없으면 found=false 판정이다.
+func claimVerdictUnderLock(t *store.Tx, project, itemID string, w store.ClaimWriter) (store.ClaimVerdict, model.Claim, model.Item, error) {
 	found := true
 	it, err := t.GetItem(project, itemID)
 	switch {
@@ -765,7 +771,11 @@ func claimVerdictUnderLock(t *store.Tx, project, itemID, sessionID string) (stor
 	case !errors.Is(err, store.ErrNotFound):
 		return store.ClaimVerdict{}, model.Claim{}, model.Item{}, err
 	}
-	return store.JudgeClaim(found, it.State, holder, sessionID), cur, it, nil
+	mine, err := t.ClaimOwned(holder, w)
+	if err != nil {
+		return store.ClaimVerdict{}, model.Claim{}, model.Item{}, err
+	}
+	return store.JudgeClaim(found, it.State, holder, w.Session, mine), cur, it, nil
 }
 
 // refuseOpenChildren 은 실제 새 선점 앞의 열린 자식 판정이다: 쓰기 잠금 안에서 부모 it 의 열린 자식을 요청 세션의 열람 범위(readScope -

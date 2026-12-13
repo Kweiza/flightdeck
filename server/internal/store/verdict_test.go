@@ -140,23 +140,26 @@ func TestJudgeClaim(t *testing.T) {
 		state        model.ItemState
 		holder       string
 		requester    string
+		mine         bool // 카드가 다른 형제 주인(store.Tx.ClaimOwned 의 형제 갈래) - 같은 카드는 표가 holder == requester 로 친다
 		wantOK       bool
 		wantResume   bool
 		wantInReason string
 	}{
-		{"열린 미선점 항목", true, model.ItemOpen, "", "S1", true, false, "선점 가능"},
-		{"이미 자기 것이면 재개", true, model.ItemClaimed, "S1", "S1", true, true, "이미 이 세션의 선점"},
-		{"남이 쥐고 있으면 그 이름이 사유에", true, model.ItemClaimed, "S2", "S1", false, false, "S2"},
-		{"없는 항목", false, "", "", "S1", false, false, "그런 항목이 없다"},
-		{"끝난 항목", true, model.ItemDone, "", "S1", false, false, "이미 끝난"},
-		{"폐기된 항목", true, model.ItemDropped, "", "S1", false, false, "폐기된"},
-		{"요청자가 비었다", true, model.ItemOpen, "", "", false, false, "요청자"},
+		{"열린 미선점 항목", true, model.ItemOpen, "", "S1", false, true, false, "선점 가능"},
+		{"이미 자기 것이면 재개", true, model.ItemClaimed, "S1", "S1", false, true, true, "이미 이 세션의 선점"},
+		{"같은 대화의 형제 카드가 쥐었으면 재개 - 집은 카드를 사유에", true, model.ItemClaimed, "S2", "S1", true, true, true, "이미 이 대화의 선점이다(같은 대화의 다른 카드 S2"},
+		{"남이 쥐고 있으면 그 이름이 사유에", true, model.ItemClaimed, "S2", "S1", false, false, false, "S2"},
+		{"형제여도 끝난 항목은 끝났다", true, model.ItemDone, "S2", "S1", true, false, false, "이미 끝난"},
+		{"없는 항목", false, "", "", "S1", false, false, false, "그런 항목이 없다"},
+		{"끝난 항목", true, model.ItemDone, "", "S1", false, false, false, "이미 끝난"},
+		{"폐기된 항목", true, model.ItemDropped, "", "S1", false, false, false, "폐기된"},
+		{"요청자가 비었다", true, model.ItemOpen, "", "", false, false, false, "요청자"},
 		// 표 밖: 점유자는 없는데 상태만 claimed 인 불일치. 조용히 통과시키면 그 흔적이 사라진다.
-		{"점유자 없는 claimed 상태", true, model.ItemClaimed, "", "S1", true, false, "점유자가 없다"},
+		{"점유자 없는 claimed 상태", true, model.ItemClaimed, "", "S1", false, true, false, "점유자가 없다"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			v := JudgeClaim(c.found, c.state, c.holder, c.requester)
+			v := JudgeClaim(c.found, c.state, c.holder, c.requester, c.mine || c.holder != "" && c.holder == c.requester)
 			if v.OK != c.wantOK {
 				t.Errorf("OK = %v, want %v (사유: %s)", v.OK, c.wantOK, v.Reason)
 			}
@@ -181,7 +184,7 @@ func TestJudgeClaimAlwaysNamesTheHolder(t *testing.T) {
 		for _, st := range states {
 			for _, h := range holders {
 				for _, r := range requesters {
-					v := JudgeClaim(found, st, h, r)
+					v := JudgeClaim(found, st, h, r, h != "" && h == r)
 					closed := st == model.ItemDone || st == model.ItemDropped
 					if strings.TrimSpace(v.Reason) == "" {
 						t.Fatalf("사유가 비었다: found=%v state=%q holder=%q req=%q", found, st, h, r)

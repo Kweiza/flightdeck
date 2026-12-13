@@ -24,7 +24,9 @@ import (
 //	item.finish        닫는다(반납)
 //	claim.reclaim      닫는다(사람의 회수 - 옛 행은 project 가 NULL)
 //	web.claim.reclaim  닫는다(옛 웹 회수 - 옛 행은 project 가 NULL)
-//	claim.leave        닫는다(놓기 - payload items 배열, 서비스가 같은 Tx 에서 ForceReleaseClaim). **제 구간만** 닫는다(아래 step)
+//	claim.leave        닫는다(놓기 - payload items 배열, 서비스가 같은 Tx 에서 ForceReleaseClaim). **제 구간만** 닫는다(아래 step) -
+//	                   「제」는 payload holders 의 그 항목 값(놓은 선점을 쥔 카드 - 같은 대화의 형제 카드가 놓으면 행위 카드와 갈린다),
+//	                   그 칸이 없는 옛 행은 이벤트의 세션이다
 //	web.item.drop      닫는다(폐기 - 같은 Tx 에서 ForceReleaseClaim)
 //
 // 안 세는 것: item.claim.fail · item.finish.refused · item.finish.fail(일어나지 않은 선점 · 반납), item.resume(이미 제 선점일 때만 난다),
@@ -38,6 +40,10 @@ var claimNullProjectKinds = []string{"claim.reclaim", "web.claim.reclaim"}
 
 const claimStartKind = "item.claim"
 const claimLeaveKind = "claim.leave"
+
+// LeaveHoldersKey 는 놓기(claim.leave) payload 에서 항목마다 놓은 선점을 쥔 카드(항목 id → 세션 id)를 싣는 칸이다. 행위 카드는 이벤트의
+// 세션이다 - 선점 주인은 대화라 같은 대화의 형제 카드가 놓으면 둘이 갈린다(service 의 LeaveClaim 이 쓰고 claimFold.step 이 읽는다).
+const LeaveHoldersKey = "holders"
 
 // claimHistorySQL 은 프로젝트의 선점 종류 이력 중 시각 before 앞의 것이다(event_by_project_kind 의 (project, kind) · (NULL, 회수 종류) 범위
 // 둘). 회수의 옛 행은 project 가 NULL 이라 그 두 종류만 NULL 을 함께 건다 - 항목 id 가 프로젝트를 가로질러 같으면 남의 회수가 섞일 수 있는데,
@@ -120,11 +126,17 @@ func newClaimFold(keep map[string]bool) *claimFold {
 
 // step 은 이벤트 하나를 접는다. 깨진 payload 는 오류다(건너뛰면 그 뒤 구간이 조용히 틀린다). 항목이 없거나 롤백 표시 행은 건너뛴다.
 //
-// ★ 놓기(claim.leave)는 열린 구간의 세션이 그 이벤트의 세션일 때만 닫는다. 예약 이벤트는 업무 커밋 **뒤** 따로 기록되므로(Tx.flushDeferred),
-// A 가 놓고 B 가 바로 선점하면 A 의 claim.leave 가 B 의 item.claim 보다 늦게 들어올 수 있다 - 그 늦은 놓기가 B 의 구간을 닫지 않게 한다.
-// 커밋된 놓기는 늘 제 선점이다(서비스가 남의 선점을 놓으려 하면 거절 · 롤백한다). 옛 네 종류의 뜻은 그대로다(대조 시험).
+// ★ 놓기(claim.leave)는 열린 구간의 세션이 그 놓기가 놓은 선점을 쥔 카드일 때만 닫는다(payload holders 의 그 항목 값, 없으면 이벤트의
+// 세션 - leaveHolder). 예약 이벤트는 업무 커밋 **뒤** 따로 기록되므로(Tx.flushDeferred), A 가 놓고 B 가 바로 선점하면 A 의 claim.leave 가
+// B 의 item.claim 보다 늦게 들어올 수 있다 - 그 늦은 놓기가 B 의 구간을 닫지 않게 한다. 같은 대화의 형제 카드 A′ 가 A 의 선점을 놓으면
+// 이벤트의 세션은 A′ 이고 holders 가 A 를 대므로 A 의 구간이 닫힌다(지금 선점과 이력이 함께 닫힌다). 커밋된 놓기는 늘 제 선점이다(서비스가
+// 남의 선점을 놓으려 하면 거절 · 롤백한다). 옛 네 종류의 뜻은 그대로다(대조 시험).
 func (f *claimFold) step(e claimEvent) error {
 	items, err := claimEventItems(e.Kind, e.Payload)
+	var holders map[string]string
+	if err == nil && e.Kind == claimLeaveKind {
+		holders, err = leaveHolders(e.Payload)
+	}
 	if err != nil {
 		return fmt.Errorf("선점 이력 payload 해석 실패(id=%d kind=%s): %w", e.ID, e.Kind, err)
 	}
@@ -139,7 +151,7 @@ func (f *claimFold) step(e claimEvent) error {
 		if held && cur.SessionID == e.SessionID && e.Kind == claimStartKind {
 			continue // 같은 세션의 재선점은 구간을 끊지 않는다
 		}
-		if held && cur.SessionID != e.SessionID && e.Kind == claimLeaveKind {
+		if held && cur.SessionID != leaveHolder(holders, it, e.SessionID) && e.Kind == claimLeaveKind {
 			continue // 놓기는 제 구간만 닫는다
 		}
 		if held {
@@ -158,6 +170,36 @@ func (f *claimFold) step(e claimEvent) error {
 		}
 	}
 	return nil
+}
+
+// leaveHolder 는 놓기 하나가 항목 item 에서 놓은 선점을 쥔 카드다: payload holders 의 그 항목 값, 없거나 빈 글이면 행위 카드 actor(이벤트의
+// 세션 - holders 칸이 생기기 전의 옛 행은 늘 제 선점만 놓았다). 순수 함수다.
+func leaveHolder(holders map[string]string, item, actor string) string {
+	if h := holders[item]; h != "" {
+		return h
+	}
+	return actor
+}
+
+// leaveHolders 는 놓기 payload 의 holders 칸(LeaveHoldersKey - 항목 id → 쥔 카드)이다. 읽는 꼴은 claimEventItems 와 같은 계약이다: 칸이
+// 없거나 객체가 아니면 없음, 객체 안 글 아닌 값은 없음. 깨진 문서는 오류다.
+func leaveHolders(payload string) (map[string]string, error) {
+	raw, ok, err := payloadTopRaw(payload, LeaveHoldersKey)
+	if err != nil || !ok || len(raw) == 0 || raw[0] != '{' {
+		return nil, err
+	}
+	var vals map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &vals); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for item, v := range vals {
+		var s string
+		if len(v) > 0 && v[0] == '"' && json.Unmarshal(v, &s) == nil {
+			out[item] = s
+		}
+	}
+	return out, nil
 }
 
 // release 는 열린 구간 sp 를 open · bySession 에서 걷는다.

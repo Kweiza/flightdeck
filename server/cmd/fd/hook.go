@@ -479,6 +479,7 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 		}
 	} else {
 		in.SessionID, in.Created, in.Claims = res.Session.ID, res.Created, res.Claims
+		in.ConvClaims = mcpsrv.ConversationClaimsLine(res.ConversationClaims)
 		if stale {
 			in.Notice = strings.TrimSpace(in.Notice + " 이 세션 정보는 캐시다 — 서버에 아직 등록되지 않았다.")
 		}
@@ -759,6 +760,9 @@ func (a *App) hookPreCompact(ctx context.Context, p HookPayload) {
 		fmt.Fprintf(&b, "이 세션이 쥔 항목: %s\n", strings.Join(res.Claims, " "))
 	} else {
 		b.WriteString("이 세션이 쥔 항목: 없음\n")
+	}
+	if line := mcpsrv.ConversationClaimsLine(res.ConversationClaims); line != "" {
+		b.WriteString(line + "\n")
 	}
 	fmt.Fprintf(&b, "워크트리 %s · 브랜치 %s\n", a.proj.Worktree, orDash(res.Branch))
 	if s := strings.TrimSpace(p.CustomInstr); s != "" {

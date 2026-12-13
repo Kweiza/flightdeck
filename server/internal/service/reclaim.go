@@ -354,8 +354,12 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 	var out ClaimLeaveResult
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// 시도를 반납보다 먼저 예약한다 — 롤백돼도 남는다(회수와 같은 결선).
+		// ★ holders 는 항목마다 놓은 선점을 쥔 카드다(행위 카드는 이벤트의 세션). 같은 대화의 형제 카드가 집은 선점을 이 카드가 놓으면 둘이
+		//   갈린다 - 선점 이력 접기(store 의 claimFold)는 이 칸으로 「제 구간」을 가린다. 아래 고리가 이 Tx 안에서 다시 읽은 점유자로 채운다
+		//   (예약한 payload 는 흘릴 때 복사한다 - 커밋 뒤 이 맵의 마지막 값이 실린다).
+		holders := map[string]string{}
 		t.LogEvent("claim.leave", project, sessionID, map[string]any{
-			"items": targets, "bytes": len(reason),
+			"items": targets, "bytes": len(reason), store.LeaveHoldersKey: holders,
 		})
 		for _, id := range targets {
 			live, lerr := t.LiveClaim(project, id)
@@ -364,12 +368,19 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 			}
 			// ★ 방벽이 회수와 **반대 방향**이다: 남의 것이면 거절하고 회수 표면으로 보낸다.
 			//   이걸 빼면 반납이 조용한 회수가 되고, steal_reason 을 거절해 좁게 잠근 축이 함께 풀린다.
-			if live.SessionID != sessionID {
+			//   「내 것」은 선점 주인 판정 하나다(store.Tx.ClaimOwned - 같은 카드이거나 한 계정의 한 기기 안에서 같은 대화의 형제 카드).
+			//   항목 없는 일괄 놓기의 대상은 위에서 이 카드가 쥔 것으로만 골랐다(형제 카드의 선점까지 한꺼번에 놓지 않는다).
+			mine, oerr := t.ClaimOwned(live.SessionID, store.ClaimWriter{Session: sessionID, At: now})
+			if oerr != nil {
+				return oerr
+			}
+			if !mine {
 				return &RefusedError{What: "claim leave",
 					Reason: fmt.Sprintf("%s 는 내 선점이 아니다 — 세션 %s 가 쥐고 있다", id, clip(live.SessionID, 64)),
 					Guidance: "남의 선점을 푸는 것은 회수다. 사람이 신호 나이를 보고 판정해라: " +
 						"`fd claim release --item " + clip(id, 64) + " --reason \"...\"`."}
 			}
+			holders[id] = live.SessionID
 			if err := t.ForceReleaseClaim(project, id, reason); err != nil {
 				return err
 			}

@@ -12,14 +12,14 @@ import (
 	"testing"
 )
 
-// 물은 차례 관문의 호출 그래프 감사: 관문이 거는 원장 쓰기 넷(store 의 Tx.ClaimItem · Tx.FinishItemAs · Tx.SetLabels ·
+// 물은 차례 관문의 호출 그래프 감사: 관문이 거는 원장 쓰기 넷(store 의 Tx.ClaimItem(· 요청 대화를 싣는 Tx.ClaimItemAs) · Tx.FinishItemAs · Tx.SetLabels ·
 // Tx.AckNotification)을 부르는 service 함수를 **소스에서** 찾아(이름 표가 아니라 호출), 그 함수가 관문을 지나는 자리이거나 관문 밖
 // 허용 목록에 있는지 맞댄다. 관문을 지나는 자리는 셋을 더 잰다: 관문 호출(s.askerGate)의 거절을 버리지 않고 return 으로 나른다, 관문
 // 앞에 주체 · 세션 재인가가 있다, 관문 뒤에 이벤트 예약 · 그 쓰기가 온다(DESIGN 「처리 자격 관문」의 순서).
 
 // gatedWriteNames 는 관문이 거는 원장 쓰기(Tx 메서드)의 이름이다. 닫기는 finish 의 FinishItemAs 만이 아니라 그 밑의 닫기 원시(CloseItem ·
 // 닫힌 상태로의 SetItemState)도 센다 - 세션 몫의 새 닫기 길이 원시를 바로 부르면 관문 없이 닫는다.
-var gatedWriteNames = []string{"ClaimItem", "FinishItemAs", "SetLabels", "AckNotification", "CloseItem", "SetItemState"}
+var gatedWriteNames = []string{"ClaimItem", "ClaimItemAs", "FinishItemAs", "SetLabels", "AckNotification", "CloseItem", "SetItemState"}
 
 // gateSite 는 관문을 지나는 자리 하나의 순서 약속이다: before 의 호출이 모두 관문보다 앞, after 의 호출이 모두 관문보다 뒤다.
 type gateSite struct {
@@ -29,7 +29,7 @@ type gateSite struct {
 
 // gateSites 는 관문을 지나야 하는 함수다(함수 이름 → 순서 약속). after 의 「t.<쓰기>」 는 그 함수의 관문 쓰기다.
 var gateSites = map[string]gateSite{
-	"pickExplicit":    {before: []string{"claimVerdictUnderLock", "requireWriterAs"}, after: []string{"LogEvent", "ClaimItem"}},
+	"pickExplicit":    {before: []string{"claimVerdictUnderLock", "requireWriterAs"}, after: []string{"LogEvent", "ClaimItemAs"}},
 	"Finish":          {before: []string{"requireWriterAs"}, after: []string{"LogEvent", "FinishItemAs"}},
 	"SetLabels":       {before: []string{"requireWriter"}, after: []string{"SetLabels"}},
 	"AckNotification": {before: []string{"RequireActor", "NotificationTargetOf"}, after: []string{"AckNotification"}},

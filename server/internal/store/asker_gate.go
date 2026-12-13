@@ -64,14 +64,8 @@ func SessionConversationIn(ctx context.Context, q Reader, id string) (judge.Card
 }
 
 func sessionConversationIn(ctx context.Context, q Reader, id string) (judge.CardSession, bool, error) {
-	out := judge.CardSession{ID: id}
-	switch err := q.QueryRowContext(ctx, `SELECT machine_id, cc_session_id FROM session WHERE id = ?`, id).Scan(&out.Machine, &out.CC); {
-	case errors.Is(err, sql.ErrNoRows):
-		return judge.CardSession{}, false, nil
-	case err != nil:
-		return judge.CardSession{}, false, fmt.Errorf("세션의 대화 조회 실패(session=%q): %w", clip(id, 64), err)
-	}
-	return out, true, nil
+	row, ok, err := ownerCardIn(ctx, q, id)
+	return row.CardSession, ok, err
 }
 
 // conversationKnownQuery 는 기계의 대화 하나에 원장 세션 행이 있나다(색인 session_by_conversation - 증분 037).
@@ -164,8 +158,10 @@ func askedOpenOf(ctx context.Context, q Reader, project, item, labels, state, bo
 }
 
 // AskerGateInput 은 쓰기 op 의 관문 재료다: 카드의 물은 차례, 쓴 대화(쓴 세션 행 writerSession - 빈 글 · 원장에 없는 id 는 세션 없는
-// 쓰기 - 의 지금 기계와, 요청이 밝힌 cc writerCC - judge.WriterOf), 주체 p 의 토큰 기계, 그리고 판정에 필요할 때만(judge.AskerGateStep 의 need) 카드의 살아 있는 선점 행과 물은 대화의 관측
-// 행이다. now 는 부른 쪽이 쓰기 잠금 뒤에 읽은 서버 시계다(store 는 time.Now 를 부르지 않는다).
+// 쓰기 - 의 지금 기계 · 연 계정과, 요청이 밝힌 cc writerCC - judge.WriterOf), 주체 p 의 토큰 기계 · 계정(OwnerAuthOf), 그리고 판정에 필요할
+// 때만(judge.AskerGateStep 의 need) 카드의 살아 있는 선점 행을 쥔 카드와 물은 대화의 관측 행이다. now 는 부른 쪽이 쓰기 잠금 뒤에 읽은 서버
+// 시계다(store 는 time.Now 를 부르지 않는다). p 는 이 Tx 에서 이미 다시 잰 주체와 같은 정체여야 한다 - 관문을 부르는 쓰기는 모두 그
+// 앞에서 주체 · 세션을 다시 잰다(service 의 requireWriterAs, asker_gate_audit_test 가 순서를 잠근다).
 //
 // ★ 이 Tx(전역 쓰기 잠금) 안에서 다시 읽은 값만 쓴다. 읽기 오류는 「없음」이 아니라 오류다 - 부른 쓰기 전체가 되감긴다(닫힌 쪽 실패).
 func (t *Tx) AskerGateInput(op judge.GateOp, project, item, writerSession, writerCC string, p auth.Principal,
@@ -208,11 +204,12 @@ func (t *Tx) AskerGateInputOn(op judge.GateOp, open judge.AskedOpen, project, it
 		return in, nil
 	}
 	if writerSession != "" {
-		row, ok, err := t.sessionConversation(writerSession)
+		row, ok, err := ownerCardIn(t.ctx, t.tx, writerSession)
 		if err != nil {
 			return in, err
 		}
-		in = open.GateBy(op, judge.WriterOf(row, ok, writerCC), AuthMachineOf(p), now)
+		in = open.GateBy(op, judge.WriterOf(row.CardSession, ok, writerCC), AuthMachineOf(p), now)
+		in.WriterAccount, in.AuthAccount = row.Account, OwnerAuthOf(p).Account
 	}
 	return fillGate(t.ctx, t.tx, project, item, in, func(machine, cc string) (*judge.ConversationSeen, error) {
 		return conversationSeenIn(t.ctx, t.tx, machine, cc)
@@ -240,7 +237,14 @@ func fillGate(ctx context.Context, q Reader, project, item string, in judge.Gate
 				project, item).Scan(&holder); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return in, fmt.Errorf("관문의 선점 행 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(item, 64), err)
 			}
-			in.HolderSession, in.HolderRead = str(holder), true
+			if holder.String != "" {
+				card, _, err := ownerCardIn(ctx, q, holder.String)
+				if err != nil {
+					return in, err
+				}
+				in.Holder = card
+			}
+			in.HolderRead = true
 		case judge.NeedHandedFrom:
 			from, err := handedFromIn(ctx, q, in.Mark)
 			if err != nil {

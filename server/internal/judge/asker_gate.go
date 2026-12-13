@@ -126,8 +126,9 @@ const (
 //     세션 id 는 nil 이다(GateWriter).
 //   - WriterPast: 요청이 밝힌 cc 가 쓴 세션 행의 지금 cc 가 아니다(/clear 전 대화의 늦은 요청).
 //   - WriterUnproven: 세션은 있으나 요청이 대화를 밝히지 않았다(session_cc 를 모르는 옛 클라이언트).
-//   - AuthMachine: 기기 토큰의 기계(그 밖 주체는 빈 글).
-//   - HolderSession · HolderRead: 카드의 살아 있는 선점 행의 세션 id(없으면 빈 글)와, 그것을 읽었나.
+//   - AuthMachine · AuthAccount: 기기 토큰의 기계 · 계정(그 밖 주체는 빈 글).
+//   - WriterAccount: 쓴 세션 행을 연 계정(session.account_id - 없으면 빈 글). PassHolder 의 형제 갈래(OwnerWriter.OwnsClaim)만 본다.
+//   - Holder · HolderRead: 카드의 살아 있는 선점 행을 쥔 카드(id · 지금 기계 · 지금 cc · 연 계정 - 없으면 영값)와, 그것을 읽었나.
 //   - Seen · SeenRead: 물은 대화의 관측 행(없으면 nil)과, 그것을 읽었나.
 //   - Now: 쓰기 잠금을 얻은 뒤 읽은 서버 시계.
 //   - Mark · Handed: 카드의 지금 물은 세션을 정한 기록의 id(세대)와 넘기기 갈래(AskedOpen 의 같은 칸). 층 판정은 이 둘을 안 본다 - 거절의
@@ -140,8 +141,10 @@ type GateInput struct {
 	Asked         AskedLimit
 	Turn          int64
 	Writer        *CardSession
+	WriterAccount string
 	AuthMachine   string
-	HolderSession string
+	AuthAccount   string
+	Holder        OwnerCard
 	HolderRead    bool
 	Seen          *ConversationSeen
 	SeenRead      bool
@@ -182,6 +185,12 @@ func WriterOf(row CardSession, ok bool, proof string) GateWriter {
 	return GateWriter{Conv: &row, Past: past}
 }
 
+// ClaimWriter 는 관문 입력의 쓴 쪽을 선점 주인 판정의 꼴로 옮긴 것이다(PassHolder 가 OwnerWriter.OwnsClaim 으로 잰다).
+func (in GateInput) ClaimWriter() OwnerWriter {
+	return OwnerWriter{GateWriter: GateWriter{Conv: in.Writer, Past: in.WriterPast, Unproven: in.WriterUnproven},
+		Account: in.WriterAccount, Auth: OwnerAuth{Account: in.AuthAccount, Machine: in.AuthMachine}}
+}
+
 // GateVerdict 는 관문 판정이다. LastSeen · AliveUntil 은 관측을 잰 갈래(OpenAskerGone · Refuse)에서만 찬다.
 type GateVerdict struct {
 	Kind       GateKind
@@ -201,7 +210,7 @@ type GateNeed int
 
 const (
 	NeedNothing    GateNeed = iota // 판정이 났다
-	NeedHolder                     // 카드의 살아 있는 선점 행(HolderSession)
+	NeedHolder                     // 카드의 살아 있는 선점 행을 쥔 카드(Holder)
 	NeedSeen                       // 물은 대화의 관측 행(Seen)
 	NeedHandedFrom                 // 물은 세션을 정한 보드 넘기기의 앞 물은 세션(HandedFrom)
 )
@@ -230,8 +239,9 @@ func sameRowHandoff(in GateInput) bool {
 //     (unprovenToHandedRow · sameRowHandoff).
 //  5. PassAsker: 같은 대화(CardSession.SameLedgerConversation)이고, 기기 토큰이면 쓴 세션이 그 토큰의 기계 세션이다. 쓴 대화는 요청이
 //     밝힌 cc 다(WriterOf).
-//  6. PassHolder: finish 이고 쓴 세션이 살아 있는 선점 **행** 자신이며 요청이 그 행의 지금 대화의 것이다(같은 cc 의 다른 행 · 같은 행의
-//     /clear 전 대화는 아니다 - 선점은 행에 남아 지금 대화가 이어 쥔다). 선점을 쥔 쪽까지 막으면 아무도 그 카드를 못 끝낸다.
+//  6. PassHolder: finish 이고 쓴 쪽이 카드의 살아 있는 선점의 주인이다(OwnerWriter.OwnsClaim - 지목 연산의 주인 판정과 같은 함수): 쓴
+//     세션이 선점 **행** 자신이고 요청이 그 행의 지금 대화의 것이거나(같은 행의 /clear 전 대화는 아니다 - 선점은 행에 남아 지금 대화가
+//     이어 쥔다), 한 계정의 한 기기 토큰 안에서 같은 대화(cc)의 형제 카드다. 선점을 쥔 쪽까지 막으면 아무도 그 카드를 못 끝낸다.
 //  7. OpenAskerGone: 물은 대화의 관측이 없거나 Now ≥ AskerAliveUntil(AliveAt).
 //  8. Refuse.
 //
@@ -255,7 +265,7 @@ func AskerGateStep(in GateInput) (GateVerdict, GateNeed) {
 		if !in.HolderRead {
 			return GateVerdict{}, NeedHolder
 		}
-		if in.HolderSession != "" && in.HolderSession == in.Writer.ID && !in.WriterPast {
+		if in.ClaimWriter().OwnsClaim(in.Holder) {
 			return GateVerdict{Kind: PassHolder}, NeedNothing
 		}
 	}

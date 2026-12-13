@@ -73,6 +73,14 @@ finish          judgment + followups + close + release, in one transaction
 land            queue for the landing lane → merge on your turn → land(result: ok)
 ```
 
+**A claim belongs to the conversation.** There is one card per device · worktree · conversation, so picking on the main tree and then
+moving into the work worktree splits the card in two. The claim stays on the card that took it, but its owner is the conversation - finish it
+or `fd pick --leave <id>` from the worktree card, and a fresh `pick` resumes it. This holds only within one account on one device (the device
+token from `fd login`). The same conversation id on another device or another person's machine is someone else, and devices on the shared
+token (`FD_TOKEN`) or unauthenticated stay per card as before. The landing lane and queue row belong to the card that queued, so another card's
+`finish` does not release them. The session-start banner and `fd open` show "claims held by another card of this conversation" on a line of
+their own, and the board marks those cards with `+`. A `--cc-session` that differs from this window's session environment is refused.
+
 Overlap, the landing lane, item states and activity signals are covered in [Concepts](docs/concepts.md).
 
 ## Quick start

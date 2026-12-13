@@ -259,7 +259,7 @@ func TestParentTurnOfReadsScopeAndHolder(t *testing.T) {
 		view := func(scope FamilyScope, sess string) model.ParentTurn {
 			t.Helper()
 			var pt model.ParentTurn
-			if err := s.Tx(ctx, func(tx *Tx) (err error) { pt, err = tx.ParentTurnOf(turn, scope, sess); return }); err != nil {
+			if err := s.Tx(ctx, func(tx *Tx) (err error) { pt, err = tx.ParentTurnOf(turn, scope, ClaimWriter{Session: sess}); return }); err != nil {
 				t.Fatal(err)
 			}
 			return pt
@@ -310,7 +310,7 @@ func TestParentTurnOfReadsScopeAndHolder(t *testing.T) {
 				t.Error("마지막 자식에 전이가 없다")
 				return nil
 			}
-			verr = tx.Savepoint(func(sp *Tx) error { _, err := sp.ParentTurnOf(*tn, in, me.ID); return err })
+			verr = tx.Savepoint(func(sp *Tx) error { _, err := sp.ParentTurnOf(*tn, in, ClaimWriter{Session: me.ID}); return err })
 			return nil
 		}); err != nil {
 			t.Fatal(err)

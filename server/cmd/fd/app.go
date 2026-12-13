@@ -202,9 +202,36 @@ func (a *App) ccSessionID(fromHook string) string {
 func (a *App) sessionAxis(fromHook, what string) (cc, why string) {
 	if s := strings.TrimSpace(fromHook); s != "" {
 		// 훅 페이로드의 session_id 는 **관측이 아니라 배달**이다 — 환경이 둘이든 셋이든
-		// 이 값이 정본이므로 부딪힘 판정에 걸리지 않는다.
+		// 이 값이 정본이므로 부딪힘 판정에 걸리지 않는다. 같은 자리로 오는 --cc-session 은 배달이 아니라 사람 · 모델이 친 값이라
+		// 하네스 세션 환경과 다르면 거절한다(ccFlagRefusal).
+		if r := a.ccFlagRefusal(s); r != "" {
+			return "", r
+		}
 		return s, ""
 	}
+	return a.envSessionAxis(what)
+}
+
+// ccFlagRefusal 은 --cc-session 으로 준 cc given 이 이 창의 하네스 세션 환경과 다를 때의 거절 사유다(같거나 잴 수 없으면 빈 글).
+//
+// ★ 선점의 주인은 대화(한 계정의 한 기기 안의 같은 cc)라 워크트리를 건너 넓다(DESIGN 「선점의 주인은 대화다」). 오타 · 옮겨 적은 cc 가 같은
+// 기기의 남의 대화 이름으로 그 대화의 선점을 끝내거나 놓지 않게 클라이언트가 먼저 막는다. 서버의 증명이 아니다 - 오입력 막이다.
+// ★ 훅이 배달한 cc(a.hookCC - 훅 작업자 · 다시 태우기가 같은 값을 --cc-session 으로 다시 싣는다)는 정본이라 안 잰다. 환경이 비었거나
+// 환경이 부딪혀(둘 이상) 하나로 못 정하면 잴 것이 없어 지금처럼 받는다.
+func (a *App) ccFlagRefusal(given string) string {
+	if given == a.hookCC {
+		return ""
+	}
+	env, why := a.envSessionAxis("--cc-session")
+	if why != "" || env == "" || env == given {
+		return ""
+	}
+	return fmt.Sprintf("--cc-session(%s)이 이 창의 세션 환경 %s(%s)과 다르다 - 다른 대화의 이름으로 쓰지 않는다(선점의 주인은 대화다). "+
+		"플래그를 빼거나 환경과 같은 값을 줘라", clip(given, 40), a.sessionEnvName(), clip(env, 40))
+}
+
+// envSessionAxis 는 sessionAxis 의 환경 갈래다: 이 실행의 하네스 세션 환경에서 읽은 cc 와, 못 쓰는 경우의 사유.
+func (a *App) envSessionAxis(what string) (cc, why string) {
 	// ★ 환경 갈래는 **하네스별로 이름이 다르다**(DESIGN 「14. 하네스 축」).
 	// 선언이 있으면 그 이름만 본다 — 선언이 관측을 이긴다.
 	if name := mcpsrv.SessionEnvFor(a.harness); name != "" {

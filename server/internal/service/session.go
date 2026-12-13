@@ -60,6 +60,10 @@ type SessionResult struct {
 	Branch  string        `json:"branch"` // 파생. 못 읽었으면 빈 문자열이고 Failures 에 사유가 있다
 	HeadSHA string        `json:"head_sha"`
 	Claims  []string      `json:"claims,omitempty"` // 이 세션이 이미 쥐고 있는 항목(재개 경로의 첫 줄)
+	// ConversationClaims 는 같은 대화의 **다른** 카드가 쥔 선점 가운데 이 카드를 연 주체가 주인인 것이다(store.ConversationClaims - 지목
+	// 연산의 주인 판정과 같은 함수). 대화가 워크트리를 옮기면 카드가 갈리지만 선점의 주인은 대화라, 이 카드에서 finish · leave 할 수 있다.
+	// Claims(이 카드의 선점 - fd close · 종료 훅 닫기 가드의 재료)와 따로 둔다. 못 읽었으면 칸이 없고 Failures 에 conversation-claims 가 남는다.
+	ConversationClaims []store.ConversationClaim `json:"conversation_claims,omitempty"`
 	// Workspace 는 이 프로젝트가 속한 워크스페이스의 명부다. 워크스페이스가 아니면
 	// 제로값이고, 그때 이 축을 읽는 자리가 전부 지금까지와 같이 돈다(judge.Roster.Active).
 	Workspace judge.Roster `json:"workspace,omitzero"`
@@ -436,6 +440,11 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 		// 선점 목록은 조정 정보라 파생이 아니다. 실패는 그대로 올린다.
 		return res, err
 	}
+	// 같은 대화의 다른 카드가 쥔 선점은 표시 몫이다 - 못 읽으면 세션은 그대로 열고 그 사실을 파생 실패로 남긴다(「없음」으로 접지 않는다).
+	convClaims, cerr := s.st.ConversationClaims(ctx, sess.ID, store.OwnerAuthOf(principalOf(ctx)))
+	if cerr != nil {
+		d.fail("conversation-claims", cerr)
+	}
 
 	// ★ **명부 갱신은 커밋 뒤다.** SetWorkspaceSHA 가 project 행을 UPDATE 하므로 그 행이
 	//   이미 있어야 하고(자동 등록이 위 트랜잭션 안이다), 무엇보다 이 축이 실패해도
@@ -457,7 +466,7 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 
 	res = SessionResult{
 		Session: sess, Created: created, Project: proj,
-		Branch: branch, HeadSHA: head, Claims: claims,
+		Branch: branch, HeadSHA: head, Claims: claims, ConversationClaims: convClaims,
 		Workspace: roster, WorkspaceDetail: wsDetail,
 		Derived: d.result(now),
 	}

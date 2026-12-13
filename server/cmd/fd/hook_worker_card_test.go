@@ -540,6 +540,7 @@ func TestWorkerCloseDoesNotRestoreOverNewDispatch(t *testing.T) {
 				for k, v := range h.env {
 					env[k] = v
 				}
+				env[claudeSessionEnv] = "cc-other-session" // 다른 대화의 창이다
 				code, o := h.runEnv(env, "", "label", "wc-re", "--add", "status:running", "--cc-session", "cc-other-session")
 				if code != 0 {
 					t.Errorf("다른 세션의 띄우기 rc=%d:\n%s", code, o)
@@ -578,6 +579,7 @@ func TestWorkerCloseDoesNotRestoreOnOthersClaim(t *testing.T) {
 	for k, v := range h.env {
 		env[k] = v
 	}
+	env[claudeSessionEnv] = "cc-other-claim" // 다른 대화의 창이다
 	if code, o := h.runEnv(env, "", "pick", "wc-cl", "--cc-session", "cc-other-claim"); code != 0 {
 		t.Fatalf("전제 pick rc=%d:\n%s", code, o)
 	}

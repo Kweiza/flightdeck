@@ -155,7 +155,7 @@ func TestAskerGateLayers(t *testing.T) {
 			t.Errorf("%s: AskerGate = %s, want %s", c.name, got, c.want.kind)
 		}
 		bare := c.in
-		bare.HolderRead, bare.SeenRead, bare.HolderSession, bare.Seen = false, false, "", nil
+		bare.HolderRead, bare.SeenRead, bare.Holder, bare.Seen = false, false, OwnerCard{}, nil
 		if _, need := AskerGateStep(bare); need != c.want.need {
 			t.Errorf("%s: 재료 없이 처음 낸 need = %d, want %d", c.name, need, c.want.need)
 		}
@@ -173,7 +173,7 @@ func withSeen(in GateInput, s *ConversationSeen) GateInput {
 }
 
 func withHolder(in GateInput, h string) GateInput {
-	in.HolderSession, in.HolderRead = h, true
+	in.Holder, in.HolderRead = OwnerCard{CardSession: CardSession{ID: h}}, true
 	return in
 }
 
@@ -258,7 +258,7 @@ func TestAskerGateProvesTheWriterConversation(t *testing.T) {
 			t.Errorf("%s: AskerGate = %s, want %s", c.name, got.Kind, c.want)
 		}
 		bare := c.in
-		bare.HolderRead, bare.SeenRead, bare.HolderSession, bare.Seen = false, false, "", nil
+		bare.HolderRead, bare.SeenRead, bare.Holder, bare.Seen = false, false, OwnerCard{}, nil
 		bare.HandedFrom, bare.HandedFromRead = nil, false
 		if _, need := AskerGateStep(bare); need != c.need {
 			t.Errorf("%s: 재료 없이 처음 낸 need = %d, want %d", c.name, need, c.need)
