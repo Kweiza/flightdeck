@@ -93,6 +93,9 @@ type turnIntake struct {
 	Transcript     string             `json:"transcript,omitempty"`
 	TranscriptSize int64              `json:"transcript_size"`
 	Window         string             `json:"window,omitempty"` // 프롬프트를 받은 창(turnWindowOf - 못 가리면 빈 글)
+	// Endpoint 는 접수한 실행의 서버 주소 · 토큰 지문이다(endpointPrint). 정산 · 보고는 같은 지문의 실행만 한다 - FD_URL · FD_TOKEN 을 덮은
+	// 셸의 훑기가 남의 기록을 엉뚱한 서버 · 주체로 정산하지 않게.
+	Endpoint string `json:"endpoint,omitempty"`
 }
 
 // turnEnrich 는 보강 기록이다. Session · SessionCC 는 정산이 쓰기에 실을 대화(세션 행 id 와 그 행을 연 cc), Asks 는 notices 가 준 이 대화 몫
@@ -237,11 +240,21 @@ func newIntake(prompt, cc, server string, at time.Time, origin judge.Origin, hum
 }
 
 // writeIntake 는 접수 기록을 새 번호로 만든다(O_EXCL - 같은 번호가 이미 있으면 새 번호로 다시 고른다, 네 번까지). 만든 번호를 돌려준다.
-func writeIntake(d *privDir, rec turnIntake) (string, error) {
+func writeIntake(d *privDir, rec turnIntake) (string, error) { return writeIntakeAfter(d, rec, nil) }
+
+// writeIntakeAfter 는 writeIntake 에 「접수 파일을 만들기 **전에** 그 번호로 할 일」(reserve - 정산 색인 올리기)을 더한 것이다. reserve 가
+// 실패하면 접수하지 않는다. 접수와 색인 사이에 죽어도(SIGKILL) 접수만 있고 색인에 없는 기록이 남지 않는다 - 색인만 있고 접수가 없는 줄은
+// 훑기가 sweepAge 뒤 뺀다.
+func writeIntakeAfter(d *privDir, rec turnIntake, reserve func(seq string) error) (string, error) {
 	for range 4 {
 		seq, err := newTurnSeq(rec.At)
 		if err != nil {
 			return "", err
+		}
+		if reserve != nil {
+			if err := reserve(seq); err != nil {
+				return "", err
+			}
 		}
 		rec.Seq = seq
 		buf, err := json.Marshal(rec)
@@ -441,6 +454,30 @@ func setTurnOff(d *privDir, feature, why string, at time.Time) error {
 // ★ 걷기 · 놓기는 「이름을 무작위 자리로 옮기고 → 옮긴 것의 내용을 잰다 → 아니면 되돌린다」다(takeLock). 「재고 → 지우기」는 그 사이 남이
 // 새로 쥔 잠금을 지운다(두 정산자가 같은 낡은 잠금을 걷으면 늦은 쪽이 앞 쪽의 새 잠금을 지웠다).
 func lockTurn(d *privDir, seq string, now time.Time) (func(), bool) {
+	l, ok := takeTurnLock(d, seq, now)
+	if !ok {
+		return nil, false
+	}
+	return l.release, true
+}
+
+// turnLock 은 쥔 정산 잠금이다(lockTurn). release 는 놓기(아직 제 토큰일 때만 지운다), held 는 잠금이 아직 제 토큰인가다 - 낡은 잠금 걷기
+// (takeLock)가 옮긴 잠금을 제자리로 못 되돌리면(그 틈에 남이 새로 쥠) 원래 쥔 쪽은 잠금을 잃는다. 정산자는 기록을 쓰기 직전에 held 로 잰다.
+type turnLock struct {
+	d    *privDir
+	name string
+	mine []byte
+}
+
+func (l *turnLock) release() { takeLock(l.d, l.name, l.mine) }
+
+func (l *turnLock) held() bool {
+	got, err := l.d.read(l.name, 256)
+	return err == nil && string(got) == string(l.mine)
+}
+
+// takeTurnLock 은 lockTurn 의 몸이다(쥔 잠금을 돌려준다).
+func takeTurnLock(d *privDir, seq string, now time.Time) (*turnLock, bool) {
 	name := seq + ".lock"
 	var tok [8]byte
 	if _, err := io.ReadFull(rand.Reader, tok[:]); err != nil {
@@ -450,7 +487,7 @@ func lockTurn(d *privDir, seq string, now time.Time) (func(), bool) {
 	for try := 0; try < 2; try++ {
 		err := d.writeExclusive(name, mine)
 		if err == nil {
-			return func() { takeLock(d, name, mine) }, true
+			return &turnLock{d: d, name: name, mine: mine}, true
 		}
 		if !errors.Is(err, os.ErrExist) || try > 0 {
 			return nil, false
@@ -508,17 +545,19 @@ type chatCaps struct {
 	ActBinding  bool      `json:"act_binding"`
 	Deliveries  bool      `json:"deliveries"`
 	ChatAnswers bool      `json:"chat_answers"`
+	ActAskHash  bool      `json:"act_ask_hash"`
 }
 
-// chat 은 채팅 답 정산을 켤 표지가 다 섰나다(물음 · 결박 · 서버 몫).
-func (c chatCaps) chat() bool { return c.Asks && c.ActBinding && c.ChatAnswers }
+// chat 은 채팅 답 정산을 켤 표지가 다 섰나다(물음 · 결박 · 서버 몫 · 물음 지문 대조).
+func (c chatCaps) chat() bool { return c.Asks && c.ActBinding && c.ChatAnswers && c.ActAskHash }
 
 // delivery 는 보드 답 전달을 켤 표지가 섰나다.
 func (c chatCaps) delivery() bool { return c.Asks && c.Deliveries }
 
 // capsOf 는 /healthz 응답의 능력 표지다.
 func capsOf(h healthzResponse, at time.Time) chatCaps {
-	return chatCaps{At: at.UTC(), Asks: h.Asks, ActBinding: h.ActBinding, Deliveries: h.Deliveries, ChatAnswers: h.ChatAnswers}
+	return chatCaps{At: at.UTC(), Asks: h.Asks, ActBinding: h.ActBinding, Deliveries: h.Deliveries, ChatAnswers: h.ChatAnswers,
+		ActAskHash: h.ActAskHash}
 }
 
 // readCaps 는 캐시된 능력 표지다(수명 안일 때만).

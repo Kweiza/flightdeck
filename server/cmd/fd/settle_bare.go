@@ -56,7 +56,7 @@ func writeUnlinked(d *privDir, rec turnIntake, why string, now time.Time) error 
 }
 
 // settleBare 는 보강 없는 기록 rec 의 정산이다(잠금 안, 접수 뒤 sweepAge 지남). 빈 결과면 이번에 정하지 않았다(결과 모름 - 다음 정산자).
-func (s *settler) settleBare(ctx context.Context, d *privDir, rec turnIntake) turnSettled {
+func (s *settler) settleBare(ctx context.Context, d *privDir, rec turnIntake, l *turnLock) turnSettled {
 	switch {
 	case rec.NoText || rec.Origin != judge.OriginHuman:
 		return turnSettled{Result: settledNone, Why: "bare_origin"} // 하네스 · 모르는 출처는 답이 아니다
@@ -72,9 +72,9 @@ func (s *settler) settleBare(ctx context.Context, d *privDir, rec turnIntake) tu
 		en, verdict := s.bareByID(ctx, d, rec, prompt, prior, named)
 		switch {
 		case en != nil:
-			return s.decide(ctx, d, rec, *en)
+			return s.decide(ctx, d, rec, *en, l)
 		case verdict == "":
-			return turnSettled{}
+			return s.countTry(d, rec.Seq) // 물음을 못 읽음 · 늦은 보강을 못 씀(결과 모름) - 시도 수에 넣고 다음 정산자(상한이면 unknown)
 		case verdict == settledNone:
 			return turnSettled{Result: settledNone, Why: "bare_named"}
 		}

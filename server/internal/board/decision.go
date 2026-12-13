@@ -3,6 +3,8 @@ package board
 import (
 	"regexp"
 	"strings"
+
+	"github.com/kweiza/flightdeck/internal/judge"
 )
 
 // 결정 카드 본문 꼴(README 「사람에게 고르게 할 때」): ### 질문 / ### 배경 / ### 보기: 이름 / ### 추천.
@@ -188,6 +190,21 @@ func firstOf(secs []*section, kind string) *section {
 func DecisionOf(body string, choices []string) *Decision {
 	d, _, _ := decisionOf(scanLines(body), choices)
 	return d
+}
+
+// AskHash 는 사람이 본 물음의 지문이다(카드 제목 title · 본문 body · 선택: 줄의 보기 choices): 제목과, 결정 꼴이면 그 질문 · 배경 · 보기마다
+// 이름 · 설명. 순수 함수다. 보기 지문(judge.OptsHash - 보기 이름만)이 못 가르는 바뀜 - 선택 이름 · 차례는 그대로인데 질문이나 보기 설명이
+// 바뀐 카드 - 을 채팅 답 정산이 가르는 대조값이다(사람이 옛 물음에 한 답이 새 물음에 적히지 않게). 추천 절 · 결정 꼴 밖 본문(줄 칸 ·
+// 메모)은 넣지 않는다 - 물음을 바꾸지 않는 본문 고치기로 답이 낡지 않게. 원소마다 길이를 앞에 붙인 같은 지문(judge.OptsHash)을 쓴다.
+func AskHash(title, body string, choices []string) string {
+	parts := []string{title}
+	if d := DecisionOf(body, choices); d != nil {
+		parts = append(parts, d.Question, d.Background)
+		for _, o := range d.Options {
+			parts = append(parts, o.Name, o.Body)
+		}
+	}
+	return judge.OptsHash(parts)
 }
 
 // RecommendedChoice 는 보기 choices(본문 선택: 줄의 원문) 가운데 추천 보기의 원문이다. 순수 함수다. 결정 꼴이 있으면 그 묶음에서 추천으로

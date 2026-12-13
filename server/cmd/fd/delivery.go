@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,7 +71,9 @@ func deliveryIDShape(id string) bool {
 func isHexDigit(c rune) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' }
 
 // emitRecord 는 보드 답 하나의 출력 시도 기록이다. Seqs 는 실은 접수 번호, Reported 는 원장에 출력 시도로 보고한 번호, Transcript · From 은
-// 표지를 찾을 대화 기록과 처음 실은 때의 크기(그 앞에는 표지가 있을 수 없다), Session · SessionCC 는 보고할 대화다.
+// 표지를 찾을 대화 기록과 처음 실은 때의 크기(그 앞에는 표지가 있을 수 없다), Cursor 는 표지를 못 찾고 다 읽은 자리(다음 찾기는 거기서 -
+// 대화 기록이 markerScanMax 보다 자라도 같은 앞부분만 되풀이해 읽지 않는다), Session · SessionCC 는 보고할 대화, Endpoint 는 실은 실행의
+// 서버 · 토큰 지문(endpointPrint - 같은 지문의 실행만 보고한다)이다.
 type emitRecord struct {
 	V          int      `json:"v"`
 	ID         string   `json:"id"`
@@ -76,8 +81,10 @@ type emitRecord struct {
 	Item       string   `json:"item"`
 	Session    string   `json:"session"`
 	SessionCC  string   `json:"session_cc"`
+	Endpoint   string   `json:"endpoint,omitempty"`
 	Transcript string   `json:"transcript,omitempty"`
 	From       int64    `json:"from"`
+	Cursor     int64    `json:"cursor,omitempty"`
 	Seqs       []string `json:"seqs"`
 	Reported   []string `json:"reported,omitempty"`
 }
@@ -91,7 +98,7 @@ func recordEmits(d *privDir, ds []service.AskDelivery, rec turnIntake, en turnEn
 			if err := readTurnJSON(d, name, &e); err != nil {
 				e = emitRecord{V: turnRecordV, ID: del.ID, Project: del.Project, Item: del.Item, Transcript: rec.Transcript, From: rec.TranscriptSize}
 			}
-			e.Session, e.SessionCC = en.Session, en.SessionCC
+			e.Session, e.SessionCC, e.Endpoint = en.Session, en.SessionCC, rec.Endpoint
 			e.Seqs = append(e.Seqs, rec.Seq)
 			if err := writeTurnJSON(d, name, e); err != nil {
 				return err
@@ -106,36 +113,49 @@ const markerScanMax = 16 << 20
 
 // findDeliveryMarkers 는 대화 기록 path 의 from 바이트 뒤 주입 기록(attachment.type hook_additional_context)에서 ids 의 수령 표지를 찾는다.
 // 표지는 글자 경계까지 맞아야 한다(#d<id> 뒤가 16진 글자가 아님). 못 읽으면 오류다(수령 아님). 정규 파일만 연다(Lstat 로 재고 막히지 않는
-// 열기 뒤 같은 파일인지 다시 잰다 - FIFO · 장치면 자식이 멈춘다), 읽는 동안 ctx 를 본다.
-func findDeliveryMarkers(ctx context.Context, path string, from int64, ids []string) (map[string]bool, error) {
+// 열기 뒤 같은 파일인지 다시 잰다 - FIFO · 장치면 자식이 멈춘다), 읽는 동안 ctx 를 본다. 한 번에 markerScanMax 바이트까지 읽고, 다 읽은
+// 온전한 줄(줄바꿈으로 끝남)의 끝 자리 next 를 함께 낸다 - 다음 찾기가 거기서 잇는다(쓰는 중인 마지막 줄은 다음에 다시 읽는다). from 이
+// 지금 크기보다 크면(대화 기록이 줄었다) 처음부터 읽는다.
+func findDeliveryMarkers(ctx context.Context, path string, from int64, ids []string) (map[string]bool, int64, error) {
 	lfi, err := os.Lstat(path)
 	if err != nil {
-		return nil, err
+		return nil, from, err
 	}
 	if !lfi.Mode().IsRegular() {
-		return nil, errors.New("대화 기록이 정규 파일이 아니다")
+		return nil, from, errors.New("대화 기록이 정규 파일이 아니다")
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|nonblockOpenFlag, 0)
 	if err != nil {
-		return nil, err
+		return nil, from, err
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(lfi, fi) {
-		return nil, errors.New("대화 기록이 잰 뒤 바뀌었다")
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || !os.SameFile(lfi, fi) {
+		return nil, from, errors.New("대화 기록이 잰 뒤 바뀌었다")
+	}
+	if from > fi.Size() {
+		from = 0
 	}
 	if from > 0 {
 		if _, err := f.Seek(from, io.SeekStart); err != nil {
-			return nil, err
+			return nil, from, err
 		}
 	}
 	found := map[string]bool{}
-	sc := bufio.NewScanner(io.LimitReader(f, markerScanMax))
-	sc.Buffer(make([]byte, 64<<10), 8<<20)
-	for sc.Scan() {
+	next := from
+	rd := bufio.NewReaderSize(io.LimitReader(f, markerScanMax), 64<<10)
+	for {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, from, err
 		}
-		line := sc.Bytes()
+		line, err := readMarkerLine(rd)
+		if errors.Is(err, io.EOF) {
+			break // 줄바꿈 없는 끝(쓰는 중인 줄 · 상한에서 잘린 줄)은 다음 찾기가 다시 읽는다
+		}
+		if err != nil {
+			return nil, from, err
+		}
+		next += int64(len(line))
 		if !strings.Contains(string(line), "hook_additional_context") || !strings.Contains(string(line), "#d") {
 			continue
 		}
@@ -164,7 +184,37 @@ func findDeliveryMarkers(ctx context.Context, path string, from int64, ids []str
 			}
 		}
 	}
-	return found, sc.Err()
+	return found, next, nil
+}
+
+// markerLineMax 는 수령 표지를 찾을 때 한 줄로 읽는 바이트 상한이다(넘는 줄은 건너뛴다 - 주입 기록 줄은 이보다 훨씬 짧다).
+const markerLineMax = 8 << 20
+
+// readMarkerLine 은 rd 에서 줄바꿈까지 한 줄(줄바꿈 포함)을 읽는다. 줄바꿈 없이 끝나면 io.EOF 다(그 조각은 버린다). markerLineMax 를 넘는 줄은
+// 끝까지 읽어 넘기고 내용 없이 길이만 맞는 빈 조각을 낸다(자리 셈이 맞게).
+func readMarkerLine(rd *bufio.Reader) ([]byte, error) {
+	var buf []byte
+	n := 0
+	for {
+		chunk, err := rd.ReadSlice('\n')
+		n += len(chunk)
+		if len(buf)+len(chunk) <= markerLineMax {
+			buf = append(buf, chunk...)
+		} else {
+			buf = nil
+		}
+		switch {
+		case err == nil:
+			if buf == nil {
+				return make([]byte, n), nil // 너무 긴 줄 - 내용 없이 자리만
+			}
+			return buf, nil
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		default:
+			return nil, err
+		}
+	}
 }
 
 // markerIn 은 글 s 에 표지 m 이 글자 경계까지 있나다(뒤가 16진 글자면 더 긴 다른 표지다).
@@ -207,17 +257,21 @@ func (s *settler) reportDeliveries(ctx context.Context, d *privDir) {
 	}
 }
 
+// reportDelivery 는 출력 시도 기록 하나를 보고한다(reportDeliveries). 실은 실행과 서버 · 토큰 지문이 다르면 보내지 않는다(그 지문의 실행이
+// 잇는다). 다른 대화의 훑기(foreign)가 받은 403 · 404 는 그 기록을 닫지도 그 대화의 전달을 끄지도 않는다 - 그 대화 몫으로 남긴다.
 func (s *settler) reportDelivery(ctx context.Context, d *privDir, id string) {
 	var e emitRecord
-	if err := readTurnJSON(d, id+".emit", &e); err != nil || e.Session == "" || e.SessionCC == "" {
+	if err := readTurnJSON(d, id+".emit", &e); err != nil || e.Session == "" || e.SessionCC == "" || e.Endpoint != s.endpoint {
 		return
 	}
+	foreign := e.SessionCC != s.own
 	body := deliveryReport{SessionID: e.Session, SessionCC: e.SessionCC}
+	tag := deliveryKeyTag(e.Session, e.SessionCC)
 	for _, seq := range e.Seqs {
 		if slices.Contains(e.Reported, seq) {
 			continue
 		}
-		res, code := s.postDelivery(ctx, d, id, "emitted", "fd-emit-"+id+"-"+seq, body)
+		res, code := s.postDelivery(ctx, d, id, "emitted", "fd-emit-"+id+"-"+seq+"-"+tag, body, foreign)
 		switch code {
 		case deliveryDone:
 			_ = d.remove(id + ".emit")
@@ -231,30 +285,43 @@ func (s *settler) reportDelivery(ctx context.Context, d *privDir, id string) {
 			return
 		}
 	}
-	if err := s.updateEmit(d, id, e.Reported); err != nil {
+	if err := s.updateEmit(d, id, e.Reported, 0); err != nil {
 		return
 	}
 	if e.Transcript == "" {
 		return
 	}
-	found, err := findDeliveryMarkers(ctx, e.Transcript, e.From, []string{id})
-	if err != nil || !found[id] {
+	found, next, err := findDeliveryMarkers(ctx, e.Transcript, max(e.From, e.Cursor), []string{id})
+	if err != nil {
+		return
+	}
+	if !found[id] {
+		_ = s.updateEmit(d, id, e.Reported, next)
 		return
 	}
 	body.Receipt = judge.ReceiptTranscript
-	if _, code := s.postDelivery(ctx, d, id, "received", "fd-recv-"+id, body); code != deliveryRetry {
+	if _, code := s.postDelivery(ctx, d, id, "received", "fd-recv-"+id+"-"+tag, body, foreign); code != deliveryRetry {
 		_ = d.remove(id + ".emit")
 	}
 }
 
-// updateEmit 는 보고한 출력 시도 번호를 폴더 잠금 아래 기록에 옮긴다(그사이 UPS 가 더한 번호를 잃지 않게 다시 읽는다).
-func (s *settler) updateEmit(d *privDir, id string, reported []string) error {
+// deliveryKeyTag 는 전달 보고 멱등 키의 대화 몫이다(보고하는 (session, session_cc) 의 지문 앞 8자). 키는 본문과 짝이다 - 같은 줄을 /clear ·
+// 재개로 바뀐 대화가 보고하면 본문(session_cc)이 달라지므로 키도 달라야 서버의 같은 키 · 다른 요청 거절(idempotency_conflict)에 안 걸린다.
+func deliveryKeyTag(session, cc string) string {
+	sum := sha256.Sum256([]byte(strconv.Itoa(len(session)) + ":" + session + "\x00" + cc))
+	return hex.EncodeToString(sum[:])[:8]
+}
+
+// updateEmit 는 보고한 출력 시도 번호와 표지 찾기 커서(cursor - 0 이면 그대로, 앞으로만 옮긴다)를 폴더 잠금 아래 기록에 옮긴다(그사이 UPS 가
+// 더한 번호를 잃지 않게 다시 읽는다).
+func (s *settler) updateEmit(d *privDir, id string, reported []string, cursor int64) error {
 	return withDirLock(d, turnLockWait, func() error {
 		var e emitRecord
 		if err := readTurnJSON(d, id+".emit", &e); err != nil {
 			return err
 		}
 		e.Reported = reported
+		e.Cursor = max(e.Cursor, cursor)
 		return writeTurnJSON(d, id+".emit", e)
 	})
 }
@@ -263,11 +330,12 @@ func (s *settler) updateEmit(d *privDir, id string, reported []string) error {
 const (
 	deliveryOK    = iota // 받았다(응답의 상태를 본다)
 	deliveryDone         // 그 줄은 끝났다(덮임 409 · 없음 404 · 403 끔) - 기록을 지운다
-	deliveryRetry        // 결과 모름(미도달 · 5xx · 모르는 응답) - 기록을 둔다
+	deliveryRetry        // 결과 모름(미도달 · 5xx · 모르는 응답 · 같은 키의 다른 요청) 또는 다른 대화가 훑다 받은 403 · 404 - 기록을 둔다
 )
 
-// postDelivery 는 전달 보고 하나를 보낸다(멱등 키 key).
-func (s *settler) postDelivery(ctx context.Context, d *privDir, id, what, key string, body deliveryReport) (*service.DeliveryResult, int) {
+// postDelivery 는 전달 보고 하나를 보낸다(멱등 키 key). foreign 이면(다른 대화의 훑기) 403 · 404 를 그 대화 몫으로 남긴다(끄지도 닫지도
+// 않는다 - 지금 실행의 주체 · 대화가 아니라서 받은 거절일 수 있다).
+func (s *settler) postDelivery(ctx context.Context, d *privDir, id, what, key string, body deliveryReport, foreign bool) (*service.DeliveryResult, int) {
 	raw, _, err := s.a.cli.do(ctx, http.MethodPost, "/api/v1/deliveries/"+urlPath(id)+"/"+what, body, key)
 	if err == nil {
 		var res service.DeliveryResult
@@ -280,11 +348,15 @@ func (s *settler) postDelivery(ctx context.Context, d *privDir, id, what, key st
 	if !errors.As(err, &ae) {
 		return nil, deliveryRetry
 	}
-	switch ae.Status {
-	case http.StatusForbidden:
+	switch {
+	case foreign && (ae.Status == http.StatusForbidden || ae.Status == http.StatusNotFound):
+		return nil, deliveryRetry
+	case ae.Status == http.StatusForbidden:
 		_ = setTurnOff(d, "deliveries", "403 "+diagCode(ae.Code), s.now())
 		return nil, deliveryDone
-	case http.StatusNotFound, http.StatusConflict:
+	case ae.Status == http.StatusConflict && ae.Code == service.CodeIdempotencyConflict:
+		return nil, deliveryRetry // 같은 키에 다른 본문이 먼저 섰다 - 써졌는지 모른다
+	case ae.Status == http.StatusNotFound, ae.Status == http.StatusConflict:
 		return nil, deliveryDone
 	}
 	return nil, deliveryRetry

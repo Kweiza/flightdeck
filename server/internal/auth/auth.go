@@ -171,8 +171,9 @@ var (
 	secretWordRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(` + secretKeyPattern +
 		`)([ \t]*[:=][ \t]*|[ \t]+)((?:bearer|basic|token)[ \t]+)?[^\s•]+`)
 	// jsonKeyRE 는 따옴표로 감싼 JSON · 사전 키 + `:` 다(붙여 넣은 JSON - {"password":"…"} · {'secret': '…'} · 문자열 안 JSON 의
-	// {\"password\":\"…\"}). 비밀 키인지는 secretJSONKey 가, 값의 끝은 jsonValueEnd 가 가른다.
-	jsonKeyRE = regexp.MustCompile(`(\\?["'])([A-Za-z0-9_\-]{1,64})\\?["'][ \t]*:[ \t]*`)
+	// {\"password\":\"…\"}). 비밀 키인지는 secretJSONKey 가, 값의 끝은 jsonValueEnd 가 가른다. 키 길이에 상한을 두지 않는다 - 상한을 넘는
+	// 긴 키(「…_password」)의 값이 가림을 피했다(RE2 라 길이와 무관하게 선형이다).
+	jsonKeyRE = regexp.MustCompile(`(\\?["'])([A-Za-z0-9_\-]+)\\?["'][ \t]*:[ \t]*`)
 	// bearerRE 는 비밀 낱말 없이 쓴 인증 머리 값(「Bearer <값>」)이다.
 	bearerRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(bearer|basic)[ \t]+[^\s•]+`)
 	// urlUserinfoRE 는 주소의 사용자 정보 비밀번호(scheme://사용자:비밀번호@호스트)다. 사용자 이름 · 호스트는 남긴다.
@@ -260,6 +261,9 @@ func jsonValueEnd(v string) (string, string, int, bool) {
 		}
 		return "", "", end, true
 	}
+	if q == `\"` {
+		return embeddedValueEnd(v)
+	}
 	for i := len(q); i < len(v); i++ {
 		switch {
 		case v[i] == '\n':
@@ -268,6 +272,33 @@ func jsonValueEnd(v string) (string, string, int, bool) {
 			return q, q, i + len(q), true
 		case v[i] == '\\':
 			i++ // 이스케이프한 글자 하나를 건너뛴다
+		}
+	}
+	return q, "", len(v), true
+}
+
+// embeddedValueEnd 는 문자열 안 JSON 의 값(\" 로 연 값 - 바깥 JSON 문자열에 한 번 더 이스케이프된 안쪽 JSON)의 끝이다. 따옴표마다 바로 앞
+// 백슬래시 수 n 으로 가른다: 바깥을 한 겹 풀면 백슬래시 n/2 개(내림)와, n 이 홀수면 글자 「"」가 남는다. n 이 짝수면 그 따옴표는 바깥
+// 문자열을 닫는다(값은 거기까지 - 닫는 꼴 없이). n 이 홀수면 안쪽에 남은 백슬래시 (n-1)/2 개가 짝수일 때만 안쪽 값을 닫고(n = 1 · 5 · 9 …),
+// 홀수면 안쪽에서 이스케이프한 따옴표다(n = 3 · 7 …) - 한 칸씩 건너뛰면 「\\\"」(안쪽의 \")에서 값을 닫아 뒤 글자가 드러났다. 줄은 넘지
+// 않는다(안 닫혔으면 줄 끝까지 - 모자라게보다 넘치게). 순수 함수다.
+func embeddedValueEnd(v string) (string, string, int, bool) {
+	const q = `\"`
+	for i := len(q); i < len(v); i++ {
+		switch v[i] {
+		case '\n':
+			return q, "", i, true
+		case '"':
+			n := 0
+			for j := i - 1; j >= len(q) && v[j] == '\\'; j-- {
+				n++
+			}
+			switch {
+			case n%2 == 0:
+				return q, "", i - n, true // 바깥 문자열이 닫힌다
+			case (n-1)/2%2 == 0:
+				return q, q, i + 1, true // 앞 백슬래시 (n-1) 개는 안쪽 값의 이스케이프한 백슬래시다 - 가림에 든다
+			}
 		}
 	}
 	return q, "", len(v), true

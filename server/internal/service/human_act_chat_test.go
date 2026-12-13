@@ -757,3 +757,51 @@ func TestChatAnswerMultiChoiceRefusesSeparatorInName(t *testing.T) {
 		t.Fatalf("가름 없는 묶음 = %q: %v", res.Outcome, err)
 	}
 }
+
+// 물음 지문(ask_hash): 선택 이름 · 차례 · 세대가 그대로여도 제목 · 질문 · 보기 설명이 바뀌었으면 사람이 본 물음이 아니다 - 409 ask_changed ·
+// 쓰기 0. 물음 아닌 본문(결정 꼴 밖 메모)만 바뀌면 같은 지문이라 그대로 적힌다. 칸을 안 싣는 옛 훅은 대조하지 않는다(섞인 판 - 옛 동작).
+func TestChatAnswerAskHashCatchesAChangedQuestion(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "a", proj)
+	f.askCard(t, "p", "b", proj)
+	f.beat(t, proj)
+	seen := map[string]string{}
+	for _, c := range f.s.NoticeAsks(ownerDevice(), proj, "cc-p").Open {
+		seen[c.Item] = c.AskHash
+	}
+	if seen["a"] == "" || seen["a"] != board.AskHash("t-a", askBody, board.ChoicesOf(askBody)) {
+		t.Fatalf("notices 의 물음 지문 %q", seen["a"])
+	}
+	amend := func(id, body string) {
+		t.Helper()
+		if err := f.st.Tx(ctx(), func(tx *store.Tx) error {
+			_, err := tx.AmendItem("p", id, store.AmendPatch{Body: &body, Reason: "시험 고치기"}, "")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	amend("a", strings.Replace(askBody, "무엇으로 할까", "백업은 언제 할까", 1)) // 보기 이름 · 보기 지문은 그대로
+	in := f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-p", 1)
+	if in.OptsHash != judge.OptsHash(board.ChoicesOf(askBody)) {
+		t.Fatal("시험 전제: 보기 지문이 바뀌면 안 된다")
+	}
+	before := f.marksOf(t, "a")
+	in.AskHash = seen["a"]
+	_, err := actResult(f.s.HumanAct(ownerDevice(), in))
+	wantCode(t, "질문이 바뀐 카드의 옛 답", err, CodeAskChanged)
+	if got := f.marksOf(t, "a"); got != before {
+		t.Errorf("물음 지문 거절이 원장을 썼다 %+v → %+v", before, got)
+	}
+	old := f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-p", 2) // 옛 훅: ask_hash 없음
+	if res, err := actResult(f.s.HumanAct(ownerDevice(), old)); err != nil || res.Outcome != OutcomeChosen {
+		t.Fatalf("물음 지문 없는 옛 훅의 답 = %q: %v, want chosen(대조 안 함)", res.Outcome, err)
+	}
+	amend("b", "메모: 물음과 무관한 줄\n\n"+askBody)
+	kept := f.chatIn(t, "b", board.ActChoose, "가", proj, "cc-p", 3)
+	kept.AskHash = seen["b"]
+	if res, err := actResult(f.s.HumanAct(ownerDevice(), kept)); err != nil || res.Outcome != OutcomeChosen {
+		t.Fatalf("물음 밖 본문만 바뀐 카드의 답 = %q: %v, want chosen", res.Outcome, err)
+	}
+}

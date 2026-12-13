@@ -173,14 +173,14 @@ func TestDeliveryReportsOnlyFromTheTargetConversation(t *testing.T) {
 		{"없는 줄", ownerDevice(), deliveryIn("000000000000", proj, "cc-p"), CodeDeliveryNotFound},
 		{"대화 칸 없음", ownerDevice(), DeliveryInput{ID: d.id, Receipt: judge.ReceiptAction}, CodeDeliveryBadInput},
 	} {
-		_, err := f.s.DeliveryEmitted(c.ctx, c.in)
+		_, err := deliveryEmitted(f.s, c.ctx, c.in)
 		asDeliveryRefusal(t, c.name+"(emitted)", err, c.code)
-		_, err = f.s.DeliveryReceived(c.ctx, c.in)
+		_, err = deliveryReceived(f.s, c.ctx, c.in)
 		asDeliveryRefusal(t, c.name+"(received)", err, c.code)
 	}
 	bad := deliveryIn(d.id, proj, "cc-p")
 	bad.Receipt = "guess"
-	_, err := f.s.DeliveryReceived(ownerDevice(), bad)
+	_, err := deliveryReceived(f.s, ownerDevice(), bad)
 	asDeliveryRefusal(t, "모르는 수령 근거", err, CodeDeliveryBadInput)
 	if got := oneDelivery(t, f.st, "d2"); got != d {
 		t.Fatalf("거절이 전달 줄을 바꿨다 %+v → %+v", d, got)
@@ -224,7 +224,7 @@ func TestDeliveryBadgeAfterThreeEmitsWithoutReceipt(t *testing.T) {
 		if c := kanbanCardOf(t, f.s, "d3"); c.Delivery != nil {
 			t.Fatalf("시도 %d 번에 표지가 섰다: %+v", i-1, c.Delivery)
 		}
-		out, err := f.s.DeliveryEmitted(ownerDevice(), deliveryIn(d.id, proj, "cc-p"))
+		out, err := deliveryEmitted(f.s, ownerDevice(), deliveryIn(d.id, proj, "cc-p"))
 		if err != nil || out.Unchanged || out.Delivery.State != judge.DeliveryEmitted || out.Delivery.EmitCount != int64(i) ||
 			out.Delivery.LastEmitAt.IsZero() {
 			t.Fatalf("시도 %d: %+v %v", i, out, err)
@@ -234,7 +234,7 @@ func TestDeliveryBadgeAfterThreeEmitsWithoutReceipt(t *testing.T) {
 	if c.Delivery == nil || c.Delivery.ID != d.id || c.Delivery.EmitCount != judge.DeliveryBadgeEmits || c.Delivery.LastEmitAt.IsZero() {
 		t.Fatalf("시도 %d 번 뒤 표지 %+v", judge.DeliveryBadgeEmits, c.Delivery)
 	}
-	out, err := f.s.DeliveryReceived(ownerDevice(), deliveryIn(d.id, proj, "cc-p"))
+	out, err := deliveryReceived(f.s, ownerDevice(), deliveryIn(d.id, proj, "cc-p"))
 	if err != nil || out.Unchanged || out.Delivery.State != judge.DeliveryReceived || out.Delivery.Receipt != judge.ReceiptTranscript ||
 		out.Delivery.SettledAt.IsZero() || out.CloseSkipped != "" {
 		t.Fatalf("수령 %+v %v", out, err)
@@ -252,10 +252,10 @@ func TestDeliveryBadgeAfterThreeEmitsWithoutReceipt(t *testing.T) {
 	row := oneDelivery(t, f.st, "d3")
 	for _, do := range []func() (DeliveryResult, error){
 		func() (DeliveryResult, error) {
-			return f.s.DeliveryEmitted(ownerDevice(), deliveryIn(d.id, proj, "cc-p"))
+			return deliveryEmitted(f.s, ownerDevice(), deliveryIn(d.id, proj, "cc-p"))
 		},
 		func() (DeliveryResult, error) {
-			return f.s.DeliveryReceived(ownerDevice(), deliveryIn(d.id, proj, "cc-p"))
+			return deliveryReceived(f.s, ownerDevice(), deliveryIn(d.id, proj, "cc-p"))
 		},
 	} {
 		if again, err := do(); err != nil || !again.Unchanged || again.Delivery.State != judge.DeliveryReceived {
@@ -294,7 +294,7 @@ func TestDeliveryReceiptClosesAnAskCardInOneTx(t *testing.T) {
 
 	reached := false
 	f.s.deliveryCloseGap = func() error { reached = true; return errors.New("닫기 앞에서 끊김") }
-	if _, err := f.s.DeliveryReceived(ownerDevice(), deliveryIn(d.id, proj, "cc-p")); err == nil || !reached {
+	if _, err := deliveryReceived(f.s, ownerDevice(), deliveryIn(d.id, proj, "cc-p")); err == nil || !reached {
 		t.Fatalf("끊긴 수령이 성공했다(끼움 닿음 %v): %v", reached, err)
 	}
 	f.s.deliveryCloseGap = nil
@@ -305,7 +305,7 @@ func TestDeliveryReceiptClosesAnAskCardInOneTx(t *testing.T) {
 		t.Fatalf("끊긴 수령이 카드를 닫았다(%s)", it.State)
 	}
 
-	out, err := f.s.DeliveryReceived(ownerDevice(), deliveryIn(d.id, proj, "cc-p"))
+	out, err := deliveryReceived(f.s, ownerDevice(), deliveryIn(d.id, proj, "cc-p"))
 	if err != nil || out.Unchanged || out.Delivery.State != judge.DeliveryClosed || out.CloseSkipped != "" {
 		t.Fatalf("수령 %+v %v", out, err)
 	}
@@ -313,7 +313,7 @@ func TestDeliveryReceiptClosesAnAskCardInOneTx(t *testing.T) {
 		t.Fatalf("수령 뒤 묻기 카드 %s, want done", it.State)
 	}
 	before := inboxLedger(t, f.st)
-	if again, err := f.s.DeliveryReceived(ownerDevice(), deliveryIn(d.id, proj, "cc-p")); err != nil || !again.Unchanged ||
+	if again, err := deliveryReceived(f.s, ownerDevice(), deliveryIn(d.id, proj, "cc-p")); err != nil || !again.Unchanged ||
 		again.Delivery.State != judge.DeliveryClosed {
 		t.Fatalf("같은 수령의 되풀이 %+v %v", again, err)
 	}
@@ -325,7 +325,7 @@ func TestDeliveryReceiptClosesAnAskCardInOneTx(t *testing.T) {
 	if _, err := f.st.ClaimItem(ctx(), "p", "held", proj, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	out, err = f.s.DeliveryReceived(ownerDevice(), deliveryIn(h.id, proj, "cc-p"))
+	out, err = deliveryReceived(f.s, ownerDevice(), deliveryIn(h.id, proj, "cc-p"))
 	if err != nil || out.Delivery.State != judge.DeliveryReceived || out.CloseSkipped == "" {
 		t.Fatalf("쥔 묻기 카드의 수령 %+v %v, want received + 까닭", out, err)
 	}
@@ -344,7 +344,7 @@ func TestHandoffReassignsTheOpenDelivery(t *testing.T) {
 	f.beat(t, far)
 	f.chooseOn(t, "p", "d4", "가")
 	old := oneDelivery(t, f.st, "d4")
-	if _, err := f.s.DeliveryEmitted(ownerDevice(), deliveryIn(old.id, proj, "cc-p")); err != nil {
+	if _, err := deliveryEmitted(f.s, ownerDevice(), deliveryIn(old.id, proj, "cc-p")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.hand(ctx(), far, "cc-f", "", handCard(t, f.st, "d4")); err != nil {
@@ -367,12 +367,12 @@ func TestHandoffReassignsTheOpenDelivery(t *testing.T) {
 		t.Fatalf("새 대화의 deliveries %v, want [%s]", deliveryIDs(a), ds[1].id)
 	}
 	before := inboxLedger(t, f.st)
-	_, err := f.s.DeliveryReceived(ownerDevice(), deliveryIn(old.id, proj, "cc-p"))
+	_, err := deliveryReceived(f.s, ownerDevice(), deliveryIn(old.id, proj, "cc-p"))
 	asDeliveryRefusal(t, "덮인 줄의 늦은 수령", err, CodeDeliverySuperseded)
 	if after := inboxLedger(t, f.st); after != before || !slices.Equal(deliveriesOf(t, f.st, "d4"), ds) {
 		t.Fatalf("덮인 줄의 수령이 썼다(%s → %s)", before, after)
 	}
-	if out, err := f.s.DeliveryReceived(farDevice(), deliveryIn(ds[1].id, far, "cc-f")); err != nil ||
+	if out, err := deliveryReceived(f.s, farDevice(), deliveryIn(ds[1].id, far, "cc-f")); err != nil ||
 		out.Delivery.State != judge.DeliveryReceived {
 		t.Fatalf("새 대화의 수령 %+v %v", out, err)
 	}
@@ -446,7 +446,7 @@ func TestReaskSupersedesTheOldAnswersDelivery(t *testing.T) {
 		t.Fatalf("다시 묻기 뒤에도 옛 답이 실린다 %v", deliveryIDs(a))
 	}
 	before := deliveriesOf(t, f.st, "rb")
-	_, err := f.s.DeliveryReceived(ownerDevice(), deliveryIn(old.id, proj, "cc-p"))
+	_, err := deliveryReceived(f.s, ownerDevice(), deliveryIn(old.id, proj, "cc-p"))
 	asDeliveryRefusal(t, "다시 물은 뒤 옛 줄의 수령", err, CodeDeliverySuperseded)
 	if it := f.itemOf(t, "rb"); it.State.Closed() || !slices.Equal(deliveriesOf(t, f.st, "rb"), before) {
 		t.Fatalf("옛 줄의 수령이 썼다(카드 %s)", it.State)
@@ -457,7 +457,7 @@ func TestReaskSupersedesTheOldAnswersDelivery(t *testing.T) {
 	if n := countRows(t, f.st, `SELECT count(*) FROM answer_delivery WHERE id = $1 AND turn <> $2`, old.id, lastTurnOf(t, f.st, "p", "rb")); n != 1 {
 		t.Fatal("전제: 옛 줄의 차례가 다시 물은 카드의 지금 차례와 다르지 않다")
 	}
-	_, err = f.s.DeliveryReceived(ownerDevice(), deliveryIn(old.id, proj, "cc-p"))
+	_, err = deliveryReceived(f.s, ownerDevice(), deliveryIn(old.id, proj, "cc-p"))
 	asDeliveryRefusal(t, "열린 채 남은 지난 차례 줄의 수령", err, CodeDeliverySuperseded)
 	if it := f.itemOf(t, "rb"); it.State.Closed() {
 		t.Fatalf("지난 차례 줄의 수령이 다시 물은 카드를 닫았다(%s)", it.State)
@@ -544,7 +544,7 @@ func TestHandoffKeepsTheLineAlreadyAtTheNewAsker(t *testing.T) {
 	f.chooseOn(t, "p", "h2", "가")
 	d := oneDelivery(t, f.st, "h2")
 	rawExec(t, f.st, `UPDATE answer_delivery SET machine_id = 'm2', cc_session_id = 'cc-f' WHERE id = '`+d.id+`'`)
-	if out, err := f.s.DeliveryEmitted(farDevice(), deliveryIn(d.id, far, "cc-f")); err != nil || out.Delivery.EmitCount != 1 {
+	if out, err := deliveryEmitted(f.s, farDevice(), deliveryIn(d.id, far, "cc-f")); err != nil || out.Delivery.EmitCount != 1 {
 		t.Fatalf("전제: 받을 대화의 출력 시도 %+v %v", out, err)
 	}
 	if _, err := f.hand(ctx(), far, "cc-f", "", handCard(t, f.st, "h2")); err != nil {
@@ -577,7 +577,7 @@ func TestMoveKeepsTheSameTurnsDelivery(t *testing.T) {
 		state != judge.DeliverySuperseded {
 		t.Fatalf("옮긴 뒤 지난 차례의 줄 %s %v, want superseded", state, err)
 	}
-	if out, err := f.s.DeliveryReceived(ownerDevice(), deliveryIn(d.id, proj, "cc-p")); err != nil ||
+	if out, err := deliveryReceived(f.s, ownerDevice(), deliveryIn(d.id, proj, "cc-p")); err != nil ||
 		out.Delivery.State != judge.DeliveryReceived {
 		t.Fatalf("옮긴 자리의 수령 %+v %v", out, err)
 	}
@@ -597,5 +597,61 @@ func TestNoticeAsksClipsDeliveriesAtTheCap(t *testing.T) {
 		if len(a.Deliveries) != want || a.DeliveriesTruncated != trunc {
 			t.Fatalf("줄 %d 개일 때 deliveries %d 개 · 잘림 %v, want %d · %v", i+1, len(a.Deliveries), a.DeliveriesTruncated, want, trunc)
 		}
+	}
+}
+
+// deliveryEmitted · deliveryReceived 는 멱등 키 없는 보고의 결과다(업무 Tx 멱등의 재생 몫은 TestDeliveryReportIdempotentInTheTx).
+func deliveryEmitted(s *Service, ctx context.Context, in DeliveryInput) (DeliveryResult, error) {
+	out, err := s.DeliveryEmitted(ctx, in)
+	return out.Result, err
+}
+
+func deliveryReceived(s *Service, ctx context.Context, in DeliveryInput) (DeliveryResult, error) {
+	out, err := s.DeliveryReceived(ctx, in)
+	return out.Result, err
+}
+
+// 전달 보고의 멱등은 업무 Tx 가 정본이다(/act 와 같은 꼴): 같은 키 · 같은 요청은 첫 응답 바이트 재생이고 시도 수를 두 번 세지 않는다, 같은
+// 키의 다른 요청은 409, 재생도 지금 대화 증명(deliveryOfMine)을 먼저 지난다 - 증명이 안 서는 주체의 같은 키는 옛 성공이 아니라 403 이다.
+func TestDeliveryReportIdempotentInTheTx(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "di", proj)
+	f.beat(t, proj)
+	f.chooseOn(t, "p", "di", "가")
+	d := oneDelivery(t, f.st, "di")
+	in := deliveryIn(d.id, proj, "cc-p")
+	in.Idem = TxIdem{Key: "k-emit", FP: "fp-emit", ContentType: "application/json; charset=utf-8", TTL: time.Hour, Max: 64}
+	first, err := f.s.DeliveryEmitted(ownerDevice(), in)
+	if err != nil || first.Replayed || first.Result.Delivery.EmitCount != 1 {
+		t.Fatalf("첫 출력 시도 %+v %v", first, err)
+	}
+	again, err := f.s.DeliveryEmitted(ownerDevice(), in)
+	if err != nil || !again.Replayed || string(again.Body) != string(first.Body) || again.Status != first.Status {
+		t.Fatalf("같은 키의 재시도 %+v %v - 첫 응답 바이트 재생이어야 한다", again, err)
+	}
+	if got := oneDelivery(t, f.st, "di"); got.emits != 1 {
+		t.Fatalf("같은 키 두 번에 시도 수 %d, want 1", got.emits)
+	}
+	other := in
+	other.Idem.FP = "fp-other"
+	var ce *HumanActConflictError
+	if _, err := f.s.DeliveryEmitted(ownerDevice(), other); !errors.As(err, &ce) || ce.Code != CodeIdempotencyConflict {
+		t.Fatalf("같은 키 · 다른 요청 %T %v, want idempotency_conflict", err, err)
+	}
+	if _, err := f.s.DeliveryEmitted(farDevice(), in); err == nil {
+		t.Fatal("증명이 안 서는 주체의 같은 키가 옛 성공을 재생했다")
+	} else {
+		asDeliveryRefusal(t, "남의 기계의 같은 키", err, CodeDeliveryForbidden)
+	}
+	rin := in
+	rin.Idem = TxIdem{Key: "k-recv", FP: "fp-recv", ContentType: "application/json; charset=utf-8", TTL: time.Hour, Max: 64}
+	got, err := f.s.DeliveryReceived(ownerDevice(), rin)
+	if err != nil || got.Replayed || got.Result.Delivery.State != judge.DeliveryReceived {
+		t.Fatalf("수령 %+v %v", got, err)
+	}
+	re, err := f.s.DeliveryReceived(ownerDevice(), rin)
+	if err != nil || !re.Replayed || string(re.Body) != string(got.Body) || re.Result.Unchanged {
+		t.Fatalf("같은 키의 수령 재시도 %+v %v - 첫 응답(unchanged 아님) 재생이어야 한다", re, err)
 	}
 }

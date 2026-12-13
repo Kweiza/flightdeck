@@ -31,8 +31,10 @@ import (
 //   멱등 키 · **같은 바이트**(처음 보낸 본문을 .try 에 적고 재시도는 그것을 그대로 - 재시도마다 개정 · 열을 다시 읽으면 첫 시도가 커밋된
 //   뒤의 재시도가 idempotency_conflict 로 떨어졌다). 결과 모름(미도달 · 5xx · 응답을 못 읽음 · idempotency_conflict)은 결과 파일 없이 두고
 //   다음 정산자가 같은 키 · 같은 본문으로 다시 보낸다 - 시도 settleTriesMax 번 · 접수 뒤 settleRetryAge 까지, 넘으면 unknown 으로 닫는다.
-// ★ /act 의 기대값: 차례(view.turn) · 세대 · 보기 지문 · 후보 토큰은 **보강 스냅숏**(사람이 답한 물음)의 값, 개정 · 열 · 사람 상태는 **정산
-//   직전에 다시 읽은** 값이다 - 모델이 그 턴에 본문을 고치거나 열을 옮겨도 사람이 본 물음은 그대로다. 보기가 바뀌었으면 보기 지문이 거른다.
+// ★ /act 의 기대값: 차례(view.turn) · 세대 · 보기 지문 · 물음 지문 · 후보 토큰은 **보강 스냅숏**(사람이 답한 물음)의 값, 개정 · 열 · 사람
+//   상태는 **정산 직전에 다시 읽은** 값이다 - 모델이 그 턴에 본문을 고치거나 열을 옮겨도 사람이 본 물음은 그대로다. 보기가 바뀌었으면 보기
+//   지문이, 선택 이름 · 차례는 그대로인데 제목 · 질문 · 보기 설명이 바뀌었으면 물음 지문(ask_hash - 서버가 지금 카드와 맞댄다, 409
+//   ask_changed)이 거른다. 개정은 물음 아닌 본문 고치기 · 꼬리표에도 오르므로 기대값으로 쓰지 않는다.
 // ★ /act 의 403 이면 그 대화의 채팅 답을 turnOffTTL 동안 끈다(chat.off - 공용 토큰 배포는 늘 403 이다). 정산 직전 카드 읽기(GET)의 403 은
 //   끄지 않는다(그 기록만 refused). 같은 동작을 이미 한 번 보낸 기록(.try 에 본문 있음)의 403 은 「안 써짐」이 아니다(첫 시도가 커밋된 뒤
 //   /clear 로 대화 증명이 바뀐 재시도일 수 있다) - 결과 모름(unknown)으로 닫는다.
@@ -101,13 +103,16 @@ type turnTry struct {
 	Bodies map[string]actReq `json:"bodies,omitempty"`
 }
 
-// settler 는 정산 한 벌의 재료다: 서버(그 이름의 접수 폴더 묶음)와 지금 능력 표지.
+// settler 는 정산 한 벌의 재료다: 서버(그 이름의 접수 폴더 묶음), 지금 능력 표지, 이 실행의 서버 · 토큰 지문(endpointPrint - 같은 지문의
+// 기록만 정산 · 보고한다), 이 자식을 띄운 대화(own - 그 밖의 대화 기록은 「남의 대화」다: 받은 403 · 404 로 닫거나 끄지 않는다).
 type settler struct {
-	a      *App
-	state  string
-	server string
-	caps   chatCaps
-	now    func() time.Time
+	a        *App
+	state    string
+	server   string
+	caps     chatCaps
+	endpoint string
+	own      string
+	now      func() time.Time
 }
 
 // settleSpawn 은 UPS 가 정산 자식을 띄우는 자리다(운영은 spawnDetached - 시험 바이너리는 TestMain 이 막고 시험마다 바꾼다).
@@ -136,7 +141,7 @@ func (a *App) runSettle(ctx context.Context, args []string) int {
 	}
 	ctx, cancel := context.WithTimeout(ctx, settleChildDeadline)
 	defer cancel()
-	s := &settler{a: a, state: agentRoot(a.env, homeDir(a.env)), server: *server, now: a.now}
+	s := &settler{a: a, state: agentRoot(a.env, homeDir(a.env)), server: *server, endpoint: endpointPrint(a.cli.Endpoint), own: *cc, now: a.now}
 	if !s.loadCaps(ctx) {
 		return 0
 	}
@@ -203,38 +208,40 @@ func (s *settler) settleRecord(ctx context.Context, d *privDir, seq string) stri
 
 // settleTurn 은 settleRecord 에 「기록 잠금을 남이 쥐어 건너뛰었다」(busy)를 더한 것이다 - Stop 자식이 잠깐 뒤 한 번 더 볼 기록을 가른다.
 func (s *settler) settleTurn(ctx context.Context, d *privDir, seq string) (result string, busy bool) {
-	release, ok := lockTurn(d, seq, s.now())
+	l, ok := takeTurnLock(d, seq, s.now())
 	if !ok {
 		_, err := d.stat(seq + ".lock")
 		return "", err == nil
 	}
-	defer release()
-	return s.settleLocked(ctx, d, seq), false
+	defer l.release()
+	return s.settleLocked(ctx, d, seq, l), false
 }
 
-// settleLocked 는 잠금 안에서 기록 seq 하나를 정산한다(settleRecord).
-func (s *settler) settleLocked(ctx context.Context, d *privDir, seq string) string {
+// settleLocked 는 잠금 l 안에서 기록 seq 하나를 정산한다(settleRecord). 접수한 실행과 서버 · 토큰 지문(endpointPrint)이 다른 기록은 건드리지
+// 않는다(그 지문의 실행이 정산한다 - 오래 남으면 가지치기가 로컬로 닫는다). 결과를 적기 직전에 잠금이 아직 제 것인지 다시 잰다(l.held -
+// 낡은 잠금 걷기가 제자리로 못 되돌린 틈에 남이 새로 쥐었으면 그 정산자에게 맡기고 아무것도 안 적는다).
+func (s *settler) settleLocked(ctx context.Context, d *privDir, seq string, l *turnLock) string {
 	if _, err := d.stat(seq + ".settled.json"); err == nil {
 		return ""
 	}
 	var rec turnIntake
-	if readTurnJSON(d, seq+".in.json", &rec) != nil || rec.Seq != seq {
+	if readTurnJSON(d, seq+".in.json", &rec) != nil || rec.Seq != seq || rec.Endpoint != s.endpoint {
 		return ""
 	}
 	var en turnEnrich
 	var out turnSettled
 	switch err := readTurnJSON(d, seq+".asks.json", &en); {
 	case err == nil && en.Seq == seq:
-		out = s.decide(ctx, d, rec, en)
+		out = s.decide(ctx, d, rec, en, l)
 	case errors.Is(err, os.ErrNotExist):
 		if s.now().Sub(turnSeqTime(seq)) < sweepAge {
 			return ""
 		}
-		out = s.settleBare(ctx, d, rec)
+		out = s.settleBare(ctx, d, rec, l)
 	default:
 		return ""
 	}
-	if out.Result == "" {
+	if out.Result == "" || !l.held() {
 		return ""
 	}
 	if err := writeSettled(d, seq, out, s.now()); err != nil {
@@ -283,8 +290,13 @@ func actsOf(m judge.ChatMatch) []chatAct {
 	return out
 }
 
-// decide 는 기록 하나의 정산이다(잠금 안).
-func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en turnEnrich) turnSettled {
+// decide 는 기록 하나의 정산이다(잠금 l 안). 다른 대화의 기록(rec.CC 가 이 자식의 대화가 아님 - 기기 훑기)이 받은 403 · 404 는 결과 모름으로
+// 남긴다(닫지도 그 대화의 채팅 답을 끄지도 않는다 - 시도 수에는 든다).
+func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en turnEnrich, l *turnLock) turnSettled {
+	foreign := rec.CC != s.own
+	foreignRefusal := func(status int) bool {
+		return foreign && (status == http.StatusForbidden || status == http.StatusNotFound)
+	}
 	if en.Wait != "" && en.Chat {
 		var st waitState
 		switch en, st = s.resolveWait(ctx, d, rec, en); st {
@@ -324,8 +336,8 @@ func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en tur
 			var built bool
 			if body, built, status = s.actBody(ctx, rec, en, act, &r); !built {
 				out.Targets = append(out.Targets, r)
-				if status == 0 || status >= 500 {
-					return turnSettled{} // 카드를 못 읽음(결과 모름) - 다음 정산자가 다시
+				if status == 0 || status >= 500 || foreignRefusal(status) {
+					return turnSettled{} // 카드를 못 읽음(결과 모름) · 남의 대화가 받은 거절 - 다음 정산자가 다시
 				}
 				if out.Result == settledWritten {
 					out.Result = settledRefused // 카드 읽기의 4xx(403 포함)는 이 기록만 거절이다 - 기능을 끄지 않는다
@@ -333,15 +345,15 @@ func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en tur
 				continue
 			}
 			try.Bodies[key] = body
-			if err := writeTurnJSON(d, rec.Seq+".try", try); err != nil {
-				return turnSettled{} // 본문을 못 적으면 보내지 않는다(재시도가 같은 바이트를 못 낸다)
+			if !l.held() || writeTurnJSON(d, rec.Seq+".try", try) != nil {
+				return turnSettled{} // 본문을 못 적으면(잠금을 잃었으면) 보내지 않는다(재시도가 같은 바이트를 못 낸다)
 			}
 		}
 		status := s.postAct(ctx, act.t.Item, body, key, &r)
 		out.Targets = append(out.Targets, r)
 		switch {
-		case status == 0 || status >= 500:
-			return turnSettled{} // 결과 모름 - 같은 키 · 같은 본문으로 다음 정산자가 다시 보낸다
+		case status == 0 || status >= 500 || foreignRefusal(status):
+			return turnSettled{} // 결과 모름 · 남의 대화가 받은 거절 - 같은 키 · 같은 본문으로 다음 정산자가 다시 보낸다
 		case status == http.StatusForbidden:
 			if sent {
 				out.Result = settledUnknown
@@ -513,6 +525,7 @@ type actReq struct {
 	Seq                int64   `json:"seq"`
 	ExpectMark         *int64  `json:"expect_mark"`
 	OptsHash           string  `json:"opts_hash"`
+	AskHash            string  `json:"ask_hash,omitempty"`
 	Candidate          string  `json:"candidate,omitempty"`
 	TakeQueue          bool    `json:"take_queue,omitempty"`
 }
@@ -563,7 +576,7 @@ func (s *settler) actBody(ctx context.Context, rec turnIntake, en turnEnrich, ac
 	body := actReq{Project: act.t.Project, Action: act.action, ExpectedRev: &view.Rev, ExpectedColumn: &view.Column,
 		ExpectedTurn: &turn, ExpectedHumanState: &view.HumanState, Choice: act.t.Choice, Via: model.HumanActViaChat,
 		Interp: act.interp, Quote: judge.QuoteSnippet(rec.Text, en.Match.Span, judge.QuoteRunes), Session: en.Session,
-		SessionCC: en.SessionCC, Seq: turnSeqNum(rec.Seq), ExpectMark: &mark, OptsHash: act.t.OptsHash, Candidate: act.candidate,
+		SessionCC: en.SessionCC, Seq: turnSeqNum(rec.Seq), ExpectMark: &mark, OptsHash: act.t.OptsHash, AskHash: card.AskHash, Candidate: act.candidate,
 		TakeQueue: act.t.Queue && act.action != board.ActCandidate}
 	return body, true, http.StatusOK
 }
@@ -653,18 +666,30 @@ func (s *settler) sweep(ctx context.Context, skip string) {
 	}
 	defer root.close()
 	done, now := 0, s.now()
-	for _, o := range readOpenIndex(root) {
+	indexed := readOpenIndex(root)
+	work := append(indexed, rescanFolders(root, indexed, now)...)
+	for _, o := range work {
 		if done >= sweepMax || ctx.Err() != nil {
 			break
 		}
-		if o.CC+"/"+o.Seq == skip || now.Sub(turnSeqTime(o.Seq)) < sweepAge {
+		if o.CC+"/"+o.Seq == skip && o.Emit == "" || now.Sub(turnSeqTime(o.Seq)) < sweepAge {
 			continue
 		}
 		d, err := checkDirAt(root, o.CC)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				_ = openIndexDrop(s.state, s.server, o.CC, o.Seq)
+				if o.Emit != "" {
+					_ = openIndexDropEmit(s.state, s.server, o.CC, o.Emit)
+				}
 			}
+			continue
+		}
+		if o.Emit != "" {
+			if s.sweepEmit(ctx, d, o) {
+				done++
+			}
+			d.close()
 			continue
 		}
 		_, inErr := d.stat(o.Seq + ".in.json")
@@ -686,22 +711,56 @@ func (s *settler) sweep(ctx context.Context, skip string) {
 	}
 }
 
+// sweepEmit 은 훑기의 출력 시도 줄 o 하나를 보고한다(전달 보고가 켜졌을 때). .emit 이 없어졌으면(보고가 끝남 · 가지치기) 줄을 뺀다. 보고를
+// 해 봤으면 참이다(훑기 상한 sweepMax 에 든다).
+func (s *settler) sweepEmit(ctx context.Context, d *privDir, o openRef) bool {
+	if _, err := d.stat(o.Emit + ".emit"); errors.Is(err, os.ErrNotExist) {
+		_ = openIndexDropEmit(s.state, s.server, o.CC, o.Emit)
+		return false
+	}
+	if !s.deliveryOn(d) {
+		return false
+	}
+	s.reportDelivery(ctx, d, o.Emit)
+	if _, err := d.stat(o.Emit + ".emit"); errors.Is(err, os.ErrNotExist) {
+		_ = openIndexDropEmit(s.state, s.server, o.CC, o.Emit)
+	}
+	return true
+}
+
 // spawnSettle 은 이번 접수의 정산 자식을 띄운다(기다리지 않는다). 자식은 같은 저장소 자리(dir)에서 떠 같은 서버를 고른다.
 func (a *App) spawnSettle(server, cc, seq, dir string) {
 	a.spawnSettleArgs([]string{"--server", server, "--cc", cc, "--seq", seq}, dir)
 }
 
 // startSweep 은 SessionStart 가 이 기기의 밀린 기록 훑기 자식을 띄운다(`--sweep` - 기다리지 않는다). 판정은 로컬뿐이다(정산 색인에 접수
-// 뒤 sweepAge 넘은 줄이 있나) - 이 대화의 cc 와 무관하다: 답하고 창을 닫아 다시 열지 않는 대화의 기록을 다른 대화의 시작이 잇는다.
+// 뒤 sweepAge 넘은 줄이 있나) - 이 대화의 cc 와 무관하다: 답하고 창을 닫아 다시 열지 않는 대화의 기록을 다른 대화의 시작이 잇는다. 기기
+// 단위 문턱: 마지막으로 띄운 지 sweepAge 안이면 안 띄운다(sweep.at - 창 여럿이 한꺼번에 열려도 훑기 자식은 하나다).
 func (a *App) startSweep(dir string) {
 	server := a.cli.Endpoint.Server
 	if !agentSupported || a.harness != model.HarnessClaude || JudgeServerName(server) != nil || a.cli.Endpoint.Refuse != "" {
 		return
 	}
-	if !openIndexDue(agentRoot(a.env, homeDir(a.env)), server, a.now()) {
+	state, now := agentRoot(a.env, homeDir(a.env)), a.now()
+	if !openIndexDue(state, server, now) || !sweepMarkDue(state, server, now) {
 		return
 	}
 	a.spawnSettleArgs([]string{"--server", server, "--sweep"}, dir)
+}
+
+// sweepMarkDue 는 SessionStart 훑기의 기기 단위 문턱이다: 마지막으로 띄운 때(서버 폴더의 sweep.at)가 sweepAge 안이면 거짓, 아니면 지금
+// 시각을 적고 참이다(못 적으면 거짓 - 문턱을 못 세우면 띄우지 않는다, 다음 UPS 자식의 훑기가 잇는다).
+func sweepMarkDue(state, server string, now time.Time) bool {
+	root, err := turnRoot(state, server)
+	if err != nil {
+		return false
+	}
+	defer root.close()
+	var at time.Time
+	if readTurnJSON(root, sweepMarkFile, &at) == nil && now.Sub(at) < sweepAge && !at.After(now.Add(time.Minute)) {
+		return false
+	}
+	return writeTurnJSON(root, sweepMarkFile, now.UTC()) == nil
 }
 
 // spawnSettleArgs 는 정산 자식 하나를 띄운다(UPS · Stop 이 같은 한 자리 - 인자는 고르는 몫만).

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,8 +29,11 @@ const (
 	turnScrapAge    = time.Hour          // Stop 의 일 파일 · 잠금 무덤 · 임시 파일의 수명(자식 기한 settleChildDeadline 을 넉넉히 넘는다)
 	pruneRemoveMax  = 256                // 가지치기 한 번에 지우는 파일 수
 	pruneIdleMax    = 4                  // 훑기 한 번에 가지치기하는 잠잠한 대화 폴더 수
-	openIndexMax    = 512                // 정산 색인의 줄 수(넘으면 오래된 것부터 뺀다 - 그 대화의 Stop 자식은 여전히 정산한다)
+	openIndexMax    = 512                // 정산 색인의 줄 수(넘으면 오래된 것부터 뺀다 - 그 기록은 훑기의 폴더 다시 찾기 rescanFolders 가 찾는다)
 	openIndexFile   = "open.json"
+	rescanDirs      = 4             // 훑기 한 번에 다시 찾는 대화 폴더 수(rescanFolders - 커서로 돌아가며 모든 폴더에 닿는다)
+	rescanFile      = "rescan.json" // 폴더 다시 찾기의 커서(마지막으로 본 대화 폴더 이름)
+	sweepMarkFile   = "sweep.at"    // SessionStart 가 훑기 자식을 마지막으로 띄운 때(파일 시각 - 기기 단위 문턱 sweepAge)
 )
 
 // settledExpired 는 미정산인 채 turnKeepAge 를 넘어 지운 기록의 표지다(지우기 직전에 쓴다).
@@ -77,10 +81,17 @@ func convWork(d *privDir) bool {
 
 // ── 정산 색인 ──
 
-// openRef 는 정산 색인 한 줄이다(사람 출처 미정산 기록 - 보강이 아직 없는 것 포함).
+// openRef 는 정산 색인 한 줄이다: 사람 출처 미정산 기록(보강이 아직 없는 것 포함 - Emit 빈 글) 또는 보고할 보드 답 출력 시도(Emit = 전달
+// 줄 id, Seq = 그 보드 답을 실은 접수 - 나이를 그 번호로 잰다). 출력 시도도 색인에 오른다 - 보드 답을 실은 뒤 보고 자식이 죽고 그 창이
+// 닫혀도 다른 대화의 훑기가 수령 · 닫기를 잇는다.
+//
+// ★ 섞인 판: Emit 을 모르는 옛 판은 출력 시도 줄을 같은 (cc, seq) 의 접수 줄로 읽는다 - 그 접수는 정산됐으니 옛 훑기가 줄을 빼고, 옛 판이
+//
+//	색인을 다시 쓰면 Emit 이 빠진다. 그 출력 시도는 .emit 파일로 남아 새 판 훑기의 폴더 다시 찾기(rescanFolders)가 잇는다.
 type openRef struct {
-	CC  string `json:"cc"`
-	Seq string `json:"seq"`
+	CC   string `json:"cc"`
+	Seq  string `json:"seq"`
+	Emit string `json:"emit,omitempty"`
 }
 
 type openIndex struct {
@@ -96,7 +107,7 @@ func readOpenIndex(root *privDir) []openRef {
 	}
 	out := ix.Open[:0]
 	for _, o := range ix.Open {
-		if ccShape.MatchString(o.CC) && turnSeqShape(o.Seq) {
+		if ccShape.MatchString(o.CC) && turnSeqShape(o.Seq) && (o.Emit == "" || deliveryIDShape(o.Emit)) {
 			out = append(out, o)
 		}
 	}
@@ -122,27 +133,46 @@ func editOpenIndex(state, server string, edit func([]openRef) []openRef) error {
 
 // openIndexAdd 는 정산할 기록 하나를 색인에 올린다.
 func openIndexAdd(state, server, cc, seq string) error {
+	return openIndexPut(state, server, openRef{CC: cc, Seq: seq})
+}
+
+// openIndexAddEmit 은 보고할 보드 답 출력 시도(전달 줄 id, 실은 접수 seq)를 색인에 올린다(같은 id 는 한 줄 - 가장 늦게 실은 접수로).
+func openIndexAddEmit(state, server, cc, seq, id string) error {
 	return editOpenIndex(state, server, func(open []openRef) []openRef {
-		for _, o := range open {
-			if o.CC == cc && o.Seq == seq {
-				return open
-			}
-		}
-		return append(open, openRef{CC: cc, Seq: seq})
+		return append(dropRef(open, openRef{CC: cc, Emit: id}), openRef{CC: cc, Seq: seq, Emit: id})
 	})
 }
 
-// openIndexDrop 은 기록 하나를 색인에서 뺀다(정산했거나 기록이 없어졌다).
-func openIndexDrop(state, server, cc, seq string) error {
+// openIndexPut 은 줄 o 를 색인에 올린다(같은 줄이 있으면 그대로).
+func openIndexPut(state, server string, o openRef) error {
 	return editOpenIndex(state, server, func(open []openRef) []openRef {
-		out := open[:0]
-		for _, o := range open {
-			if o.CC != cc || o.Seq != seq {
-				out = append(out, o)
-			}
+		if slices.Contains(open, o) {
+			return open
 		}
-		return out
+		return append(open, o)
 	})
+}
+
+// openIndexDrop 은 기록 하나를 색인에서 뺀다(정산했거나 기록이 없어졌다). 같은 번호의 출력 시도 줄은 남긴다.
+func openIndexDrop(state, server, cc, seq string) error {
+	return editOpenIndex(state, server, func(open []openRef) []openRef { return dropRef(open, openRef{CC: cc, Seq: seq}) })
+}
+
+// openIndexDropEmit 은 출력 시도 줄 하나(대화 cc 의 전달 줄 id)를 색인에서 뺀다(보고가 끝났거나 .emit 이 없어졌다).
+func openIndexDropEmit(state, server, cc, id string) error {
+	return editOpenIndex(state, server, func(open []openRef) []openRef { return dropRef(open, openRef{CC: cc, Emit: id}) })
+}
+
+// dropRef 는 open 에서 key 에 맞는 줄을 뺀 것이다: Emit 이 있으면 (cc, emit) 출력 시도 줄, 없으면 (cc, seq) 접수 줄. 순수 함수다.
+func dropRef(open []openRef, key openRef) []openRef {
+	out := open[:0]
+	for _, o := range open {
+		hit := o.CC == key.CC && (key.Emit != "" && o.Emit == key.Emit || key.Emit == "" && o.Emit == "" && o.Seq == key.Seq)
+		if !hit {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 // openIndexDue 는 색인에 훑을 때가 된(접수 뒤 sweepAge 넘은) 기록이 있나다 - UPS 가 할 일 없는 프롬프트에도 자식을 띄울지 가른다.
@@ -158,6 +188,89 @@ func openIndexDue(state, server string, now time.Time) bool {
 		}
 	}
 	return false
+}
+
+// rescanCursor 는 폴더 다시 찾기의 커서다.
+type rescanCursor struct {
+	V     int    `json:"v"`
+	After string `json:"after"`
+}
+
+// rescanFolders 는 서버 폴더 root 아래 대화 폴더를 커서(rescan.json) 다음부터 rescanDirs 개 돌며(끝에 닿으면 앞으로 돈다) 색인 밖에 남은
+// 일을 다시 찾는다: 접수 뒤 sweepAge 넘은 미정산 사람 출처 기록(색인 상한 openIndexMax 에서 밀려난 줄 · 색인 쓰기를 놓친 기록)과 출력 시도
+// 기록(.emit - 옛 판이 색인에서 뺀 줄). indexed 는 지금 색인의 줄이다(이미 있는 것은 빼고 낸다). 비용은 폴더 이름 읽기 한 번 + 대화 폴더
+// rescanDirs 개의 이름 읽기 + 후보 접수 읽기다. 커서를 마지막으로 본 폴더로 옮긴다.
+func rescanFolders(root *privDir, indexed []openRef, now time.Time) []openRef {
+	names, err := root.names()
+	if err != nil {
+		return nil
+	}
+	var convs []string
+	for _, n := range names {
+		if ccShape.MatchString(n) {
+			convs = append(convs, n)
+		}
+	}
+	if len(convs) == 0 {
+		return nil
+	}
+	sort.Strings(convs)
+	var cur rescanCursor
+	_ = readTurnJSON(root, rescanFile, &cur)
+	start := sort.SearchStrings(convs, cur.After)
+	if start < len(convs) && convs[start] == cur.After {
+		start++
+	}
+	var out []openRef
+	last := cur.After
+	for i := 0; i < min(rescanDirs, len(convs)); i++ {
+		cc := convs[(start+i)%len(convs)]
+		last = cc
+		d, err := checkDirAt(root, cc)
+		if err != nil {
+			continue
+		}
+		for _, o := range strayWork(d, cc, now) {
+			if !slices.ContainsFunc(indexed, func(x openRef) bool { return x.CC == o.CC && x.Emit == o.Emit && (o.Emit != "" || x.Seq == o.Seq) }) {
+				out = append(out, o)
+			}
+		}
+		d.close()
+	}
+	_ = writeTurnJSON(root, rescanFile, rescanCursor{V: turnRecordV, After: last})
+	return out
+}
+
+// strayWork 는 대화 폴더 d(대화 cc)에 남은 정산 · 보고 일이다: 접수 뒤 sweepAge 넘은 미정산 사람 출처 기록과 출력 시도 기록(번호는 그
+// 보드 답을 마지막으로 실은 접수 - 실은 접수가 없는 기록은 건너뛴다).
+func strayWork(d *privDir, cc string, now time.Time) []openRef {
+	names, err := d.names()
+	if err != nil {
+		return nil
+	}
+	have := map[string]bool{}
+	for _, n := range names {
+		have[n] = true
+	}
+	var out []openRef
+	for _, n := range names {
+		if id, ok := strings.CutSuffix(n, ".emit"); ok && deliveryIDShape(id) {
+			var e emitRecord
+			if readTurnJSON(d, n, &e) == nil && len(e.Seqs) > 0 && turnSeqShape(e.Seqs[len(e.Seqs)-1]) {
+				out = append(out, openRef{CC: cc, Seq: e.Seqs[len(e.Seqs)-1], Emit: id})
+			}
+			continue
+		}
+		seq, ok := strings.CutSuffix(n, ".in.json")
+		if !ok || !turnSeqShape(seq) || have[seq+".settled.json"] || now.Sub(turnSeqTime(seq)) < sweepAge {
+			continue
+		}
+		var rec turnIntake
+		if readTurnJSON(d, n, &rec) == nil && rec.Seq == seq && rec.Origin == judge.OriginHuman && !rec.NoText {
+			out = append(out, openRef{CC: cc, Seq: seq})
+		}
+	}
+	return out
 }
 
 // turnSeqTime 은 접수 번호의 시각이다.

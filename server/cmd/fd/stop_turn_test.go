@@ -630,7 +630,7 @@ func TestStopJobCarriesNoRawTextAndIsResumed(t *testing.T) {
 		t.Fatalf("죽은 자식: 카드 %d · 일 파일 %v", n, filesWithPrefix(r, stopJobPrefix))
 	}
 	r.mu.Lock()
-	r.hz = `{"ok":true,"asks":true,"act_binding":true,"deliveries":true,"chat_answers":true}`
+	r.hz = `{"ok":true,"asks":true,"act_binding":true,"deliveries":true,"chat_answers":true,"act_ask_hash":true}`
 	r.mu.Unlock()
 	before := len(r.spawned)
 	r.stop("다 했다.", stopTurnNormal)

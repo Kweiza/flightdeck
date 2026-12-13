@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/window"
 )
 
 // 채팅 답 1차의 출시 관문(G1 · G2 · G3 · FA · FB)과 2판 합격선(같은 보기 이름 두 물음 · 조건부 답 · 작업자 인용문에서 잘못 확정 0)을
@@ -61,13 +63,16 @@ func gateChildSetup() {
 	}
 }
 
+// appendPid 는 pid 와 그 프로세스의 시작 시각(window.LaunchedOf - 16진)을 적는다. 정리(cleanup)는 시작 시각이 같은 pid 만 끈다 - 시험이 끝난
+// 뒤 같은 pid 를 다시 쓴 남의 프로세스를 치지 않게.
 func appendPid(log string, pid int, args []string) {
 	f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "%d %s\n", pid, strings.Join(args, " "))
+	started, _ := window.LaunchedOf(pid)
+	fmt.Fprintf(f, "%d %s %s\n", pid, hex.EncodeToString([]byte(started)), strings.Join(args, " "))
 }
 
 // gateRig 은 chatRig 에 실제 바이너리 훅 · pid 기록 · 중단 끼움을 더한 것이다.
@@ -86,7 +91,7 @@ func newGateRig(t *testing.T) *gateRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeTurnJSON(root, "caps.json", chatCaps{At: time.Now().UTC(), Asks: true, ActBinding: true, Deliveries: true, ChatAnswers: true}); err != nil {
+	if err := writeTurnJSON(root, "caps.json", chatCaps{At: time.Now().UTC(), Asks: true, ActBinding: true, Deliveries: true, ChatAnswers: true, ActAskHash: true}); err != nil {
 		t.Fatal(err)
 	}
 	root.close()
@@ -134,15 +139,22 @@ func (g *gateRig) cleanup() {
 	}
 	g.mu.Unlock()
 	for _, p := range g.pids() {
-		if !processGone(p.pid) {
+		if !processGone(p.pid) && p.sameProcess() {
 			_ = syscall.Kill(p.pid, syscall.SIGKILL)
 		}
 	}
 }
 
 type gatePid struct {
-	pid  int
-	args string
+	pid     int
+	started string // 적을 때 잰 시작 시각(window.LaunchedOf - 못 쟀으면 빈 글)
+	args    string
+}
+
+// sameProcess 는 지금 그 pid 가 적은 그 프로세스인가다(시작 시각이 같다). 시작 시각을 못 쟀으면 거짓이다 - 남의 프로세스일 수 있으면 끄지 않는다.
+func (p gatePid) sameProcess() bool {
+	now, err := window.LaunchedOf(p.pid)
+	return err == nil && p.started != "" && now == p.started
 }
 
 // pids 는 기록된 프로세스다(pid 마다 처음 줄).
@@ -157,12 +169,14 @@ func (g *gateRig) pids() []gatePid {
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		head, rest, _ := strings.Cut(sc.Text(), " ")
+		started, args, _ := strings.Cut(rest, " ")
 		pid, err := strconv.Atoi(head)
 		if err != nil || seen[pid] {
 			continue
 		}
+		raw, _ := hex.DecodeString(started)
 		seen[pid] = true
-		out = append(out, gatePid{pid, rest})
+		out = append(out, gatePid{pid: pid, started: string(raw), args: args})
 	}
 	return out
 }
@@ -399,6 +413,50 @@ func TestGateG1AnotherConversationsStartSettles(t *testing.T) {
 	g.quiet()
 	if n := len(g.acts("")); n != 1 {
 		t.Fatalf("두 번째 SessionStart 뒤 /act %d 번", n)
+	}
+}
+
+// G1: 정산 자식이 /act 를 보낸 **뒤** 응답을 받기 전에 SIGKILL 로 죽으면(서버는 받았을 수 있다), 같은 대화를 다시 열지 않아도 다른 대화의
+// SessionStart 훑기가 같은 멱등 키 · 같은 본문 바이트로 다시 보내 한 번만 적힌다(written). 보내는 대화 증명은 답한 대화의 보강 세션이다 -
+// 훑는 대화의 세션이 아니다(가짜 서버가 대화마다 세션 id 를 따로 내고 /act 의 session 을 맞댄다).
+func TestGateG1KilledAtTheActIsResentWithTheSameBytes(t *testing.T) {
+	g := newGateRig(t)
+	askID := g.presentDecision()
+	g.hold("POST /act")
+	g.ups(chatCC, "추천대로")
+	child := g.childPid("--seq")
+	g.waitHit("POST /act")
+	g.kill(child)
+	g.release("POST /act")
+	g.quiet()
+	if got := g.files(".settled.json"); len(got) != 1 { // 「골라 줘」 none 뿐
+		t.Fatalf("/act 중 SIGKILL 뒤 정산 결과 %v - 「추천대로」는 미정산이어야 한다", got)
+	}
+	g.sessionStart(gateOtherCC)
+	g.childPid("--sweep")
+	g.quiet()
+	g.mu.Lock()
+	var acts []rigReq
+	for _, q := range g.reqs {
+		if strings.HasSuffix(q.path, "/act") {
+			acts = append(acts, q)
+		}
+	}
+	writes := g.actWrites
+	g.mu.Unlock()
+	if len(acts) != 2 || acts[0].key != acts[1].key || !bytes.Equal(acts[0].body, acts[1].body) || acts[0].path != "/api/v1/items/"+askID+"/act" {
+		t.Fatalf("/act %d 번 - 같은 키 · 같은 바이트 두 번이어야 한다: %q", len(acts), acts)
+	}
+	if writes != 1 {
+		t.Fatalf("서버가 처리한 쓰기 %d 번 - 재시도는 재생이어야 한다", writes)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(acts[1].body, &body)
+	if body["session"] != rigSession(chatCC) || body["session_cc"] != chatCC || body["session"] == rigSession(gateOtherCC) {
+		t.Fatalf("다시 보낸 /act 의 대화 = %v · %v - 답한 대화의 보강 세션이어야 한다", body["session"], body["session_cc"])
+	}
+	if s := g.lastSettled(); s.Result != settledWritten {
+		t.Fatalf("정산 결과 %+v", s)
 	}
 }
 
@@ -787,7 +845,7 @@ func (r *chatRig) bareRecord(text string, age time.Duration) string {
 	}
 	defer d.close()
 	rec := newIntake(text, chatCC, agentTestServer, time.Now().Add(-age), judge.OriginHuman, judge.HumanYes, "")
-	rec.Window = testTurnWindow // UPS 가 받은 창(접수는 창을 적는다)
+	rec.Window, rec.Endpoint = testTurnWindow, r.endpoint() // UPS 가 받은 창 · 서버 지문(접수는 둘을 적는다)
 	seq, err := writeIntake(d, rec)
 	if err != nil {
 		r.t.Fatal(err)

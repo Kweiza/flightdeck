@@ -50,12 +50,15 @@ type HumanActInput struct {
 	//   - ExpectMark: 정산이 본 물은 차례의 세대(notices asks 의 asked_mark). 차례는 화면과 같은 ExpectedTurn(view.turn)이다 - 사람 차례
 	//     진입 · 이동마다 바뀌는 값이라 asked_turn(처음 진입 id - 이동해도 그대로)이 가르는 것을 다 가르고, 넘기기는 세대가 가른다.
 	//   - OptsHash: 정산이 본 보기 지문(judge.OptsHash). Candidate: 확인 줄의 후보 토큰(있으면 카드의 지금 후보와 같아야 한다).
+	//   - AskHash: 정산이 본 물음 지문(board.AskHash - notices asks 의 ask_hash). 생략하면 대조하지 않는다(이 칸을 모르는 옛 훅 - 보기 지문 ·
+	//     차례 · 세대 대조는 그대로다).
 	//   - TakeQueue: 받을 세션 없음 · 조용한 차례면 이 대화가 같은 Tx 에서 대기열로 맡고 답한다.
 	Via, Interp, Quote string
 	Session, SessionCC string
 	Seq                int64
 	ExpectMark         *int64
 	OptsHash           string
+	AskHash            string
 	Candidate          string
 	TakeQueue          bool
 
@@ -142,6 +145,7 @@ const (
 	CodeHumanStateChanged = "human_state_mismatch"
 	CodeMarkChanged       = "mark_changed"    // 정산이 본 물은 차례 세대가 지금과 다르다(넘김 · 이동 · 다시 묻기)
 	CodeOptsChanged       = "opts_changed"    // 정산이 본 보기 지문이 지금 본문과 다르다
+	CodeAskChanged        = "ask_changed"     // 정산이 본 물음 지문(제목 · 질문 · 보기 설명)이 지금과 다르다
 	CodeCandidateStale    = "candidate_stale" // 요청의 후보 토큰이 카드의 지금 후보가 아니다(덮어쓴 · 없는 후보)
 	CodeBadVia            = "bad_via"
 	CodeBadQuote          = "bad_quote" // 인용 원문이 받는 상한(answerQuoteMaxBytes)을 넘는다
@@ -160,7 +164,7 @@ var answerInterps = []string{"exact", "batch", "confirmed", "tool"}
 // 2xx 가 아니면 카드 인가를 다시 재지 않으므로 그 사이 강등된 주체가 같은 키로 옛 current(고른 보기 · 세대)를 받는다. current 를 싣는
 // 거절은 모두 humanActConflict 하나로 만들고, 그 함수가 이 목록 밖의 코드를 거절한다(시험이 잰다).
 var HumanActCurrentCodes = []string{CodeRevMismatch, CodeColumnMismatch, CodeTurnChanged, CodeHumanStateChanged, CodeAlreadyChosen,
-	CodeNotHumanTurn, CodeItemClosed, CodeMarkChanged, CodeOptsChanged, CodeCandidateStale}
+	CodeNotHumanTurn, CodeItemClosed, CodeMarkChanged, CodeOptsChanged, CodeAskChanged, CodeCandidateStale}
 
 const staleGuidance = "화면이 본 뒤에 카드가 바뀌었다 - 상세를 다시 읽고 다시 골라라."
 
@@ -178,7 +182,7 @@ func (in HumanActInput) normalized() HumanActInput {
 	}
 	in.Via, in.Interp = strings.TrimSpace(in.Via), strings.TrimSpace(in.Interp)
 	in.Session, in.SessionCC = strings.TrimSpace(in.Session), strings.TrimSpace(in.SessionCC)
-	in.OptsHash, in.Candidate = strings.TrimSpace(in.OptsHash), strings.TrimSpace(in.Candidate)
+	in.OptsHash, in.Candidate, in.AskHash = strings.TrimSpace(in.OptsHash), strings.TrimSpace(in.Candidate), strings.TrimSpace(in.AskHash)
 	return in
 }
 
@@ -277,8 +281,8 @@ func checkChatBinding(in HumanActInput) error {
 	}
 	if !in.chat() {
 		if in.Interp != "" || in.Quote != "" || in.Session != "" || in.SessionCC != "" || in.Seq != 0 || in.ExpectMark != nil ||
-			in.OptsHash != "" || in.TakeQueue || in.Action == board.ActCandidate {
-			return bad(CodeBadVia, "채팅 답 칸(interp · quote · session · session_cc · seq · expect_mark · opts_hash · take_queue)과 후보는 via chat 에만 싣는다",
+			in.OptsHash != "" || in.AskHash != "" || in.TakeQueue || in.Action == board.ActCandidate {
+			return bad(CodeBadVia, "채팅 답 칸(interp · quote · session · session_cc · seq · expect_mark · opts_hash · ask_hash · take_queue)과 후보는 via chat 에만 싣는다",
 				"채팅 답이면 via 를 chat 으로 실어라.")
 		}
 		return nil
@@ -360,7 +364,8 @@ func judgeHumanAct(in HumanActInput, now board.View, acted string) error {
 
 // answerNow 는 차례의 답을 다루는 동작(고르기 · 정정 · 후보)이 잠금 아래에서 다시 읽은 재료다. 모두 같은 Tx 의 값이다.
 //   - View · Turn: 지금 표지와 그 세대(humanActView). Closed: 카드가 닫혔나.
-//   - Mark: 카드의 마지막 물은 차례의 세대(store 의 LastAskedTurn - 닫힌 카드도). OptsHash: 지금 본문 보기의 지문.
+//   - Mark: 카드의 마지막 물은 차례의 세대(store 의 LastAskedTurn - 닫힌 카드도). OptsHash: 지금 본문 보기의 지문. AskHash: 지금 물음의
+//     지문(board.AskHash - notices asks 가 내는 것과 같은 함수).
 //   - Candidate: 그 차례의 지금 후보 토큰(요청이 토큰을 실었을 때만 읽는다 - 아니면 빈 글).
 //   - Writer: 채팅 답을 쓴 대화(증명이 선 세션 행의 기계와 요청의 cc - 보드면 빈 값). Now: 잠금을 얻은 뒤의 지금(정정 창 대조).
 //   - Reaffirmed: 이 차례에 Writer 가 같은 값을 다시 말한 재확인 기록의 가장 큰 순번(store 의 LastReaffirmSeq - 채팅 답이 고른 차례에 닿았을
@@ -371,6 +376,7 @@ type answerNow struct {
 	Closed     bool
 	Mark       int64
 	OptsHash   string
+	AskHash    string
 	Candidate  string
 	Writer     judge.CardSession
 	Reaffirmed int64
@@ -417,7 +423,8 @@ const (
 // judgeAnswer 는 고르기 · 정정 · 후보 요청 in(고른 답의 열쇠 key - board.ChoiceKey)을 잠금 아래의 재료 now 와 맞대 갈래를 낸다. 순수 함수다.
 // 판정 순서(앞에서 처음 맞는 것):
 //
-//  1. 낡은 요청: 화면 · 정산이 본 차례(expected_turn) · 세대(expect_mark) · 보기 지문(opts_hash) · 후보 토큰이 지금과 다르면 409(쓰기 0).
+//  1. 낡은 요청: 화면 · 정산이 본 차례(expected_turn) · 세대(expect_mark) · 보기 지문(opts_hash) · 물음 지문(ask_hash - 실었을 때만) ·
+//     후보 토큰이 지금과 다르면 409(쓰기 0).
 //  2. 이 차례에 이미 고른 답이 있으면 - 카드가 **닫혔어도** 여기서 가른다(닫힘 검사는 그 뒤다. 채팅 답으로 확정돼 닫힌 카드를 이미 열려
 //     있던 보드가 누르면 item_closed 가 아니라 엇갈림이다): 같은 답 → same, 후보 → 후보 기록, 채팅 답인데 고른 때가 정정 창
 //     (judge.ChosenRecent - notices 의 recent_chosen 과 같은 함수) 밖 → conflict, 그 대화가 이 차례에 남긴 마지막 답(고른 답 · 같은 값
@@ -440,6 +447,8 @@ func judgeAnswer(in HumanActInput, key string, now answerNow) (answerVerdict, er
 		return conflict(CodeMarkChanged, fmt.Sprintf("물은 차례의 세대가 바뀌었다(본 세대 %d, 지금 %d - 넘김 · 이동)", *in.ExpectMark, now.Mark))
 	case in.OptsHash != "" && in.OptsHash != now.OptsHash:
 		return conflict(CodeOptsChanged, "카드의 보기가 바뀌었다(본 지문과 지금 본문의 지문이 다르다)")
+	case in.AskHash != "" && in.AskHash != now.AskHash:
+		return conflict(CodeAskChanged, "카드의 물음이 바뀌었다(제목 · 질문 · 보기 설명 - 본 지문과 지금 지문이 다르다)")
 	case in.Action != board.ActCandidate && in.Candidate != "" && in.Candidate != now.Candidate:
 		return conflict(CodeCandidateStale, "확인한 후보가 카드의 지금 후보가 아니다(새 후보가 덮었거나 후보가 없다)")
 	}
@@ -706,7 +715,8 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 	}
 	options := board.ChoicesOf(cur.Body)
 	key := board.ChoiceKey(in.picked(), options)
-	an := answerNow{View: view, Turn: turn, Closed: cur.State.Closed(), OptsHash: judge.OptsHash(options), Writer: az.chat.writer, Now: s.now()}
+	an := answerNow{View: view, Turn: turn, Closed: cur.State.Closed(), OptsHash: judge.OptsHash(options),
+		AskHash: board.AskHash(cur.Title, cur.Body, options), Writer: az.chat.writer, Now: s.now()}
 	if in.ExpectMark != nil || in.Action == board.ActCandidate {
 		open, err := t.LastAskedTurn(cur.Project, cur.ID)
 		if err != nil {

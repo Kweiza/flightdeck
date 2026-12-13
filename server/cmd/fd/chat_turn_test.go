@@ -62,11 +62,25 @@ type chatRig struct {
 	gates      map[string]chan struct{} // "메서드 경로꼬리" → 그 요청이 닫힐 때까지 선다(기록은 먼저 - 출시 관문 시험의 중단 끼움)
 	gateHit    chan string              // 선 요청의 "메서드 경로꼬리"
 	cardKeys   map[string]string        // 카드 열기의 멱등 키 → 처음 연 id(같은 키는 재생 - 실제 서버의 Idempotency-Replayed 와 같다)
+	actKeys    map[string]string        // /act 의 멱등 키 → 처음 받은 본문(같은 키 · 같은 바이트는 재생, 다른 바이트는 409 idempotency_conflict)
+	actWrites  int                      // 재생이 아닌 /act 처리 수(같은 키 재시도는 세지 않는다 - 서버가 「한 번 적힘」으로 보는 수)
+	forCC      string                   // notices asks 의 for_cc(비면 ok)
+	delStatus  int                      // 0 이 아니면 전달 보고가 이 상태로 거절한다(코드 delCode)
+	delCode    string
+}
+
+// rigSession 은 가짜 서버가 대화 cc 에 내는 세션 행 id 다 - 대화마다 다르다(이 대화 chatCC 는 S1). /act 는 본문의 session 이 그 session_cc 에
+// 낸 id 일 때만 받는다(증명 - 다른 대화의 훑기가 제 세션으로 남의 답을 보내면 403).
+func rigSession(cc string) string {
+	if cc == chatCC {
+		return "S1"
+	}
+	return "S-" + cc
 }
 
 func newChatRig(t *testing.T) *chatRig {
 	r := &chatRig{t: t, state: t.TempDir(), home: t.TempDir(), cwd: t.TempDir(), actStatus: http.StatusOK, attended: "1",
-		hz: `{"ok":true,"asks":true,"act_binding":true,"deliveries":true,"chat_answers":true}`, deliveries: `[]`, hzHit: make(chan struct{}, 8)}
+		hz: `{"ok":true,"asks":true,"act_binding":true,"deliveries":true,"chat_answers":true,"act_ask_hash":true}`, deliveries: `[]`, hzHit: make(chan struct{}, 8)}
 	r.srv = httptest.NewServer(http.HandlerFunc(r.serve))
 	t.Cleanup(r.srv.Close)
 	if err := SaveConfig(filepath.Join(r.state, "config.json"), Config{Servers: []ServerEntry{{Name: agentTestServer, URL: r.srv.URL}}}); err != nil {
@@ -78,8 +92,9 @@ func newChatRig(t *testing.T) *chatRig {
 
 func askCardJSON(item string) string {
 	opts, _ := json.Marshal(chatOptions)
-	return fmt.Sprintf(`{"project":"testproj","item":%q,"title":"고를 것","asked_turn":10,"asked_mark":20,"opts_hash":%q,"options":%s,`+
-		`"recommend":%q,"view":{"rev":3,"column":"owner","human_state":"todo","turn":11}}`, item, judge.OptsHash(chatOptions), opts, chatOptions[0])
+	return fmt.Sprintf(`{"project":"testproj","item":%q,"title":"고를 것","asked_turn":10,"asked_mark":20,"opts_hash":%q,"ask_hash":"ah-%s",`+
+		`"options":%s,"recommend":%q,"view":{"rev":3,"column":"owner","human_state":"todo","turn":11}}`, item, judge.OptsHash(chatOptions), item, opts,
+		chatOptions[0])
 }
 
 // setCard 는 원장에 이미 있는 카드 하나를 둔다(결정 칸으로 지은 본문 · 닫힘).
@@ -114,17 +129,24 @@ func askCardOf(item string, in board.DecisionInput) string {
 		`"recommend":%q,"view":{"rev":3,"column":"owner","human_state":"todo","turn":11}}`, item, judge.OptsHash(opts), b, rec)
 }
 
+// endpoint 는 이 rig 의 훅이 접수에 적는 서버 · 토큰 지문이다(설정의 서버 항목 주소, 토큰 없음).
+func (r *chatRig) endpoint() string { return endpointPrint(Endpoint{URL: r.srv.URL}) }
+
 func (r *chatRig) setOpen(open string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.notices = `{"notes":[],"asks":{"for_cc":"ok","open":` + open + `,"queue_takeable":[],"recent_chosen":[],"deliveries":DELIV}}`
+	r.notices = `{"notes":[],"asks":{"for_cc":"FORCC","open":` + open + `,"queue_takeable":[],"recent_chosen":[],"deliveries":DELIV}}`
 }
 
 func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	body, _ := io.ReadAll(q.Body)
 	r.mu.Lock()
 	r.reqs = append(r.reqs, rigReq{q.Method, q.URL.Path, q.Header.Get("Idempotency-Key"), body})
-	hz, notices, st, gate := r.hz, strings.Replace(r.notices, "DELIV", r.deliveries, 1), r.actStatus, r.hzGate
+	forCC := r.forCC
+	if forCC == "" {
+		forCC = "ok"
+	}
+	hz, notices, st, gate := r.hz, strings.Replace(strings.Replace(r.notices, "DELIV", r.deliveries, 1), "FORCC", forCC, 1), r.actStatus, r.hzGate
 	if q.URL.Path == "/api/v1/notices" && len(r.noticesQ) > 0 {
 		notices, r.noticesQ = r.noticesQ[0], r.noticesQ[1:]
 	}
@@ -165,7 +187,14 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		}
 		fmt.Fprint(w, hz)
 	case p == "/api/v1/sessions":
-		fmt.Fprintf(w, `{"session":{"id":"S1","cc_session_id":%q},"created":false,"project":{"id":"testproj"}}`, chatCC)
+		var in struct {
+			CC string `json:"cc_session_id"`
+		}
+		_ = json.Unmarshal(body, &in)
+		if in.CC == "" {
+			in.CC = chatCC
+		}
+		fmt.Fprintf(w, `{"session":{"id":%q,"cc_session_id":%q},"created":false,"project":{"id":"testproj"}}`, rigSession(in.CC), in.CC)
 	case strings.HasSuffix(p, "/signals"):
 		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprint(w, `{}`)
@@ -177,6 +206,31 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		}
 		fmt.Fprint(w, notices)
 	case strings.HasSuffix(p, "/act"):
+		var in struct {
+			Session   string `json:"session"`
+			SessionCC string `json:"session_cc"`
+		}
+		_ = json.Unmarshal(body, &in)
+		key := q.Header.Get("Idempotency-Key")
+		r.mu.Lock()
+		first, seen := r.actKeys[key]
+		switch {
+		case in.SessionCC != "" && in.Session != rigSession(in.SessionCC):
+			st, code = http.StatusForbidden, "human_act_forbidden" // 증명이 안 선다(다른 대화의 세션)
+		case seen && key != "" && first != string(body):
+			st, code = http.StatusConflict, "idempotency_conflict"
+		case seen && key != "" && st == http.StatusOK:
+			w.Header().Set("Idempotency-Replayed", "true")
+		case st == http.StatusOK:
+			if r.actKeys == nil {
+				r.actKeys = map[string]string{}
+			}
+			if key != "" {
+				r.actKeys[key] = string(body)
+			}
+			r.actWrites++
+		}
+		r.mu.Unlock()
 		w.WriteHeader(st)
 		if st == http.StatusOK {
 			fmt.Fprint(w, `{"action":"choose","outcome":"chosen"}`)
@@ -222,6 +276,14 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	case strings.HasSuffix(p, "/prescriptions"):
 		fmt.Fprint(w, `{"shown":[],"folded":0}`)
 	case strings.HasPrefix(p, "/api/v1/deliveries/"):
+		r.mu.Lock()
+		dst, dcode := r.delStatus, r.delCode
+		r.mu.Unlock()
+		if dst != 0 {
+			w.WriteHeader(dst)
+			fmt.Fprintf(w, `{"error":{"code":%q,"message":"x"}}`, dcode)
+			return
+		}
 		fmt.Fprint(w, `{"delivery":{"id":"x","state":"emitted"},"unchanged":false}`)
 	case strings.HasPrefix(p, "/api/v1/items/"):
 		if vst != 0 {
@@ -444,7 +506,7 @@ func TestSettleChildActsOnceForExact(t *testing.T) {
 	_ = json.Unmarshal(act.body, &body)
 	if body["action"] != "choose" || body["via"] != "chat" || body["interp"] != "exact" || body["choice"] != chatOptions[0] ||
 		body["expected_turn"] != 11.0 || body["expect_mark"] != 20.0 || body["expected_rev"] != 4.0 || body["opts_hash"] != judge.OptsHash(chatOptions) ||
-		body["session"] != "S1" || body["session_cc"] != chatCC || body["seq"].(float64) <= 0 || !strings.HasPrefix(act.key, "fd-chat-") {
+		body["ask_hash"] != "ah-q1" || body["session"] != "S1" || body["session_cc"] != chatCC || body["seq"].(float64) <= 0 || !strings.HasPrefix(act.key, "fd-chat-") {
 		t.Fatalf("/act 본문 = %s (키 %q)", act.body, act.key)
 	}
 	if n := r.count("POST", "/emitted"); n != 1 {
@@ -593,9 +655,35 @@ func TestFindDeliveryMarkers(t *testing.T) {
 	if err := os.WriteFile(p, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := findDeliveryMarkers(t.Context(), p, 0, []string{"0123456789ab", "fedcba987654"})
-	if err != nil || got["0123456789ab"] || !got["fedcba987654"] {
-		t.Fatalf("찾은 표지 = %v (%v)", got, err)
+	got, next, err := findDeliveryMarkers(t.Context(), p, 0, []string{"0123456789ab", "fedcba987654"})
+	if err != nil || got["0123456789ab"] || !got["fedcba987654"] || next != int64(len(lines)) {
+		t.Fatalf("찾은 표지 = %v 커서 %d (%v)", got, next, err)
+	}
+}
+
+// 표지 찾기의 커서: 못 찾고 다 읽은 온전한 줄 끝까지만 나아가고(쓰는 중인 마지막 줄은 다음에 다시 읽는다), 대화 기록이 한 번에 읽는
+// 상한(markerScanMax)보다 자라도 다음 찾기가 커서에서 이어 뒤쪽 표지를 찾는다(처음 실은 자리에서 같은 앞부분만 되풀이하지 않는다).
+func TestDeliveryMarkerCursorAdvances(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	filler := `{"type":"user","message":"` + strings.Repeat("x", 1<<20) + `"}` + "\n"
+	big := strings.Repeat(filler, markerScanMax/len(filler)+2)
+	mark := `{"attachment":{"type":"hook_additional_context","content":["[fd 보드 답 #dfedcba987654] y"]}}` + "\n"
+	partial := `{"attachment":{"type":"hook_additional_context","content":["[fd 보드 답 #d0123456789ab] z"]}}` // 줄바꿈 전 - 쓰는 중
+	if err := os.WriteFile(p, []byte(big+mark+partial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"fedcba987654", "0123456789ab"}
+	got, next, err := findDeliveryMarkers(t.Context(), p, 0, ids)
+	if err != nil || len(got) != 0 || next <= 0 || next > markerScanMax || next%int64(len(filler)) != 0 {
+		t.Fatalf("첫 찾기 = %v 커서 %d (%v) - 상한 안의 온전한 줄 끝까지만 나아가야 한다", got, next, err)
+	}
+	got, next2, err := findDeliveryMarkers(t.Context(), p, next, ids)
+	if err != nil || !got["fedcba987654"] || got["0123456789ab"] || next2 != int64(len(big)+len(mark)) {
+		t.Fatalf("커서에서 이은 찾기 = %v 커서 %d (%v) - 뒤쪽 표지를 찾고 쓰는 중인 줄 앞에서 멈춰야 한다", got, next2, err)
+	}
+	if got, again, err := findDeliveryMarkers(t.Context(), p, int64(len(big)+len(mark)+len(partial))+10, ids); err != nil || len(got) != 0 ||
+		again != next {
+		t.Fatalf("크기보다 큰 커서(대화 기록이 줄었다) = %v %d (%v) - 처음부터 읽어야 한다(첫 찾기와 같은 커서 %d)", got, again, err, next)
 	}
 }
 
@@ -608,7 +696,7 @@ func TestSettleChildSurvivesParentSIGKILL(t *testing.T) {
 		t.Fatal(err)
 	}
 	// UPS 는 캐시로 능력을 읽는다 - 붙잡는 /healthz 는 자식만 친다.
-	if err := writeTurnJSON(root, "caps.json", chatCaps{At: time.Now().UTC(), Asks: true, ActBinding: true, Deliveries: true, ChatAnswers: true}); err != nil {
+	if err := writeTurnJSON(root, "caps.json", chatCaps{At: time.Now().UTC(), Asks: true, ActBinding: true, Deliveries: true, ChatAnswers: true, ActAskHash: true}); err != nil {
 		t.Fatal(err)
 	}
 	root.close()

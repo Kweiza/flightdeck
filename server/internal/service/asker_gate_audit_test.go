@@ -43,13 +43,13 @@ var gateExempt = map[string]string{
 		"같은 Tx 앞의 authorizeChatAnswer 가 물은 대화(PassAsker · 대기열 인수)만 지나게 한 뒤다",
 	"closeAnsweredAsk": "채팅 · 도구가 연 물음 카드를 답이 그 물은 대화에 닿은 쓰기와 같은 Tx 에서 닫는다 - 부르는 자리는 둘뿐이다" +
 		"(gateExemptCallers): 채팅 답(humanAnswerTx - 같은 Tx 앞의 authorizeChatAnswer 가 물은 대화(PassAsker · 대기열 인수)만 지나게 한 뒤, " +
-		"CloseViaChat)과 보드 답의 수령(DeliveryReceived - 같은 Tx 앞의 deliveryOfMine 이 그 줄의 받을 대화 증명을 세운 뒤, CloseViaDelivery)",
+		"CloseViaChat)과 보드 답의 수령(deliveryReceiveTx - DeliveryReceived 의 같은 Tx 앞의 deliveryOfMine 이 그 줄의 받을 대화 증명을 세운 뒤, CloseViaDelivery)",
 }
 
 // gateExemptCallers 는 관문 밖 허용 함수 가운데 남이 부르는 조각(부르는 자리가 관문 밖 까닭의 일부인 것)의 호출자 목록이다. 허용의 까닭은
 // 「누가 부르나」에 기대므로 호출자가 늘면 까닭을 다시 써야 한다 - 소스에서 찾은 호출자와 맞댄다(TestGateExemptCallersAreLocked).
 var gateExemptCallers = map[string][]string{
-	"closeAnsweredAsk": {"DeliveryReceived", "humanAnswerTx"},
+	"closeAnsweredAsk": {"deliveryReceiveTx", "humanAnswerTx"},
 }
 
 // gateAuditFunc 는 함수 하나에서 본 것이다.

@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kweiza/flightdeck/internal/judge"
 )
 
 // 채팅 답 로컬 기록의 수명 · 접수 조건 · 정산 재시도(turnkeep.go · chat_turn.go · settle.go)를 잰다.
@@ -389,29 +392,52 @@ func ageRecord(t *testing.T, dir, seq string, ago time.Duration) string {
 	return old
 }
 
-// 훑기는 색인만 읽는다: 색인에 없는 미정산 기록은 다른 대화 자식의 훑기가 집지 않는다(그 대화의 Stop 몫), 색인에 있는 것은 집는다.
-func TestSweepReadsOnlyTheIndex(t *testing.T) {
+// 색인 밖에 남은 미정산 기록(접수와 색인 쓰기 사이에 죽음 · 색인 상한 openIndexMax 에서 밀려남)도 다른 대화 자식의 훑기가 폴더 다시
+// 찾기(rescanFolders)로 찾아 정산한다 - 색인은 길잡이고, 빠진 줄이 영영 안 닿는 기록이 되지 않는다.
+func TestSweepRescansRecordsOutsideTheIndex(t *testing.T) {
 	r := newChatRig(t)
 	r.prompt("q1 A안")
-	seq := ageRecord(t, r.ccDir(), onlySeq(t, r), time.Hour)
+	ageRecord(t, r.ccDir(), onlySeq(t, r), time.Hour)
 	root, _ := turnRoot(r.state, agentTestServer)
 	defer root.close()
-	_ = writeTurnJSON(root, openIndexFile, openIndex{V: turnRecordV})
+	_ = writeTurnJSON(root, openIndexFile, openIndex{V: turnRecordV}) // 색인에서 빠졌다
 	child := []string{"hook", "settle", "--background", "--server", agentTestServer, "--cc", "cc-other",
 		"--seq", fmt.Sprintf("%019d-%08x", time.Now().UnixNano(), 7), "--harness", "claude"}
 	r.runChild(child)
-	if r.count("POST", "/act") != 0 {
-		t.Fatal("색인에 없는 기록을 훑기가 정산했다")
-	}
-	if err := openIndexAdd(r.state, agentTestServer, chatCC, seq); err != nil {
-		t.Fatal(err)
+	if n := r.count("POST", "/act"); n != 1 {
+		t.Fatalf("색인 밖 기록의 /act %d 번 - 훑기의 폴더 다시 찾기가 정산해야 한다", n)
 	}
 	r.runChild(child)
 	if n := r.count("POST", "/act"); n != 1 {
-		t.Fatalf("색인에 있는 기록의 /act %d 번 - 훑기가 정산해야 한다", n)
+		t.Fatalf("정산한 기록을 다시 보냈다(/act %d 번)", n)
 	}
-	if ix := readOpenIndex(root); len(ix) != 0 {
-		t.Fatalf("정산 뒤 색인 = %v", ix)
+}
+
+// 접수는 정산 색인을 **먼저** 올린 뒤 접수 파일을 만든다(writeIntakeAfter) - 그 사이에 죽어도 「접수만 있고 색인에 없는」 기록이 남지 않는다.
+// 색인을 올리는 자리가 접수 파일을 보면(이미 만들었으면) 빨갛다. 미리 할 일이 실패하면 접수하지 않는다.
+func TestIntakeReservesBeforeTheFile(t *testing.T) {
+	d, err := turnDir(t.TempDir(), agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	rec := newIntake("q1 A안", chatCC, agentTestServer, time.Now(), judge.OriginHuman, judge.HumanYes, "")
+	var reserved string
+	seq, err := writeIntakeAfter(d, rec, func(s string) error {
+		if _, err := d.stat(s + ".in.json"); err == nil {
+			t.Fatal("색인을 올리기 전에 접수 파일이 섰다")
+		}
+		reserved = s
+		return nil
+	})
+	if err != nil || seq != reserved {
+		t.Fatalf("접수 %q (미리 할 일 %q) %v", seq, reserved, err)
+	}
+	if _, err := writeIntakeAfter(d, rec, func(string) error { return errors.New("색인 실패") }); err == nil {
+		t.Fatal("미리 할 일이 실패했는데 접수했다")
+	}
+	if seqs, _ := turnSeqs(d); len(seqs) != 1 {
+		t.Fatalf("접수 %v - 하나여야 한다", seqs)
 	}
 }
 
@@ -422,7 +448,7 @@ func TestFindDeliveryMarkersRefusesAFIFO(t *testing.T) {
 		t.Skip("FIFO 를 못 만든다")
 	}
 	done := make(chan error, 1)
-	go func() { _, err := findDeliveryMarkers(t.Context(), p, 0, []string{"0123456789ab"}); done <- err }()
+	go func() { _, _, err := findDeliveryMarkers(t.Context(), p, 0, []string{"0123456789ab"}); done <- err }()
 	select {
 	case err := <-done:
 		if err == nil {

@@ -839,6 +839,7 @@ type healthzResponse struct {
 	ActBinding  bool `json:"act_binding"`
 	Deliveries  bool `json:"deliveries"`
 	ChatAnswers bool `json:"chat_answers"`
+	ActAskHash  bool `json:"act_ask_hash"`
 	// SelfUpdate 는 서버의 자동 갱신 축이다(internal/api.SelfUpdateStatus 와 같은 모양).
 	// 이 축을 안 내는 옛 서버면 전부 제로값이다 — Watching=false·Reason="" 이 되고,
 	// 그 침묵은 "안 보고 있다"가 아니라 "이 축을 아직 모른다"다. 옛 서버 대조는

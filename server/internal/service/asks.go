@@ -82,6 +82,7 @@ type AskDelivery struct {
 //     물은 세션을 정한 기록 id(넘기기 · 이동 경계 · 진입 가운데 마지막). finish 의 expect_turn · expect_mark 에 그대로 싣는 값이다
 //     (judge.GateWant - 넘겨진 · 다시 물은 차례의 낡은 답을 409 turn_changed · receiver_changed 로 가른다).
 //   - Options · OptsHash · Recommend: 본문 선택: 줄의 보기(원문, 적힌 순서), 그 지문(judge.OptsHash), 추천 보기 원문(없으면 빈 글).
+//   - AskHash: 물음의 지문(board.AskHash - 제목 · 결정 꼴의 질문 · 배경 · 보기 설명). 정산이 /act 의 ask_hash 로 그대로 돌려보낸다.
 //   - View: 사람 동작(/act)의 기대값 표지(board.ViewOf - rev · column · 사람 차례 세대 · 사람 상태). View.Turn 은 AskedTurn 과 다른 값이다:
 //     그 카드의 프로젝트에 남은 **마지막** 진입 기록 id(model.HumanTurn.Turn)라 이동하면 새 프로젝트의 이어 남긴 진입으로 바뀐다 - /act 의
 //     view 대조값으로만 쓴다.
@@ -92,6 +93,7 @@ type AskCard struct {
 	AskedTurn int64      `json:"asked_turn"`
 	AskedMark int64      `json:"asked_mark"`
 	OptsHash  string     `json:"opts_hash"`
+	AskHash   string     `json:"ask_hash"`
 	Options   []string   `json:"options"`
 	Recommend string     `json:"recommend"`
 	View      board.View `json:"view"`
@@ -347,6 +349,6 @@ func askCardOf(t *store.Tx, k model.ItemRef, open judge.AskedOpen) (AskCard, mod
 		return AskCard{}, model.HumanTurn{}, err
 	}
 	return AskCard{Project: k.Project, Item: k.Item, Title: board.ClipRunes(it.Title, store.NotifyTitleRunes), AskedTurn: open.Turn,
-		AskedMark: open.Mark, OptsHash: judge.OptsHash(choices), Options: choices, Recommend: board.RecommendedChoice(it.Body, choices),
+		AskedMark: open.Mark, OptsHash: judge.OptsHash(choices), AskHash: board.AskHash(it.Title, it.Body, choices), Options: choices, Recommend: board.RecommendedChoice(it.Body, choices),
 		View: view, Candidate: cand}, turn, nil
 }

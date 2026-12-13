@@ -923,6 +923,9 @@ func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/notifications/7/delivered", replayDeviceAPI},
 		{http.MethodPost, "/api/v1/notifications/7/ack", replayAsIs},
 		{http.MethodGet, "/api/v1/devices/self/attempts", replayAsIs},
+		// 보드 답의 전달 보고 둘은 업무 트랜잭션 멱등이다(txLedgerRule - 미들웨어가 재생하지 않고, 서비스가 대화 증명을 다시 잰 뒤 재생한다).
+		{http.MethodPost, "/api/v1/deliveries/0123456789ab/emitted", replayDelivery},
+		{http.MethodPost, "/api/v1/deliveries/0123456789ab/received", replayDelivery},
 	} {
 		r := httptest.NewRequest(c.method, c.target, nil)
 		_, pattern := e.srv.mux.Handler(r)
@@ -1165,5 +1168,14 @@ func TestResetDoneMessage(t *testing.T) {
 		if (c.devNote || c.cde) != strings.Contains(msg, "fd login") {
 			t.Errorf("기기 %d · 코드 %d: fd login 안내가 맞지 않다 %q", c.devices, c.codes, msg)
 		}
+	}
+}
+
+// TestDeliveryReportsAreTxLedgerRoutes 는 전달 보고가 업무 트랜잭션 멱등 라우트인가다: 미들웨어가 응답을 안 남기고(KeepIdemResponse) 같은
+// 지문 기록도 재생하지 않고 핸들러로 넘긴다(idemRoute.txLedger) - 재생은 서비스가 대화 증명을 다시 잰 뒤에만 한다.
+func TestDeliveryReportsAreTxLedgerRoutes(t *testing.T) {
+	if !txLedgerRule(replayDelivery) || KeepIdemResponse(replayDelivery, http.StatusOK, "") ||
+		!idemRouteOf(PersistVerdict{Persist: true}, replayDelivery).txLedger {
+		t.Fatal("전달 보고가 업무 트랜잭션 멱등 라우트가 아니다 - 미들웨어 재생이 대화 증명을 건너뛴다")
 	}
 }

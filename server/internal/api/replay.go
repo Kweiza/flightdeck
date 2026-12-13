@@ -69,6 +69,9 @@ const (
 	// 않는다(KeepIdemResponse) - 멱등은 업무가 정본이다(같은 번호 · 같은 본문 → unchanged, 같은 임대 · 같은 끝값 → unchanged). 같은 키의
 	// 재시도는 처음부터 다시 지나 지금 자격 · 소유권 · 점유(보고의 ①~③)를 다시 잰다.
 	replayDeviceAPI
+	// replayDelivery 는 보드 답의 전달 보고 둘이다(/api/v1/deliveries/{id}/emitted · /received). 사람 동작과 같은 업무 트랜잭션 멱등이다
+	// (txLedgerRule) - 같은 키의 재시도는 서비스가 지금 대화 증명 · 받을 대화(deliveryOfMine)를 다시 잰 뒤 첫 응답 바이트를 낸다.
+	replayDelivery
 )
 
 // 재생 앞에서 다시 잴 라우트의 패턴이다. 등록 글자(routes)와 같아야 한다 - TestReplayRuleNamesRegisteredRoutes 가 mux 로 잰다.
@@ -125,6 +128,8 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayItemParent
 	case deviceSessionsPattern, attemptReportPattern:
 		return replayDeviceAPI
+	case deliveryEmittedPattern, deliveryReceivedPattern:
+		return replayDelivery
 	case "/":
 		if method == http.MethodPost && urlPath == screen.ProjectViewPath {
 			return replayNeedsProjectAdmin // 서버 보드의 /ui/project-view 와 같은 쓰기 - service.SetProjectView
@@ -195,6 +200,15 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule r
 			return true
 		}
 		s.fail(w, r, &service.HumanActForbiddenError{Action: "handoff", Reason: "넘기기의 재생은 업무 트랜잭션이 한다 - 미들웨어 기록의 성공은 내주지 않는다"})
+		return false
+	case replayDelivery:
+		// 이 라우트의 응답은 멱등 표에 안 남아(업무 트랜잭션 멱등 - 재생 판정은 서비스의 deliveryOfMine 한 벌) 여기 닿지 않는다. 닿으면
+		// (판정이 바뀐 판) 성공의 재생을 거절한다 - 닫히는 쪽이다. 재생 판정을 두 벌 두지 않는다.
+		if status < 200 || status >= 300 {
+			return true
+		}
+		s.fail(w, r, &service.DeliveryRefusedError{Status: http.StatusForbidden, Code: service.CodeDeliveryForbidden,
+			Reason: "전달 보고의 재생은 업무 트랜잭션이 한다 - 미들웨어 기록의 성공은 내주지 않는다"})
 		return false
 	case replayNeedsHumanAct:
 		// 이 라우트의 응답은 멱등 표에 안 남아(KeepIdemResponse - 업무 트랜잭션 멱등) 여기 닿지 않는다. 닿으면(판정이 바뀐 판) 처음 처리와

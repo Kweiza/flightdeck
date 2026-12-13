@@ -524,11 +524,12 @@ func idemRouteOf(pv PersistVerdict, rule replayRule) idemRoute {
 func BoardIdemKey(scoped string) string { return "rc " + scoped }
 
 // txLedgerRule 은 라우트 종류 rule 이 업무 트랜잭션 멱등 라우트인가다(카드 고정 · 카드 부모 · 사람 동작 · 보드의 새 카드 · 보드의 회수 셋 ·
-// 보드의 부모 묶기 · 보드의 보기 · 탭 쓰기 - 서비스가 쓰기와 같은 트랜잭션에서 공통 표의 기록을 읽고 남긴다 - service.TxIdem). 미들웨어의 저장 판정
+// 보드의 부모 묶기 · 보드의 보기 · 탭 쓰기 · 보드 답 전달 보고 - 서비스가 쓰기와 같은 트랜잭션에서 공통 표의 기록을 읽고 남긴다 - service.TxIdem). 미들웨어의 저장 판정
 // (KeepIdemResponse)과 begin 의 재생 넘김(idemRouteOf)이 이 하나를 본다.
 func txLedgerRule(rule replayRule) bool {
 	return rule == replaySubprojectPin || rule == replayItemParent || rule == replayNeedsHumanAct || rule == replayUIAdd || rule == replayItemAdd ||
-		rule == replayUIRecover || rule == replayUIParent || rule == replayUIView || rule == replayNeedsAssign || rule == replayHandoff
+		rule == replayUIRecover || rule == replayUIParent || rule == replayUIView || rule == replayNeedsAssign || rule == replayHandoff ||
+		rule == replayDelivery
 }
 
 // errIdemLookup 은 키 이름 공간의 조회(영속 공통 원장 · 개정 원장)가 실패했다는 표식이다. 「키 없음」과 다른 반환이다 - 없음으로

@@ -418,7 +418,7 @@ func (r *chatRig) writePrior(at, readAt time.Time, open ...string) string {
 	}
 	defer d.close()
 	rec := newIntake("뭐가 남았지", chatCC, agentTestServer, at, judge.OriginHuman, judge.HumanYes, "")
-	rec.Window = testTurnWindow
+	rec.Window, rec.Endpoint = testTurnWindow, r.endpoint()
 	seq, err := writeIntake(d, rec)
 	if err != nil {
 		r.t.Fatal(err)

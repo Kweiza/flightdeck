@@ -120,6 +120,10 @@ type HealthzBody struct {
 	// notices asks 카드의 지금 후보 토큰(candidate - 확인 줄 「예」 승격의 대조값). 능력 표지라 늘 참이다. 옛 서버는 모르는 칸을 버리므로
 	// 훅은 이 표지가 있을 때만 앞부분을 싣고 채팅 답 정산을 켠다.
 	ChatAnswers bool `json:"chat_answers"`
+	// ActAskHash 는 사람 동작(/act)이 채팅 답의 물음 지문(ask_hash - notices asks 카드의 같은 이름 칸, board.AskHash)을 받아 지금 카드와
+	// 맞대는가다(다르면 409 ask_changed) - 능력 표지라 늘 참이다. 옛 서버는 모르는 칸을 버린다(질문 · 보기 설명이 바뀐 카드에 옛 답이 적힌다)
+	// 이므로 훅은 이 표지가 있을 때만 채팅 답 정산을 켠다.
+	ActAskHash bool `json:"act_ask_hash"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -262,6 +266,7 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		ActBinding:       true,
 		Deliveries:       true,
 		ChatAnswers:      true,
+		ActAskHash:       true,
 		DeviceStreamV:    streamVersion,
 		Observations:     true,
 	}

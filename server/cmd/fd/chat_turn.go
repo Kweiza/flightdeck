@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"strconv"
 	"strings"
 	"time"
 
@@ -81,25 +84,31 @@ func (a *App) intakePrompt(p HookPayload) *chatTurn {
 	human := a.human().Verdict.Verdict
 	origin := judge.PromptOrigin(p.Prompt, judge.OriginHint{Received: true, Human: human})
 	c.rec = newIntake(p.Prompt, cc, server, now, origin, human, p.TranscriptPath)
-	c.rec.Window = turnWindowOf(a)
+	c.rec.Window, c.rec.Endpoint = turnWindowOf(a), endpointPrint(a.cli.Endpoint)
 	if chatKnownOff {
 		c.rec.Text, c.rec.Truncated, c.rec.NoText = "", false, true
 	}
-	if c.rec.Seq, err = writeIntake(d, c.rec); err != nil {
+	// 사람 출처 원문은 정산 색인에 **먼저** 올리고 접수한다 - 이 훅이 보강 전에(접수 직후 포함) 죽어도(강제 종료 · 서버 끊김) 다른 대화의
+	// 훑기 · 다음 SessionStart 가 이 기록을 찾는다(보강 없는 기록의 귀속, settle_bare.go). 색인을 못 쓰면 접수는 그대로 하고 줄은 없다(폴더
+	// 다시 찾기 rescanFolders 가 잇는다). 로컬로 정산하면(none · off) 뺀다(settleHere).
+	var reserve func(string) error
+	if !chatKnownOff && origin == judge.OriginHuman {
+		reserve = func(seq string) error {
+			if err := openIndexAdd(state, server, cc, seq); err != nil {
+				a.log.Warn("정산 색인에 못 올렸다", "reason", "index_write")
+				return nil
+			}
+			c.indexed = true
+			return nil
+		}
+	}
+	if c.rec.Seq, err = writeIntakeAfter(d, c.rec, reserve); err != nil {
 		d.close()
 		a.log.Warn("원문을 접수하지 못했다", "reason", "intake_write")
 		return nil
 	}
 	if chatKnownOff {
 		settleLocal(d, c.rec.Seq, settledOff, now)
-	} else if origin == judge.OriginHuman {
-		// 사람 출처 원문은 접수와 함께 정산 색인에 올린다 - 이 훅이 보강 전에 죽어도(강제 종료 · 서버 끊김) 다른 대화의 훑기 · 다음
-		// SessionStart 가 이 기록을 찾는다(보강 없는 기록의 귀속, settle_bare.go). 로컬로 정산하면(none · off) 뺀다(settleHere).
-		if err := openIndexAdd(state, server, cc, c.rec.Seq); err != nil {
-			a.log.Warn("정산 색인에 못 올렸다", "reason", "index_write")
-		} else {
-			c.indexed = true
-		}
 	}
 	var confirmFile string
 	c.confirm, confirmFile = readConfirm(d, c.rec.Window)
@@ -113,6 +122,22 @@ func (a *App) intakePrompt(p HookPayload) *chatTurn {
 	}
 	pruneConv(d, now)
 	return c
+}
+
+// endpointPrint 는 이 실행이 요청을 보낼 서버 주소(허가 목적지 꼴 - origin + 경로)와 실을 토큰의 지문이다(토큰 원값은 남지 않는다 - 길이를
+// 앞에 붙인 sha256 의 앞 16자). 접수 · 출력 시도 기록에 적고, 정산 · 보고는 같은 지문의 실행만 한다: FD_URL · FD_TOKEN 을 덮은 셸 · 작업자의
+// 훑기가 남의 기록을 다른 서버 · 다른 주체로 보내 403(채팅 답 꺼짐) · 404(거절)로 닫지 않게. 토큰을 바꾸면(fd login) 그 전 기록은
+// 지문이 달라 정산되지 않고 7일 뒤 「연결할 카드 미확인」으로 닫힌다(로컬). 순수 함수다.
+func endpointPrint(e Endpoint) string {
+	dest, ok := AttachDest(e.URL)
+	if !ok {
+		dest = strings.TrimSpace(e.URL)
+	}
+	h := sha256.New()
+	for _, v := range []string{dest, e.Token} {
+		h.Write([]byte(strconv.Itoa(len(v)) + ":" + v + "\x00"))
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 func (c *chatTurn) close() {
@@ -351,7 +376,8 @@ func readSettleNotes(d *privDir) (lines, names []string) {
 	return lines, names
 }
 
-// commitEmits 는 주입을 낼 때만 부른다: 실은 보드 답을 출력 시도로 적고, 실은 정산 알림을 지운다.
+// commitEmits 는 주입을 낼 때만 부른다: 실은 보드 답을 출력 시도로 적어 정산 색인에 올리고(보고 자식이 죽고 창이 닫혀도 다른 대화의
+// 훑기가 잇는다), 실은 정산 알림을 지운다.
 func (pl chatPlan) commitEmits(a *App) {
 	if pl.c == nil {
 		return
@@ -359,6 +385,12 @@ func (pl chatPlan) commitEmits(a *App) {
 	if len(pl.emits) > 0 {
 		if err := recordEmits(pl.c.d, pl.emits, pl.c.rec, pl.en); err != nil {
 			a.log.Warn("보드 답 출력 시도를 적지 못했다", "reason", "emit_write")
+		} else {
+			for _, d := range pl.emits {
+				if err := openIndexAddEmit(agentRoot(a.env, homeDir(a.env)), pl.c.rec.Server, pl.c.rec.CC, pl.c.rec.Seq, d.ID); err != nil {
+					a.log.Warn("정산 색인에 못 올렸다", "reason", "index_write")
+				}
+			}
 		}
 	}
 	for _, n := range pl.notes {

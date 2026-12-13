@@ -696,6 +696,7 @@ type actRequest struct {
 	Seq        int64    `json:"seq"`
 	ExpectMark *int64   `json:"expect_mark"`
 	OptsHash   string   `json:"opts_hash"`
+	AskHash    string   `json:"ask_hash"`
 	Candidate  string   `json:"candidate"`
 	TakeQueue  bool     `json:"take_queue"`
 }
@@ -709,7 +710,7 @@ func (req actRequest) input(itemID string) service.HumanActInput {
 		ExpectedHumanState: req.ExpectedHumanState,
 		Choice:             req.Choice, To: req.To, Text: req.Text,
 		Choices: req.Choices, Via: req.Via, Interp: req.Interp, Quote: req.Quote, Session: req.Session, SessionCC: req.SessionCC,
-		Seq: req.Seq, ExpectMark: req.ExpectMark, OptsHash: req.OptsHash, Candidate: req.Candidate, TakeQueue: req.TakeQueue,
+		Seq: req.Seq, ExpectMark: req.ExpectMark, OptsHash: req.OptsHash, AskHash: req.AskHash, Candidate: req.Candidate, TakeQueue: req.TakeQueue,
 	}
 }
 
