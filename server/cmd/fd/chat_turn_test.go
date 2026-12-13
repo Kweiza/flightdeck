@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 )
 
@@ -49,12 +50,15 @@ type chatRig struct {
 	spawned    [][]string
 	attended   string
 	deliveries string
-	cards      map[string]bool // 열린 카드 id(같은 id 는 409 duplicate)
-	transcript string          // 있으면 UPS · Stop 페이로드의 transcript_path
-	actQueue   []int           // 있으면 /act 가 앞에서부터 하나씩 이 상태로 답한다(다 쓰면 actStatus)
-	actCode    string          // /act 거절 본문의 코드(비면 human_act_forbidden)
-	viewStatus int             // 0 이 아니면 카드 읽기(GET /items/{id})가 이 상태로 거절한다
-	viewRev    int             // 카드 읽기가 내는 개정(0 이면 4)
+	cards      map[string]bool   // 있는 카드 id(같은 id 는 409 duplicate)
+	cardBody   map[string]string // 카드 본문(결정 칸으로 지은 것 - 카드 읽기가 낸다)
+	cardClosed map[string]bool   // 닫힌 카드
+	noticesQ   []string          // 있으면 /notices 가 앞에서부터 하나씩 이 본문으로 답한다(빈 글은 503, 다 쓰면 notices)
+	transcript string            // 있으면 UPS · Stop 페이로드의 transcript_path
+	actQueue   []int             // 있으면 /act 가 앞에서부터 하나씩 이 상태로 답한다(다 쓰면 actStatus)
+	actCode    string            // /act 거절 본문의 코드(비면 human_act_forbidden)
+	viewStatus int               // 0 이 아니면 카드 읽기(GET /items/{id})가 이 상태로 거절한다
+	viewRev    int               // 카드 읽기가 내는 개정(0 이면 4)
 }
 
 func newChatRig(t *testing.T) *chatRig {
@@ -75,6 +79,38 @@ func askCardJSON(item string) string {
 		`"recommend":%q,"view":{"rev":3,"column":"owner","human_state":"todo","turn":11}}`, item, judge.OptsHash(chatOptions), opts, chatOptions[0])
 }
 
+// setCard 는 원장에 이미 있는 카드 하나를 둔다(결정 칸으로 지은 본문 · 닫힘).
+func (r *chatRig) setCard(id string, in board.DecisionInput, closed bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cards == nil {
+		r.cards = map[string]bool{}
+	}
+	r.cards[id] = true
+	r.setCardLocked(id, board.Compose("", board.CardFields{Decision: &in}), closed)
+}
+
+func (r *chatRig) setCardLocked(id, body string, closed bool) {
+	if r.cardBody == nil {
+		r.cardBody, r.cardClosed = map[string]string{}, map[string]bool{}
+	}
+	r.cardBody[id], r.cardClosed[id] = body, closed
+}
+
+// askCardOf 는 결정 칸 in 으로 지은 카드의 물음 스냅숏 한 줄이다(보기 · 지문 · 추천이 서버가 지을 값과 같다).
+func askCardOf(item string, in board.DecisionInput) string {
+	opts := board.DecisionChoices(in)
+	rec := ""
+	for _, o := range opts {
+		if strings.HasSuffix(o, board.RecommendMark) {
+			rec = o
+		}
+	}
+	b, _ := json.Marshal(opts)
+	return fmt.Sprintf(`{"project":"testproj","item":%q,"title":"고를 것","asked_turn":10,"asked_mark":20,"opts_hash":%q,"options":%s,`+
+		`"recommend":%q,"view":{"rev":3,"column":"owner","human_state":"todo","turn":11}}`, item, judge.OptsHash(opts), b, rec)
+}
+
 func (r *chatRig) setOpen(open string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -86,6 +122,9 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	r.mu.Lock()
 	r.reqs = append(r.reqs, rigReq{q.Method, q.URL.Path, q.Header.Get("Idempotency-Key"), body})
 	hz, notices, st, gate := r.hz, strings.Replace(r.notices, "DELIV", r.deliveries, 1), r.actStatus, r.hzGate
+	if q.URL.Path == "/api/v1/notices" && len(r.noticesQ) > 0 {
+		notices, r.noticesQ = r.noticesQ[0], r.noticesQ[1:]
+	}
 	if strings.HasSuffix(q.URL.Path, "/act") && len(r.actQueue) > 0 {
 		st, r.actQueue = r.actQueue[0], r.actQueue[1:]
 	}
@@ -114,6 +153,11 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprint(w, `{}`)
 	case p == "/api/v1/notices":
+		if notices == "" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"error":{"code":"unavailable","message":"x"}}`)
+			return
+		}
 		fmt.Fprint(w, notices)
 	case strings.HasSuffix(p, "/act"):
 		w.WriteHeader(st)
@@ -124,7 +168,8 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		}
 	case p == "/api/v1/items/card":
 		var in struct {
-			ID string `json:"id"`
+			ID       string               `json:"id"`
+			Decision *board.DecisionInput `json:"decision"`
 		}
 		_ = json.Unmarshal(body, &in)
 		r.mu.Lock()
@@ -133,6 +178,9 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 			r.cards = map[string]bool{}
 		}
 		r.cards[in.ID] = true
+		if !dup && in.Decision != nil {
+			r.setCardLocked(in.ID, board.Compose("", board.CardFields{Decision: in.Decision}), false)
+		}
 		r.mu.Unlock()
 		if dup {
 			w.WriteHeader(http.StatusConflict)
@@ -151,7 +199,11 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 			fmt.Fprint(w, `{"error":{"code":"forbidden","message":"x"}}`)
 			return
 		}
-		fmt.Fprintf(w, `{"item":{},"view":{"rev":%d,"column":"owner","human_state":"todo","turn":11}}`, vrev)
+		r.mu.Lock()
+		id := strings.TrimPrefix(p, "/api/v1/items/")
+		item, _ := json.Marshal(map[string]string{"ID": id, "Body": r.cardBody[id], "State": map[bool]string{true: "done", false: "open"}[r.cardClosed[id]]})
+		r.mu.Unlock()
+		fmt.Fprintf(w, `{"item":%s,"view":{"rev":%d,"column":"owner","human_state":"todo","turn":11}}`, item, vrev)
 	default:
 		http.NotFound(w, q)
 	}

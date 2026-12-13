@@ -2,6 +2,7 @@ package board
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -21,10 +22,12 @@ import (
 //   앞 물음이 예/아니오 · 확인 요청(단계 · 변경 목록이다).
 
 // ChatDecision 은 모델 응답 글에 쓴 결정 하나다. Input 은 결정 카드 쓰기(/items/card 의 decision 칸) 그대로의 칸, Head 는 질문의 요약 한
-// 줄(카드 멱등 키 · amend 대조의 재료)이다.
+// 줄(카드 멱등 키 · amend 대조의 재료), Around 는 그 결정 덩이의 줄과 바로 위의 빈 아닌 줄 한 줄(적힌 순서)이다 - 덩이 안 · 바로 위에 적힌
+// 기존 카드 id 를 찾는 재료다(「카드 X 에 대해:」 뒤에 옮겨 적은 결정은 그 카드다).
 type ChatDecision struct {
-	Input DecisionInput
-	Head  string
+	Input  DecisionInput
+	Head   string
+	Around string
 }
 
 // ChatAsk 는 응답 글 하나의 묻기 판정이다.
@@ -62,7 +65,7 @@ func ChatAskOf(text string) ChatAsk {
 			a.Problems = append(a.Problems, probs...)
 			return
 		}
-		a.Decisions = append(a.Decisions, ChatDecision{Input: in, Head: head})
+		a.Decisions = append(a.Decisions, ChatDecision{Input: in, Head: head, Around: aroundText(bl, lines)})
 		for _, li := range lines {
 			drawn[li] = true
 		}
@@ -87,6 +90,27 @@ func ChatAskOf(text string) ChatAsk {
 	}
 	a.Other = judge.AskShape(strings.Join(rest, "\n"))
 	return a
+}
+
+// aroundText 는 결정 덩이 줄 lines 와 그 첫 줄 바로 위의 빈 아닌 줄을 적힌 순서로 이은 글이다.
+func aroundText(bl *bodyLines, lines []int) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	at := slices.Clone(lines)
+	slices.Sort(at)
+	at = slices.Compact(at)
+	for k := at[0] - 1; k >= 0; k-- {
+		if strip(bl.text(k)) != "" {
+			at = append([]int{k}, at...)
+			break
+		}
+	}
+	parts := make([]string, len(at))
+	for i, k := range at {
+		parts[i] = bl.text(k)
+	}
+	return strings.Join(parts, "\n")
 }
 
 // decisionInput 은 읽은 결정 묶음을 카드 쓰기 칸으로 옮긴다.

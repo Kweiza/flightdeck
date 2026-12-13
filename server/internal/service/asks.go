@@ -339,10 +339,7 @@ func askCardOf(t *store.Tx, k model.ItemRef, open judge.AskedOpen) (AskCard, mod
 	if err != nil {
 		return AskCard{}, model.HumanTurn{}, err
 	}
-	choices := board.DirectivesOf(it.Body, board.Bases{}).Choices
-	if choices == nil {
-		choices = []string{}
-	}
+	choices := board.ChoicesOf(it.Body)
 	// ★ 지금 후보 토큰은 view.Turn(지금 사람 차례 - 카드 이동 · 다시 묻기로 바뀐다)으로 읽는다. 후보를 적은 뒤 카드가 옮겨져 차례가
 	//   바뀌면 그 후보는 여기서 안 보이고, 채팅의 「예」 승격도 서지 않는다(확정 0 - 안전 쪽). 사람은 보드에서 다시 답한다.
 	cand, err := t.CurrentCandidate(k.Project, k.Item, view.Turn)

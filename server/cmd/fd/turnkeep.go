@@ -167,7 +167,8 @@ func turnSeqTime(seq string) time.Time { return time.Unix(0, turnSeqNum(seq)) }
 var recordSuffixes = []string{".in.json", ".asks.json", ".settled.json", ".try", ".s4"}
 
 // pruneConv 는 대화 폴더 d 를 가지치기한다: 정산된 기록은 최근 turnKeepSettled 개 · turnKeepAge 안만, 미정산이 turnKeepAge 를 넘으면
-// 표지 뒤 지우고(expireRecord), 짝 잃은 꼬리 · 묵은 제시 기록 · 일 파일 · 표지 · 잠금 무덤 · 임시 파일을 걷는다. 한 번에 pruneRemoveMax 개.
+// 표지 뒤 지우고(expireRecord), 짝 잃은 꼬리 · 마지막 것 밖의 제시 기록 · 묵은 일 파일 · 표지 · 잠금 무덤 · 임시 파일을 걷는다. 한 번에
+// pruneRemoveMax 개.
 // 남은 기록 파일 수를 돌려준다(0 이면 폴더를 걷어도 된다).
 func pruneConv(d *privDir, now time.Time) int {
 	names, err := d.names()
@@ -226,8 +227,9 @@ func pruneConv(d *privDir, now time.Time) int {
 			live[seq] = true
 		}
 	}
+	sort.Strings(presented)
 	for i, seq := range presented {
-		if i < len(presented)-turnKeepSettled || now.Sub(turnSeqTime(seq)) >= turnKeepAge {
+		if i < len(presented)-1 || now.Sub(turnSeqTime(seq)) >= turnKeepAge { // 제시 기록은 마지막 하나만 읽힌다(presentedFor)
 			rm("p-" + seq + ".json")
 		}
 	}

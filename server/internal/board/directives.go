@@ -51,6 +51,20 @@ type Directives struct {
 	Choices        []string `json:"choices"`         // 선택: 의 보기(| 로 가른다)
 }
 
+// ChoicesOf 는 카드 본문 선택: 줄의 보기다(원문, 적힌 순서 - 없으면 빈 목록). 물음 카드의 보기 지문(judge.OptsHash)을 짓는 재료는 이것
+// 하나다 - 서버의 물음 스냅숏 · 사람 동작 판정과 클라이언트의 결정 꼴 카드 대조가 같은 값을 본다. 순수 함수다.
+func ChoicesOf(body string) []string {
+	if c := DirectivesOf(body, Bases{}).Choices; c != nil {
+		return c
+	}
+	return []string{}
+}
+
+// DecisionChoices 는 결정 칸 in 으로 지은 카드(Compose)의 보기다 - 서버가 그 칸으로 지을 본문의 ChoicesOf 와 같은 값이다. 순수 함수다.
+func DecisionChoices(in DecisionInput) []string {
+	return ChoicesOf(Compose("", CardFields{Decision: &in}))
+}
+
 // DirectivesOf 는 본문의 규약 줄을 모은다. 모르는 줄 머리는 본문 그대로다. 순수 함수다. 코드 덩이 안의 규약 꼴 줄은 예시 글이라 안 모은다.
 func DirectivesOf(body string, b Bases) Directives {
 	d, _ := directivesOf(scanLines(body), b)

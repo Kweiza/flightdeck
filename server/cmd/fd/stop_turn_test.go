@@ -5,11 +5,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
@@ -24,6 +26,16 @@ const (
 	stopProseText    = "어느 쪽으로 할까요?\n\n1. 빠른 길: 오늘 끝난다\n2. 느린 길: 다음 주에 끝난다"
 	stopYesNoText    = "고쳤다. 지금 배포할까요?"
 )
+
+// decisionOf 는 응답 글 text 의 첫 결정 칸이다(Stop 이 읽는 것과 같은 판정).
+func decisionOf(t *testing.T, text string) board.DecisionInput {
+	t.Helper()
+	a := board.ChatAskOf(text)
+	if len(a.Decisions) == 0 {
+		t.Fatalf("결정으로 안 읽힌다: %q", text)
+	}
+	return a.Decisions[0].Input
+}
 
 // stop 은 Stop 훅 한 번이다(시험 프로세스 안 - 자식은 띄우지 않고 인자를 모은다). kind 는 normal · wait · reentry.
 func (r *chatRig) stop(text, kind string) string {
@@ -225,7 +237,7 @@ func TestStopPresentedRecord(t *testing.T) {
 	}
 	tok := cf.Cands[0].Token
 	askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
-	r.setOpen(`[` + askCardJSON("q1") + `,` + askCardJSON("q2") + `,` + askCardJSON(askID) + `]`)
+	r.setOpen(`[` + askCardJSON("q1") + `,` + askCardJSON("q2") + `,` + askCardOf(askID, decisionOf(t, stopDecisionText)) + `]`)
 	r.stop("q1 은 [fd 확인 #"+tok+"] 대로 적을까요? 그리고 q2x 는 따로 본다.\n\n"+stopDecisionText, stopTurnNormal)
 	r.runChild(r.lastStopChild())
 	ps := r.files(".json")
@@ -239,7 +251,11 @@ func TestStopPresentedRecord(t *testing.T) {
 	var items []string
 	for _, c := range p.Cards {
 		items = append(items, c.Item)
-		if c.AskedTurn != 10 || c.AskedMark != 20 || c.OptsHash != judge.OptsHash(chatOptions) {
+		want := judge.OptsHash(chatOptions)
+		if c.Item == askID {
+			want = judge.OptsHash(board.DecisionChoices(decisionOf(t, stopDecisionText)))
+		}
+		if c.AskedTurn != 10 || c.AskedMark != 20 || c.OptsHash != want {
 			t.Fatalf("제시 카드의 차례 · 세대 · 지문 = %+v", c)
 		}
 	}
@@ -298,7 +314,7 @@ func TestStopPresentedCardLetsTheNextAnswerSettle(t *testing.T) {
 	for _, withStop := range []bool{true, false} {
 		r := newChatRig(t)
 		askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
-		r.setOpen(`[` + askCardJSON(askID) + `]`)
+		r.setOpen(`[` + askCardOf(askID, decisionOf(t, stopDecisionText)) + `]`)
 		r.prompt("골라 줘")
 		if withStop {
 			r.stop(stopDecisionText, stopTurnNormal)
@@ -329,5 +345,332 @@ func TestStopSpawnsOnlyWithWork(t *testing.T) {
 	r.stop("q1 은 끝났다.", stopTurnNormal)
 	if len(r.spawned) != 1 {
 		t.Fatalf("물음 카드를 가리킨 Stop 의 자식 = %v", r.spawned)
+	}
+}
+
+// noticesJSON 은 물음 몫(열린 물음 · 대기열 인수 후보)을 지정한 notices 본문이다(noticesQ 에 싣는다).
+func noticesJSON(open, queue string) string {
+	return `{"notes":[],"asks":{"for_cc":"ok","open":[` + open + `],"queue_takeable":[` + queue + `],"recent_chosen":[],"deliveries":[]}}`
+}
+
+// presented 는 이 대화의 마지막 제시 기록이다.
+func (r *chatRig) presented() turnPresented {
+	r.t.Helper()
+	var p turnPresented
+	ps := filesWithPrefix(r, "p-")
+	slices.Sort(ps)
+	if len(ps) > 0 {
+		b, _ := os.ReadFile(filepath.Join(r.ccDir(), ps[len(ps)-1]))
+		_ = json.Unmarshal(b, &p)
+	}
+	return p
+}
+
+func presentedItems(p turnPresented) []string {
+	var out []string
+	for _, c := range p.Cards {
+		out = append(out, c.Item)
+	}
+	return out
+}
+
+// 막음: 같은 대화 · 같은 질문 첫 줄의 **다른** 결정은 열린 옛 카드(다른 보기)를 제시하지 않고 제 카드를 연다 - 「추천대로」가 옛 카드의 추천으로
+// 확정되지 않는다(목록 꼴 질문 첫 줄은 「어느 쪽으로 할까요?」처럼 흔하다).
+func TestStopSameHeadOtherDecisionGetsItsOwnCard(t *testing.T) {
+	r := newChatRig(t)
+	oldID := chatAskID(chatCC, "어느 쪽으로 할까요?")
+	x := decisionOf(t, "어느 쪽으로 할까요?\n\n1. A안 (추천): 빠르다\n2. B안: 느리다")
+	r.setCard(oldID, x, false)
+	r.setOpen(`[` + askCardOf(oldID, x) + `]`)
+	r.prompt("다음 거 물어봐")
+	r.stop("어느 쪽으로 할까요?\n\n1. 빨간 버튼 (추천): 눈에 띈다\n2. 파란 버튼: 차분하다", stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	ids := r.cardIDs()
+	slices.Sort(ids)
+	newID := ""
+	for _, id := range ids {
+		if id != oldID {
+			newID = id
+		}
+	}
+	if len(ids) != 2 || !strings.HasPrefix(newID, "chat-ask-") || !strings.Contains(r.cardBody[newID], "빨간 버튼") {
+		t.Fatalf("카드 = %v (새 카드 본문 %q) - 옛 카드 말고 빨간/파란 카드가 따로 열려야 한다", ids, r.cardBody[newID])
+	}
+	if items := presentedItems(r.presented()); slices.Contains(items, oldID) {
+		t.Fatalf("제시 기록 = %v - 보기가 다른 옛 카드를 제시했다", items)
+	}
+	r.prompt("추천대로")
+	r.settleLast()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, q := range r.reqs {
+		var body map[string]any
+		_ = json.Unmarshal(q.body, &body)
+		if strings.HasSuffix(q.path, "/items/"+oldID+"/act") && body["action"] != "candidate" {
+			t.Fatalf("옛 카드에 후보 아닌 쓰기: %s", q.body) // 제시 기록이 없는 일반 지시어는 후보까지만이다
+		}
+	}
+}
+
+// 같은 질문의 되풀이: 409 duplicate 면 그 카드를 읽어 열려 있고 보기가 같을 때만 제시한다. 닫혔으면 다음 id 로 새 카드를 열고, 카드를 못
+// 읽으면(결과 모름) 제시하지 않고 일 파일을 남긴다(다음 자식이 잇는다). 열기 전 물음 스냅숏은 못 읽은 판이다(기존 카드 찾기를 건너뛴다).
+func TestStopDuplicateCardIsJudgedBeforeItIsPresented(t *testing.T) {
+	dec := decisionOf(t, stopDecisionText)
+	id0 := chatAskID(chatCC, "어느 쪽으로 할까요?")
+	id1 := chatAskIDNext(id0, judge.OptsHash(board.DecisionChoices(dec)), 1)
+	cases := []struct {
+		name      string
+		closed    bool
+		viewFails bool
+		wantPosts int
+		want      string // 제시할 카드(빈 글이면 제시 0)
+	}{
+		{"열린 같은 질문", false, false, 1, id0},
+		{"닫힌 같은 질문", true, false, 2, id1},
+		{"카드를 못 읽음", false, true, 1, ""},
+	}
+	for _, c := range cases {
+		r := newChatRig(t)
+		r.setCard(id0, dec, c.closed)
+		r.prompt("골라 줘")
+		if c.viewFails {
+			r.viewStatus = http.StatusServiceUnavailable
+		}
+		r.mu.Lock()
+		r.noticesQ = []string{"", noticesJSON(askCardOf(id0, dec)+`,`+askCardOf(id1, dec), ``)}
+		r.mu.Unlock()
+		r.stop(stopDecisionText, stopTurnNormal)
+		r.runChild(r.lastStopChild())
+		items := presentedItems(r.presented())
+		if n := r.count("POST", "/items/card"); n != c.wantPosts || (c.want == "") != (len(items) == 0) ||
+			(c.want != "" && !slices.Equal(items, []string{c.want})) {
+			t.Fatalf("%s: 카드 쓰기 %d 번 · 제시 %v - %d 번 · %q 여야 한다", c.name, n, items, c.wantPosts, c.want)
+		}
+		if jobs := filesWithPrefix(r, stopJobPrefix); (len(jobs) == 1) != c.viewFails {
+			t.Fatalf("%s: 남은 일 파일 %v", c.name, jobs)
+		}
+	}
+}
+
+// 이 Stop 이 새로 연 카드라도 지금 물음의 보기 지문이 결정과 다르면(그 사이 고쳐짐) 제시하지 않는다.
+func TestStopPresentsAnOpenedCardOnlyWithItsOptions(t *testing.T) {
+	r := newChatRig(t)
+	askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
+	r.prompt("골라 줘")
+	r.mu.Lock()
+	r.noticesQ = []string{noticesJSON(``, ``), noticesJSON(askCardJSON(askID), ``)} // 연 뒤의 스냅숏은 다른 보기(chatOptions)
+	r.mu.Unlock()
+	r.stop(stopDecisionText, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	if n, items := r.count("POST", "/items/card"), presentedItems(r.presented()); n != 1 || len(items) != 0 {
+		t.Fatalf("카드 쓰기 %d 번 · 제시 %v - 보기가 다른 카드는 제시하지 않는다", n, items)
+	}
+}
+
+// 기존 카드: 이 대화의 열린 물음 가운데 보기 지문이 같은 카드(첫 줄을 바꾼 되물음)와, 결정 덩이 바로 위에 적힌 대기열 인수 후보 카드(옮겨
+// 적은 결정)는 새로 열지 않고 그 카드를 제시한다. 지문이 다르면 적혀 있어도 그 카드로 보지 않는다(새 카드를 연다).
+func TestStopDecisionReusesTheExistingCard(t *testing.T) {
+	dec := decisionOf(t, stopDecisionText)
+	other := decisionOf(t, "어느 쪽으로 할까요?\n\n1. A안 (추천): 빠르다\n2. B안: 느리다")
+	cases := []struct {
+		name, open, queue, text string
+		wantPosts               int
+		want                    string
+	}{
+		{"첫 줄을 바꾼 되물음", askCardOf("chat-ask-earlier00", dec), ``, stopOtherQText, 0, "chat-ask-earlier00"},
+		{"옮겨 적은 대기열 카드", ``, askCardOf("fd-card-x", dec), "fd-card-x 의 결정을 옮겨 적는다.\n\n" + stopDecisionText, 0, "fd-card-x"},
+		{"보기가 다른 카드", ``, askCardOf("fd-card-x", other), "fd-card-x 의 결정을 옮겨 적는다.\n\n" + stopDecisionText, 1, ""},
+	}
+	for _, c := range cases {
+		r := newChatRig(t)
+		r.setOpen(c.open)
+		r.prompt("골라 줘")
+		r.mu.Lock()
+		r.notices = noticesJSON(c.open, c.queue)
+		r.mu.Unlock()
+		r.stop(c.text, stopTurnNormal)
+		r.runChild(r.lastStopChild())
+		items := presentedItems(r.presented())
+		if n := r.count("POST", "/items/card"); n != c.wantPosts || (c.want != "" && !slices.Equal(items, []string{c.want})) {
+			t.Fatalf("%s: 카드 쓰기 %d 번 · 제시 %v - %d 번 · %q 여야 한다", c.name, n, items, c.wantPosts, c.want)
+		}
+		if c.want == "" && len(items) > 1 {
+			t.Fatalf("%s: 제시 %v", c.name, items)
+		}
+	}
+}
+
+// 일 파일에는 응답 원문이 없다(가린 결정 칸 · 카드 id 꼴 낱말만). 카드 본문도 칸마다 가린다. 자식이 일찍 죽으면(능력 표지를 못 읽음) 일 파일이
+// 남고, 할 일 없는 다음 Stop 도 자식을 띄워 그 일을 잇는다(카드를 열고 일 파일을 지운다).
+func TestStopJobCarriesNoRawTextAndIsResumed(t *testing.T) {
+	const secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
+	r := newChatRig(t)
+	r.prompt("골라 줘")
+	r.mu.Lock()
+	r.hz = "not json"
+	r.mu.Unlock()
+	r.stop("메모 "+secret+" 는 지웠다.\n\n어느 쪽으로 할까요?\n\n1. 빠른 길 (추천): 키 "+secret+" 로 간다\n2. 느린 길: 다음 주", stopTurnNormal)
+	jobs := filesWithPrefix(r, stopJobPrefix)
+	if len(jobs) != 1 {
+		t.Fatalf("일 파일 = %v", jobs)
+	}
+	b, _ := os.ReadFile(filepath.Join(r.ccDir(), jobs[0]))
+	if strings.Contains(string(b), "abcdefghij") || strings.Contains(string(b), "메모") {
+		t.Fatalf("일 파일에 원문 · 비밀이 남았다: %s", b)
+	}
+	r.runChild(r.lastStopChild())
+	if n := r.count("POST", "/items/card"); n != 0 || len(filesWithPrefix(r, stopJobPrefix)) != 1 {
+		t.Fatalf("죽은 자식: 카드 %d · 일 파일 %v", n, filesWithPrefix(r, stopJobPrefix))
+	}
+	r.mu.Lock()
+	r.hz = `{"ok":true,"asks":true,"act_binding":true,"deliveries":true,"chat_answers":true}`
+	r.mu.Unlock()
+	before := len(r.spawned)
+	r.stop("다 했다.", stopTurnNormal)
+	if len(r.spawned) != before+1 {
+		t.Fatal("남은 일 파일이 있는데 다음 Stop 이 자식을 안 띄웠다")
+	}
+	r.runChild(r.lastStopChild())
+	if n := r.count("POST", "/items/card"); n != 1 || len(filesWithPrefix(r, stopJobPrefix)) != 0 {
+		t.Fatalf("이어받기: 카드 %d · 일 파일 %v", n, filesWithPrefix(r, stopJobPrefix))
+	}
+	if body := string(r.last("POST", "/items/card").body); strings.Contains(body, "abcdefghij") {
+		t.Fatalf("카드 본문에 비밀: %s", body)
+	}
+}
+
+// 자식은 카드 열기 · 제시 채우기를 남은 기록 정산보다 먼저 한다(기한을 사람의 다음 답이 기다리는 몫이 먼저 쓴다).
+func TestStopOpensCardsBeforeSettling(t *testing.T) {
+	r := newChatRig(t)
+	r.prompt("q1 A안") // 정산 자식은 돌리지 않는다 - 남은 기록
+	r.stop(stopDecisionText, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	card, act := -1, -1
+	r.mu.Lock()
+	for i, q := range r.reqs {
+		switch {
+		case q.method == "POST" && strings.HasSuffix(q.path, "/items/card") && card < 0:
+			card = i
+		case q.method == "POST" && strings.HasSuffix(q.path, "/act") && act < 0:
+			act = i
+		}
+	}
+	r.mu.Unlock()
+	if card < 0 || act < 0 || card > act {
+		t.Fatalf("카드 쓰기 %d 번째 · 정산 %d 번째 - 카드가 먼저여야 한다", card, act)
+	}
+}
+
+// 제시 기록은 마지막 하나만 남는다(presentedFor 가 읽는 것은 그것뿐이다 - 다음 접수의 가지치기가 걷는다).
+func TestPruneKeepsOnlyTheLastPresented(t *testing.T) {
+	r := newChatRig(t)
+	r.prompt("시작")
+	for range 3 {
+		r.stop("다 했다.", stopTurnNormal)
+	}
+	r.prompt("다음")
+	if ps := filesWithPrefix(r, "p-"); len(ps) != 1 {
+		t.Fatalf("제시 기록 %v - 하나여야 한다", ps)
+	}
+}
+
+// 카드는 사람 손 「예」인 세션만 연다(모름 세션의 결정 꼴은 일 파일에 안 싣는다).
+func TestStopOpensCardsOnlyForAttendedSessions(t *testing.T) {
+	r := newChatRig(t)
+	r.attended = ""
+	r.prompt("골라 줘")
+	r.stop(stopDecisionText, stopTurnNormal)
+	for _, args := range r.spawned {
+		if slices.Contains(args, "--stop") {
+			r.runChild(args)
+		}
+	}
+	if n := r.count("POST", "/items/card"); n != 0 {
+		t.Fatalf("사람 손 모름 세션이 카드 %d 장을 열었다", n)
+	}
+}
+
+// 이번 턴에 처음 말한 id 꼴 카드(마지막 보강 스냅숏에 없음)도 자식이 새 물음으로 갈라 제시 기록에 싣는다.
+func TestStopPresentsANewlyMentionedCard(t *testing.T) {
+	r := newChatRig(t)
+	r.prompt("카드 열어 줘")
+	r.setOpen(`[` + askCardJSON("q1") + `,` + askCardJSON("new-card-1") + `]`)
+	before := len(r.spawned)
+	r.stop("카드 new-card-1 을 열었다. 보드에서 골라 줘.", stopTurnNormal)
+	if len(r.spawned) != before+1 {
+		t.Fatal("id 꼴 낱말이 있는데 자식을 안 띄웠다")
+	}
+	r.runChild(r.lastStopChild())
+	if items := presentedItems(r.presented()); !slices.Equal(items, []string{"new-card-1"}) {
+		t.Fatalf("제시 기록 = %v", items)
+	}
+}
+
+// refsIn: id 글자 덩이 전체와 「.」 조각의 이음만 낱말이고(덩이 안의 부분 글은 아니다), 스냅숏 밖은 「-」 와 글자를 품은 꼴만 든다.
+func TestRefsIn(t *testing.T) {
+	got := refsIn("카드 v1.2-fix. 그리고 foo/bar-baz, chat-ask-0123456789ab 와 q1 은 끝. q1x 도. 2026-12-13", map[string]bool{"q1": true, "bar-baz": true})
+	for _, w := range []string{"v1.2-fix", "foo/bar-baz", "chat-ask-0123456789ab", "q1"} {
+		if !slices.Contains(got, w) {
+			t.Fatalf("%q 가 없다: %v", w, got)
+		}
+	}
+	for _, w := range []string{"bar-baz", "q1x", "2026-12-13", "fix"} {
+		if slices.Contains(got, w) {
+			t.Fatalf("%q 가 들었다: %v", w, got)
+		}
+	}
+}
+
+// 결정 꼴 카드 id 는 대화마다 갈린다(같은 질문 첫 줄이어도 다른 대화의 카드를 잇지 않는다).
+func TestChatAskIDIsPerConversation(t *testing.T) {
+	if chatAskID("cc-a", "어느 쪽으로 할까요?") == chatAskID("cc-b", "어느 쪽으로 할까요?") {
+		t.Fatal("다른 대화의 같은 질문이 같은 카드 id 다")
+	}
+	base := chatAskID("cc-a", "어느 쪽으로 할까요?")
+	if chatAskIDNext(base, "o1", 0) != base || chatAskIDNext(base, "o1", 1) == chatAskIDNext(base, "o2", 1) ||
+		chatAskIDNext(base, "o1", 1) == chatAskIDNext(base, "o1", 2) {
+		t.Fatal("이음 id 가 보기 지문 · 차례에 갈리지 않는다")
+	}
+}
+
+// S4 는 그 대화의 채팅 답이 꺼졌으면(403 꺼짐 표지) 막지 않는다 - 표지로 남긴다.
+func TestStopS4RespectsChatOff(t *testing.T) {
+	r := newChatRig(t)
+	r.prompt("어떻게 할지 물어봐")
+	off, _ := json.Marshal(map[string]any{"why": "forbidden", "at": time.Now().UTC()})
+	if err := os.WriteFile(filepath.Join(r.ccDir(), "chat.off"), off, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := r.stop(stopProseText, stopTurnNormal); strings.Contains(out, "block") {
+		t.Fatalf("꺼진 대화에서 막았다: %q", out)
+	}
+	if _, ok := r.mark(); !ok {
+		t.Fatal("막지 않은 산문 질문에 표지가 없다")
+	}
+}
+
+// Stop 훅의 패닉도 0 으로 끝난다(runHook 의 회수가 Stop 에도 닿는다 - exit 2 면 하네스가 턴을 되살린다).
+func TestStopHookRecoversFromPanic(t *testing.T) {
+	r := newChatRig(t)
+	var out, errb bytes.Buffer
+	if code := run([]string{"hook", "stop", "--harness", "claude"}, envOf(r.env()), panicReader{}, &out, &errb); code != 0 || out.Len() != 0 {
+		t.Fatalf("패닉 뒤 종료 코드 %d · stdout %q", code, out.String())
+	}
+}
+
+// gitOut 은 묶인 git 을 기한에 끊는다(훅 앞머리의 rev-parse 가 Stop · UPS 를 붙잡지 않게).
+func TestGitOutHasADeadline(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nexec sleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	prev := gitOutTimeout
+	gitOutTimeout = 200 * time.Millisecond
+	defer func() { gitOutTimeout = prev }()
+	start := time.Now()
+	_, err := gitOut(t.TempDir(), "rev-parse", "--show-toplevel")
+	if err == nil || time.Since(start) > 3*time.Second {
+		t.Fatalf("묶인 git: 오류 %v · %s - 기한에 끊겨야 한다", err, time.Since(start))
 	}
 }

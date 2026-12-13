@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -699,9 +700,15 @@ func resolveProject(get func(string) (string, bool), cwd string) ProjectCoord {
 	return c
 }
 
+// gitOutTimeout 은 git 한 줄 읽기의 기한이다. 부르는 자리는 모두 훅 앞머리의 rev-parse 라 바로 끝난다 - 묶인 git(잠긴 색인 · 네트워크 파일
+// 시스템)이 Stop · UPS 훅 전체를 붙잡지 않게 짧게 끊는다(끊기면 오류 - 부르는 쪽은 git 없음과 같게 다룬다).
+var gitOutTimeout = 3 * time.Second
+
 // gitOut 은 git 한 줄을 읽는다. 이 클라이언트가 git 을 부르는 유일한 자리다(띄운 자리 재기는 저장소 환경을 지운 launchGitOut).
 func gitOut(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), gitOutTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	var errb strings.Builder
 	cmd.Stderr = &errb

@@ -432,24 +432,35 @@ func (s *settler) postAct(ctx context.Context, item string, body actReq, key str
 	return ae.Status
 }
 
-// itemView 는 정산 직전에 다시 읽은 카드 표지다(GET /api/v1/items/{id} 의 view - 개정 · 열 · 사람 상태의 기대값). 못 읽으면 nil 과 그 상태
-// (0 이면 결과 모름 - 다시 정산한다).
-func (s *settler) itemView(ctx context.Context, project, item string) (*board.View, int) {
+// itemShow 는 카드 상세(GET /api/v1/items/{id})의 항목과 표지다. 못 읽으면 빈 값과 그 상태(0 이면 결과 모름 - 다시 한다). 정산 직전의 기대값
+// (itemView)과 결정 꼴 카드의 같은 id 대조(openCard)가 같이 쓴다.
+func (s *settler) itemShow(ctx context.Context, project, item string) (model.Item, *board.View, int) {
 	raw, err := s.a.cli.ReadFresh(ctx, "/api/v1/items/"+urlPath(item)+"?project="+url.QueryEscape(project))
 	if err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) && ae.Status < 500 {
-			return nil, ae.Status
+			return model.Item{}, nil, ae.Status
 		}
-		return nil, 0
+		return model.Item{}, nil, 0
 	}
 	var res struct {
+		Item model.Item  `json:"item"`
 		View *board.View `json:"view"`
 	}
-	if json.Unmarshal(raw, &res) != nil || res.View == nil {
+	if json.Unmarshal(raw, &res) != nil {
+		return model.Item{}, nil, 0
+	}
+	return res.Item, res.View, http.StatusOK
+}
+
+// itemView 는 정산 직전에 다시 읽은 카드 표지다(상세의 view - 개정 · 열 · 사람 상태의 기대값). 못 읽으면 nil 과 그 상태(0 이면 결과 모름 -
+// 다시 정산한다).
+func (s *settler) itemView(ctx context.Context, project, item string) (*board.View, int) {
+	_, v, st := s.itemShow(ctx, project, item)
+	if st == http.StatusOK && v == nil {
 		return nil, 0
 	}
-	return res.View, http.StatusOK
+	return v, st
 }
 
 // noteConflicts 는 엇갈림(보드 · 다른 대화가 먼저 고른 카드)을 다음 UPS 가 대화에 한 번 알릴 줄로 남긴다.

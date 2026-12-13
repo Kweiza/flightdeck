@@ -1,25 +1,29 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"os"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
 // Stop 의 채팅 답 몫 - 직전 응답(last_assistant_message)이 사람에게 내놓은 것을 적고(제시 기록), 묻기 꼴을 가른다(결정 꼴 → 카드, 예/아니오 ·
-// 산문 → 질문 표지, 보통 사람 턴의 산문 → S4 막음 한 번). 원장 쓰기(남은 기록 정산 · 보드 답 수령 · 카드 열기 · 제시 기록의 카드 채우기)는
+// 산문 → 질문 표지, 보통 사람 턴의 산문 → S4 막음 한 번). 원장 쓰기(카드 열기 · 제시 기록의 카드 채우기 · 남은 기록 정산 · 보드 답 수령)는
 // 분리 자식(`fd hook settle --background --stop <번호>`)이 한다 - Stop 본체는 로컬 파일만 만진다.
 //
 // ★ 이 몫은 hookStop 의 재진입(stop_hook_active) · 대기(background_tasks · session_crons) 가드 **앞**에서 돈다: 대기 턴의 응답도 사람이 보는
@@ -28,28 +32,40 @@ import (
 // ★ 대기 턴 질문 표지는 계측만이다(보드에 안 그린다 - 정밀도 · 재현 합격선 전). 표지는 대화마다 하나(ask.json)라 되풀이되면 덮어쓰고,
 //   다음 사람 출처 프롬프트가 지운다(chat_turn.go intakePrompt). 하네스 출처 프롬프트(기상 턴)는 안 지운다.
 // ★ S4 는 사람 출처 · 사람 손 「예」 접수 하나당 많아야 한 번이다(<접수 번호>.s4 를 O_EXCL 로 쥔 판만 막는다).
+// ★ 자식에게 넘기는 일 파일(s-<번호>.json)에는 응답 원문이 없다: Stop 이 결정을 미리 읽어 칸마다 가린 값(카드 쓰기 칸)과, 가린 응답에서 뽑은
+//   카드 id 꼴 낱말만 싣는다. 자식이 일찍 죽으면 남은 일 파일은 다음 Stop 자식이 이어받고(turnScrapAge 안), 그 뒤는 가지치기가 걷는다.
 
 const (
-	askMarkFile    = "ask.json" // 이 대화의 질문 표지(계측 - 덮어씀)
-	stopJobTextMax = 256 << 10  // 자식에게 넘기는 응답 글의 상한(카드 id 를 찾는 재료)
-	chatAskIDHex   = 12         // 결정 꼴 카드 id 의 해시 몫 길이
+	askMarkFile   = "ask.json" // 이 대화의 질문 표지(계측 - 덮어씀)
+	chatAskIDHex  = 12         // 결정 꼴 카드 id 의 해시 몫 길이
+	chatAskTries  = 4          // 결정 하나에 맞대 보는 카드 id 수(첫 id + 보기 지문을 넣은 이음 id)
+	stopRefsMax   = 256        // 일 파일에 싣는 카드 id 꼴 낱말 수
+	stopRefPieces = 8          // 「.」으로 이어진 낱말 하나에서 보는 조각 수
+	stopJobPrefix = "s-"       // Stop 이 자식에게 넘기는 일 파일 머리(s-<번호>.json)
 )
 
-// stopDecision 은 Stop 이 응답에서 읽은 결정 하나와 그 카드 id 다(id 는 대화 · 질문 첫 줄에서 짓는다 - 같은 질문의 되풀이는 같은 카드).
+// stopDecision 은 Stop 이 응답에서 읽은 결정 하나다. ID 는 첫 카드 id(chatAskID - 대화 · 질문 첫 줄), Input 은 칸마다 가린 카드 쓰기 칸,
+// Refs 는 결정 덩이 안 · 바로 위의 카드 id 꼴 낱말이다. Opts 는 자식이 Input 으로 짓는 카드의 보기 지문(추천 표지 포함 - 파일에 안 싣는다:
+// 칸에서 늘 다시 지어 옛 판이 쓴 일 파일도 같은 값을 본다).
 type stopDecision struct {
 	ID    string              `json:"id"`
 	Input board.DecisionInput `json:"input"`
+	Refs  []string            `json:"refs,omitempty"`
+	Opts  string              `json:"-"`
 }
 
 // stopJob 은 Stop 이 자식에게 넘기는 일이다(<상태>/turns/<서버>/<cc>/s-<번호>.json). Seq 는 제시 기록 번호, Project 는 카드를 열 프로젝트,
-// Text 는 응답 글(응답 속 카드 id 찾기), Decisions 는 열 카드다. 자식이 끝나면 지운다.
+// Refs 는 가린 응답의 카드 id 꼴 낱말(제시 기록에 채울 카드를 찾는 재료), Decisions 는 열 카드다. 자식이 끝내면 지운다.
 type stopJob struct {
 	V         int            `json:"v"`
 	Seq       string         `json:"seq"`
 	Project   string         `json:"project"`
-	Text      string         `json:"text,omitempty"`
+	Refs      []string       `json:"refs,omitempty"`
 	Decisions []stopDecision `json:"decisions,omitempty"`
 }
+
+// empty 는 자식이 이 일로 할 것(열 카드 · 찾을 카드)이 없나다.
+func (j stopJob) empty() bool { return len(j.Refs) == 0 && len(j.Decisions) == 0 }
 
 // askMark 는 질문 표지다(계측 - 보드에 안 그린다). Turn 은 어느 갈래의 Stop 이 남겼나(normal · wait · reentry), Head 는 가린 뒤 60자.
 type askMark struct {
@@ -79,13 +95,88 @@ func stopKind(p HookPayload) string {
 	return stopTurnNormal
 }
 
-// chatAskID 는 결정 꼴 카드의 id 다: chat-ask-<hash(cc, 정규화한 질문 첫 줄) 앞 12자>. 같은 대화의 같은 질문 첫 줄은 같은 id(카드 하나 -
-// 서버가 같은 id 를 409 duplicate 로 거절한다), 보기 집합만 같은 다른 질문은 다른 id 다. 순수 함수다.
+// chatAskID 는 결정 꼴 카드의 첫 id 다: chat-ask-<hash(cc, 정규화한 질문 첫 줄) 앞 12자>. 같은 대화의 같은 질문 첫 줄은 같은 id 다 - 서버가
+// 같은 id 를 409 duplicate 로 거절하면 자식이 그 카드의 보기 지문 · 상태를 맞대 같은 질문인지 가른다(openCard). 순수 함수다.
 func chatAskID(cc, question string) string {
 	first, _, _ := strings.Cut(strings.TrimSpace(question), "\n")
 	key := strings.ToLower(strings.Join(strings.Fields(norm.NFC.String(first)), " "))
 	sum := sha256.Sum256([]byte(cc + "\x00" + key))
 	return "chat-ask-" + hex.EncodeToString(sum[:])[:chatAskIDHex]
+}
+
+// chatAskIDNext 는 첫 id base 가 이미 다른 결정 · 닫힌 카드의 것일 때 맞대 볼 n 번째 id 다(n 이 0 이면 base): chat-ask-<hash(base, 보기 지문,
+// n) 앞 12자>. 같은 첫 줄의 다른 결정(보기가 다름)은 다른 id 로, 닫힌 같은 질문의 되물음은 다음 id 로 간다. 순수 함수다.
+func chatAskIDNext(base, opts string, n int) string {
+	if n == 0 {
+		return base
+	}
+	sum := sha256.Sum256([]byte(base + "\x00" + opts + "\x00" + strconv.Itoa(n)))
+	return "chat-ask-" + hex.EncodeToString(sum[:])[:chatAskIDHex]
+}
+
+// redactDecision 은 결정 칸마다 비밀을 가린다(auth.RedactSecrets - 카드 본문이 원장에 간다). 같은 글은 같게 가려지므로 추천 이름과 보기
+// 이름의 짝은 그대로다. 순수 함수다.
+func redactDecision(in board.DecisionInput) board.DecisionInput {
+	out := board.DecisionInput{Question: auth.RedactSecrets(in.Question), Background: auth.RedactSecrets(in.Background),
+		Recommend: board.RecommendInput{Name: auth.RedactSecrets(in.Recommend.Name), Why: auth.RedactSecrets(in.Recommend.Why)}}
+	for _, o := range in.Options {
+		out.Options = append(out.Options, board.OptionInput{Name: auth.RedactSecrets(o.Name), Body: auth.RedactSecrets(o.Body)})
+	}
+	for _, j := range in.Judges {
+		out.Judges = append(out.Judges, board.JudgeInput{Who: auth.RedactSecrets(j.Who), Pick: auth.RedactSecrets(j.Pick), Why: auth.RedactSecrets(j.Why)})
+	}
+	return out
+}
+
+// stopDecisionOf 는 응답의 결정 하나를 일 파일 칸으로 옮긴다(가린 칸 · 덩이 둘레의 카드 id 꼴 낱말).
+func stopDecisionOf(cc string, dec board.ChatDecision, known map[string]bool) stopDecision {
+	return stopDecision{ID: chatAskID(cc, dec.Head), Input: redactDecision(dec.Input), Refs: refsIn(auth.RedactSecrets(dec.Around), known)}
+}
+
+// isRefByte 는 카드 id 낱말을 이루는 바이트다(「.」은 id 글자이면서 문장 끝일 수 있어 refsIn 이 조각으로도 본다).
+func isRefByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '/' || b == '.'
+}
+
+// refsIn 은 글 text 의 카드 id 꼴 낱말이다: id 글자가 이어진 덩이마다 「.」으로 가른 조각의 이어진 묶음 가운데, 카드 id 규칙(judge.ItemIDError)
+// 을 지나고 known(마지막 보강 스냅숏의 이 대화 몫 물음 카드)에 있거나 id 꼴(「-」 와 글자를 품음 - chat-ask-… · 케밥 꼴 카드 id)인 것. 앞뒤가
+// id 글자(「.」 빼고)인 자리의 부분 글은 낱말이 아니다. 많아야 stopRefsMax 개. 순수 함수다. 일 파일에는 응답 원문 대신 이 낱말만 간다(가린
+// 뒤). 스냅숏 밖이고 「-」 없는 카드 id(「q1」)를 이번 턴에 처음 말했으면 놓친다 - 제시 기록에 그 카드가 빠질 뿐이다(일반 지시어 확정 0 -
+// 안전 쪽).
+func refsIn(text string, known map[string]bool) []string {
+	var out []string
+	seen := map[string]bool{}
+	for i := 0; i < len(text) && len(out) < stopRefsMax; {
+		if !isRefByte(text[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(text) && isRefByte(text[j]) {
+			j++
+		}
+		pieces := strings.Split(text[i:j], ".")
+		if len(pieces) > stopRefPieces {
+			pieces = pieces[:stopRefPieces]
+		}
+		for a := range pieces {
+			for b := a; b < len(pieces) && len(out) < stopRefsMax; b++ {
+				w := strings.Join(pieces[a:b+1], ".")
+				if seen[w] || judge.ItemIDError(w) != nil || !(known[w] || idLike(w)) {
+					continue
+				}
+				seen[w] = true
+				out = append(out, w)
+			}
+		}
+		i = j
+	}
+	return out
+}
+
+// idLike 는 스냅숏 없이도 카드 id 로 볼 낱말인가다(「-」 와 글자를 품는다).
+func idLike(w string) bool {
+	return strings.Contains(w, "-") && strings.ContainsFunc(w, func(r rune) bool { return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' })
 }
 
 // presentedOf 는 응답 글의 제시 기록 몫 가운데 로컬에서 정해지는 것이다: 응답에 글자 그대로 나온 확인 줄 토큰(내놓은 확인 줄의 것만), 결정
@@ -128,37 +219,29 @@ func lastIntake(d *privDir) (turnIntake, bool) {
 	return rec, true
 }
 
-// mentionsAskCard 는 응답 글이 이 대화 몫 물음 카드 id 를 글자 그대로 담았나다: 마지막 보강 스냅숏의 열린 물음 · 대기열 카드, 또는 결정 꼴
-// 카드 id 머리(chat-ask-). 스냅숏은 낡았을 수 있다 - 놓치면 제시 기록에 그 카드가 빠질 뿐이다(일반 지시어 확정 0 - 안전 쪽).
-func mentionsAskCard(d *privDir, text string) bool {
-	if text == "" {
-		return false
-	}
-	if strings.Contains(text, "chat-ask-") {
-		return true
-	}
+// knownAskIDs 는 마지막 보강 스냅숏의 이 대화 몫 물음 카드 id(열린 물음 · 대기열 인수 후보)다. 스냅숏은 낡았을 수 있다 - 자식이 새 notices
+// 로 다시 가른다.
+func knownAskIDs(d *privDir) map[string]bool {
+	out := map[string]bool{}
 	seqs, err := turnSeqs(d)
 	if err != nil {
-		return false
+		return out
 	}
 	for i := len(seqs) - 1; i >= 0; i-- {
 		var en turnEnrich
 		if readTurnJSON(d, seqs[i]+".asks.json", &en) != nil {
 			continue
 		}
-		if en.Asks == nil {
-			return false
-		}
-		for _, list := range [][]service.AskCard{en.Asks.Open, en.Asks.QueueTakeable} {
-			for _, c := range list {
-				if idIn(text, c.Item) {
-					return true
+		if en.Asks != nil {
+			for _, list := range [][]service.AskCard{en.Asks.Open, en.Asks.QueueTakeable} {
+				for _, c := range list {
+					out[c.Item] = true
 				}
 			}
 		}
-		return false
+		return out
 	}
-	return false
+	return out
 }
 
 // stopTurn 은 Stop 의 채팅 답 몫이다(로컬 파일 · 분리 자식뿐 - 출력 · 네트워크 없음). 보통 갈래에서 S4 로 막아야 하면 그 까닭을 돌려준다
@@ -194,14 +277,18 @@ func (a *App) stopTurn(p HookPayload) string {
 		if err := writePresented(d, seq, presentedOf(text, ask, readConfirm(d).Cands)); err != nil {
 			a.log.Warn("stop: 제시 기록을 못 적었다", "reason", "presented_write")
 		}
-		job.Text = clipBytes(text, stopJobTextMax)
+		known := knownAskIDs(d)
+		job.Refs = refsIn(auth.RedactSecrets(text), known)
 		switch shape := ask.Shape(); shape {
 		case judge.ShapeChoose:
-			for _, dec := range ask.Decisions {
-				job.Decisions = append(job.Decisions, stopDecision{ID: chatAskID(cc, dec.Head), Input: dec.Input})
+			// 카드는 사람 손이 「예」인 세션만 연다 - 모름 · 아니오 세션의 결정 꼴은 사람이 볼 물음인지 모른다.
+			if a.human().Verdict.Verdict == judge.HumanYes {
+				for _, dec := range ask.Decisions {
+					job.Decisions = append(job.Decisions, stopDecisionOf(cc, dec, known))
+				}
 			}
 		case judge.ShapeYesNo, judge.ShapeProse:
-			if shape == judge.ShapeProse && kind == stopTurnNormal && capsOK && caps.chat() {
+			if shape == judge.ShapeProse && kind == stopTurnNormal && capsOK && caps.chat() && !turnOff(d, "chat", now) {
 				block = a.s4Block(d, ask)
 			}
 			if block == "" {
@@ -209,9 +296,9 @@ func (a *App) stopTurn(p HookPayload) string {
 			}
 		}
 	}
-	// 자식은 할 일이 있을 때만 띄운다(Stop 마다 프로세스를 늘리지 않는다): 남은 기록 · 출력 시도, 열 카드, 제시 기록에 채울 카드(응답이 이
-	// 대화 몫 물음 카드를 가리킴).
-	if !convWork(d) && len(job.Decisions) == 0 && !mentionsAskCard(d, job.Text) {
+	// 자식은 할 일이 있을 때만 띄운다(Stop 마다 프로세스를 늘리지 않는다): 이번 일(열 카드 · 찾을 카드), 남은 일 파일(앞 자식이 못 끝냄),
+	// 남은 기록 · 출력 시도.
+	if job.empty() && len(stopJobSeqs(d, now)) == 0 && !convWork(d) {
 		return block
 	}
 	if job.Seq == "" {
@@ -221,12 +308,31 @@ func (a *App) stopTurn(p HookPayload) string {
 		}
 		job.Seq = seq
 	}
-	if err := writeTurnJSON(d, "s-"+job.Seq+".json", job); err != nil {
-		a.log.Warn("stop: 자식에게 넘길 일을 못 적었다", "reason", "job_write")
-		return block
+	if !job.empty() {
+		if err := writeTurnJSON(d, stopJobPrefix+job.Seq+".json", job); err != nil {
+			a.log.Warn("stop: 자식에게 넘길 일을 못 적었다", "reason", "job_write")
+		}
 	}
 	a.spawnStopSettle(server, cc, job.Seq, p.CWD)
 	return block
+}
+
+// stopJobSeqs 는 대화 폴더의 남은 Stop 일 파일 번호다(번호 순, turnScrapAge 안의 것만 - 그 밖은 가지치기가 걷는다).
+func stopJobSeqs(d *privDir, now time.Time) []string {
+	names, err := d.names()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, n := range names {
+		if s, ok := strings.CutPrefix(n, stopJobPrefix); ok {
+			if s, ok = strings.CutSuffix(s, ".json"); ok && turnSeqShape(s) && now.Sub(turnSeqTime(s)) < turnScrapAge {
+				out = append(out, s)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // s4Block 은 보통 사람 턴의 산문 질문을 한 번 막는 까닭이다. 마지막 접수가 사람 출처 · 사람 손 「예」이고 그 접수에서 아직 안 막았을 때만
@@ -258,25 +364,16 @@ func (a *App) markAsk(d *privDir, m askMark) {
 	a.log.Info("stop: 질문 표지", "event", "chat.ask.mark", "shape", string(m.Shape), "turn", m.Turn)
 }
 
-// clipBytes 는 s 를 n 바이트 안의 룬 경계에서 자른다.
-func clipBytes(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}
-
 // spawnStopSettle 은 Stop 의 정산 자식을 띄운다(기다리지 않는다).
 func (a *App) spawnStopSettle(server, cc, seq, dir string) {
 	a.spawnSettleArgs([]string{"--server", server, "--cc", cc, "--stop", seq}, dir)
 }
 
-// settleStop 은 Stop 자식의 몫이다(runSettle --stop): 이 대화의 남은 기록(보강 있음 · 미정산)을 접수 순서대로 정산하고(같은 카드 · 차례는
-// 마지막만 - settleRecord), 보드 답 출력 시도 · 수령을 보고하고, 결정 꼴 카드를 열고, 제시 기록에 카드를 채운다. 일 파일은 끝에 지운다.
+// settleStop 은 Stop 자식의 몫이다(runSettle --stop): 결정 꼴 카드를 열고 제시 기록에 카드를 채운 **뒤에**(사람의 다음 답이 기다리는 몫이
+// 기한 settleChildDeadline 을 정산 재시도보다 먼저 쓴다), 이 대화의 남은 기록(보강 있음 · 미정산)을 접수 순서대로 정산하고(같은 카드 · 차례는
+// 마지막만 - settleRecord), 보드 답 출력 시도 · 수령을 보고한다.
 func (s *settler) settleStop(ctx context.Context, d *privDir, cc, seq string) {
+	s.runStopJobs(ctx, d, cc, seq)
 	if seqs, err := turnSeqs(d); err == nil {
 		for _, rs := range seqs {
 			if ctx.Err() != nil {
@@ -291,20 +388,57 @@ func (s *settler) settleStop(ctx context.Context, d *privDir, cc, seq string) {
 	if s.deliveryOn(d) {
 		s.reportDeliveries(ctx, d)
 	}
-	var job stopJob
-	if err := readTurnJSON(d, "s-"+seq+".json", &job); err != nil || job.Seq != seq {
+}
+
+// runStopJobs 는 이 대화의 Stop 일 파일을 처리한다: 이번 일(seq)을 먼저, 앞 자식이 못 끝낸 남은 일은 그 뒤(카드만 연다 - 제시 기록은 이번
+// 응답의 것만 채운다). 끝낸 일 파일은 지우고, 결과 모름(미도달 · 5xx · 기한)으로 못 끝낸 일은 다음 Stop 자식이 잇는다. 채팅 답이 꺼졌으면
+// 할 것이 없어 지운다.
+func (s *settler) runStopJobs(ctx context.Context, d *privDir, cc, seq string) {
+	seqs := stopJobSeqs(d, s.now())
+	if len(seqs) == 0 {
 		return
 	}
-	defer func() { _ = d.remove("s-" + seq + ".json") }()
-	if job.Text == "" || !s.chatOn(d) {
+	if !s.chatOn(d) {
+		for _, js := range seqs {
+			_ = d.remove(stopJobPrefix + js + ".json")
+		}
 		return
 	}
 	session, ok := s.openSession(ctx, cc)
 	if !ok {
 		return
 	}
-	opened := s.openCards(ctx, session, job)
-	s.fillPresented(ctx, d, cc, seq, job.Text, opened)
+	slices.SortStableFunc(seqs, func(a, b string) int { // 이번 일이 맨 앞
+		return cmp.Compare(boolInt(a != seq), boolInt(b != seq))
+	})
+	before := s.askSnapshot(ctx, cc)
+	for _, js := range seqs {
+		if ctx.Err() != nil {
+			return
+		}
+		name := stopJobPrefix + js + ".json"
+		var job stopJob
+		if err := readTurnJSON(d, name, &job); err != nil || job.Seq != js {
+			if !errors.Is(err, os.ErrNotExist) {
+				_ = d.remove(name) // 깨진 일 파일은 다시 읽어도 깨져 있다
+			}
+			continue
+		}
+		opened, done := s.openCards(ctx, session, job, before)
+		if js == seq && ctx.Err() == nil {
+			s.fillPresented(ctx, d, cc, seq, job.Refs, opened)
+		}
+		if done && ctx.Err() == nil {
+			_ = d.remove(name)
+		}
+	}
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // openSession 은 자식이 쓸 세션 행 id 다(그 대화 cc 의 행 - 카드 열기 · 물음 조회).
@@ -318,29 +452,104 @@ func (s *settler) openSession(ctx context.Context, cc string) (string, bool) {
 	return res.Session.ID, true
 }
 
-// openCards 는 결정 꼴 카드를 연다(POST /items/card, 꼬리표 src:chat-ask - 사람 차례는 서버가 들인다). 같은 id 가 이미 있으면(409 duplicate)
-// 그 카드다(같은 질문의 되풀이). 연(또는 이미 있던) 카드 id 를 돌려준다.
-func (s *settler) openCards(ctx context.Context, session string, job stopJob) []string {
-	var out []string
+// askSnapshot 은 이 대화 몫 물음의 지금 스냅숏이다(notices asks - 못 읽었거나 이 대화 몫이 아니면 nil).
+func (s *settler) askSnapshot(ctx context.Context, cc string) *service.NoticeAsks {
+	notes, err := s.a.recentNotes(ctx, cc)
+	if err != nil || notes.Asks == nil || notes.Asks.ForCC != service.AsksForCCOK {
+		return nil
+	}
+	return notes.Asks
+}
+
+// reuseCard 는 결정 dec 를 새로 열지 않고 제시할 기존 카드다(asks 는 카드를 열기 전의 이 대화 몫 물음 - nil 이면 판정 없이 연다). 보기
+// 지문(보기 원문 · 순서 · 추천 표지)이 이 결정과 같은 카드만 본다 - 지문이 다른 카드를 제시하면 그 카드의 추천이 사람이 본 결정의 답으로
+// 확정된다. 먼저 결정 덩이 안 · 바로 위에 적힌 카드 id 의 카드(이 대화 몫 열린 물음 · 대기열 인수 후보 - 옮겨 적은 기존 카드의 결정), 다음
+// 이 대화의 열린 물음 가운데 지문이 같은 카드(질문 첫 줄을 조금 바꾼 되물음 - 새로 열면 같은 물음 둘이 열린 채 남는다). 카드 본문은 고치지
+// 않는다(amend 는 질문 첫 줄이 같을 때만 - 설계 「묻기」). 없으면 빈 글(연다).
+func reuseCard(dec stopDecision, asks *service.NoticeAsks) string {
+	if asks == nil {
+		return ""
+	}
+	for _, list := range [][]service.AskCard{asks.Open, asks.QueueTakeable} {
+		for _, c := range list {
+			if c.OptsHash == dec.Opts && slices.Contains(dec.Refs, c.Item) {
+				return c.Item
+			}
+		}
+	}
+	for _, c := range asks.Open {
+		if c.OptsHash == dec.Opts {
+			return c.Item
+		}
+	}
+	return ""
+}
+
+// openCards 는 일 job 의 결정 꼴 카드를 연다(또는 기존 카드로 본다 - reuseCard). 제시할 카드 id 와 그 카드에 기대하는 보기 지문, 그리고 다
+// 끝냈나(거짓이면 결과 모름이 있어 다음 자식이 다시 한다)를 돌려준다.
+func (s *settler) openCards(ctx context.Context, session string, job stopJob, asks *service.NoticeAsks) (map[string]string, bool) {
+	opened, done := map[string]string{}, true
 	for _, dec := range job.Decisions {
-		if ctx.Err() != nil || judge.ItemIDError(dec.ID) != nil {
+		if ctx.Err() != nil {
+			return opened, false
+		}
+		if judge.ItemIDError(dec.ID) != nil {
 			continue
 		}
-		in := dec.Input
-		_, err := s.a.cli.Write(ctx, "add", "/api/v1/items", addReq{Project: job.Project, SessionID: session, ID: dec.ID,
+		dec.Opts = judge.OptsHash(board.DecisionChoices(dec.Input))
+		if id := reuseCard(dec, asks); id != "" {
+			opened[id] = dec.Opts
+			s.a.log.Info("settle: 결정 꼴을 기존 카드로 봤다", "event", "chat.ask.reuse")
+			continue
+		}
+		switch id, out := s.openCard(ctx, session, job.Project, dec); out {
+		case cardOpened:
+			opened[id] = dec.Opts
+		case cardRetry:
+			done = false
+		}
+	}
+	return opened, done
+}
+
+// openCard 의 결과.
+const (
+	cardOpened  = iota // 열었다 · 같은 질문의 열린 카드가 이미 있다(제시한다)
+	cardDropped        // 열지 않는다(서버 거절 · 맞는 id 를 못 찾음)
+	cardRetry          // 결과 모름(미도달 · 5xx · 같은 id 대조를 못 읽음) - 제시하지 않고 다음 자식이 다시 한다
+)
+
+// openCard 는 결정 하나의 카드를 연다(POST /items/card, 꼬리표 src:chat-ask - 사람 차례는 서버가 들인다). 같은 id 가 이미 있으면(409
+// duplicate) 그 카드를 읽어 맞댄다: 열려 있고 보기 지문이 같으면 같은 질문의 되풀이(그 카드), 닫혔거나 보기가 다르면(같은 질문 첫 줄의 다른
+// 결정) 다음 id(chatAskIDNext)로 다시 연다. 맞대기 전에는 제시하지 않는다 - 옛 카드의 추천이 이 결정의 답으로 확정되지 않게.
+func (s *settler) openCard(ctx context.Context, session, project string, dec stopDecision) (string, int) {
+	in := dec.Input
+	for n := range chatAskTries {
+		id := chatAskIDNext(dec.ID, dec.Opts, n)
+		res, err := s.a.cli.Write(ctx, "add", "/api/v1/items", addReq{Project: project, SessionID: session, ID: id,
 			Title: clip(firstLine(in.Question, ""), 120), Labels: []string{board.SrcChatAsk}, Decision: &in})
 		var ae *APIError
 		switch {
-		case err == nil:
+		case err == nil && res.Sent:
 			s.a.log.Info("settle: 결정 꼴 카드를 열었다", "event", "chat.ask.card", "shape", "chat")
-		case errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == "duplicate":
-		default:
-			s.a.log.Warn("settle: 결정 꼴 카드를 못 열었다", "reason", diagCode(apiCode(err)))
-			continue
+			return id, cardOpened
+		case err == nil, !errors.As(err, &ae), ae.Status >= 500:
+			s.a.log.Warn("settle: 결정 꼴 카드 열기 결과를 모른다", "reason", diagCode(apiCode(err)))
+			return "", cardRetry
+		case ae.Status != http.StatusConflict || ae.Code != "duplicate":
+			s.a.log.Warn("settle: 결정 꼴 카드를 못 열었다", "reason", diagCode(ae.Code))
+			return "", cardDropped
 		}
-		out = append(out, dec.ID)
+		it, _, st := s.itemShow(ctx, project, id)
+		switch {
+		case st == 0:
+			return "", cardRetry
+		case st == http.StatusOK && !it.State.Closed() && judge.OptsHash(board.ChoicesOf(it.Body)) == dec.Opts:
+			return id, cardOpened
+		}
 	}
-	return out
+	s.a.log.Warn("settle: 결정 꼴 카드의 id 를 못 정했다", "reason", "id_exhausted")
+	return "", cardDropped
 }
 
 // apiCode 는 오류의 서버 코드다(없으면 빈 글).
@@ -352,19 +561,24 @@ func apiCode(err error) string {
 	return ""
 }
 
-// fillPresented 는 제시 기록 p-<seq> 에 카드를 채운다: 이 Stop 이 연 카드와 응답 글에 글자 그대로 나온 카드 id 가운데, 이 대화 몫 물음
-// (notices asks - 열린 물음 · 대기열 인수 후보)에 있는 것을 그 차례 · 세대 · 보기 지문과 함께. 물음을 못 읽으면 그대로 둔다(카드 0 - 안전 쪽).
-func (s *settler) fillPresented(ctx context.Context, d *privDir, cc, seq, text string, opened []string) {
-	notes, err := s.a.recentNotes(ctx, cc)
-	if err != nil || notes.Asks == nil || notes.Asks.ForCC != service.AsksForCCOK {
+// fillPresented 는 제시 기록 p-<seq> 에 카드를 채운다: 이 대화 몫 물음(지금 notices asks - 열린 물음 · 대기열 인수 후보) 가운데, 이 응답의
+// 결정이 연(또는 기존으로 본) 카드는 그 결정의 보기 지문과 지금 지문이 같을 때만, 응답 글에 적힌 카드 id(refs)는 그대로 - 그 차례 · 세대 ·
+// 보기 지문과 함께. 물음을 못 읽으면 그대로 둔다(카드 0 - 안전 쪽).
+func (s *settler) fillPresented(ctx context.Context, d *privDir, cc, seq string, refs []string, opened map[string]string) {
+	if len(refs) == 0 && len(opened) == 0 {
+		return
+	}
+	asks := s.askSnapshot(ctx, cc)
+	if asks == nil {
 		return
 	}
 	var cards []judge.PresentedCard
 	seen := map[string]bool{}
-	for _, list := range [][]service.AskCard{notes.Asks.Open, notes.Asks.QueueTakeable} {
+	for _, list := range [][]service.AskCard{asks.Open, asks.QueueTakeable} {
 		for _, c := range list {
 			key := c.Project + "\x00" + c.Item
-			if seen[key] || !(slices.Contains(opened, c.Item) || idIn(text, c.Item)) {
+			want, mine := opened[c.Item]
+			if seen[key] || mine && c.OptsHash != want || !mine && !slices.Contains(refs, c.Item) {
 				continue
 			}
 			seen[key] = true
@@ -382,26 +596,4 @@ func (s *settler) fillPresented(ctx context.Context, d *privDir, cc, seq, text s
 		p.Cards = cards
 		return writePresented(d, seq, p.Presented)
 	})
-}
-
-// idIn 은 글 text 에 항목 id 가 글자 경계까지 나오나다(앞뒤가 id 글자가 아님 - 「.」은 문장 끝일 수 있어 경계로 본다).
-func idIn(text, id string) bool {
-	if id == "" {
-		return false
-	}
-	isID := func(b byte) bool {
-		return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '/'
-	}
-	for from := 0; ; {
-		i := strings.Index(text[from:], id)
-		if i < 0 {
-			return false
-		}
-		i += from
-		end := i + len(id)
-		if (i == 0 || !isID(text[i-1])) && (end >= len(text) || !isID(text[end])) {
-			return true
-		}
-		from = i + 1
-	}
 }

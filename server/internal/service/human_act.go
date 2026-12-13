@@ -675,10 +675,7 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 	if err != nil {
 		return err
 	}
-	options := board.DirectivesOf(cur.Body, board.Bases{}).Choices
-	if options == nil {
-		options = []string{}
-	}
+	options := board.ChoicesOf(cur.Body)
 	key := board.ChoiceKey(in.picked(), options)
 	an := answerNow{View: view, Turn: turn, Closed: cur.State.Closed(), OptsHash: judge.OptsHash(options), Writer: az.chat.writer, Now: s.now()}
 	if in.ExpectMark != nil || in.Action == board.ActCandidate {
