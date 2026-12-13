@@ -33,14 +33,15 @@ import (
 //
 // ★ 훅(Pre · Post)은 막지 않는다: stdout 은 늘 0바이트, 네트워크 0(로컬 기록 · 표지 · 분리 자식 띄우기뿐). 서버가 꺼져도, 디스크가
 //   실패해도 질문은 그대로 뜨고 답은 그대로 모델에게 간다. 원장 쓰기는 모두 분리 자식(`fd hook settle --background --askq <id>`)이다.
-// ★ 질문별 갈래: 보기 둘이 긍정 · 부정이면(judge.YesNoOptions) 카드가 아니라 예/아니오 표지(R3 의 로컬 ask.json 길 - 서버 와이어 없음)이고
+// ★ 질문별 갈래: 단일 고름의 보기 둘이 긍정 · 부정이면(judge.YesNoOptions) 카드가 아니라 예/아니오 표지(R3 의 로컬 ask.json 길 - 서버 와이어 없음)이고
 //   Post 의 답이 그 표지를 지운다. 보기 2~9 의 고르는 질문은 결정 카드다 - 추천을 지어내지 않는다(결정 칸의 출처 꼴 origin: tool, 서버가
 //   추천 절을 「추천 없음(질문 도구)」으로 짓는다). 여럿 고름(multiSelect)은 본문 「여럿 고름」 줄 + /act 의 choices.
 // ★ 카드 id 는 (대화, tool_use_id, 질문 순번)의 해시다(askToolID): Pre 자식과 Post 복구 자식이 같은 카드를 가리키고, 그 id 의 카드가 이미
 //   있으면(409 duplicate) 이 호출의 카드다.
 // ★ 답: Post 훅이 **가리기 전** 원문으로 도구가 준 문자열을 보기 원문과 맞대 고른 보기 순번을 정하고(여럿은 「, 」로 이은 것을 보기마다
-//   가른다), 기록에는 순번과 가린 글만 남긴다 - 가린 뒤 맞대면 「token reset」 같은 보기가 가림 글로 바뀌어 안 맞는다. 고른 순번이 있으면
-//   구조화된 답 - 제시 근거 없이 확정한다(질문 도구가 곧 사람이 본 것이다). 여럿 고름에 보기 아닌 조각이 섞이면 아는 보기는 고르고 나머지
+//   가른다 - 라벨 원문 일치 먼저, 이름 꼴 일치는 하나뿐일 때만, askqOptionOf), 기록에는 순번과 가린 글만 남긴다 - 가린 뒤 맞대면 「token reset」 같은
+//   보기가 가림 글로 바뀌어 안 맞는다. 어느 질문 · 보기의 답인지 가를 수 없으면 적지 않는다(Ambiguous). 고른 순번이 있으면
+//   구조화된 답 - 제시 근거 없이 확정한다(질문 도구가 곧 사람이 본 것이다 - 그래서 지금 카드가 도구가 보여 준 물음일 때만, askqShown). 여럿 고름에 보기 아닌 조각이 섞이면 아는 보기는 고르고 나머지
 //   글은 인용(quote)으로 싣는다. 고른 보기가 없으면 「Other」 자유 글이다 - 채팅 답 규칙(judge.MatchChatAnswer)으로 재되 제시 근거는 이
 //   질문 하나이고(맞힐 카드도 이 카드 하나) 확정 · 정정만 적는다(후보는 확인 줄이 대화에 안 보여 매달린다). 답 없이 끝났으면(Esc 취소 -
 //   Post 가 안 온다) 카드는 사람 차례로 남고(보드 답은 전달 길로), 같은 대화가 같은 질문을 다시 물으면 새 카드가 그 앞 카드를 대체로
@@ -103,17 +104,22 @@ func (p askqPayload) answers() map[string]string {
 // askqItem 은 질문 기록의 질문 하나다(모두 가린 글). Answer 는 Post 가 준 답(가린 글 - nil 이면 아직 답 없음), Picked 는 그 답이 고른 보기
 // 순번(가리기 전 원문으로 맞댄 것 - 보기 순서대로가 아니라 답에 적힌 순서), Rest 는 여럿 고름 답에서 보기가 아닌 조각(가린 글, 「, 」로
 // 이음). Masked 는 가림이 답 글을 바꿨나다(Other 자유 글을 가린 보기 이름과 맞대지 않는다). Unsplit 은 여럿 고름인데 보기 원문에
-// 가름(「, 」)이 있어 답을 보기마다 가를 수 없다는 표지다(카드 아님).
+// 가름(「, 」)이 있어 답을 보기마다 가를 수 없다는 표지다(카드 아님). Redacted 는 가림이 물음 재료(질문 · 머리 · 보기 이름 · 설명)를
+// 바꿨나다 - 가린 뒤 같아 보여도 원문은 다른 질문일 수 있어 앞 카드 대체(askqSupersede)의 재료로 안 쓴다. Ambiguous 는 답이 어느 질문 ·
+// 어느 보기의 것인지 가를 수 없다는 표지다(한 호출에 같은 질문 글이 둘 · 정규화 뒤 둘 이상의 보기에 맞음) - 그 답은 적지 않고 카드를 사람
+// 차례로 둔다.
 type askqItem struct {
-	Question string       `json:"question"`
-	Header   string       `json:"header,omitempty"`
-	Options  []askqOption `json:"options"`
-	Multi    bool         `json:"multi,omitempty"`
-	Unsplit  bool         `json:"unsplit,omitempty"`
-	Answer   *string      `json:"answer,omitempty"`
-	Picked   []int        `json:"picked,omitempty"`
-	Rest     string       `json:"rest,omitempty"`
-	Masked   bool         `json:"masked,omitempty"`
+	Question  string       `json:"question"`
+	Header    string       `json:"header,omitempty"`
+	Options   []askqOption `json:"options"`
+	Multi     bool         `json:"multi,omitempty"`
+	Unsplit   bool         `json:"unsplit,omitempty"`
+	Redacted  bool         `json:"redacted,omitempty"`
+	Answer    *string      `json:"answer,omitempty"`
+	Picked    []int        `json:"picked,omitempty"`
+	Rest      string       `json:"rest,omitempty"`
+	Masked    bool         `json:"masked,omitempty"`
+	Ambiguous bool         `json:"ambiguous,omitempty"`
 }
 
 // askqRecord 는 질문 기록이다(훅만 쓴다). Seq 는 처음 적은 때의 번호, AnswerSeq 는 답을 적은 때의 번호(/act 의 순번),
@@ -134,19 +140,30 @@ type askqRecord struct {
 
 // askqItemState 는 질문 하나의 처리 상태다. Card 는 연 카드 id, Body 는 처음 보낸 /act 본문(재시도는 같은 바이트), Tries 는 시도 수(스냅숏 ·
 // 카드 읽기 실패 포함), Sent 는 그 본문을 한 번이라도 보내려 했나(보내기 전에 적는다 - 같은 키 재시도의 403 을 「써졌는지 모름」으로 읽는
-// 근거, Tries 로 재면 보내기 전 실패도 센다), Done 이면 끝(Result 는 까닭 - 로그 · 시험), Outcome 은 /act 의 결과.
+// 근거, Tries 로 재면 보내기 전 실패도 센다), Done 이면 끝(Result 는 까닭 - 로그 · 시험), Outcome 은 /act 의 결과. Seen 은 카드를 처음
+// 스냅숏에서 본 때의 차례 · 세대다(askqSeen - 답의 기대값).
 type askqItemState struct {
-	Card    string  `json:"card,omitempty"`
-	Body    *actReq `json:"body,omitempty"`
-	Key     string  `json:"key,omitempty"`
-	Tries   int     `json:"tries,omitempty"`
-	Sent    bool    `json:"sent,omitempty"`
-	Done    bool    `json:"done,omitempty"`
-	Result  string  `json:"result,omitempty"`
-	Outcome string  `json:"outcome,omitempty"`
+	Card    string    `json:"card,omitempty"`
+	Seen    *askqSeen `json:"seen,omitempty"`
+	Body    *actReq   `json:"body,omitempty"`
+	Key     string    `json:"key,omitempty"`
+	Tries   int       `json:"tries,omitempty"`
+	Sent    bool      `json:"sent,omitempty"`
+	Done    bool      `json:"done,omitempty"`
+	Result  string    `json:"result,omitempty"`
+	Outcome string    `json:"outcome,omitempty"`
 }
 
-// askqState 는 처리 상태다(자식만 쓴다). Swept 는 이 호출의 카드가 같은 질문을 물은 앞 카드의 대체를 해 봤나다(스냅숏을 읽고 닫기를 부름 -
+// askqSeen 은 질문 도구 카드를 처음 스냅숏에서 본 때의 차례(view.turn) · 물은 차례의 세대(asked_mark)다 - 도구 창이 떠 있는 동안의 카드다.
+// 답을 적을 때 지금 스냅숏의 값이 이와 다르면(그사이 다시 묻기 · 넘김 · 이동) 사람이 도구에서 본 물음이 지금 카드의 물음이 아니다 - 자동
+// 확정하지 않는다(askqChanged). 물음 지문은 저장하지 않고 질문 기록(도구가 보여 준 물음)에서 다시 짓는다(askqShown).
+type askqSeen struct {
+	Turn int64 `json:"turn"`
+	Mark int64 `json:"mark"`
+}
+
+// askqState 는 처리 상태다(자식만 쓴다). Session 은 이 대화의 세션 행 id 다(자식이 처음 얻은 것 - 대화가 끝난 뒤 기기 훑기가 답을 이을 때
+// 세션을 새로 열지 않고 이 값으로 잇는다, askqSweepRef). Swept 는 이 호출의 카드가 같은 질문을 물은 앞 카드의 대체를 해 봤나다(스냅숏을 읽고 닫기를 부름 -
 // best-effort, 닫기 실패는 다시 안 한다). SweepMiss 는 대체 스냅숏을 못 읽은 횟수다 - askqSweepTries 에 닿기 전까지는 카드를 다 열었어도 할 일
 // (askqWork)로 남아 다음 자식이 다시 한다.
 //
@@ -155,6 +172,7 @@ type askqItemState struct {
 type askqState struct {
 	V         int             `json:"v"`
 	Items     []askqItemState `json:"items"`
+	Session   string          `json:"session,omitempty"`
 	Done      bool            `json:"done,omitempty"`
 	Swept     bool            `json:"swept,omitempty"`
 	SweepMiss int             `json:"sweep_miss,omitempty"`
@@ -199,12 +217,14 @@ const (
 	askqRefused   = "refused"   // 서버가 카드 열기 · 답을 거절했다(4xx)
 	askqWritten   = "written"   // 답을 적었다
 	askqNone      = "none"      // Other 자유 글이 이 질문의 답으로 안 읽힌다(쓰기 0)
-	askqGone      = "gone"      // 카드가 이 대화의 열린 물음에 없다(보드에서 먼저 답함 · 닫힘)
+	askqGone      = "gone"      // 카드가 이 대화의 열린 물음 · 대기열 · 최근 고름 어디에도 없다(고름 없이 닫힘 · 정정 창 밖)
 	askqStale     = "stale"     // 서버가 낡은 답으로 거절했다(409)
 	askqForbidden = "forbidden" // 서버가 이 대화의 채팅 답을 거절했다(403 - 그 대화의 채팅 답을 끈다)
 	askqUnknown   = "unknown"   // 써졌는지 모른다(한 번 보낸 같은 키 재시도의 403 · 시도 상한)
 	askqEmpty     = "empty"     // 빈 답
 	askqNoCap     = "nocap"     // 서버가 질문 도구 꼴을 모른다(옛 서버로 내림) - 연 카드는 그대로 두고 끝
+	askqChanged   = "changed"   // 도구가 보여 준 물음 · 차례가 지금 카드와 다르다(그사이 고쳐짐 · 다시 물음) - 쓰기 0, 카드는 사람 차례
+	askqAmbiguous = "ambiguous" // 답이 어느 질문 · 보기의 것인지 가를 수 없다(askqItem.Ambiguous) - 쓰기 0, 카드는 사람 차례
 )
 
 // askToolID 는 질문 도구 카드 id 다: ask-tool-<hash(cc, tool_use_id, 질문 순번) 앞 12자>. 순수 함수다.
@@ -213,11 +233,18 @@ func askToolID(cc, toolUseID string, i int) string {
 	return askToolPrefix + hex.EncodeToString(sum[:])[:askToolIDHex]
 }
 
-// askqRedact 는 도구 입력의 질문을 가린 질문 기록 꼴로 옮긴다(원장 · 디스크에 원값을 안 남긴다 - 같은 글은 같게 가려진다).
+// askqRedact 는 도구 입력의 질문을 가린 질문 기록 꼴로 옮긴다(원장 · 디스크에 원값을 안 남긴다 - 같은 글은 같게 가려진다). 가림이 물음
+// 재료를 하나라도 바꿨으면 Redacted 다.
 func askqRedact(q askqQuestion) askqItem {
-	it := askqItem{Question: auth.RedactSecrets(q.Question), Header: auth.RedactSecrets(q.Header), Multi: q.MultiSelect}
+	it := askqItem{Multi: q.MultiSelect}
+	red := func(v string) string {
+		out := auth.RedactSecrets(v)
+		it.Redacted = it.Redacted || out != v
+		return out
+	}
+	it.Question, it.Header = red(q.Question), red(q.Header)
 	for _, o := range q.Options {
-		it.Options = append(it.Options, askqOption{Label: auth.RedactSecrets(o.Label), Description: auth.RedactSecrets(o.Description)})
+		it.Options = append(it.Options, askqOption{Label: red(o.Label), Description: red(o.Description)})
 		it.Unsplit = it.Unsplit || q.MultiSelect && strings.Contains(o.Label, board.ChoiceSep)
 	}
 	return it
@@ -270,8 +297,8 @@ func clipRunes(s string, n int) string {
 	return s
 }
 
-// yesNo 는 이 질문이 예/아니오 꼴인가다.
-func (it askqItem) yesNo() bool { return judge.YesNoOptions(it.bareNames()) }
+// yesNo 는 이 질문이 예/아니오 꼴인가다 - 단일 고름만이다(여럿 고름은 「예」 · 「아니오」를 함께 고를 수 있는 보기 목록이라 카드다).
+func (it askqItem) yesNo() bool { return !it.Multi && judge.YesNoOptions(it.bareNames()) }
 
 // askqDecision 은 질문 하나의 결정 칸이다(질문 도구 꼴 - 추천 · 판정자 없음). 카드가 아니면 빈 결정과 그 까닭(예/아니오 · 꼴 아님). 순수
 // 함수다. 판정은 서버와 같은 함수(board.CheckDecision)로 미리 잰다 - 서버가 거절할 결정은 보내지 않는다.
@@ -305,31 +332,64 @@ func askqDecision(it askqItem) (board.DecisionInput, string) {
 
 // askqPick 는 가리기 전 질문 q 의 답 ans(원문)가 고른 보기 순번과 보기가 아닌 조각이다(Post 훅이 가리기 전에 부른다). 단일 고름은 답
 // 전체가 한 보기 이름일 때만 그 순번, 아니면 순번 없음(Other 자유 글 - 나머지 조각은 내지 않는다). 여럿 고름은 「, 」로 이은 글을 보기마다
-// 가르고(Unsplit 이면 가르지 않는다), 보기 이름인 조각은 순번(겹치면 한 번), 아닌 조각은 rest 로 낸다. 같은 이름의 보기가 여럿이면 앞
-// 보기다. 순수 함수다.
-func askqPick(q askqQuestion, ans string) (picked []int, rest []string) {
-	names := make([]string, len(q.Options))
+// 가르고(Unsplit 이면 가르지 않는다), 보기 이름인 조각은 순번(겹치면 한 번), 아닌 조각은 rest 로 낸다. 조각이 어느 보기인지는
+// askqOptionOf 다 - 가를 수 없는 조각이 하나라도 있으면 ambiguous(순번 · 조각 없음). 순수 함수다.
+func askqPick(q askqQuestion, ans string) (picked []int, rest []string, ambiguous bool) {
 	unsplit := false
-	for i, o := range q.Options {
-		names[i] = bareName(o.Label)
+	for _, o := range q.Options {
 		unsplit = unsplit || strings.Contains(o.Label, board.ChoiceSep)
 	}
 	if !q.MultiSelect || unsplit {
-		if i := slices.Index(names, bareName(ans)); i >= 0 && strings.TrimSpace(ans) != "" {
-			return []int{i}, nil
+		switch i, amb := askqOptionOf(q.Options, ans); {
+		case amb:
+			return nil, nil, true
+		case i >= 0:
+			return []int{i}, nil, false
 		}
-		return nil, nil
+		return nil, nil, false
 	}
 	for _, p := range strings.Split(ans, board.ChoiceSep) {
-		switch i := slices.Index(names, bareName(p)); {
-		case strings.TrimSpace(p) == "":
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		switch i, amb := askqOptionOf(q.Options, p); {
+		case amb:
+			return nil, nil, true
 		case i < 0:
 			rest = append(rest, strings.TrimSpace(p))
 		case !slices.Contains(picked, i):
 			picked = append(picked, i)
 		}
 	}
-	return picked, rest
+	return picked, rest, false
+}
+
+// askqOptionOf 는 답 조각 p(가리기 전 원문)가 가리키는 보기 순번이다: 보기 라벨 원문과 글자 그대로(앞뒤 공백만 뗀) 같은 보기가 하나면 그
+// 보기, 없으면 이름 꼴(bareName - 끝 「(추천)」을 뗀 것)이 같은 보기가 하나일 때만 그 보기다. 같은 꼴이 둘 이상이면 ambiguous 다(「기본」 ·
+// 「기본 (추천)」에 「기본 (추천)」은 둘째, 「기본」은 첫째 - 정규화가 둘을 한 이름으로 접기 전에 원문으로 가른다). 없으면 -1. 순수 함수다.
+func askqOptionOf(opts []askqOption, p string) (int, bool) {
+	if strings.TrimSpace(p) == "" {
+		return -1, false
+	}
+	for _, same := range []func(label string) bool{
+		func(label string) bool { return strings.TrimSpace(label) == strings.TrimSpace(p) },
+		func(label string) bool { return bareName(label) == bareName(p) },
+	} {
+		hit := -1
+		for i, o := range opts {
+			if !same(o.Label) {
+				continue
+			}
+			if hit >= 0 {
+				return -1, true
+			}
+			hit = i
+		}
+		if hit >= 0 {
+			return hit, false
+		}
+	}
+	return -1, false
 }
 
 // pickedNames 는 기록된 고른 순번(Picked)의 카드 보기 이름이다(optionNames - 서수가 붙었으면 그 이름). 순번이 보기 밖이면 거짓.
@@ -445,9 +505,14 @@ func (a *App) askqMark(d *privDir, rec askqRecord, now time.Time) {
 }
 
 // askqAnswers 는 Post 의 답을 질문 기록에 더하고(질문 글로 찾는다 - 가리기 전 글로 맞대고 가린 답을 적는다), 이 호출이 남긴 예/아니오
-// 표지를 지운다(답이 났다 - 표지가 이 호출의 것일 때만).
+// 표지를 지운다(답이 났다 - 표지가 이 호출의 것일 때만). 답의 키는 질문 글이라, 한 호출에 같은 질문 글이 둘 이상이면(머리만 다름) 그
+// 답이 어느 질문의 것인지 모른다 - 그 질문들은 Ambiguous 로 적는다(답은 남기되 카드에 적지 않는다).
 func (a *App) askqAnswers(d *privDir, rec *askqRecord, in askqPayload, now time.Time) {
 	answers := in.answers()
+	keys := map[string]int{}
+	for _, q := range in.ToolInput.Questions {
+		keys[q.Question]++
+	}
 	got := false
 	for i, q := range in.ToolInput.Questions {
 		ans, ok := answers[q.Question]
@@ -456,10 +521,10 @@ func (a *App) askqAnswers(d *privDir, rec *askqRecord, in askqPayload, now time.
 		}
 		it := &rec.Questions[i]
 		v := auth.RedactSecrets(ans)
-		it.Answer, it.Picked, it.Rest, it.Masked = &v, nil, "", v != ans
+		it.Answer, it.Picked, it.Rest, it.Masked, it.Ambiguous = &v, nil, "", v != ans, keys[q.Question] > 1
 		if len(q.Options) == len(it.Options) { // 고른 순번은 가리기 전 원문으로 정한다 - 가린 글끼리 맞대면 가림이 이름을 바꾼다
-			picked, rest := askqPick(q, ans)
-			it.Picked = picked
+			picked, rest, amb := askqPick(q, ans)
+			it.Picked, it.Ambiguous = picked, it.Ambiguous || amb
 			if len(picked) > 0 && len(rest) > 0 {
 				it.Rest = auth.RedactSecrets(strings.Join(rest, board.ChoiceSep))
 			}
@@ -477,15 +542,28 @@ func (a *App) askqAnswers(d *privDir, rec *askqRecord, in askqPayload, now time.
 	}
 }
 
-// askqPending 는 이 대화에 남은 질문 도구 일(카드를 열 기록인데 할 일이 남음 - 기록이 turnScrapAge 안, askqWork)의 tool_use_id 다(번호
-// 순). Stop 자식이 잇는다(Pre · Post 자식이 결과 모름으로 놓은 일). 카드를 다 열었고 답이 없는 기록(Esc 취소)은 대체를 마쳤으면(또는 그
-// 대체를 askqSweepTries 번 못 했으면) 할 일이 아니다 - 매 Stop 이 자식을 띄우지 않는다.
+// askqPending 는 이 대화에 남은 질문 도구 일의 tool_use_id 다(번호 순): 카드를 열 기록인데 할 일이 남은 것(askqWork) 가운데 기록이
+// turnScrapAge 안인 것, 그리고 답이 있는데 아직 못 적은 것(askqLate)은 turnKeepAge 안까지다 - 서버가 한 시간 넘게 꺼져 있어도 사람이 고른
+// 답은 보존 기한 안에서 이어 적는다(대체는 그 창에 안 든다). Stop 자식이 잇는다(Pre · Post 자식이 결과 모름으로 놓은 일). 카드를 다 열었고 답이
+// 없는 기록(Esc 취소)은 대체를 마쳤으면(또는 그 대체를 askqSweepTries 번 못 했으면) 할 일이 아니다 - 매 Stop 이 자식을 띄우지 않는다.
 func askqPending(d *privDir, now time.Time) []string {
+	var out []string
+	askqEach(d, now, func(id string, rec askqRecord, st askqState, age time.Duration) {
+		if age < turnScrapAge && askqWork(rec, st) || age < turnKeepAge && askqLate(rec, st) {
+			out = append(out, id)
+		}
+	})
+	return out
+}
+
+// askqEach 는 대화 폴더 d 의 질문 기록마다(이름 순) f 를 부른다: 이름 · 기록 꼴이 맞고, 카드를 열 기록이고(Cards), 처리 상태를 읽었고(없음은 빈
+// 상태) 끝나지 않은 것만. age 는 기록 파일의 나이다(Post 가 답을 적으면 그때부터).
+func askqEach(d *privDir, now time.Time, f func(id string, rec askqRecord, st askqState, age time.Duration)) {
 	names, err := d.names()
 	if err != nil {
-		return nil
+		return
 	}
-	var out []string
+	sort.Strings(names)
 	for _, n := range names {
 		id, ok := strings.CutPrefix(n, askqPrefix)
 		if !ok || strings.HasSuffix(id, askqStateSuffix) {
@@ -495,7 +573,7 @@ func askqPending(d *privDir, now time.Time) []string {
 			continue
 		}
 		fi, err := d.stat(n)
-		if err != nil || now.Sub(fi.ModTime()) >= turnScrapAge {
+		if err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
 		var st askqState
@@ -503,13 +581,51 @@ func askqPending(d *privDir, now time.Time) []string {
 			continue
 		}
 		var rec askqRecord
-		if readTurnJSON(d, n, &rec) != nil || rec.ID != id || !rec.Cards || !askqWork(rec, st) {
+		if readTurnJSON(d, n, &rec) != nil || rec.ID != id || !rec.Cards {
 			continue
 		}
-		out = append(out, id)
+		f(id, rec, st, now.Sub(fi.ModTime()))
 	}
-	sort.Strings(out)
-	return out
+}
+
+// askqExpire 는 보존 기한을 넘은 질문 도구 파일 name 을 지워도 되나다: 질문 기록이고 사람이 고른 답을 끝내 못 적었으면(askqLate · 써졌는지
+// 모름) 지우기 전에 「연결할 카드 미확인」 표지(u-<답 번호>.json - 채팅 답의 expireRecord 와 같은 표지 · 같은 올리기)를 남긴다. 표지를 못
+// 쓰면 거짓(지우지 않는다 - 다음 가지치기가 다시 한다). 상태 · 잠금 파일과 표지가 필요 없는 기록은 참이다.
+func askqExpire(d *privDir, name string, now time.Time) bool {
+	id, ok := strings.CutSuffix(strings.TrimPrefix(name, askqPrefix), ".json")
+	if !ok || strings.HasSuffix(name, askqStateSuffix) || !askqIDShape.MatchString(id) {
+		return true
+	}
+	var rec askqRecord
+	if readTurnJSON(d, name, &rec) != nil || rec.ID != id || !turnSeqShape(rec.AnswerSeq) {
+		return true
+	}
+	var st askqState
+	if err := readTurnJSON(d, askqPrefix+id+askqStateSuffix, &st); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true // 상태를 못 읽으면 못 적었는지도 모른다 - 표지 없이 걷는다(상태 파일이 깨진 기록을 끝없이 남기지 않는다)
+	}
+	for i, it := range rec.Questions {
+		var is askqItemState
+		if i < len(st.Items) {
+			is = st.Items[i]
+		}
+		if it.Answer == nil || is.Done && is.Result != askqUnknown {
+			continue
+		}
+		return writeUnlinkedMark(d, rec.AnswerSeq, unlinkedExpired, *it.Answer, rec.Endpoint, now) == nil
+	}
+	return true
+}
+
+// askqLate 는 기록 rec 에 답이 있는데 아직 끝내지 못한 질문이 있나다(상태 st) - 대체와 따로 보존 기한(turnKeepAge) 안에서 잇는 일이고,
+// 그 기한에 지울 때는 「연결할 카드 미확인」 표지를 남긴다(askqExpire). 순수 함수다.
+func askqLate(rec askqRecord, st askqState) bool {
+	for i, it := range rec.Questions {
+		if it.Answer != nil && (i >= len(st.Items) || !st.Items[i].Done) {
+			return true
+		}
+	}
+	return false
 }
 
 // askqWork 는 기록 rec 에 처리 상태 st 로 보아 할 일이 남았나다: 끝나지 않은 질문 가운데 카드를 아직 못 열었거나(결과 모름) 답이 있는
@@ -537,10 +653,36 @@ func (s *settler) settleAskqs(ctx context.Context, d *privDir, cc string) {
 			return
 		}
 		if l, ok := takeTurnLock(d, askqPrefix+id, s.now()); ok {
-			s.runAskq(ctx, d, cc, id, l)
+			s.runAskq(ctx, d, cc, id, l, false)
 			l.release()
 		}
 	}
+}
+
+// sweepAskq 는 기기 훑기(sweep)의 몫이다: 끝난 대화에 남은 질문 도구 답(askqSweepRef 가 고른 기록)을 잇는다. 세션을 새로 열지 않고 그 기록의
+// 자식이 얻어 둔 세션 행(askqState.Session)으로 잇고, 앞 카드 대체는 하지 않는다(답만 - 대화의 자식 몫이다). 잠금을 남이 쥐었으면 건너뛴다.
+// 처리했으면 참이다.
+func (s *settler) sweepAskq(ctx context.Context, d *privDir, cc, id string) bool {
+	l, ok := takeTurnLock(d, askqPrefix+id, s.now())
+	if !ok {
+		return false
+	}
+	defer l.release()
+	s.runAskq(ctx, d, cc, id, l, true)
+	return true
+}
+
+// askqSweepRef 는 대화 폴더 d(대화 cc)에서 기기 훑기가 이을 질문 도구 기록이다: 답이 있는데 못 적은 기록(askqLate) 가운데 그 대화의 자식
+// 창(turnScrapAge)을 지난 것이고 세션 행을 얻어 둔 것(Session) - 창 안은 그 대화의 Stop 자식 몫이다. 접수 번호는 없다(Seq 빈 글 - 나이는
+// 기록 파일로 이미 쟀다).
+func askqSweepRef(d *privDir, cc string, now time.Time) []openRef {
+	var out []openRef
+	askqEach(d, now, func(id string, rec askqRecord, st askqState, age time.Duration) {
+		if age >= turnScrapAge && age < turnKeepAge && st.Session != "" && askqLate(rec, st) {
+			out = append(out, openRef{CC: cc, Askq: id})
+		}
+	})
+	return out
 }
 
 // settleAskq 는 Pre · Post 자식의 몫이다(runSettle --askq): 그 호출의 처리 잠금을 기다려 쥐고(Pre 자식이 카드를 여는 중에 Post 가 오면
@@ -548,7 +690,7 @@ func (s *settler) settleAskqs(ctx context.Context, d *privDir, cc string) {
 func (s *settler) settleAskq(ctx context.Context, d *privDir, cc, id string) {
 	for {
 		if l, ok := takeTurnLock(d, askqPrefix+id, s.now()); ok {
-			s.runAskq(ctx, d, cc, id, l)
+			s.runAskq(ctx, d, cc, id, l, false)
 			l.release()
 			return
 		}
@@ -573,8 +715,8 @@ var askqLockWait = func(ctx context.Context) bool {
 
 // runAskq 는 질문 기록 하나를 처리한다(잠금 l 안): 질문마다 카드를 열고(이미 열었으면 그대로), 앞 카드를 대체하고(askqSupersede), 답이
 // 있으면 적는다 - 이 순서다(아래 본문의 까닭). 상태는 단계마다 적는다(잠금을 잃었으면 적지 않고 멈춘다). 서버가 질문 도구 꼴을 모르면(옛
-// 서버) 기록을 지운다.
-func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *turnLock) {
+// 서버) 기록을 지운다. late 면 기기 훑기의 몫이다(sweepAskq - 세션은 적어 둔 행, 대체 없음).
+func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *turnLock, late bool) {
 	var rec askqRecord
 	if readTurnJSON(d, askqPrefix+id+".json", &rec) != nil || rec.ID != id || rec.CC != cc || rec.Endpoint != s.endpoint || !rec.Cards {
 		return
@@ -617,12 +759,24 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 		}
 		return
 	}
-	session, ok := s.openSession(ctx, cc)
-	if !ok {
-		if st.missSweep() {
-			_ = save()
+	var session string
+	if late {
+		if session = st.Session; session == "" {
+			return
 		}
-		return
+		// 물음 스냅숏(askSnapshot)이 이 대화의 세션 행으로 읽는다(openSession 과 같은 자리) - 훑기는 여러 대화를 잇달아 하니 끝나면 되돌린다.
+		prev := s.a.cli.Session
+		s.a.cli.Session = session
+		defer func() { s.a.cli.Session = prev }()
+	} else {
+		var ok bool
+		if session, ok = s.openSession(ctx, cc); !ok {
+			if st.missSweep() {
+				_ = save()
+			}
+			return
+		}
+		st.Session = session
 	}
 	// 카드를 먼저 다 열고 → 앞 카드를 대체하고 → 답을 적는다. 답(고르기)은 같은 Tx 에서 새 카드를 닫으므로, 답 뒤의 대체는 새 카드를 열린
 	// 물음에서 못 봐(stillSuperseded) 앞 카드를 남긴다 - Pre 가 카드를 못 열어 Post 자식이 열고 바로 답하는 길 · Pre 의 대체 스냅숏이 실패해
@@ -653,7 +807,7 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 			return
 		}
 	}
-	if st.sweepDue() && ctx.Err() == nil {
+	if !late && st.sweepDue() && ctx.Err() == nil {
 		// 답이 기다리는 질문이 있으면 대체는 하위 기한 안에서만 한다(askqAnswerReserve) - 넘으면 못 한 시도로 세고 답으로 넘어간다.
 		answers := false
 		for i, it := range rec.Questions {
@@ -662,10 +816,12 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 			}
 		}
 		sctx, cancel := askqSweepContext(ctx, answers)
-		swept := s.askqSupersede(sctx, d, cc, session, rec, st)
+		swept := s.askqSupersede(sctx, d, cc, session, rec, &st)
 		cancel()
 		if !swept {
-			st.missSweep() // 스냅숏을 못 읽었다(하위 기한을 넘김 포함) - 할 일로 남아(askqWork) 다음 자식이 한 번 더 한다
+			// 스냅숏을 못 읽었거나 닫기가 (하위) 기한에 잘렸다 - 못 한 시도로 센다. askqSweepTries 에 안 닿았으면 할 일로 남아(askqWork) 다음
+			// 자식이 다시 한다(닫힌 앞 카드는 다음 스냅숏에 안 보여 다시 닫지 않는다).
+			st.missSweep()
 		} else {
 			st.Swept = true
 		}
@@ -716,8 +872,10 @@ func (s *settler) askqUnreached(d *privDir, ids []string) {
 // 있으면 사람이 볼 물음은 새 카드 하나다 - 두지 않으면 되물을 때마다 카드가 쌓인다. 같은 질문은 서버가 낸 물음 지문(ask_hash - 제목 ·
 // 질문 · 배경 · 보기)이 글자 그대로 같을 때만이다. 이 호출의 카드와, 이 기기 기록에 답이 적힌 앞 호출의 카드(Post 가 왔다 - 정산이 아직 안
 // 닿았어도)는 닫지 않는다. 고른 답 · 후보가 서버에 닿은 카드는 서버가 거절한다(409 already_chosen). best-effort 다: 스냅숏을 읽었으면
-// 해 본 것이다(참 - 닫기 실패는 다시 하지 않는다), 못 읽었으면 거짓(다음 자식이 다시 한다).
-func (s *settler) askqSupersede(ctx context.Context, d *privDir, cc, session string, rec askqRecord, st askqState) bool {
+// 해 본 것이다(참 - 닫기 실패는 다시 하지 않는다), 못 읽었거나 닫기가 기한에 잘렸으면 거짓(다음 자식이 다시 한다 - askqSweepTries 까지).
+// 가림이 물음 재료를 바꾼 질문(Redacted)은 대체 재료가 아니다 - 메일 주소만 다른 두 질문이 가린 뒤 같은 지문이 된다. 같은 스냅숏으로 이
+// 호출의 카드를 처음 본 차례 · 세대(askqSeen)를 st 에 적는다 - 도구 창이 떠 있는 동안의 값이다.
+func (s *settler) askqSupersede(ctx context.Context, d *privDir, cc, session string, rec askqRecord, st *askqState) bool {
 	asks := s.askSnapshot(ctx, cc)
 	if asks == nil {
 		return false
@@ -728,8 +886,9 @@ func (s *settler) askqSupersede(ctx context.Context, d *privDir, cc, session str
 		if i >= len(st.Items) || st.Items[i].Card == "" {
 			continue
 		}
+		st.Items[i].see(asks, rec.Project)
 		in, why := askqDecision(it)
-		if why != "" {
+		if why != "" || it.Redacted {
 			continue
 		}
 		// 물음 지문은 결정 칸 몫(제목 · 질문 · 배경 · 보기)으로 짓는다 - 「여럿 고름」 줄 같은 자유 본문은 지문 재료가 아니다(board.AskHash).
@@ -737,7 +896,17 @@ func (s *settler) askqSupersede(ctx context.Context, d *privDir, cc, session str
 		sup.collect(asks, rec.Project, askToolPrefix, st.Items[i].Card, func(seen string) string { return board.DecisionAskHashAs(seen, title, in) })
 	}
 	s.supersedeAsks(ctx, cc, sup)
-	return true
+	return ctx.Err() == nil
+}
+
+// see 는 카드를 처음 본 스냅숏 asks 의 차례 · 세대를 적는다(이미 적었거나 스냅숏에 안 보이면 그대로).
+func (is *askqItemState) see(asks *service.NoticeAsks, project string) {
+	if is.Seen != nil || is.Card == "" {
+		return
+	}
+	if p, ok := askqCardIn(asks, project, is.Card); ok {
+		is.Seen = &askqSeen{Turn: p.card.View.Turn, Mark: p.card.AskedMark}
+	}
 }
 
 // askqAnswered 는 이 대화 폴더의 질문 기록 가운데 답이 적힌 질문의 카드 id 다(대체로 닫지 않는다 - 그 답이 정산을 기다린다).
@@ -813,7 +982,7 @@ func askqKey(cc, id string, i int, action string) string {
 // 같은 바이트다(정산과 같은 규율). 결과 모름(미도달 · 5xx · 스냅숏 · 카드를 못 읽음)은 끝내지 않고 둔다 - 시도 settleTriesMax 번까지.
 func (s *settler) answerAskq(ctx context.Context, d *privDir, rec askqRecord, i int, it askqItem, is *askqItemState, session string) {
 	if is.Body == nil {
-		act, card, result := s.askqAct(ctx, rec, i, it, is.Card)
+		act, card, result := s.askqAct(ctx, rec, i, it, is)
 		switch {
 		case result == "": // 결과 모름 - 다음 자식
 			is.Tries++
@@ -862,6 +1031,8 @@ func (s *settler) answerAskq(ctx context.Context, d *privDir, rec askqRecord, i 
 	case status == http.StatusOK:
 		is.Done, is.Result, is.Outcome = true, askqWritten, r.Outcome
 		s.a.log.Info("settle: 질문 도구 답을 적었다", "event", "ask.tool.answer", "result", r.Outcome)
+		// 보드 · 다른 대화가 먼저 고른 카드면 서버가 엇갈림으로 남겼다 - 채팅 답 정산과 같은 한 줄을 다음 UPS 가 대화에 알린다.
+		s.noteConflicts(d, rec.AnswerSeq, turnSettled{Targets: []settledTarget{{Project: rec.Project, Item: is.Card, Outcome: r.Outcome}}})
 	case status == http.StatusForbidden && sent:
 		is.Done, is.Result = true, askqUnknown
 	case status == http.StatusForbidden:
@@ -888,29 +1059,42 @@ func (s *settler) saveAskqBody(d *privDir, id string, i int, is *askqItemState) 
 	return writeTurnJSON(d, askqPrefix+id+askqStateSuffix, st) == nil
 }
 
-// askqAct 는 질문 i 의 답으로 보낼 동작과 그 스냅숏 카드다. 결과는 셋: 동작(보낼 것), 동작 없음과 끝 까닭(쓰기 0), 빈 까닭(결과 모름 -
-// 스냅숏을 못 읽음 · 열린 물음 상한에 잘려 안 보임).
+// askqAct 는 질문 i 의 답으로 보낼 동작과 그 스냅숏 카드다(is 는 그 질문의 처리 상태 - 처음 본 차례 · 세대를 적는다). 결과는 셋: 동작(보낼
+// 것), 동작 없음과 끝 까닭(쓰기 0), 빈 까닭(결과 모름 - 스냅숏을 못 읽음 · 목록 상한에 잘려 안 보임).
 //
+//   - 카드는 열린 물음 · 대기열 인수 후보 · 최근 고름(보드 · 다른 대화가 먼저 골라 닫힌 카드)에서 찾는다 - 최근 고름의 카드에 보낸 답은
+//     서버가 엇갈림(conflict)으로 남긴다(보드 [정정]의 재료). 세 목록 어디에도 없고 잘림도 없을 때만 gone 이다.
+//   - 도구가 보여 준 물음이 지금 카드의 물음이어야 한다(askqShown): 물음 지문은 질문 기록으로 다시 지은 값, 차례 · 세대는 처음 본 값
+//     (askqSeen)과 같아야 한다. 다르면 changed(쓰기 0) - 도구 창이 떠 있는 동안 카드의 질문 · 설명이 고쳐졌거나 다시 물었다.
+//   - 가를 수 없는 답(Ambiguous)은 ambiguous(쓰기 0).
 //   - 구조화된 답(보기 이름 - 여럿은 보기마다): choose · interp tool. 제시 근거가 필요 없다 - 질문 도구가 곧 사람이 본 것이다.
 //   - 「Other」 자유 글: 채팅 답 규칙(judge.MatchChatAnswer). 스냅숏 · 제시 기록을 이 카드 하나로 좁힌다 - 제시 근거는 이 질문 하나다.
-func (s *settler) askqAct(ctx context.Context, rec askqRecord, i int, it askqItem, item string) (*chatAct, service.AskCard, string) {
+func (s *settler) askqAct(ctx context.Context, rec askqRecord, i int, it askqItem, is *askqItemState) (*chatAct, service.AskCard, string) {
 	ans := strings.TrimSpace(*it.Answer)
-	if ans == "" {
+	switch {
+	case ans == "":
 		return nil, service.AskCard{}, askqEmpty
+	case it.Ambiguous:
+		return nil, service.AskCard{}, askqAmbiguous
 	}
 	asks := s.askSnapshot(ctx, rec.CC)
 	if asks == nil {
 		return nil, service.AskCard{}, ""
 	}
-	card, queue, found := askqCardIn(asks, rec.Project, item)
+	p, found := askqCardIn(asks, rec.Project, is.Card)
 	switch {
-	case !found && (asks.OpenTruncated || asks.QueueTruncated):
+	case !found && (asks.OpenTruncated || asks.QueueTruncated || asks.RecentTruncated):
 		return nil, service.AskCard{}, "" // 안 보임 ≠ 없음 - 다음에
 	case !found:
 		return nil, service.AskCard{}, askqGone
 	}
+	card := p.card
+	is.see(asks, rec.Project)
+	if !askqShown(it, card, *is.Seen) {
+		return nil, service.AskCard{}, askqChanged
+	}
 	t := judge.ChatTarget{Project: card.Project, Item: card.Item, AskedTurn: card.AskedTurn, AskedMark: card.AskedMark, OptsHash: card.OptsHash,
-		Queue: queue}
+		Queue: p.queue}
 	if picked, ok := it.pickedNames(); ok {
 		act := chatAct{t: t, action: board.ActChoose, interp: judge.InterpTool}
 		if it.Multi {
@@ -925,9 +1109,12 @@ func (s *settler) askqAct(ctx context.Context, rec askqRecord, i int, it askqIte
 		return nil, service.AskCard{}, askqNone
 	}
 	one := &service.NoticeAsks{ForCC: service.AsksForCCOK}
-	if queue {
+	switch {
+	case p.recent != nil:
+		one.RecentChosen = []service.AskChosen{*p.recent}
+	case p.queue:
 		one.QueueTakeable = []service.AskCard{card}
-	} else {
+	default:
 		one.Open = []service.AskCard{card}
 	}
 	pr := judge.Presented{Known: true, Cards: []judge.PresentedCard{{Project: card.Project, Item: card.Item, AskedTurn: card.AskedTurn,
@@ -943,17 +1130,41 @@ func (s *settler) askqAct(ctx context.Context, rec askqRecord, i int, it askqIte
 	return nil, service.AskCard{}, askqNone
 }
 
-// askqCardIn 은 스냅숏 asks 에서 카드 (project, item) 이다(열린 물음 - 이 대화가 물은 차례, 아니면 대기열 인수 후보).
-func askqCardIn(asks *service.NoticeAsks, project, item string) (service.AskCard, bool, bool) {
+// askqShown 은 스냅숏 카드 card 의 물음이 도구가 보여 준 물음(질문 기록 it)이고 차례 · 세대가 처음 본 값 seen 인가다: 물음 지문을 기록의
+// 결정 칸으로 서버와 같은 함수(board.DecisionAskHashAs - 대체의 물음 지문과 같은 재료, 제목 · 질문 · 배경 · 보기마다 이름 · 설명이라 보기
+// 지문을 덮는다)로 다시 지어 맞댄다. 순수 함수다.
+func askqShown(it askqItem, card service.AskCard, seen askqSeen) bool {
+	in, why := askqDecision(it)
+	if why != "" {
+		return false
+	}
+	title, _ := askqCardText(it, in)
+	return card.View.Turn == seen.Turn && card.AskedMark == seen.Mark && card.AskHash == board.DecisionAskHashAs(card.AskHash, title, in)
+}
+
+// askqPlace 는 스냅숏에서 찾은 질문 도구 카드와 그 자리다(대기열 인수 후보 · 최근 고름 - 둘 다 아니면 열린 물음).
+type askqPlace struct {
+	card   service.AskCard
+	queue  bool
+	recent *service.AskChosen
+}
+
+// askqCardIn 은 스냅숏 asks 에서 카드 (project, item) 이다(열린 물음 - 이 대화가 물은 차례, 대기열 인수 후보, 최근 고름 순).
+func askqCardIn(asks *service.NoticeAsks, project, item string) (askqPlace, bool) {
 	for _, c := range asks.Open {
 		if c.Project == project && c.Item == item {
-			return c, false, true
+			return askqPlace{card: c}, true
 		}
 	}
 	for _, c := range asks.QueueTakeable {
 		if c.Project == project && c.Item == item {
-			return c, true, true
+			return askqPlace{card: c, queue: true}, true
 		}
 	}
-	return service.AskCard{}, false, false
+	for _, c := range asks.RecentChosen {
+		if c.Project == project && c.Item == item {
+			return askqPlace{card: c.AskCard, recent: &c}, true
+		}
+	}
+	return askqPlace{}, false
 }

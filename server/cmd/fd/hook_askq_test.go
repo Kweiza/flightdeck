@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -364,27 +365,38 @@ func TestAskqPick(t *testing.T) {
 		return out
 	}
 	single, multi := q(false, "빠른 길", "느린 길 (추천)"), q(true, "사과", "배")
+	plain := q(false, "기본", "기본 (추천)") // 정규화(끝 「(추천)」 떼기)가 한 이름으로 접는 서로 다른 두 보기
 	cases := []struct {
-		q      askqQuestion
-		ans    string
-		picked []int
-		rest   []string
+		q         askqQuestion
+		ans       string
+		picked    []int
+		rest      []string
+		ambiguous bool
 	}{
-		{single, "빠른 길", []int{0}, nil},
-		{single, "느린 길 (추천)", []int{1}, nil},
-		{single, "빠른 길, 느린 길", nil, nil}, // 단일 고름은 가르지 않는다 - Other
-		{single, "아무 말", nil, nil},
-		{multi, "배, 사과", []int{1, 0}, nil},
-		{multi, "사과, 그리고 다른 것", []int{0}, []string{"그리고 다른 것"}}, // 아는 보기는 고르고 나머지는 남긴다
-		{multi, "사과, 사과", []int{0}, nil},
-		{multi, "딴 것", nil, []string{"딴 것"}},
-		{q(true, "a, b", "c"), "a, b", []int{0}, nil}, // 보기에 가름이 있으면 가르지 않는다(답 전체가 한 보기)
-		{q(false, "token reset", "key rotate"), "key rotate", []int{1}, nil},
+		{single, "빠른 길", []int{0}, nil, false},
+		{single, "느린 길 (추천)", []int{1}, nil, false},
+		{single, "느린 길", []int{1}, nil, false},  // 원문 일치가 없고 정규화 결과가 하나뿐 - 보조로 맞춘다
+		{single, "빠른 길, 느린 길", nil, nil, false}, // 단일 고름은 가르지 않는다 - Other
+		{single, "아무 말", nil, nil, false},
+		{multi, "배, 사과", []int{1, 0}, nil, false},
+		{multi, "사과, 그리고 다른 것", []int{0}, []string{"그리고 다른 것"}, false}, // 아는 보기는 고르고 나머지는 남긴다
+		{multi, "사과, 사과", []int{0}, nil, false},
+		{multi, "딴 것", nil, []string{"딴 것"}, false},
+		{q(true, "a, b", "c"), "a, b", []int{0}, nil, false}, // 보기에 가름이 있으면 가르지 않는다(답 전체가 한 보기)
+		{q(false, "token reset", "key rotate"), "key rotate", []int{1}, nil, false},
+		// 막음(정규화가 다른 보기를 접음): 원문 일치를 먼저 본다 - 「기본 (추천)」은 둘째, 「기본」은 첫째다.
+		{plain, "기본 (추천)", []int{1}, nil, false},
+		{plain, "기본", []int{0}, nil, false},
+		{q(true, "기본", "기본 (추천)", "다른 것"), "기본 (추천), 다른 것", []int{1, 2}, nil, false},
+		// 원문이 같은 보기가 둘 · 원문 일치 없이 정규화 결과가 둘이면 가를 수 없다(어느 보기인지 지어내지 않는다).
+		{q(false, "가", "가"), "가", nil, nil, true},
+		{q(false, "가 (추천)", "가(추천)"), "가", nil, nil, true},
+		{q(true, "가 (추천)", "가(추천)", "나"), "나, 가", nil, nil, true},
 	}
 	for _, c := range cases {
-		picked, rest := askqPick(c.q, c.ans)
-		if !slices.Equal(picked, c.picked) || !slices.Equal(rest, c.rest) {
-			t.Errorf("askqPick(%q) = %v %q, 기대 %v %q", c.ans, picked, rest, c.picked, c.rest)
+		picked, rest, amb := askqPick(c.q, c.ans)
+		if !slices.Equal(picked, c.picked) || !slices.Equal(rest, c.rest) || amb != c.ambiguous {
+			t.Errorf("askqPick(%q) = %v %q %v, 기대 %v %q %v", c.ans, picked, rest, amb, c.picked, c.rest, c.ambiguous)
 		}
 	}
 }
@@ -800,5 +812,350 @@ func TestSettleArgsAskq(t *testing.T) {
 	if !settleArgsOK(chatCC, "", "", askqID, false) || settleArgsOK(chatCC, "", "", "../x", false) ||
 		settleArgsOK(chatCC, "1-ab", "", askqID, false) || settleArgsOK("", "", "", askqID, true) {
 		t.Fatal("--askq 인자 꼴 판정이 다르다")
+	}
+}
+
+// ── R4 처방: 사람이 본 물음에 결박 · 먼저 고른 카드 · 가를 수 없는 답 · 가린 질문 대체 · 긴 장애 · 여럿 고름 예/아니오 ──
+
+// editOpened 는 연 카드 id 의 결정 칸을 f 로 고친다(보드에서 카드 질문 · 설명을 고친 꼴 - autoOpen 스냅숏이 고친 물음으로 지문을 낸다).
+func (r *chatRig) editOpened(id string, f func(in *board.DecisionInput)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	in := r.openedDec[id]
+	in.Options = slices.Clone(in.Options)
+	f(&in)
+	r.openedDec[id] = in
+}
+
+// chooseOnBoard 는 보드가 연 카드 id 를 먼저 골라 닫은 꼴이다: 열린 물음에서 빠지고 최근 고름(recent_chosen)에 실린다. truncated 면 최근 고름
+// 목록이 상한에 잘려 그 카드가 안 실린다.
+func (r *chatRig) chooseOnBoard(id string, truncated bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cardClosed[id] = true
+	recent := ""
+	if !truncated {
+		card := askCardComposed(id, r.openedTitle[id], r.openedFree[id], r.openedDec[id])
+		recent = strings.TrimSuffix(card, "}") + fmt.Sprintf(`,"chosen_at":%q,"via":"board"}`, time.Now().UTC().Format(time.RFC3339Nano))
+	}
+	r.notices = fmt.Sprintf(`{"notes":[],"asks":{"for_cc":"FORCC","open":[],"queue_takeable":[],"recent_chosen":[%s],"recent_chosen_truncated":%v,`+
+		`"deliveries":DELIV}}`, recent, truncated)
+}
+
+// 막음(사람이 본 물음에 결박): 도구 창이 떠 있는 동안 카드의 질문 · 보기 설명 · 제목이 고쳐지거나(보기 이름은 그대로) 차례 · 세대가 바뀌면
+// 옛 물음에 고른 답을 새 물음의 답으로 확정하지 않는다 - /act 0, 카드는 사람 차례로 남고 끝 까닭은 changed.
+func TestAskToolAnswerIsBoundToTheShownQuestion(t *testing.T) {
+	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
+	for _, c := range []struct {
+		name string
+		edit func(r *chatRig, id string)
+	}{
+		{"질문", func(r *chatRig, id string) {
+			r.editOpened(id, func(in *board.DecisionInput) { in.Question = "롤백 방식을 고르세요" })
+		}},
+		{"보기 설명", func(r *chatRig, id string) {
+			r.editOpened(id, func(in *board.DecisionInput) { in.Options[1].Body = "운영 DB 를 지우고 다시 만든다" })
+		}},
+		{"제목", func(r *chatRig, id string) { r.mu.Lock(); r.openedTitle[id] = "다른 제목"; r.mu.Unlock() }},
+		{"세대", func(r *chatRig, id string) { r.mu.Lock(); r.openMark = 21; r.mu.Unlock() }},
+		{"차례", func(r *chatRig, id string) { r.mu.Lock(); r.openTurn = 12; r.mu.Unlock() }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newAskqRig(t)
+			r.askq(askqID, qs, nil)
+			r.runChild(r.askqChildren()[0]) // 카드를 열고 처음 본 차례 · 세대를 적는다
+			id := askToolID(chatCC, askqID, 0)
+			if st := r.askqState(askqID); st.Items[0].Seen == nil {
+				t.Fatalf("Pre 자식이 처음 본 차례 · 세대를 안 적었다: %+v", st.Items[0])
+			}
+			c.edit(r, id)
+			r.askq(askqID, qs, map[string]string{"배포 방식을 고르세요": "느린 길"})
+			kids := r.askqChildren()
+			r.runChild(kids[len(kids)-1])
+			if acts := r.actBodies(); len(acts) != 0 {
+				t.Fatalf("고쳐진 물음에 옛 답을 적었다: %+v", acts)
+			}
+			if st := r.askqState(askqID); !st.Items[0].Done || st.Items[0].Result != askqChanged || r.cardClosed[id] {
+				t.Fatalf("끝 상태 %+v · 닫힘 %v", st.Items[0], r.cardClosed[id])
+			}
+		})
+	}
+	// 고치지 않았으면 같은 길이 답을 적는다(위 빨강이 결박 때문이라는 대조).
+	r := newAskqRig(t)
+	r.askq(askqID, qs, nil)
+	r.runChild(r.askqChildren()[0])
+	r.askq(askqID, qs, map[string]string{"배포 방식을 고르세요": "느린 길"})
+	kids := r.askqChildren()
+	r.runChild(kids[len(kids)-1])
+	if acts := r.actBodies(); len(acts) != 1 || acts[0].Choice != "느린 길" {
+		t.Fatalf("고치지 않은 물음의 답이 %+v 다", acts)
+	}
+}
+
+// 막음(보드가 먼저 고름): 보드에서 A 를 고른 뒤 도구에서 B 를 고르면 그 카드는 최근 고름에 있다 - 찾아 /act 로 보내 서버가 엇갈림
+// (conflict)으로 남기게 하고(보드 [정정]의 재료), 엇갈림 한 줄을 대화에 알린다. 최근 고름 목록이 잘려 안 보이면 gone 이 아니라 결과 모름이다.
+func TestAskToolAnswerReachesACardTheBoardChoseFirst(t *testing.T) {
+	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
+	t.Run("엇갈림", func(t *testing.T) {
+		r := newAskqRig(t)
+		r.actOutcome = "conflict"
+		r.askq(askqID, qs, nil)
+		r.runChild(r.askqChildren()[0])
+		id := askToolID(chatCC, askqID, 0)
+		r.chooseOnBoard(id, false)
+		r.askq(askqID, qs, map[string]string{"배포 방식을 고르세요": "느린 길"})
+		kids := r.askqChildren()
+		r.runChild(kids[len(kids)-1])
+		acts := r.actsTo(id)
+		if len(acts) != 1 || acts[0]["choice"] != "느린 길" || acts[0]["take_queue"] == true {
+			t.Fatalf("보드가 먼저 고른 카드에 도구 답을 안 보냈다: %+v", acts)
+		}
+		if st := r.askqState(askqID); st.Items[0].Result != askqWritten || st.Items[0].Outcome != "conflict" {
+			t.Fatalf("끝 상태 %+v", st.Items[0])
+		}
+		notes, _ := filepath.Glob(filepath.Join(r.ccDir(), "n-*.json"))
+		if len(notes) != 1 {
+			t.Fatalf("엇갈림 알림 줄이 %d개다", len(notes))
+		}
+		if raw, _ := os.ReadFile(notes[0]); !bytes.Contains(raw, []byte(id)) {
+			t.Fatalf("엇갈림 알림 줄이 그 카드가 아니다: %s", raw)
+		}
+	})
+	t.Run("최근 고름 잘림", func(t *testing.T) {
+		r := newAskqRig(t)
+		r.askq(askqID, qs, nil)
+		r.runChild(r.askqChildren()[0])
+		r.chooseOnBoard(askToolID(chatCC, askqID, 0), true)
+		r.askq(askqID, qs, map[string]string{"배포 방식을 고르세요": "느린 길"})
+		kids := r.askqChildren()
+		r.runChild(kids[len(kids)-1])
+		if st := r.askqState(askqID); st.Items[0].Done || st.Items[0].Tries != 1 || len(r.actBodies()) != 0 {
+			t.Fatalf("잘린 목록에서 안 보인 카드를 끝냈다: %+v", st.Items[0])
+		}
+	})
+}
+
+// 막음(가를 수 없는 답): 한 호출에 질문 글이 같고 머리만 다른 두 질문은 답(키가 질문 글)이 어느 질문의 것인지 모른다 - 둘 다 적지 않는다.
+// 서로 다른 보기 「기본」 · 「기본 (추천)」은 원문으로 가른다 - 둘째를 고르면 둘째다.
+func TestAskToolNeverGuessesAnAmbiguousAnswer(t *testing.T) {
+	t.Run("같은 질문 글", func(t *testing.T) {
+		r := newAskqRig(t)
+		other := askqQ("어느 쪽?", false, "가", "나")
+		other["header"] = "다른 머리"
+		qs := []map[string]any{askqQ("어느 쪽?", false, "가", "나"), other}
+		r.askq(askqID, qs, map[string]string{"어느 쪽?": "가"})
+		r.runChild(r.askqChildren()[0])
+		if n := r.count(http.MethodPost, "/items/card"); n != 2 {
+			t.Fatalf("카드 열기가 %d번이다", n)
+		}
+		if acts := r.actBodies(); len(acts) != 0 {
+			t.Fatalf("어느 질문의 답인지 모르는 답을 적었다: %+v", acts)
+		}
+		for i, is := range r.askqState(askqID).Items {
+			if !is.Done || is.Result != askqAmbiguous {
+				t.Fatalf("질문 %d 의 끝 상태 %+v", i, is)
+			}
+		}
+	})
+	t.Run("같은 보기 둘", func(t *testing.T) {
+		r := newAskqRig(t)
+		qs := []map[string]any{askqQ("어느 쪽?", false, "가", "가")}
+		r.askq(askqID, qs, map[string]string{"어느 쪽?": "가"})
+		r.runChild(r.askqChildren()[0])
+		if acts := r.actBodies(); len(acts) != 0 {
+			t.Fatalf("어느 보기인지 모르는 답을 적었다: %+v", acts)
+		}
+		if is := r.askqState(askqID).Items[0]; !is.Done || is.Result != askqAmbiguous {
+			t.Fatalf("끝 상태 %+v", is)
+		}
+	})
+	t.Run("기본 · 기본 (추천)", func(t *testing.T) {
+		r := newAskqRig(t)
+		qs := []map[string]any{askqQ("설정은?", false, "기본", "기본 (추천)")}
+		r.askq(askqID, qs, map[string]string{"설정은?": "기본 (추천)"})
+		r.runChild(r.askqChildren()[0])
+		acts := r.actBodies()
+		if len(acts) != 1 || acts[0].Choice != r.cardReq().Decision.Options[1].Name {
+			t.Fatalf("둘째 보기를 골랐는데 %+v 다(카드 보기 %+v)", acts, r.cardReq().Decision.Options)
+		}
+	})
+}
+
+// 중요(가림이 바꾼 질문): 같은 대화에서 대상 메일 주소만 다른 두 질문은 가린 뒤 제목 · 질문 · 보기가 같아진다 - 둘째 카드가 답 없는 첫째
+// 카드를 대체로 닫지 않는다.
+func TestAskToolRedactedQuestionNeverSupersedes(t *testing.T) {
+	r := newAskqRig(t)
+	r.askq("toolu_first", []map[string]any{askqQ("alice@example.com 에게 보낼까요?", false, "보냄", "보류")}, nil)
+	r.runChild(r.askqChildren()[0])
+	r.askq("toolu_second", []map[string]any{askqQ("bob@example.com 에게 보낼까요?", false, "보냄", "보류")}, nil)
+	kids := r.askqChildren()
+	r.runChild(kids[len(kids)-1])
+	if r.count(http.MethodPost, "/items/card") != 2 {
+		t.Fatal("두 질문의 카드가 안 열렸다")
+	}
+	if a, b := r.openedTitle[askToolID(chatCC, "toolu_first", 0)], r.openedTitle[askToolID(chatCC, "toolu_second", 0)]; a != b {
+		t.Fatalf("시험 전제: 가린 두 제목이 같아야 한다(%q · %q)", a, b)
+	}
+	if len(r.finishes) != 0 {
+		t.Fatalf("가림으로 같아 보인 다른 질문의 카드를 닫았다: %v", r.finishes)
+	}
+	if st := r.askqState("toolu_second"); !st.Swept {
+		t.Fatalf("대체를 해 본 것으로 안 셌다: %+v", st)
+	}
+}
+
+// postWhileDown 은 Pre 자식이 카드를 연 뒤 서버가 꺼진 동안 Post 가 답한 꼴이다(Post 자식은 능력 표지를 못 읽어 아무것도 안 쓴다). 기록 파일을
+// age 만큼 늙힌다.
+func postWhileDown(t *testing.T, r *chatRig, qs []map[string]any, ans map[string]string, age time.Duration) string {
+	t.Helper()
+	r.askq(askqID, qs, nil)
+	r.runChild(r.askqChildren()[0])
+	r.mu.Lock()
+	hz := r.hz
+	r.hz = "down"
+	r.mu.Unlock()
+	r.askq(askqID, qs, ans)
+	kids := r.askqChildren()
+	r.runChild(kids[len(kids)-1])
+	r.mu.Lock()
+	r.hz = hz
+	r.mu.Unlock()
+	if len(r.actBodies()) != 0 {
+		t.Fatal("시험 전제: 서버가 꺼진 동안 답을 적었다")
+	}
+	at := time.Now().Add(-age)
+	if err := os.Chtimes(filepath.Join(r.ccDir(), askqPrefix+askqID+".json"), at, at); err != nil {
+		t.Fatal(err)
+	}
+	return askToolID(chatCC, askqID, 0)
+}
+
+// 중요(긴 장애): 서버가 한 시간 넘게 꺼져 있어도 사람이 고른 답은 보존 기한 안에서 이어 적는다 - 그 대화의 Stop 자식이 잇고, 대화가
+// 끝났으면 기기 훑기가 적어 둔 세션 행으로 잇는다. 보존 기한까지 못 적으면 지우기 전에 「연결할 카드 미확인」 표지를 남긴다.
+func TestAskToolKeepsAnAnswerThroughALongOutage(t *testing.T) {
+	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
+	ans := map[string]string{"배포 방식을 고르세요": "느린 길"}
+	t.Run("Stop 자식", func(t *testing.T) {
+		r := newAskqRig(t)
+		id := postWhileDown(t, r, qs, ans, 2*time.Hour)
+		d, err := turnDir(r.state, agentTestServer, chatCC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.close()
+		if got := askqPending(d, time.Now()); !slices.Equal(got, []string{askqID}) {
+			t.Fatalf("한 시간 넘은 답 있는 기록이 남은 일 %v 이 아니다", got)
+		}
+		r.stop("고르셨군요.", stopTurnNormal)
+		r.runChild(r.lastStopChild())
+		if acts := r.actsTo(id); len(acts) != 1 || acts[0]["choice"] != "느린 길" {
+			t.Fatalf("Stop 자식이 답을 안 이었다: %+v", acts)
+		}
+	})
+	t.Run("기기 훑기", func(t *testing.T) {
+		r := newAskqRig(t)
+		id := postWhileDown(t, r, qs, ans, 2*time.Hour)
+		r.runChild([]string{"hook", "settle", "--background", "--server", agentTestServer, "--sweep"})
+		acts := r.actsTo(id)
+		if len(acts) != 1 || acts[0]["choice"] != "느린 길" || acts[0]["session"] != rigSession(chatCC) {
+			t.Fatalf("훑기가 답을 적어 둔 세션 행으로 안 이었다: %+v", acts)
+		}
+		if n := r.count(http.MethodPost, "/sessions"); n != 1 {
+			t.Fatalf("세션 열기가 %d번이다 - 훑기는 세션을 새로 열지 않는다", n)
+		}
+	})
+	t.Run("보존 기한", func(t *testing.T) {
+		r := newAskqRig(t)
+		postWhileDown(t, r, qs, ans, turnKeepAge+time.Hour)
+		d, err := turnDir(r.state, agentTestServer, chatCC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.close()
+		var rec askqRecord
+		if err := readTurnJSON(d, askqPrefix+askqID+".json", &rec); err != nil {
+			t.Fatal(err)
+		}
+		pruneConv(d, time.Now())
+		if _, err := os.Stat(filepath.Join(r.ccDir(), askqPrefix+askqID+".json")); !os.IsNotExist(err) {
+			t.Fatalf("보존 기한을 넘은 기록이 남았다: %v", err)
+		}
+		var u unlinkedMark
+		if err := readTurnJSON(d, unlinkedPrefix+rec.AnswerSeq+".json", &u); err != nil || u.Why != unlinkedExpired || u.Head != "느린 길" ||
+			u.Endpoint != rec.Endpoint {
+			t.Fatalf("못 적은 답의 미확인 표지가 %+v (%v) 다", u, err)
+		}
+	})
+	t.Run("적은 답은 표지 없음", func(t *testing.T) {
+		r := newAskqRig(t)
+		r.askq(askqID, qs, ans)
+		r.runChild(r.askqChildren()[0])
+		at := time.Now().Add(-turnKeepAge - time.Hour)
+		if err := os.Chtimes(filepath.Join(r.ccDir(), askqPrefix+askqID+".json"), at, at); err != nil {
+			t.Fatal(err)
+		}
+		d, err := turnDir(r.state, agentTestServer, chatCC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.close()
+		pruneConv(d, time.Now())
+		if us, _ := filepath.Glob(filepath.Join(r.ccDir(), unlinkedPrefix+"*")); len(us) != 0 {
+			t.Fatalf("적은 답에 미확인 표지를 남겼다: %v", us)
+		}
+	})
+}
+
+// 중요(여럿 고름 예/아니오): 「Yes」 · 「No」를 여럿 고르게 하는 질문은 둘 다 고를 수 있다 - 예/아니오 표지가 아니라 카드다.
+func TestAskToolMultiSelectYesNoIsACard(t *testing.T) {
+	r := newAskqRig(t)
+	qs := []map[string]any{askqQ("시험 데이터에 넣을 응답값은?", true, "Yes", "No")}
+	r.askq(askqID, qs, nil)
+	if _, ok := r.mark(); ok {
+		t.Fatal("여럿 고름 질문에 예/아니오 표지를 세웠다")
+	}
+	r.runChild(r.askqChildren()[0])
+	if n := r.count(http.MethodPost, "/items/card"); n != 1 {
+		t.Fatalf("여럿 고름 예/아니오 질문의 카드 열기가 %d번이다", n)
+	}
+	r.askq(askqID, qs, map[string]string{"시험 데이터에 넣을 응답값은?": "Yes, No"})
+	kids := r.askqChildren()
+	r.runChild(kids[len(kids)-1])
+	if acts := r.actBodies(); len(acts) != 1 || !slices.Equal(acts[0].Choices, []string{"Yes", "No"}) {
+		t.Fatalf("여럿 고른 답이 %+v 다", acts)
+	}
+}
+
+// 작음(대체 닫기가 기한에 잘림): 대체의 닫기(앞 카드 finish)가 하위 기한까지 서면 그 대체는 해 본 것이 아니다 - 못 한 시도로 세고(다음
+// 자식이 다시 한다) 답은 남은 몫으로 적는다.
+func TestAskToolCountsASupersedeCutByTheDeadline(t *testing.T) {
+	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
+	r := newAskqRig(t)
+	r.pickCloses = true
+	r.askq("toolu_first", qs, nil)
+	r.runChild(r.askqChildren()[0])
+	second := askToolID(chatCC, "toolu_second", 0)
+	r.askq("toolu_second", qs, map[string]string{"배포 방식을 고르세요": "느린 길"})
+	hold := make(chan struct{})
+	r.mu.Lock()
+	r.gates = map[string]chan struct{}{"POST /finish": hold}
+	r.gateHit = make(chan string, 4)
+	r.mu.Unlock()
+	t.Cleanup(func() { close(hold) })
+	old := settleChildDeadline
+	settleChildDeadline = askqAnswerReserve + 2*time.Second // 대체 몫 2초 - 스냅숏은 읽고 닫기가 선다
+	t.Cleanup(func() { settleChildDeadline = old })
+	kids := r.askqChildren()
+	r.runChild(kids[len(kids)-1])
+	select {
+	case <-r.gateHit:
+	default:
+		t.Fatal("시험 전제: 대체가 닫기까지 가지 않았다")
+	}
+	if st := r.askqState("toolu_second"); st.Swept || st.SweepMiss != 1 {
+		t.Fatalf("기한에 잘린 대체를 해 본 것으로 셌다: %+v", st)
+	}
+	if len(r.actsTo(second)) != 1 {
+		t.Fatal("대체가 잘린 뒤 답을 안 적었다")
 	}
 }

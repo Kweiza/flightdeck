@@ -88,10 +88,13 @@ func convWork(d *privDir) bool {
 // ★ 섞인 판: Emit 을 모르는 옛 판은 출력 시도 줄을 같은 (cc, seq) 의 접수 줄로 읽는다 - 그 접수는 정산됐으니 옛 훑기가 줄을 빼고, 옛 판이
 //
 //	색인을 다시 쓰면 Emit 이 빠진다. 그 출력 시도는 .emit 파일로 남아 새 판 훑기의 폴더 다시 찾기(rescanFolders)가 잇는다.
+//
+// Askq 는 폴더 다시 찾기만 내는 질문 도구 줄이다(askqSweepRef - 끝난 대화의 못 적은 도구 답, Seq 는 빈 글). 색인에는 넣지 않는다.
 type openRef struct {
 	CC   string `json:"cc"`
 	Seq  string `json:"seq"`
 	Emit string `json:"emit,omitempty"`
+	Askq string `json:"askq,omitempty"`
 }
 
 type openIndex struct {
@@ -231,7 +234,7 @@ func rescanFolders(root *privDir, indexed []openRef, now time.Time) []openRef {
 			continue
 		}
 		for _, o := range strayWork(d, cc, now) {
-			if !slices.ContainsFunc(indexed, func(x openRef) bool { return x.CC == o.CC && x.Emit == o.Emit && (o.Emit != "" || x.Seq == o.Seq) }) {
+			if o.Askq != "" || !slices.ContainsFunc(indexed, func(x openRef) bool { return x.CC == o.CC && x.Emit == o.Emit && (o.Emit != "" || x.Seq == o.Seq) }) {
 				out = append(out, o)
 			}
 		}
@@ -242,7 +245,7 @@ func rescanFolders(root *privDir, indexed []openRef, now time.Time) []openRef {
 }
 
 // strayWork 는 대화 폴더 d(대화 cc)에 남은 정산 · 보고 일이다: 접수 뒤 sweepAge 넘은 미정산 사람 출처 기록과 출력 시도 기록(번호는 그
-// 보드 답을 마지막으로 실은 접수 - 실은 접수가 없는 기록은 건너뛴다).
+// 보드 답을 마지막으로 실은 접수 - 실은 접수가 없는 기록은 건너뛴다), 그리고 그 대화의 자식 창을 지난 못 적은 질문 도구 답(askqSweepRef).
 func strayWork(d *privDir, cc string, now time.Time) []openRef {
 	names, err := d.names()
 	if err != nil {
@@ -252,7 +255,7 @@ func strayWork(d *privDir, cc string, now time.Time) []openRef {
 	for _, n := range names {
 		have[n] = true
 	}
-	var out []openRef
+	out := askqSweepRef(d, cc, now)
 	for _, n := range names {
 		if id, ok := strings.CutSuffix(n, ".emit"); ok && deliveryIDShape(id) {
 			var e emitRecord
@@ -403,8 +406,8 @@ func pruneConv(d *privDir, now time.Time) int {
 		if budget <= 0 {
 			break
 		}
-		if strings.HasPrefix(n, askqPrefix) { // 질문 도구 기록 · 상태 · 잠금(hook_askq.go) - 남은 일은 turnScrapAge 안에만 잇는다
-			if fi, err := d.stat(n); err == nil && fi.Mode().IsRegular() && now.Sub(fi.ModTime()) >= turnKeepAge {
+		if strings.HasPrefix(n, askqPrefix) { // 질문 도구 기록 · 상태 · 잠금(hook_askq.go) - 남은 일은 turnScrapAge(답이 있으면 turnKeepAge) 안에 잇는다
+			if fi, err := d.stat(n); err == nil && fi.Mode().IsRegular() && now.Sub(fi.ModTime()) >= turnKeepAge && askqExpire(d, n, now) {
 				rm(n)
 			}
 			continue

@@ -53,8 +53,14 @@ type unlinkedMark struct {
 
 // writeUnlinked 는 기록 rec 의 「연결할 카드 미확인」 표지를 쓴다(같은 번호는 덮어쓴다 - 몇 번 불러도 하나).
 func writeUnlinked(d *privDir, rec turnIntake, why string, now time.Time) error {
-	return writeTurnJSON(d, unlinkedPrefix+rec.Seq+".json", unlinkedMark{V: turnRecordV, Seq: rec.Seq, Why: why,
-		Head: judge.QuoteSnippet(rec.Text, judge.Span{}, judge.QuoteRunes), At: now.UTC(), Endpoint: rec.Endpoint})
+	return writeUnlinkedMark(d, rec.Seq, why, rec.Text, rec.Endpoint, now)
+}
+
+// writeUnlinkedMark 는 번호 seq 의 「연결할 카드 미확인」 표지다(가린 글 text 의 앞 60자, 그 실행의 서버 · 토큰 지문 endpoint) - 채팅 답
+// 기록(writeUnlinked)과 질문 도구 답(askqExpire)의 한 자리다.
+func writeUnlinkedMark(d *privDir, seq, why, text, endpoint string, now time.Time) error {
+	return writeTurnJSON(d, unlinkedPrefix+seq+".json", unlinkedMark{V: turnRecordV, Seq: seq, Why: why,
+		Head: judge.QuoteSnippet(text, judge.Span{}, judge.QuoteRunes), At: now.UTC(), Endpoint: endpoint})
 }
 
 // settleBare 는 보강 없는 기록 rec 의 정산이다(잠금 안, 접수 뒤 sweepAge 지남). 빈 결과면 이번에 정하지 않았다(결과 모름 - 다음 정산자).

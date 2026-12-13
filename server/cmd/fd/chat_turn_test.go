@@ -58,6 +58,7 @@ type chatRig struct {
 	transcript  string                   // 있으면 UPS · Stop 페이로드의 transcript_path
 	actQueue    []int                    // 있으면 /act 가 앞에서부터 하나씩 이 상태로 답한다(다 쓰면 actStatus)
 	actCode     string                   // /act 거절 본문의 코드(비면 human_act_forbidden)
+	actOutcome  string                   // 받아들인 /act 의 결과(비면 chosen - 보드가 먼저 고른 카드면 서버는 conflict)
 	viewStatus  int                      // 0 이 아니면 카드 읽기(GET /items/{id})가 이 상태로 거절한다
 	viewRev     int                      // 카드 읽기가 내는 개정(0 이면 4)
 	sessStatus  int                      // 0 이 아니면 세션 열기(POST /sessions)가 이 상태로 거절한다
@@ -71,6 +72,8 @@ type chatRig struct {
 	delStatus   int                      // 0 이 아니면 전달 보고가 이 상태로 거절한다(코드 delCode). 0 이면 본문의 session_id 가 그 session_cc 의 rigSession 이 아닐 때 403
 	delCode     string
 	autoOpen    bool                           // 참이면 notices 의 열린 물음에 카드 열기로 연 카드(닫히지 않은 것)를 연 순서로 더한다
+	openMark    int                            // 0 이 아니면 autoOpen 카드의 asked_mark(넘김 · 이동으로 세대가 바뀐 꼴 - 기본 20)
+	openTurn    int                            // 0 이 아니면 autoOpen 카드의 view.turn(다시 묻기로 차례가 바뀐 꼴 - 기본 11)
 	opened      []string                       // 카드 열기로 새로 연 id(연 순서)
 	openedDec   map[string]board.DecisionInput // 새로 연 카드의 결정 칸
 	openedTitle map[string]string              // 새로 연 카드의 제목
@@ -184,6 +187,12 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 				if tok := r.cands[id]; tok != "" {
 					card = withCandidate(card, tok)
 				}
+				if r.openMark != 0 {
+					card = strings.Replace(card, `"asked_mark":20,`, `"asked_mark":`+strconv.Itoa(r.openMark)+`,`, 1)
+				}
+				if r.openTurn != 0 {
+					card = strings.Replace(card, `"turn":11}`, `"turn":`+strconv.Itoa(r.openTurn)+`}`, 1)
+				}
 				extra = append(extra, card)
 			}
 		}
@@ -202,7 +211,7 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	if strings.HasSuffix(q.URL.Path, "/signals") && bytes.Contains(body, []byte(`"mark"`)) && len(r.markQueue) > 0 {
 		markAns, r.markQueue = r.markQueue[0], r.markQueue[1:]
 	}
-	code, vst, vrev, sst := r.actCode, r.viewStatus, r.viewRev, r.sessStatus
+	code, vst, vrev, sst, outcome := r.actCode, r.viewStatus, r.viewRev, r.sessStatus, r.actOutcome
 	var hold chan struct{}
 	holdKey := ""
 	for k, g := range r.gates {
@@ -310,8 +319,11 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		}
 		r.mu.Unlock()
 		w.WriteHeader(st)
+		if outcome == "" {
+			outcome = "chosen"
+		}
 		if st == http.StatusOK {
-			fmt.Fprint(w, `{"action":"choose","outcome":"chosen"}`)
+			fmt.Fprintf(w, `{"action":"choose","outcome":%q}`, outcome)
 		} else {
 			fmt.Fprintf(w, `{"error":{"code":%q,"message":"x"}}`, code)
 		}

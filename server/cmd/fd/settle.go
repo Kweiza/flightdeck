@@ -742,6 +742,13 @@ func (s *settler) sweep(ctx context.Context, skip string) {
 			d.close()
 			continue
 		}
+		if o.Askq != "" { // 끝난 대화의 못 적은 질문 도구 답(askqSweepRef) - 그 기록의 세션 행으로 답만 잇는다
+			if s.sweepAskq(ctx, d, o.CC, o.Askq) {
+				done++
+			}
+			d.close()
+			continue
+		}
 		_, inErr := d.stat(o.Seq + ".in.json")
 		_, stErr := d.stat(o.Seq + ".settled.json")
 		switch {
