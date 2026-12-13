@@ -240,7 +240,7 @@ func TestStopPresentedRecord(t *testing.T) {
 	tok := cf.Cands[0].Token
 	askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
 	r.setOpen(`[` + askCardJSON("q1") + `,` + askCardJSON("q2") + `,` + askCardOf(askID, decisionOf(t, stopDecisionText)) + `]`)
-	r.stop("q1 은 [fd 확인 #"+tok+"] 대로 적을까요? 그리고 q2x 는 따로 본다.\n\n"+stopDecisionText, stopTurnNormal)
+	r.stop("q1 은 "+cf.Lines[0]+" 그리고 q2x 는 따로 본다.\n\n"+stopDecisionText, stopTurnNormal) // 확인 줄은 낸 글 그대로 보인다
 	r.runChild(r.lastStopChild())
 	ps := r.files(".json")
 	var p turnPresented
@@ -602,7 +602,7 @@ func TestStopOpensCardsBeforeSettling(t *testing.T) {
 	}
 }
 
-// 제시 기록은 마지막 하나만 남는다(presentedFor 가 읽는 것은 그것뿐이다 - 다음 접수의 가지치기가 걷는다).
+// 제시 기록은 창마다 마지막 하나만 남는다(presentedFor 가 읽는 것은 그것뿐이다 - 다음 접수의 가지치기가 걷는다).
 func TestPruneKeepsOnlyTheLastPresented(t *testing.T) {
 	r := newChatRig(t)
 	r.prompt("시작")

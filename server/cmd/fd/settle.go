@@ -37,9 +37,12 @@ import (
 //   끄지 않는다(그 기록만 refused). 같은 동작을 이미 한 번 보낸 기록(.try 에 본문 있음)의 403 은 「안 써짐」이 아니다(첫 시도가 커밋된 뒤
 //   /clear 로 대화 증명이 바뀐 재시도일 수 있다) - 결과 모름(unknown)으로 닫는다.
 // ★ 같은 카드 · 같은 차례의 앞 답은 뒤 답이 확정(exact) · 정정(correct)이고 아직 미정산일 때만 덮는다(superseded). 후보 · 이미 정산된 뒤 답은
-//   덮지 않는다 - 그 순서는 서버가 순번으로 가른다(같은 대화의 늦은 순번 corrected · 앞선 순번 outran).
+//   덮지 않는다 - 그 순서는 서버가 순번으로 가른다(같은 대화의 늦은 순번 corrected · 앞선 순번 outran). 덮기는 (프로젝트, 카드, 차례)
+//   대상마다다 - 묶음 답(「둘 다 추천대로」)의 한 카드만 뒤 답이 덮으면 나머지 카드는 그대로 적는다.
+// ★ 직전 응답의 카드 연결을 기다리며 판정을 미룬 기록(turnEnrich.Wait)은 연결이 끝난 뒤(또는 presentWaitMax 뒤 카드 0 으로) 지금 물음을
+//   다시 읽어 판정한다(resolveWait). 그 전에는 정산하지 않는다.
 // ★ 보강 없는 기록(접수 뒤 훅이 죽었거나 notices 를 못 읽음)은 접수 뒤 sweepAge 가 지나야 귀속한다(settle_bare.go): 원문이 카드 id 를
-//   지목하고 그 차례가 접수 전에 열려 있었으면(그 앞 보강 스냅숏에 같은 차례로 있었다) 그 카드로, 아니면 새로 열린 카드에 맞추지 않고
+//   지목하고 그 차례가 접수 전에 열려 있었으면(접수 시각 전에 받은 물음 · 채운 제시 기록에 같은 차례로 있었다) 그 카드로, 아니면 새로 열린 카드에 맞추지 않고
 //   「연결할 카드 미확인」으로 닫는다.
 
 const (
@@ -267,7 +270,14 @@ func actsOf(m judge.ChatMatch) []chatAct {
 
 // decide 는 기록 하나의 정산이다(잠금 안).
 func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en turnEnrich) turnSettled {
+	if en.Wait != "" && en.Chat {
+		var ok bool
+		if en, ok = s.resolveWait(ctx, d, rec, en); !ok {
+			return turnSettled{} // 카드 연결 전 · 물음을 못 읽음 - 다음 정산자
+		}
+	}
 	acts := actsOf(en.Match)
+	var gone []settledTarget
 	switch {
 	case len(acts) == 0:
 		return turnSettled{Result: settledNone}
@@ -275,8 +285,9 @@ func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en tur
 		return turnSettled{Result: settledOff}
 	case !s.caps.chat():
 		return turnSettled{Result: settledNoCap}
-	case supersededBy(d, rec.Seq, en.Match) != "":
-		return turnSettled{Result: settledSuperseded}
+	}
+	if acts, gone = dropSuperseded(acts, supersededTargets(d, rec.Seq)); len(acts) == 0 {
+		return turnSettled{Result: settledSuperseded, Targets: gone}
 	}
 	var try turnTry
 	if err := readTurnJSON(d, rec.Seq+".try", &try); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -292,7 +303,7 @@ func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en tur
 	if err := writeTurnJSON(d, rec.Seq+".try", try); err != nil {
 		return turnSettled{} // 시도를 못 세면 보내지 않는다(상한 · 403 을 가를 근거가 없다)
 	}
-	out := turnSettled{Result: settledWritten}
+	out := turnSettled{Result: settledWritten, Targets: gone}
 	for _, act := range acts {
 		key := actKey(rec.CC, rec.Seq, act)
 		r := settledTarget{Project: act.t.Project, Item: act.t.Item, Action: act.action}
@@ -336,37 +347,90 @@ func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en tur
 	return out
 }
 
-// supersededBy 는 이 대화에 접수 seq 보다 늦은 **미정산** 기록 가운데 같은 카드 · 같은 차례를 확정(exact) · 정정(correct)으로 가리킨 것이
-// 있으면 그 번호다(마지막만 적는다 - 「A로 해」 뒤 「아니 B로 해」면 B 만). 후보는 덮지 않는다(앞 확정이 순간 장애로 밀렸을 때 다음
+// targetKey 는 덮기 · 완료를 재는 대상 열쇠다(프로젝트, 카드, 물은 차례).
+func targetKey(t judge.ChatTarget) string {
+	return t.Project + "\x00" + t.Item + "\x00" + strconv.FormatInt(t.AskedTurn, 10)
+}
+
+// supersededTargets 는 이 대화에 접수 seq 보다 늦은 **미정산** 기록이 확정(exact) · 정정(correct)으로 가리킨 대상 열쇠(targetKey)다 - 그
+// 대상의 앞 답은 덮인다(마지막만 적는다 - 「A로 해」 뒤 「아니 B로 해」면 B 만). 후보는 덮지 않는다(앞 확정이 순간 장애로 밀렸을 때 다음
 // 프롬프트의 후보가 그것을 지우면 안 된다), 이미 정산된 뒤 기록도 안 본다(실패로 끝났을 수 있다 - 그 순서는 서버가 순번으로 가른다).
-// 읽는 보강은 미정산 · 더 늦은 것뿐이다(폴더 이름 한 번 + 그 수만큼).
-func supersededBy(d *privDir, seq string, m judge.ChatMatch) string {
+// 판정을 미룬 기록(Wait)은 아직 대상이 없어 덮지 않는다. 읽는 보강은 미정산 · 더 늦은 것뿐이다(폴더 이름 한 번 + 그 수만큼).
+func supersededTargets(d *privDir, seq string) map[string]bool {
 	names, err := d.names()
 	if err != nil {
-		return ""
+		return nil
 	}
 	have := map[string]bool{}
 	for _, n := range names {
 		have[n] = true
 	}
+	out := map[string]bool{}
 	for _, n := range names {
 		later, ok := strings.CutSuffix(n, ".asks.json")
 		if !ok || !turnSeqShape(later) || later <= seq || have[later+".settled.json"] {
 			continue
 		}
 		var en turnEnrich
-		if readTurnJSON(d, n, &en) != nil || (en.Match.Kind != judge.MatchExact && en.Match.Kind != judge.MatchCorrect) || len(actsOf(en.Match)) == 0 {
+		if readTurnJSON(d, n, &en) != nil || (en.Match.Kind != judge.MatchExact && en.Match.Kind != judge.MatchCorrect) {
 			continue
 		}
-		for _, a := range m.Targets {
-			for _, b := range en.Match.Targets {
-				if a.Project == b.Project && a.Item == b.Item && a.AskedTurn == b.AskedTurn {
-					return later
-				}
-			}
+		for _, a := range actsOf(en.Match) {
+			out[targetKey(a.t)] = true
 		}
 	}
-	return ""
+	return out
+}
+
+// dropSuperseded 는 동작 acts 가운데 덮인 대상(gone 열쇠)의 것을 빼고, 뺀 대상의 결과 줄(superseded)을 함께 돌려준다. 순수 함수다.
+func dropSuperseded(acts []chatAct, gone map[string]bool) ([]chatAct, []settledTarget) {
+	var keep []chatAct
+	var dropped []settledTarget
+	for _, a := range acts {
+		if gone[targetKey(a.t)] {
+			dropped = append(dropped, settledTarget{Project: a.t.Project, Item: a.t.Item, Action: a.action, Code: settledSuperseded})
+			continue
+		}
+		keep = append(keep, a)
+	}
+	return keep, dropped
+}
+
+// enrichLateWait 는 카드 연결을 기다린 기록에 정산자가 다시 지은 보강의 표지다(turnEnrich.Late).
+const enrichLateWait = "presented_wait"
+
+// resolveWait 는 판정을 미룬 기록을 판정한다(잠금 안): 기다린 제시 기록이 아직 연결 전이고 presentWaitMax 안이면 거짓(다음 정산자). 연결된
+// 카드가 있으면 지금 이 대화 몫 물음을 다시 읽어(asksFor - 그 카드는 접수 뒤에 열렸을 수 있어 보강 스냅숏에 없다) 그 제시 기록과 함께
+// 판정한다 - 물은 차례 · 세대 · 보기 지문이 제시 때와 다르면 판정이 낡음으로 거른다(judge). 카드가 0 장이면(연결 끝에 찾은 카드 없음 ·
+// 상한 넘음 · 제시 기록이 지워짐) 보강 스냅숏과 카드 0 으로 판정한다(none · candidate - 안전 쪽). 다시 지은 보강을 적고 돌려준다.
+func (s *settler) resolveWait(ctx context.Context, d *privDir, rec turnIntake, en turnEnrich) (turnEnrich, bool) {
+	var p turnPresented
+	pr := judge.Presented{} // 제시 기록이 지워졌으면 「기록 없음」(일반 지시어 확정 0)
+	if readTurnJSON(d, "p-"+en.Wait+".json", &p) == nil && p.Seq == en.Wait && p.Known {
+		var wait bool
+		if pr, wait = p.view(s.now()); wait {
+			return en, false
+		}
+	}
+	asks := en.Asks
+	if len(pr.Cards) > 0 {
+		cur := s.asksFor(ctx, en.Session, rec.CC, pr.Cards[0].Project)
+		switch {
+		case cur == nil:
+			return en, false // 결과 모름 - 다음 정산자
+		case cur.ForCC != service.AsksForCCOK:
+			pr.Cards = nil // 그 대화의 증명이 지금 안 선다 - 카드 0 으로
+		default:
+			asks = cur
+		}
+	}
+	out := en
+	out.Asks, out.Wait, out.Late, out.ReadAt = asks, "", enrichLateWait, s.now().UTC()
+	out.Match = judge.MatchChatAnswer(rec.chatPrompt(en.Pending), service.ChatAsksOf(asks), pr)
+	if err := writeTurnJSON(d, rec.Seq+".asks.json", out); err != nil {
+		return en, false
+	}
+	return out, true
 }
 
 // actReq 는 사람 동작 요청의 본문이다(api 의 actRequest 와 같은 칸 이름 - 채팅 답 몫만).

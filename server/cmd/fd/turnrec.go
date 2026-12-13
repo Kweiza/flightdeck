@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/window"
 )
 
 // 채팅 답의 로컬 기록 - 사람이 친 프롬프트 원문을 이 기기에만 남기고(접수), 그 프롬프트가 본 이 대화 몫 물음을 덧붙이고(보강), 직전 응답이
@@ -27,11 +29,11 @@ import (
 //	<상태>/turns/<서버 이름>/<cc>/<seq>.settled.json 정산 결과(UPS 의 로컬 정산 none · off, 분리 자식 · Stop · 훑기, 가지치기의 expired)
 //	<상태>/turns/<서버 이름>/<cc>/<seq>.lock         정산 잠금(O_EXCL, 소유 토큰 - 내 것일 때만 놓는다)
 //	<상태>/turns/<서버 이름>/<cc>/<seq>.try          보낸 시도 수와 동작마다 처음 보낸 /act 본문(같은 키 재시도는 같은 바이트 - settle.go)
-//	<상태>/turns/<서버 이름>/<cc>/p-<seq>.json       제시 기록(Stop 이 쓰고 그 자식이 카드를 채운다 - stop_turn.go)
+//	<상태>/turns/<서버 이름>/<cc>/p-<seq>.json       제시 기록(Stop 이 쓰고 그 자식이 카드를 채운다 - stop_turn.go, 응답을 보여 준 창에 묶임)
 //	<상태>/turns/<서버 이름>/<cc>/s-<seq>.json       Stop 이 자식에게 넘긴 일(연 결정 · 응답 글 - 자식이 끝에 지운다)
 //	<상태>/turns/<서버 이름>/<cc>/<seq>.s4           그 접수의 사람 턴에서 S4 로 이미 한 번 막았다(O_EXCL)
 //	<상태>/turns/<서버 이름>/<cc>/ask.json           질문 표지(계측 - 덮어씀, 다음 사람 출처 프롬프트가 지운다)
-//	<상태>/turns/<서버 이름>/<cc>/confirm.json       아직 확정 안 된 확인 줄(다음 사람 출처 프롬프트가 거둔다 - 서버 상태와 무관하게)
+//	<상태>/turns/<서버 이름>/<cc>/confirm.json       아직 확정 안 된 확인 줄(그 줄을 낸 창의 다음 사람 출처 프롬프트가 거둔다 - 서버 상태와 무관하게)
 //	<상태>/turns/<서버 이름>/<cc>/n-<seq>.json       정산이 대화에 알릴 한 줄(엇갈림 - 다음 UPS 가 한 번 싣고 지운다)
 //	<상태>/turns/<서버 이름>/<cc>/u-<seq>.json       「연결할 카드 미확인」 표지(보강 없는 답 · 7일 넘은 미정산 - settle_bare.go)
 //	<상태>/turns/<서버 이름>/<cc>/<id>.emit          보드 답 출력 시도(delivery.go)
@@ -43,6 +45,9 @@ import (
 // ★ 폴더는 0700 · 파일은 0600, 마디마다 심볼릭을 안 따라간다(privDir - 받는 곳 파일과 같은 한 벌). 쓰기는 임시 파일 → fsync → rename(접수는
 //   link - 같은 이름이 있으면 서지 않는다).
 // ★ 원문은 이 기기 밖으로 안 나간다. 원장에는 가린 뒤 자른 60자(judge.QuoteSnippet)만 간다. 디스크에도 가린 원문만 쓴다(intakeText).
+// ★ 같은 대화(cc)를 두 창에서 재개하면 한 폴더를 함께 쓴다. 접수 · 제시 기록 · 확인 줄에는 그것을 쓴 창(turnWindowOf - 하네스 pid 와 그
+//   시작 시각)을 적고, 판정은 같은 창의 제시 기록만 읽는다(presentedFor). 창을 못 가리면 제시 기록을 「없음」으로 읽는다 - 일반 지시어는
+//   확정하지 않는다(안전 쪽).
 // ★ 접수는 fd 프로젝트가 묶인 실행에서만(turnScope), 채팅 답이 꺼진 것을 알면 원문 없이(꺼짐 표지 off 와 함께), 두 기능이 다 꺼진 것을
 //   알면 아예 안 한다. 남는 기록은 가지치기(turnkeep.go)가 정산된 것 최근 turnKeepSettled 개 · 미정산 turnKeepAge 로 묶는다.
 
@@ -58,6 +63,10 @@ const (
 	// 토큰을 바꿨거나 권한을 고쳤으면 그때 켜진다). 공용 토큰 배포는 한 시간에 /act 403 한 번을 더 받는다 - 원장 변화 0 이다.
 	turnOffTTL  = time.Hour
 	turnRecordV = 1
+	// presentWaitMax 는 Stop 이 카드를 열 일을 자식에게 넘긴 제시 기록이 카드 연결을 기다리는 상한이다(제시 기록 번호 = Stop 시각부터). 그
+	// 안의 답은 미정산으로 두고 연결된 뒤 정산한다. 넘으면 연결 안 된 제시 기록은 카드 0 으로 읽는다(자식이 죽었거나 카드 열기가 거절됨 -
+	// 일반 지시어는 확정하지 않는다). 자식 기한 settleChildDeadline 을 넘는다.
+	presentWaitMax = settleChildDeadline + 10*time.Second
 )
 
 // turnRand 는 접수 번호의 무작위 몫이다(시험이 겹치는 값을 넣어 O_EXCL 을 잰다).
@@ -81,12 +90,15 @@ type turnIntake struct {
 	Human          judge.HumanVerdict `json:"human"`
 	Transcript     string             `json:"transcript,omitempty"`
 	TranscriptSize int64              `json:"transcript_size"`
+	Window         string             `json:"window,omitempty"` // 프롬프트를 받은 창(turnWindowOf - 못 가리면 빈 글)
 }
 
 // turnEnrich 는 보강 기록이다. Session · SessionCC 는 정산이 쓰기에 실을 대화(세션 행 id 와 그 행을 연 cc), Asks 는 notices 가 준 이 대화 몫
 // 물음 그대로(사람이 답한 대상 - 차례 · 세대 · 보기 지문은 이 값), Presented 는 판정에 쓴 제시 기록 번호(없으면 빈 글), Pending 은 그때
 // 내놓아 있던 확인 줄, Match 는 판정, Chat 은 채팅 답 정산이 켜졌었나, Emits 는 그 UPS 가 낸 보드 답 표지다. Late 는 UPS 가 아니라 정산자가
-// 보강 없는 기록에 늦게 지은 보강의 표지다(settle_bare.go - 접수 뒤에 읽은 물음이라 다음 기록의 「접수 전」 근거가 아니다).
+// 보강 없는 기록에 늦게 지은 보강 · 카드 연결을 기다린 기록에 다시 지은 보강의 표지다(settle_bare.go · settle.go - 접수 뒤에 읽은 물음이라
+// 다음 기록의 「접수 전」 근거가 아니다). ReadAt 은 그 물음을 받은 때(notices 응답 뒤 - 스냅숏 시각의 위 끝), Wait 는 판정을 미룬 제시 기록
+// 번호다(그 응답의 카드 연결이 끝나기 전에 온 답 - 정산이 연결 뒤 다시 판정한다).
 type turnEnrich struct {
 	V         int                      `json:"v"`
 	Seq       string                   `json:"seq"`
@@ -99,21 +111,44 @@ type turnEnrich struct {
 	Chat      bool                     `json:"chat"`
 	Emits     []string                 `json:"emits,omitempty"`
 	Late      string                   `json:"late,omitempty"`
+	ReadAt    time.Time                `json:"read_at,omitempty"`
+	Wait      string                   `json:"wait,omitempty"`
 }
 
-// turnPresented 는 제시 기록이다(직전 응답이 사람에게 내놓은 것 - C9 의 Stop 이 쓴다).
+// turnPresented 는 제시 기록이다(직전 응답이 사람에게 내놓은 것 - Stop 이 쓴다). Window 는 그 응답을 보여 준 창, Await 는 Stop 이 카드를
+// 열거나 찾을 일을 자식에게 넘겼다(카드는 자식이 채운다), Linked 는 자식이 그 일을 다 끝내고 카드를 채웠다(찾은 카드가 0 장이어도),
+// FilledAt 은 자식이 카드를 채울 때 물음을 읽은 때다(그 카드 차례가 그때 열려 있었다는 근거 - settle_bare.go).
 type turnPresented struct {
-	V   int    `json:"v"`
-	Seq string `json:"seq"`
+	V        int       `json:"v"`
+	Seq      string    `json:"seq"`
+	Window   string    `json:"window,omitempty"`
+	Await    bool      `json:"await,omitempty"`
+	Linked   bool      `json:"linked,omitempty"`
+	FilledAt time.Time `json:"filled_at,omitempty"`
 	judge.Presented
 }
 
-// turnConfirm 은 내놓은 확인 줄이다(Seq 는 그 후보를 낸 접수, Line 은 주입한 글 그대로).
+// view 는 판정이 읽을 제시 기록과 「카드 연결을 기다리는 중」이다: 카드 일을 넘겼는데 아직 연결 전이면, presentWaitMax 안은 기다림(wait),
+// 넘었으면 카드 0 으로 읽는다(채워진 카드가 일부여도 - 연결을 다 못 끝낸 카드 묶음은 사람이 본 묶음이 아니다).
+func (p turnPresented) view(now time.Time) (judge.Presented, bool) {
+	pr := p.Presented
+	if !p.Await || p.Linked {
+		return pr, false
+	}
+	if now.Sub(turnSeqTime(p.Seq)) < presentWaitMax {
+		return pr, true
+	}
+	pr.Cards = nil
+	return pr, false
+}
+
+// turnConfirm 은 내놓은 확인 줄이다(Seq 는 그 후보를 낸 접수, Lines 는 Cands 와 같은 순서로 주입한 글 그대로, Window 는 그 줄을 받은 창).
 type turnConfirm struct {
-	V     int                      `json:"v"`
-	Seq   string                   `json:"seq"`
-	Cands []judge.PendingCandidate `json:"cands"`
-	Lines []string                 `json:"lines"`
+	V      int                      `json:"v"`
+	Seq    string                   `json:"seq"`
+	Window string                   `json:"window,omitempty"`
+	Cands  []judge.PendingCandidate `json:"cands"`
+	Lines  []string                 `json:"lines"`
 }
 
 // newTurnSeq 는 접수 번호다: <받은 시각 ns 19자리>-<무작위 4바이트 hex>. 글자 순서가 시각 순서다.
@@ -177,6 +212,12 @@ func intakeText(prompt string) (text string, truncated bool) {
 		return string(r), false
 	}
 	return string(r[:turnTextRunes]), true
+}
+
+// chatPrompt 는 접수 rec 를 판정 입력으로 옮긴다(pending 은 그 창에 내놓아 있던 확인 줄 후보).
+func (rec turnIntake) chatPrompt(pending []judge.PendingCandidate) judge.ChatPrompt {
+	return judge.ChatPrompt{Text: rec.Text, Truncated: rec.Truncated, Origin: rec.Origin, Human: rec.Human, CC: rec.CC, Seq: rec.Seq,
+		Pending: pending}
 }
 
 // newIntake 는 프롬프트 하나의 접수 기록이다(번호는 writeIntake 가 정한다).
@@ -248,48 +289,97 @@ func turnSeqs(d *privDir) ([]string, error) {
 	return out, nil
 }
 
-// presentedFor 는 접수 seq 의 판정에 쓸 제시 기록이다: 이 대화의 마지막 제시 기록이 **바로 앞 접수 뒤**에 쓰였을 때만(그 사이 Stop 이 돌아
-// 직전 응답을 적었다). 아니면 「기록 없음」(Known 거짓 - 일반 지시어는 확정하지 않는다).
-func presentedFor(d *privDir, seq string) (judge.Presented, string) {
+// presentedPick 은 접수 하나의 판정에 쓸 제시 기록이다: pr(없으면 Known 거짓), 그 번호, 그 응답의 카드 연결을 기다리는 중인가(wait).
+type presentedPick struct {
+	pr   judge.Presented
+	seq  string
+	wait bool
+}
+
+// presentedScan 은 presentedFor 가 같은 창의 바로 앞 접수를 찾을 때 읽는 접수 수 상한이다(넘으면 그 자리를 바로 앞 접수로 본다 - 안전 쪽).
+const presentedScan = 32
+
+// presentedFor 는 창 win 이 받은 접수 seq 의 판정에 쓸 제시 기록이다: 이 대화에서 **같은 창**의 마지막 제시 기록이 그 창의 **바로 앞
+// 접수 뒤**에 쓰였을 때만(그 사이 그 창의 Stop 이 돌아 직전 응답을 적었다). 같은 cc 를 재개한 다른 창의 제시 기록은 읽지 않는다 - 그 창의
+// 사람이 본 물음이 아니다. 창을 못 가렸으면(win 빈 글) 늘 「기록 없음」이다(Known 거짓 - 일반 지시어는 확정하지 않는다). 바로 앞 접수는
+// 창이 같거나 창을 모르는(옛 판이 쓴) 접수다 - 모르는 접수를 앞 접수로 쳐야 낡은 제시 기록을 덜 고른다(안전 쪽).
+func presentedFor(d *privDir, seq, win string, now time.Time) presentedPick {
+	if win == "" {
+		return presentedPick{}
+	}
 	names, err := d.names()
 	if err != nil {
-		return judge.Presented{}, ""
+		return presentedPick{}
 	}
-	prev, last := "", ""
+	var intakes, prez []string
 	for _, n := range names {
 		if s, ok := strings.CutSuffix(n, ".in.json"); ok && turnSeqShape(s) && s < seq {
-			prev = s
+			intakes = append(intakes, s)
 		}
 		if s, ok := strings.CutPrefix(n, "p-"); ok {
 			if s, ok = strings.CutSuffix(s, ".json"); ok && turnSeqShape(s) && s < seq {
-				last = s
+				prez = append(prez, s)
 			}
 		}
 	}
-	if last == "" || last < prev {
-		return judge.Presented{}, ""
+	sort.Strings(intakes)
+	sort.Strings(prez)
+	prev := ""
+	for i, looked := len(intakes)-1, 0; i >= 0; i, looked = i-1, looked+1 {
+		var rec turnIntake
+		if looked >= presentedScan || readTurnJSON(d, intakes[i]+".in.json", &rec) != nil || rec.Window == win || rec.Window == "" {
+			prev = intakes[i]
+			break
+		}
 	}
-	var p turnPresented
-	if err := readTurnJSON(d, "p-"+last+".json", &p); err != nil || !p.Known {
-		return judge.Presented{}, ""
+	for i := len(prez) - 1; i >= 0 && prez[i] > prev; i-- {
+		var p turnPresented
+		if readTurnJSON(d, "p-"+prez[i]+".json", &p) != nil || p.Seq != prez[i] || p.Window != win {
+			continue
+		}
+		if !p.Known {
+			return presentedPick{}
+		}
+		pr, wait := p.view(now)
+		return presentedPick{pr: pr, seq: prez[i], wait: wait}
 	}
-	return p.Presented, last
+	return presentedPick{}
 }
 
-// writePresented 는 제시 기록 seq 를 쓴다(Stop 이 직전 응답을 적고, 그 Stop 의 자식이 같은 번호에 카드를 채운다 - stop_turn.go). 번호는
+// writePresented 는 제시 기록 p.Seq 를 쓴다(Stop 이 직전 응답을 적고, 그 Stop 의 자식이 같은 번호에 카드를 채운다 - stop_turn.go). 번호는
 // Stop 이 그 응답을 받은 때라 다음 접수보다 앞이다(presentedFor 가 그 순서로 고른다).
-func writePresented(d *privDir, seq string, pr judge.Presented) error {
-	pr.Known = true
-	return writeTurnJSON(d, "p-"+seq+".json", turnPresented{V: turnRecordV, Seq: seq, Presented: pr})
+func writePresented(d *privDir, p turnPresented) error {
+	p.V, p.Known = turnRecordV, true
+	return writeTurnJSON(d, "p-"+p.Seq+".json", p)
 }
 
-// readConfirm 은 내놓아 있는 확인 줄이다(없거나 못 읽으면 빈 값).
-func readConfirm(d *privDir) turnConfirm {
+// readConfirm 은 창 win 에 내놓아 있는 확인 줄이다(없거나 못 읽거나 다른 창의 줄이면 빈 값 - 그 창의 사람이 본 줄이 아니다).
+func readConfirm(d *privDir, win string) turnConfirm {
 	var c turnConfirm
-	if err := readTurnJSON(d, "confirm.json", &c); err != nil {
+	if err := readTurnJSON(d, "confirm.json", &c); err != nil || c.Window != win {
 		return turnConfirm{}
 	}
 	return c
+}
+
+// turnWindowOf 는 이 훅을 띄운 대화 창의 식별자다: 조상 사슬로 검증한 하네스 pid(CLAUDE_PID - 사람 손 판정과 같은 관측)와 그 프로세스의
+// 시작 시각의 해시. /clear 를 넘어 같고(같은 하네스 프로세스) 같은 cc 를 재개한 다른 창과는 다르다. 못 가리면(하네스를 못 잼 · 시작 시각을
+// 못 읽는 플랫폼) 빈 글이다. 시험이 바꿔 끼운다(시험 프로세스 안의 훅에는 하네스 조상이 없다).
+var turnWindowOf = func(a *App) string {
+	pid := a.human().Claude.PID
+	if pid <= 0 && a.human().Config.Legacy { // 끄는 손잡이면 사람 손 판정이 하네스를 안 쟀다 - 창 식별만 따로 잰다
+		env, _ := a.env("CLAUDE_PID")
+		pid = probeClaude(env).PID
+	}
+	if pid <= 0 {
+		return ""
+	}
+	started, err := window.LaunchedOf(pid)
+	if err != nil || strings.TrimSpace(started) == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(strconv.Itoa(pid) + "\x00" + started))
+	return "w" + hex.EncodeToString(sum[:])[:16]
 }
 
 // turnOff 는 그 대화에서 기능(chat · deliveries)이 꺼져 있나다(서버 403 - 정산이 적는다). 끈 지 turnOffTTL 이 지났으면 꺼짐이 아니다

@@ -19,6 +19,12 @@ import (
 // 시험의 대역 docker 가 `compose run … flightdeck deploy-diff` 를 이것으로 돌린다 - 사슬이 맞대는 것은 진짜 `fd deploy-diff` 다.
 // FDT_PROC_NET_ROUTE · FDT_PROC_NET_IPV6_ROUTE 의 파일을 일회 컨테이너의 경로 표(procNetRoute · procNetIPv6Route)로 읽는다 - 제품 바이너리에는
 // 이 손잡이가 없다.
+// testTurnWindow 는 시험 프로세스 안 훅의 창 식별자다(TestMain 이 turnWindowOf 를 이 값으로 바꾼다 - 빈 글이면 「창을 못 가림」).
+var testTurnWindow = "w-test-1"
+
+// realTurnWindowOf 는 TestMain 이 바꾸기 전의 실제 창 식별 함수다(패키지 변수 초기화는 TestMain 보다 먼저다).
+var realTurnWindowOf = turnWindowOf
+
 func TestMain(m *testing.M) {
 	if os.Getenv("FDT_RUN_AS_FD") == "1" {
 		// 경로 표 자리는 이 손잡이로만 준다 - 없으면 빈 자리(못 읽음 = 모름)다. 시험 기계의 진짜 /proc 를 읽지 않는다.
@@ -29,6 +35,9 @@ func TestMain(m *testing.M) {
 	// 시험 프로세스 안에서 도는 훅은 정산 자식을 띄우지 않는다 - 이 시험 바이너리가 FDT_RUN_AS_FD 없이 다시 떠 시험 전체를 돈다. 자식을
 	// 재는 시험은 settleSpawn 을 바꾸거나 실제 바이너리(FDT_RUN_AS_FD=1)로 훅을 돌린다.
 	settleSpawn = func([]string, string) error { return nil }
+	// 시험 프로세스 안의 훅에는 하네스 조상이 없어 창을 못 가린다 - 창 하나(testTurnWindow)로 본다. 창 식별 자체는 realTurnWindowOf 시험과
+	// 실제 바이너리로 도는 출시 관문 시험(CLAUDE_PID = 시험 프로세스)이 잰다.
+	turnWindowOf = func(*App) string { return testTurnWindow }
 	code := m.Run()
 	// 절차 시험의 공용 대역 실행 파일(sharedTool)을 지운다. 패닉 · -timeout 으로 끝나면 여기 안 와 $TMPDIR/fd-fake-tools-* 가 남는다.
 	removeSharedTools()

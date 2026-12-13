@@ -230,9 +230,19 @@ func pruneConv(d *privDir, now time.Time) int {
 			live[seq] = true
 		}
 	}
-	sort.Strings(presented)
-	for i, seq := range presented {
-		if i < len(presented)-1 || now.Sub(turnSeqTime(seq)) >= turnKeepAge { // 제시 기록은 마지막 하나만 읽힌다(presentedFor)
+	// 제시 기록은 창마다 마지막 하나만 읽힌다(presentedFor - 같은 cc 를 재개한 창마다 제 것). 그 밖은 걷는다 - 판정을 미룬 기록이 기다리던
+	// 제시 기록이 걷혔으면 정산은 「기록 없음」으로 판정한다(resolveWait - 안전 쪽).
+	lastOf := map[string]string{}
+	for _, seq := range presented {
+		var p turnPresented
+		if readTurnJSON(d, "p-"+seq+".json", &p) == nil && seq > lastOf[p.Window] {
+			lastOf[p.Window] = seq
+		}
+	}
+	for _, seq := range presented {
+		var p turnPresented
+		_ = readTurnJSON(d, "p-"+seq+".json", &p)
+		if lastOf[p.Window] != seq || now.Sub(turnSeqTime(seq)) >= turnKeepAge {
 			rm("p-" + seq + ".json")
 		}
 	}
@@ -283,8 +293,9 @@ func recordSeqOf(name string) (string, bool) {
 	return "", false
 }
 
-// expireRecord 는 turnKeepAge 를 넘은 미정산 기록을 닫는다: 잠금 아래 사람 출처 원문이면 「연결할 카드 미확인」 표지(writeUnlinked)를 쓰고 →
-// 정산 표지(settled expired) → 기록 파일을 지운다. 표지를 못 쓰면 지우지 않는다(다음에 다시 - 표지는 덮어써 하나다). 지웠으면 참이다.
+// expireRecord 는 turnKeepAge 를 넘은 미정산 기록을 닫는다: 잠금 아래 물음의 답 꼴인 사람 출처 원문이면(보강이 있으면 그 판정 · 미룬
+// 판정, 없으면 보강 없는 기록과 같은 bareAnswerShaped) 「연결할 카드 미확인」 표지(writeUnlinked)를 쓰고 → 정산 표지(settled expired) → 기록
+// 파일을 지운다. 표지를 못 쓰면 지우지 않는다(다음에 다시 - 표지는 덮어써 하나다). 지웠으면 참이다.
 func expireRecord(d *privDir, seq string, now time.Time) bool {
 	release, ok := lockTurn(d, seq, now)
 	if !ok {
@@ -293,7 +304,7 @@ func expireRecord(d *privDir, seq string, now time.Time) bool {
 	defer release()
 	if _, err := d.stat(seq + ".settled.json"); errors.Is(err, os.ErrNotExist) {
 		var rec turnIntake
-		if readTurnJSON(d, seq+".in.json", &rec) == nil && rec.Seq == seq && !rec.NoText && rec.Origin == judge.OriginHuman &&
+		if readTurnJSON(d, seq+".in.json", &rec) == nil && rec.Seq == seq && expiredAnswerShaped(d, rec, now) &&
 			writeUnlinked(d, rec, unlinkedExpired, now) != nil {
 			return false
 		}
@@ -305,6 +316,19 @@ func expireRecord(d *privDir, seq string, now time.Time) bool {
 		_ = d.remove(seq + suf)
 	}
 	return true
+}
+
+// expiredAnswerShaped 는 닫는 미정산 기록 rec 가 물음의 답 꼴이었나다(표지를 세울지): 보강이 있으면 그 판정(미룬 판정이면 답 꼴로 본다),
+// 없으면 bareAnswerShaped.
+func expiredAnswerShaped(d *privDir, rec turnIntake, now time.Time) bool {
+	if rec.NoText || rec.Origin != judge.OriginHuman {
+		return false
+	}
+	var en turnEnrich
+	if readTurnJSON(d, rec.Seq+".asks.json", &en) == nil && en.Seq == rec.Seq {
+		return en.Wait != "" || (en.Match.Kind != judge.MatchNone && en.Match.Kind != judge.MatchDefer && en.Match.Kind != "")
+	}
+	return bareAnswerShaped(d, rec, now)
 }
 
 // pruneIdle 은 서버 폴더 root 아래 오래 잠잠한(폴더 시각이 turnKeepAge 넘은) 대화 폴더를 pruneIdleMax 개까지 가지치기하고, 다 비면 걷는다.

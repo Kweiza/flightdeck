@@ -61,6 +61,7 @@ type chatRig struct {
 	viewRev    int                      // 카드 읽기가 내는 개정(0 이면 4)
 	gates      map[string]chan struct{} // "메서드 경로꼬리" → 그 요청이 닫힐 때까지 선다(기록은 먼저 - 출시 관문 시험의 중단 끼움)
 	gateHit    chan string              // 선 요청의 "메서드 경로꼬리"
+	cardKeys   map[string]string        // 카드 열기의 멱등 키 → 처음 연 id(같은 키는 재생 - 실제 서버의 Idempotency-Replayed 와 같다)
 }
 
 func newChatRig(t *testing.T) *chatRig {
@@ -189,6 +190,13 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		}
 		_ = json.Unmarshal(body, &in)
 		r.mu.Lock()
+		if first, ok := r.cardKeys[q.Header.Get("Idempotency-Key")]; ok {
+			r.mu.Unlock()
+			w.Header().Set("Idempotency-Replayed", "true")
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"item":{"id":%q}}`, first)
+			return
+		}
 		dup := r.cards[in.ID]
 		if r.cards == nil {
 			r.cards = map[string]bool{}
@@ -196,6 +204,12 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		r.cards[in.ID] = true
 		if !dup && in.Decision != nil {
 			r.setCardLocked(in.ID, board.Compose("", board.CardFields{Decision: in.Decision}), false)
+		}
+		if !dup {
+			if r.cardKeys == nil {
+				r.cardKeys = map[string]string{}
+			}
+			r.cardKeys[q.Header.Get("Idempotency-Key")] = in.ID
 		}
 		r.mu.Unlock()
 		if dup {

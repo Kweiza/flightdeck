@@ -82,6 +82,7 @@ func (a *App) intakePrompt(p HookPayload) *chatTurn {
 	human := a.human().Verdict.Verdict
 	origin := judge.PromptOrigin(p.Prompt, judge.OriginHint{Received: true, Human: human})
 	c.rec = newIntake(p.Prompt, cc, server, now, origin, human, p.TranscriptPath)
+	c.rec.Window = turnWindowOf(a)
 	if chatKnownOff {
 		c.rec.Text, c.rec.Truncated, c.rec.NoText = "", false, true
 	}
@@ -101,11 +102,14 @@ func (a *App) intakePrompt(p HookPayload) *chatTurn {
 			c.indexed = true
 		}
 	}
-	c.confirm = readConfirm(d)
+	c.confirm = readConfirm(d, c.rec.Window)
 	// 질문 표지 · 확인 줄은 다음 사람 출처 프롬프트가 내용 · 서버 상태와 무관하게 거둔다(기상 턴 · 모르는 출처는 안 거둔다 - stop_turn.go).
+	// 확인 줄은 그 줄을 받은 창의 프롬프트만 거둔다(같은 cc 를 재개한 다른 창의 사람은 그 줄을 못 봤다).
 	if origin == judge.OriginHuman {
 		_ = d.remove(askMarkFile)
-		_ = d.remove("confirm.json")
+		if c.confirm.Seq != "" {
+			_ = d.remove("confirm.json")
+		}
 	}
 	pruneConv(d, now)
 	return c
@@ -212,18 +216,26 @@ type chatPlan struct {
 // plan 은 보강 · 판정 · 주입 줄을 짓는다. asks 가 없으면(캐시 응답 · 옛 서버 · 대화를 안 물음) 아무것도 안 한다 - 그 기록은 보강 없는
 // 기록으로 남아 정산자가 귀속한다. 판정이 원장에 쓸 것이 없으면 그 자리에서 none 으로 닫고 색인에서 빼며(자식 없음), 있으면 색인에 둔다
 // (훑기가 이것만 읽는다).
+//
+// ★ 직전 응답의 카드 연결(Stop 자식이 카드를 열고 제시 기록에 채움)이 아직 안 끝났으면(presentedPick.wait) 판정하지 않고 미룬다(Wait) -
+//
+//	사람이 그 응답의 질문에 답했는데 카드가 아직 없어 none 으로 닫으면 뒤늦게 열린 카드에 그 답이 영영 안 간다. 정산이 연결 뒤(또는
+//	presentWaitMax 뒤 카드 0 으로) 다시 판정한다(settle.go resolveWait). 미룬 답에는 확인 줄을 싣지 않는다.
 func (c *chatTurn) plan(a *App, session string, asks *service.NoticeAsks) chatPlan {
 	pl := chatPlan{c: c}
 	if c == nil || asks == nil {
 		return pl
 	}
-	en := turnEnrich{V: turnRecordV, Seq: c.rec.Seq, Session: session, SessionCC: c.rec.CC, Asks: asks, Chat: c.chatOn()}
+	en := turnEnrich{V: turnRecordV, Seq: c.rec.Seq, Session: session, SessionCC: c.rec.CC, Asks: asks, Chat: c.chatOn(), ReadAt: a.now().UTC()}
 	if en.Chat {
-		pr, prSeq := presentedFor(c.d, c.rec.Seq)
-		en.Presented, en.Pending = prSeq, c.confirm.Cands
-		en.Match = judge.MatchChatAnswer(judge.ChatPrompt{Text: c.rec.Text, Truncated: c.rec.Truncated, Origin: c.rec.Origin,
-			Human: c.rec.Human, CC: c.rec.CC, Seq: c.rec.Seq, Pending: c.confirm.Cands}, service.ChatAsksOf(asks), pr)
-		pl.lines = append(pl.lines, c.confirmStep(a, en.Match)...)
+		pick := presentedFor(c.d, c.rec.Seq, c.rec.Window, a.now())
+		en.Presented, en.Pending = pick.seq, c.confirm.Cands
+		if pick.wait && c.rec.Origin == judge.OriginHuman {
+			en.Wait = pick.seq
+		} else {
+			en.Match = judge.MatchChatAnswer(c.rec.chatPrompt(c.confirm.Cands), service.ChatAsksOf(asks), pick.pr)
+			pl.lines = append(pl.lines, c.confirmStep(a, en.Match)...)
+		}
 	}
 	if c.deliveryOn() {
 		for _, d := range asks.Deliveries {
@@ -243,7 +255,7 @@ func (c *chatTurn) plan(a *App, session string, asks *service.NoticeAsks) chatPl
 		switch {
 		case !en.Chat:
 			c.settleHere(a, settledOff)
-		case len(actsOf(en.Match)) == 0:
+		case en.Wait == "" && len(actsOf(en.Match)) == 0:
 			c.settleHere(a, settledNone)
 		case !c.indexed: // 접수 때 못 올렸다(사람 출처의 동작은 접수가 올린다)
 			if err := openIndexAdd(agentRoot(a.env, homeDir(a.env)), c.rec.Server, c.rec.CC, c.rec.Seq); err != nil {
@@ -264,7 +276,7 @@ func (c *chatTurn) confirmStep(a *App, m judge.ChatMatch) []string {
 	if m.Kind != judge.MatchCandidate || m.Token == "" {
 		return nil
 	}
-	next := turnConfirm{V: turnRecordV, Seq: c.rec.Seq, Cands: []judge.PendingCandidate{{Token: m.Token, Targets: m.Targets}},
+	next := turnConfirm{V: turnRecordV, Seq: c.rec.Seq, Window: c.rec.Window, Cands: []judge.PendingCandidate{{Token: m.Token, Targets: m.Targets}},
 		Lines: []string{confirmLine(m)}}
 	if err := writeTurnJSON(c.d, "confirm.json", next); err != nil {
 		a.log.Warn("확인 줄을 적지 못했다", "reason", "confirm_write")

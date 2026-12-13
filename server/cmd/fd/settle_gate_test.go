@@ -230,7 +230,8 @@ func (g *gateRig) hookCmd(event, cc string, payload map[string]any, extra ...str
 	}
 	raw, _ := json.Marshal(payload)
 	cmd := exec.Command(testBinary(g.t), "hook", event, "--harness", "claude")
-	cmd.Env = []string{"FDT_RUN_AS_FD=1", "PATH=" + os.Getenv("PATH"), "FDT_PID_LOG=" + g.pidLog, "FD_OBSERVE=0"}
+	cmd.Env = []string{"FDT_RUN_AS_FD=1", "PATH=" + os.Getenv("PATH"), "FDT_PID_LOG=" + g.pidLog, "FD_OBSERVE=0",
+		"CLAUDE_PID=" + strconv.Itoa(os.Getpid())} // 창 식별(turnWindowOf)은 실제 길로 - 훅의 부모가 이 시험 프로세스다
 	for k, v := range g.env() {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
@@ -326,6 +327,18 @@ func tokenIn(t *testing.T, out string) string {
 		t.Fatalf("확인 줄이 없다: %q", out)
 	}
 	return m[1]
+}
+
+var confirmLineRe = regexp.MustCompile(`\[fd 확인 #c[0-9a-f]{8}\][^\n]*`)
+
+// confirmLineIn 은 주입 글의 확인 줄 전체다(응답이 사람에게 보일 그 줄 - 없으면 시험 실패).
+func confirmLineIn(t *testing.T, out string) string {
+	t.Helper()
+	l := confirmLineRe.FindString(out)
+	if l == "" {
+		t.Fatalf("확인 줄이 없다: %q", out)
+	}
+	return l
 }
 
 // withCandidate 는 물음 스냅숏 한 줄에 카드의 지금 후보 토큰을 싣는다.
@@ -500,7 +513,8 @@ func TestGateG2ConcurrentResumedPrompts(t *testing.T) {
 func TestGateG2OverwrittenCandidateIsNotPromoted(t *testing.T) {
 	for _, snapshotSaysB := range []bool{true, false} {
 		g := newGateRig(t)
-		tokA := tokenIn(t, g.ups(chatCC, "A안으로 해"))
+		out := g.ups(chatCC, "A안으로 해")
+		tokA, lineA := tokenIn(t, out), confirmLineIn(t, out)
 		g.quiet()
 		cur := tokA
 		if snapshotSaysB {
@@ -509,7 +523,8 @@ func TestGateG2OverwrittenCandidateIsNotPromoted(t *testing.T) {
 			g.actQueue, g.actCode = []int{http.StatusConflict}, "candidate_stale"
 		}
 		g.setOpen(`[` + withCandidate(askCardJSON("q1"), cur) + `]`)
-		g.stopHook(chatCC, "[fd 확인 #"+tokA+"] q1 을 A안 으로 적어 두겠다.")
+		g.stopHook(chatCC, lineA+"\n적어 두겠다.")
+		g.quiet() // 응답이 카드 id 를 담아 Stop 자식이 제시 기록을 채운다 - 그 뒤의 「예」다
 		g.ups(chatCC, "예")
 		g.quiet()
 		chosen := g.acts("choose")
@@ -627,13 +642,14 @@ func TestGateFBUnshownConfirmLineIsNotPromoted(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := newGateRig(t)
-			tok := tokenIn(t, g.ups(chatCC, "결정 기록: q1 = "+chatOptions[1]))
+			out := g.ups(chatCC, "결정 기록: q1 = "+chatOptions[1])
+			tok, line := tokenIn(t, out), confirmLineIn(t, out)
 			g.quiet()
 			if cand := g.acts("candidate"); len(cand) != 1 || cand[0]["candidate"] != tok {
 				t.Fatalf("메아리 후보 쓰기 %v", cand)
 			}
 			g.setOpen(`[` + withCandidate(askCardJSON("q1"), tok) + `]`)
-			g.stopHook(chatCC, strings.ReplaceAll(c.reply, "TOKEN", "[fd 확인 #"+tok+"]"))
+			g.stopHook(chatCC, strings.ReplaceAll(c.reply, "TOKEN", line)) // 확인 줄은 낸 글 그대로 보인다
 			g.quiet()
 			if p := g.presented(); slices.Contains(p.Tokens, tok) != c.shown || (p.OtherAsk != judge.ShapeNone) != c.ask {
 				t.Fatalf("제시 기록 %+v - 토큰 %v · 다른 질문 %v 여야 한다", p, c.shown, c.ask)
@@ -720,7 +736,9 @@ func (r *chatRig) bareRecord(text string, age time.Duration) string {
 		r.t.Fatal(err)
 	}
 	defer d.close()
-	seq, err := writeIntake(d, newIntake(text, chatCC, agentTestServer, time.Now().Add(-age), judge.OriginHuman, judge.HumanYes, ""))
+	rec := newIntake(text, chatCC, agentTestServer, time.Now().Add(-age), judge.OriginHuman, judge.HumanYes, "")
+	rec.Window = testTurnWindow // UPS 가 받은 창(접수는 창을 적는다)
+	seq, err := writeIntake(d, rec)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -894,9 +912,12 @@ func TestLockFromADeadSettlerIsTaken(t *testing.T) {
 	}
 }
 
-// 7일 넘은 미정산 기록은 훑기가 「연결할 카드 미확인」 표지 뒤 지우고 색인에서 뺀다(사람 출처만 표지).
+// 7일 넘은 미정산 기록은 훑기가 「연결할 카드 미확인」 표지 뒤 지우고 색인에서 뺀다(물음의 답 꼴인 사람 출처만 표지 - 앞 스냅숏의 물음에
+// 맞는 답이다. 답 꼴이 아닌 글은 TestBareNonAnswerIsNotUnlinkedEvenAfterAPresentation).
 func TestSweepExpiresOldRecordsWithAnUnlinkedMark(t *testing.T) {
 	r := newChatRig(t)
+	prior := time.Now().Add(-turnKeepAge - 2*time.Hour)
+	r.writePrior(prior, prior, askCardJSON("q1"))
 	seq := r.bareRecord("A안으로 해", turnKeepAge+time.Hour)
 	r.sweepHere()
 	if _, err := os.Stat(filepath.Join(r.ccDir(), seq+".in.json")); err == nil {
