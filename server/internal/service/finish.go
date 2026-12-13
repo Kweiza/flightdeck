@@ -130,6 +130,18 @@ type FinishResult struct {
 	// 없음"을 단정한다 — 이 프로젝트가 반복해서 닫아 온 실패 모양 그대로다.
 	StillHeld *[]string `json:"still_held,omitempty"`
 
+	// ConversationHeld 는 이 finish 뒤에도 같은 대화의 **다른** 카드가 쥔 선점 가운데 이 카드에서 끝낼 수 있는 것이다(store.ConversationClaims
+	// - 선점 주인 판정과 같은 함수). StillHeld(이 카드 것 - fd close · 종료 훅 가드와 같은 단위)와 따로 둔다. 같은 계약의 포인터다: nil =
+	// 못 읽었다(옛 서버 포함), 빈 목록 = 없다. 「남은 선점 없음」은 둘 다 빈 목록일 때만 말한다.
+	ConversationHeld *[]store.ConversationClaim `json:"conversation_held,omitempty"`
+
+	// HolderCard 는 이 finish 가 끝낸 선점을 쥐었던 같은 대화의 다른 카드다(형제의 finish - 비면 이 카드 자신이거나 선점이 없었다).
+	// 레인 · 랜딩 줄 행은 카드 단위라 이 finish 가 놓지 않는다 - 그 카드에 남은 레인(HolderLanes)과 살아 있는 줄 행(HolderQueued)을 같은
+	// Tx 에서 읽어 알린다.
+	HolderCard   string   `json:"holder_card,omitempty"`
+	HolderLanes  []string `json:"holder_lanes,omitempty"`
+	HolderQueued bool     `json:"holder_queued,omitempty"`
+
 	// QueueBalance 는 이 마무리가 큐에 한 일과, 그 직후 큐가 어떤 상태인가다.
 	//
 	// ★ **포인터다** — StillHeld 와 같은 계약이다. nil 은 "수지 0"이 아니라
@@ -723,12 +735,18 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		}
 		out.LinkedFollowups = linked
 
-		// ③ 앞: 같은 대화의 형제 카드가 집은 선점을 이 카드가 끝내면(store.Tx.ClaimOwned) 집은 카드를 시도 기록에 함께 싣는다(행위 카드는
-		//   이벤트의 세션 - 형제 경유 수를 센다). 선점 행은 옮기지 않는다.
+		// ③ 앞: 끝낼 선점의 회차(쥔 카드 · 취득 시각 - store.FinishHolderKey)를 시도 기록에 싣는다. 행위 카드는 이벤트의 세션이라 같은
+		//   대화의 형제 카드가 집은 선점을 이 카드가 끝내면(store.Tx.ClaimOwned) 둘이 갈리고, 선점 이력 접기는 이 회차의 구간만 닫는다.
+		//   선점 행은 옮기지 않는다. 쥔 카드가 다르면 그 카드의 레인 · 줄 행(카드 단위 - 아래 ④ 는 이 카드 것만 놓는다)을 같은 Tx 에서
+		//   읽어 응답에 알린다(HolderCard).
+		holderCard := ""
 		switch live, lerr := t.LiveClaim(in.Project, in.ItemID); {
-		case lerr == nil && live.SessionID != in.SessionID:
-			finishEv["holder_card"] = live.SessionID
-		case lerr != nil && !errors.Is(lerr, store.ErrNotFound):
+		case lerr == nil:
+			finishEv[store.FinishHolderKey] = store.RoundOf(live)
+			if live.SessionID != in.SessionID {
+				holderCard = live.SessionID
+			}
+		case !errors.Is(lerr, store.ErrNotFound):
 			return lerr
 		}
 		// ③ 항목 종료(선점 반납을 포함한다). 이것이 부모의 마지막 열린 자식이었으면 같은 트랜잭션에 item.children_closed 가 들어가고
@@ -756,6 +774,9 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			return err
 		}
 		for _, h := range holds {
+			if holderCard != "" && h.SessionID == holderCard {
+				out.HolderLanes = append(out.HolderLanes, h.Resource)
+			}
 			if h.SessionID != in.SessionID {
 				continue
 			}
@@ -817,6 +838,15 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			in.Project, in.SessionID, model.LandingLeftFinish, ""); err != nil {
 			return err
 		}
+		if holderCard != "" {
+			out.HolderCard = holderCard
+			switch _, qerr := t.LiveLandingRow(in.Project, holderCard); {
+			case qerr == nil:
+				out.HolderQueued = true
+			case !errors.Is(qerr, store.ErrNotFound):
+				return qerr
+			}
+		}
 
 		return nil
 	})
@@ -872,6 +902,19 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			rest = append(rest, id)
 		}
 		out.StillHeld = &rest
+	}
+
+	// 같은 대화의 **다른** 카드가 아직 쥔 선점(이 카드에서 끝낼 수 있는 것)도 커밋 뒤에 읽는다 - StillHeld 는 이 카드 것(fd close · 종료
+	// 훅 가드와 같은 단위)이라, 주 트리에서 묶음을 집고 워크트리 카드로 하나를 끝낸 대화에 「남은 선점 없음」을 단정하지 않게 따로 낸다.
+	// 못 읽으면 nil(모름)이다.
+	if conv, cerr := s.st.ConversationClaims(ctx, in.SessionID, store.OwnerAuthOf(principalOf(ctx))); cerr != nil {
+		s.log.WarnContext(ctx, "마무리 뒤 같은 대화의 선점 조회 실패 — 응답은 그 축을 안 낸다",
+			"project", clip(in.Project, 64), "session_id", clip(in.SessionID, 64), "error", cerr.Error())
+	} else {
+		if conv == nil {
+			conv = []store.ConversationClaim{}
+		}
+		out.ConversationHeld = &conv
 	}
 
 	// ★ 큐 수지도 **커밋 뒤에** 읽는다 — 방금 만든 후속이 열린 목록에 들어와야

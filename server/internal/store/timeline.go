@@ -19,14 +19,15 @@ import (
 // claimKinds 는 선점 구간을 접는 이벤트 종류다. claimHistorySQL 의 첫 IN 목록과 같다(시험이 맞댄다 - 문장은 계획 목록이 글 그대로 재므로
 // 상수 하나의 글로 둔다).
 //
-//	item.claim         구간을 연다(같은 세션이 이미 쥐었으면 그대로, 다른 세션이 쥐었으면 그 구간을 닫고 새로 연다 - 앞 반납 기록 없이
+//	item.claim         구간을 연다(payload claimed_at 이 그 회차의 취득 시각. 같은 세션의 같은 회차가 이미 쥐었으면 그대로, 다른 세션 ·
+//	                   다른 회차가 쥐었으면 그 구간을 닫고 새로 연다 - 앞 반납 기록 없이
 //	                   다음 선점이 온 것이라 정상 길에는 없다: 선점은 산 선점을 덮지 않는다. 이상 신호로 그린다)
-//	item.finish        닫는다(반납)
+//	item.finish        닫는다(반납 - payload holder 에 끝낸 선점의 회차가 있으면 그 회차의 구간만, 없는 옛 행은 열린 구간을)
 //	claim.reclaim      닫는다(사람의 회수 - 옛 행은 project 가 NULL)
 //	web.claim.reclaim  닫는다(옛 웹 회수 - 옛 행은 project 가 NULL)
 //	claim.leave        닫는다(놓기 - payload items 배열, 서비스가 같은 Tx 에서 ForceReleaseClaim). **제 구간만** 닫는다(아래 step) -
-//	                   「제」는 payload holders 의 그 항목 값(놓은 선점을 쥔 카드 - 같은 대화의 형제 카드가 놓으면 행위 카드와 갈린다),
-//	                   그 칸이 없는 옛 행은 이벤트의 세션이다
+//	                   「제」는 payload holders 의 그 항목 값(놓은 선점의 회차 ClaimRound - 쥔 카드 · 취득 시각. 같은 대화의 형제 카드가
+//	                   놓으면 쥔 카드가 행위 카드와 갈린다), 그 칸이 없는 옛 행은 이벤트의 세션(회차 모름)이다
 //	web.item.drop      닫는다(폐기 - 같은 Tx 에서 ForceReleaseClaim)
 //
 // 안 세는 것: item.claim.fail · item.finish.refused · item.finish.fail(일어나지 않은 선점 · 반납), item.resume(이미 제 선점일 때만 난다),
@@ -41,9 +42,36 @@ var claimNullProjectKinds = []string{"claim.reclaim", "web.claim.reclaim"}
 const claimStartKind = "item.claim"
 const claimLeaveKind = "claim.leave"
 
-// LeaveHoldersKey 는 놓기(claim.leave) payload 에서 항목마다 놓은 선점을 쥔 카드(항목 id → 세션 id)를 싣는 칸이다. 행위 카드는 이벤트의
-// 세션이다 - 선점 주인은 대화라 같은 대화의 형제 카드가 놓으면 둘이 갈린다(service 의 LeaveClaim 이 쓰고 claimFold.step 이 읽는다).
-const LeaveHoldersKey = "holders"
+const claimFinishKind = "item.finish"
+
+// 선점 회차를 싣는 payload 칸이다(service 가 쓰고 claimFold.step 이 읽는다). 행위 카드는 이벤트의 세션이다 - 선점 주인은 대화라 같은 대화의
+// 형제 카드가 놓거나 끝내면 쥔 카드와 갈린다. 회차(취득 시각)는 예약 이벤트가 업무 커밋 **뒤** 따로 기록되는 틈(Tx.flushDeferred)에 늦게
+// 들어온 놓기 · 끝내기가 그 사이 다시 집은 다음 회차의 구간을 닫지 않게 가른다.
+const (
+	// ClaimRoundAtKey 는 선점(item.claim) payload 에서 그 이벤트가 연 선점 회차의 취득 시각(claim.at 저장 표기)이다.
+	ClaimRoundAtKey = "claimed_at"
+	// LeaveHoldersKey 는 놓기(claim.leave) payload 에서 항목마다 놓은 선점의 회차(항목 id → ClaimRound)다.
+	LeaveHoldersKey = "holders"
+	// FinishHolderKey 는 끝내기(item.finish) payload 에서 끝낸 선점의 회차(ClaimRound)다 - 살아 있는 선점이 있었을 때만 싣는다.
+	FinishHolderKey = "holder"
+)
+
+// ClaimRound 는 선점 한 회차다: 쥔 카드(세션 id)와 그 회차의 취득 시각(claim.at 의 저장 표기 - 같은 카드가 놓고 다시 집으면 갈린다).
+type ClaimRound struct {
+	Card string `json:"card"`
+	At   string `json:"at"`
+}
+
+// RoundOf 는 선점 행 c 의 회차다. 순수 함수다.
+func RoundOf(c model.Claim) ClaimRound { return ClaimRound{Card: c.SessionID, At: fmtTime(c.At)} }
+
+// sameRound 는 두 취득 시각이 같은 회차인가다 - 한쪽이라도 모르면(옛 행 · 칸 없음) 같다고 본다(옛 뜻).
+func sameRound(a, b string) bool { return a == "" || b == "" || a == b }
+
+// closes 는 회차 r 의 놓기 · 끝내기가 열린 구간 sp 를 닫는가다: 쥔 카드가 같고 회차가 맞는다.
+func (r ClaimRound) closes(sp ClaimSpan) bool {
+	return sp.SessionID == r.Card && sameRound(sp.round, r.At)
+}
 
 // claimHistorySQL 은 프로젝트의 선점 종류 이력 중 시각 before 앞의 것이다(event_by_project_kind 의 (project, kind) · (NULL, 회수 종류) 범위
 // 둘). 회수의 옛 행은 project 가 NULL 이라 그 두 종류만 NULL 을 함께 건다 - 항목 id 가 프로젝트를 가로질러 같으면 남의 회수가 섞일 수 있는데,
@@ -94,6 +122,7 @@ type ClaimSpan struct {
 	Start     time.Time
 	End       *time.Time
 	EndKind   string
+	round     string // 연 선점의 취득 시각(item.claim 의 claimed_at - 모르면 빈 글)
 }
 
 // Holds 는 구간이 시각 at 을 품는가다(반열림 [Start, End) - ClaimHolderAt(at) 가 at 이하 행을 접은 점유자라 끝 시각에는 이미 비었다).
@@ -126,16 +155,26 @@ func newClaimFold(keep map[string]bool) *claimFold {
 
 // step 은 이벤트 하나를 접는다. 깨진 payload 는 오류다(건너뛰면 그 뒤 구간이 조용히 틀린다). 항목이 없거나 롤백 표시 행은 건너뛴다.
 //
-// ★ 놓기(claim.leave)는 열린 구간의 세션이 그 놓기가 놓은 선점을 쥔 카드일 때만 닫는다(payload holders 의 그 항목 값, 없으면 이벤트의
-// 세션 - leaveHolder). 예약 이벤트는 업무 커밋 **뒤** 따로 기록되므로(Tx.flushDeferred), A 가 놓고 B 가 바로 선점하면 A 의 claim.leave 가
+// ★ 놓기(claim.leave)는 열린 구간이 그 놓기가 놓은 선점의 회차일 때만 닫는다(payload holders 의 그 항목 값, 없으면 이벤트의 세션 · 회차
+// 모름 - leaveRounds). 예약 이벤트는 업무 커밋 **뒤** 따로 기록되므로(Tx.flushDeferred), A 가 놓고 B 가 바로 선점하면 A 의 claim.leave 가
 // B 의 item.claim 보다 늦게 들어올 수 있다 - 그 늦은 놓기가 B 의 구간을 닫지 않게 한다. 같은 대화의 형제 카드 A′ 가 A 의 선점을 놓으면
-// 이벤트의 세션은 A′ 이고 holders 가 A 를 대므로 A 의 구간이 닫힌다(지금 선점과 이력이 함께 닫힌다). 커밋된 놓기는 늘 제 선점이다(서비스가
-// 남의 선점을 놓으려 하면 거절 · 롤백한다). 옛 네 종류의 뜻은 그대로다(대조 시험).
+// 이벤트의 세션은 A′ 이고 holders 가 A 를 대므로 A 의 구간이 닫힌다(지금 선점과 이력이 함께 닫힌다). A 가 곧바로 다시 집으면 그
+// item.claim 은 다른 회차(claimed_at)라 앞 구간을 닫고 새로 열고, 늦게 들어온 A′ 의 놓기는 회차가 달라 새 구간을 닫지 않는다. 끝내기
+// (item.finish)도 회차를 실었으면 같은 규칙이다. 커밋된 놓기는 늘 제 선점이다(서비스가 남의 선점을 놓으려 하면 거절 · 롤백한다). 옛
+// 네 종류의 뜻은 그대로다(대조 시험).
 func (f *claimFold) step(e claimEvent) error {
 	items, err := claimEventItems(e.Kind, e.Payload)
-	var holders map[string]string
-	if err == nil && e.Kind == claimLeaveKind {
-		holders, err = leaveHolders(e.Payload)
+	var rounds map[string]ClaimRound
+	start := ""
+	if err == nil {
+		switch e.Kind {
+		case claimLeaveKind:
+			rounds, err = leaveRounds(e.Payload)
+		case claimFinishKind:
+			rounds, err = finishRound(e.Payload, items)
+		case claimStartKind:
+			start, _, err = payloadTopString(e.Payload, ClaimRoundAtKey)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("선점 이력 payload 해석 실패(id=%d kind=%s): %w", e.ID, e.Kind, err)
@@ -148,11 +187,22 @@ func (f *claimFold) step(e claimEvent) error {
 			continue
 		}
 		cur, held := f.open[it]
-		if held && cur.SessionID == e.SessionID && e.Kind == claimStartKind {
-			continue // 같은 세션의 재선점은 구간을 끊지 않는다
-		}
-		if held && cur.SessionID != leaveHolder(holders, it, e.SessionID) && e.Kind == claimLeaveKind {
-			continue // 놓기는 제 구간만 닫는다
+		switch {
+		case !held:
+		case e.Kind == claimStartKind && cur.SessionID == e.SessionID && sameRound(cur.round, start):
+			continue // 같은 세션 · 같은 회차의 재선점은 구간을 끊지 않는다
+		case e.Kind == claimLeaveKind:
+			r, ok := rounds[it]
+			if !ok {
+				r = ClaimRound{Card: e.SessionID}
+			}
+			if !r.closes(cur) {
+				continue // 놓기는 제 회차의 구간만 닫는다
+			}
+		case e.Kind == claimFinishKind:
+			if r, ok := rounds[it]; ok && !r.closes(cur) {
+				continue // 회차를 실은 끝내기도 제 회차의 구간만 닫는다
+			}
 		}
 		if held {
 			end := e.At
@@ -161,7 +211,7 @@ func (f *claimFold) step(e claimEvent) error {
 			f.release(cur)
 		}
 		if e.Kind == claimStartKind {
-			sp := ClaimSpan{Item: it, SessionID: e.SessionID, Start: e.At}
+			sp := ClaimSpan{Item: it, SessionID: e.SessionID, Start: e.At, round: start}
 			f.open[it] = sp
 			if f.bySession[sp.SessionID] == nil {
 				f.bySession[sp.SessionID] = map[string]bool{}
@@ -172,18 +222,9 @@ func (f *claimFold) step(e claimEvent) error {
 	return nil
 }
 
-// leaveHolder 는 놓기 하나가 항목 item 에서 놓은 선점을 쥔 카드다: payload holders 의 그 항목 값, 없거나 빈 글이면 행위 카드 actor(이벤트의
-// 세션 - holders 칸이 생기기 전의 옛 행은 늘 제 선점만 놓았다). 순수 함수다.
-func leaveHolder(holders map[string]string, item, actor string) string {
-	if h := holders[item]; h != "" {
-		return h
-	}
-	return actor
-}
-
-// leaveHolders 는 놓기 payload 의 holders 칸(LeaveHoldersKey - 항목 id → 쥔 카드)이다. 읽는 꼴은 claimEventItems 와 같은 계약이다: 칸이
-// 없거나 객체가 아니면 없음, 객체 안 글 아닌 값은 없음. 깨진 문서는 오류다.
-func leaveHolders(payload string) (map[string]string, error) {
+// leaveRounds 는 놓기 payload 의 holders 칸(LeaveHoldersKey - 항목 id → ClaimRound)이다. 읽는 꼴은 claimEventItems 와 같은 계약이다: 칸이
+// 없거나 객체가 아니면 없음, 값이 객체가 아니거나 card 가 빈 글이면 그 항목은 없음(이벤트의 세션으로 잰다). 깨진 문서는 오류다.
+func leaveRounds(payload string) (map[string]ClaimRound, error) {
 	raw, ok, err := payloadTopRaw(payload, LeaveHoldersKey)
 	if err != nil || !ok || len(raw) == 0 || raw[0] != '{' {
 		return nil, err
@@ -192,14 +233,44 @@ func leaveHolders(payload string) (map[string]string, error) {
 	if err := json.Unmarshal(raw, &vals); err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
+	out := map[string]ClaimRound{}
 	for item, v := range vals {
-		var s string
-		if len(v) > 0 && v[0] == '"' && json.Unmarshal(v, &s) == nil {
-			out[item] = s
+		if r, ok := roundOf(v); ok {
+			out[item] = r
 		}
 	}
 	return out, nil
+}
+
+// finishRound 는 끝내기 payload 의 holder 칸(FinishHolderKey)을 그 이벤트의 항목에 붙인 것이다(칸이 없거나 꼴이 아니면 없음 - 옛 뜻).
+func finishRound(payload string, items []string) (map[string]ClaimRound, error) {
+	raw, ok, err := payloadTopRaw(payload, FinishHolderKey)
+	if err != nil || !ok || len(items) == 0 {
+		return nil, err
+	}
+	if r, ok := roundOf(raw); ok {
+		return map[string]ClaimRound{items[0]: r}, nil
+	}
+	return nil, nil
+}
+
+// roundOf 는 회차 객체 하나다: 객체이고 card 가 비지 않은 글일 때만(at 은 글이 아니면 모름).
+func roundOf(v json.RawMessage) (ClaimRound, bool) {
+	if len(v) == 0 || v[0] != '{' {
+		return ClaimRound{}, false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(v, &fields) != nil {
+		return ClaimRound{}, false
+	}
+	var r ClaimRound
+	if json.Unmarshal(fields["card"], &r.Card) != nil || r.Card == "" {
+		return ClaimRound{}, false
+	}
+	if at := fields["at"]; len(at) > 0 && at[0] == '"' {
+		_ = json.Unmarshal(at, &r.At)
+	}
+	return r, true
 }
 
 // release 는 열린 구간 sp 를 open · bySession 에서 걷는다.

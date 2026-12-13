@@ -135,8 +135,8 @@ func (t *Tx) childTally(p model.ItemRef) (total, open int, err error) {
 }
 
 // ParentTurnOf 는 전이 turn 의 꼬리 칸을 이 트랜잭션에서 읽는다: 부모 프로젝트가 마무리한 쓰기 w 의 읽기 범위(scope) 안인가, 안이면
-// 부모를 지금 쥔 쪽(이 쓰기 · 다른 세션 · 없음)과 쥔 다른 세션이 닫힌 카드인가. 「이 쓰기」는 선점 주인 판정(Tx.ClaimOwned)이다 - 같은
-// 대화의 형제 카드가 쥔 부모도 Self 다. 범위 밖이면 쥔 쪽을 읽지 않는다. 표시용 읽기라 부른
+// 부모를 지금 쥔 쪽(이 쓰기 · 다른 세션 · 없음)과 쥔 다른 세션이 닫힌 카드인가. 「이 쓰기」는 선점 주인 판정(Tx.ClaimOwned 의 Owns)이다 - 이 쓰기가
+// 끝낼 수 있는 선점(같은 대화의 형제 카드가 쥔 부모 포함)은 Self 다. 범위 밖이면 쥔 쪽을 읽지 않는다. 표시용 읽기라 부른
 // 쪽이 저장점(Tx.Savepoint · SavepointValue)에 가둔다 - 실패하면 저장점까지만 되돌리고, 부른 쪽이 그 실패를 흡수할지 정한다. 마무리
 // (service 의 parentTurnTail)는 흡수할 수 있는 실패(범위 판정의 오류처럼 드라이버 오류가 아닌 것)만 꼬리 「못 읽었다」
 // (model.ParentTurn.Unread)로 접고 전이 · 이벤트 · 판단을 커밋한다. 드라이버 오류(Unabsorbable - SQLSTATE 가 있는 질의 실패 · 문장
@@ -158,9 +158,9 @@ func (t *Tx) ParentTurnOf(turn CloseTurn, scope FamilyScope, w ClaimWriter) (mod
 		return model.ParentTurn{}, err
 	}
 	live, err := t.LiveClaim(turn.Parent.Project, turn.Parent.Item)
-	mine := false
+	var own ClaimOwnership
 	if err == nil {
-		if mine, err = t.ClaimOwned(live.SessionID, w); err != nil {
+		if own, err = t.ClaimOwned(live.SessionID, w); err != nil {
 			return model.ParentTurn{}, err
 		}
 	}
@@ -169,7 +169,7 @@ func (t *Tx) ParentTurnOf(turn CloseTurn, scope FamilyScope, w ClaimWriter) (mod
 		out.Holder = model.ParentHolderNone
 	case err != nil:
 		return model.ParentTurn{}, err
-	case mine:
+	case own.Owns():
 		out.Holder = model.ParentHolderSelf
 	default:
 		out.Holder, out.HolderSession = model.ParentHolderOther, live.SessionID

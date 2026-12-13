@@ -79,8 +79,8 @@ func TestPickChildKeepsTheOverlapAndNotesTheParent(t *testing.T) {
 		WHERE e.kind = 'item.claim' AND e.payload::jsonb->>'item' = 'C1'`).Scan(&keys); err != nil {
 		t.Fatal(err)
 	}
-	if keys != "dropped_paths,item,outside,overlaps,paths,tx" {
-		t.Fatalf("item.claim 칸 = %s (표지가 없던 때의 칸 그대로여야 한다 - same_work 없음)", keys)
+	if keys != "claimed_at,dropped_paths,item,outside,overlaps,paths,tx" {
+		t.Fatalf("item.claim 칸 = %s (표지가 없던 때의 칸 + 선점 회차(claimed_at) 그대로여야 한다 - same_work 없음)", keys)
 	}
 	if n := countRows(t, st, `SELECT count(*) FROM event WHERE kind = 'item.claim' AND payload::jsonb->>'item' = 'C1'
 		AND (payload::jsonb->>'overlaps')::int = 1`); n != 1 {

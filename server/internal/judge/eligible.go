@@ -16,8 +16,11 @@ import (
 const (
 	RejectClaimed       = "claimed"         // 남이 선점했다
 	RejectClaimedBySelf = "claimed-by-self" // 내가 이미 선점했다 — 새로 집을 것이 아니라 재개 경로다
-	RejectResourceHeld  = "resource-held"   // 필요한 자원을 남이 쥐고 있다
-	RejectClosed        = "closed"          // open 이 아니다
+	// RejectClaimedBySibling 은 같은 대화의 다른 카드(한 계정의 한 기기 안 같은 원장 cc - EligibleInput.SiblingCards)가 선점했다는 것이다.
+	// 남의 선점(claimed)과 처방이 다르다: 주인은 이 대화라 이 카드에서 finish · leave 할 수 있지만, pick 재개는 카드마다라 새로 집지 못한다.
+	RejectClaimedBySibling = "claimed-by-sibling"
+	RejectResourceHeld     = "resource-held" // 필요한 자원을 남이 쥐고 있다
+	RejectClosed           = "closed"        // open 이 아니다
 	// RejectOpenChildren 은 열린 자식이 있는 부모다 - 자식이 다 닫혀야 부모(마무리 일)를 새로 집는다(OpenChildrenRejection).
 	RejectOpenChildren = "open-children"
 	// RejectAskerOnly 는 살아 있는 다른 대화가 물은 차례의 카드다 - 이 세션이 지금 집으면 물은 차례 관문이 409 asker_only 로 막는다
@@ -135,6 +138,10 @@ type LiveSession struct {
 
 type EligibleInput struct {
 	Self string // 판정을 요청한 세션 id
+	// SiblingCards 는 같은 대화의 다른 카드 가운데 부른 주체에게 형제인 카드(세션 id → 워크트리 끝 이름)다 - 선점 주인 판정과 같은
+	// 함수로 거른 것(service 가 store.ConversationClaims 에서 채운다). 그 카드의 선점은 남의 것이 아니라 claimed-by-sibling 으로 가른다.
+	// nil 이면 그 축을 안 읽었다 - 모두 남의 선점(claimed)으로 센다.
+	SiblingCards map[string]string
 	// SelfCC 는 그 세션이 속한 **대화** id 다. 형제 카드를 겹침에서 빼는 데 쓴다 —
 	// 자세한 이유는 OverlapsWithLive 를 보라. 비어도 된다(그러면 형제 판정이 안 돈다).
 	SelfCC        string
@@ -206,6 +213,14 @@ func rejectionsFor(c Candidate, in EligibleInput) []model.Rejection {
 			// 한 코드로 뭉개면 "남이 다 집었다"는 분포가 거짓이 된다.
 			return []model.Rejection{{Item: id, Reason: RejectClaimedBySelf,
 				Detail: "이미 내가 선점했다 — 새로 집을 것이 아니라 맥락을 다시 내면 된다"}}
+		}
+		if wt, ok := in.SiblingCards[c.ClaimedBy]; ok {
+			where := ""
+			if wt != "" {
+				where = "(워크트리 " + wt + ")"
+			}
+			return []model.Rejection{{Item: id, Reason: RejectClaimedBySibling,
+				Detail: fmt.Sprintf("같은 대화의 다른 카드 %s%s 가 선점했다 — 그 카드에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다", c.ClaimedBy, where)}}
 		}
 		return []model.Rejection{{Item: id, Reason: RejectClaimed,
 			Detail: fmt.Sprintf("세션 %s 가 선점했다", c.ClaimedBy)}}

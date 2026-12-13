@@ -173,9 +173,9 @@ func TestHumanActStaleRefusalRecoversWithTheSameKey(t *testing.T) {
 	if n := a.rawCount("idempotency"); n != idem {
 		t.Fatalf("지금 표지 409 가 멱등 표에 %d행을 남겼다", n-idem)
 	}
-	if err := a.st.ReleaseClaim(t.Context(), testProject, "card", sid); err != nil {
-		t.Fatal(err)
-	}
+	// 선점을 푼다 - 그 카드를 연 계정 · 기기(a.adm)의 놓기다(계정으로 연 카드의 선점은 그 주체만 다룬다 - store.Tx.ClaimOwned).
+	mustWrite(t, a.write(http.MethodPost, "/api/v1/claims/leave", map[string]any{
+		"project": testProject, "session_id": sid, "item_id": "card", "reason": "선점을 푼다"}, a.adm), "leave")
 	w = a.do(http.MethodPost, actPath("card"), req, a.alice, withKey("act:1"))
 	if w.Code != http.StatusOK || w.Header().Get("Idempotency-Replayed") != "" {
 		t.Fatalf("풀린 뒤 같은 키 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())

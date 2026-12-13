@@ -80,11 +80,15 @@ shell, board actions), and a turn with no asking session or past its grace perio
   `asker_only` bundle without a turn number is not sent; it is handed off.
 - `POST /api/v1/notifications/{id}/ack` body `session_id` (optional): when sent, the ack is that session's, and an unacknowledged answer
   bound to the open turn goes through the gate.
-- Conversation proof `session_cc` (optional - in the `pick` (`POST /items/{id}/claim`), `finish`, label and ack bodies, and as a query
-  parameter on the recommendation `GET /items/next`): the cc of the `session_id` session row as seen when the request was made. A session
-  row keeps its id across /clear, so the gate judges the writer by this value - when it differs from the row's current cc the request is a
-  late one from the conversation before /clear: it passes only if that conversation is the asker, and never through the claim-holder
-  exception. Without it (an old client) the row's current cc is used, except that an open turn a person handed on the board within that same
+- Conversation proof `session_cc` (optional - in the `pick` (`POST /items/{id}/claim`), `finish`, claim leave (`POST /claims/leave`), label
+  and ack bodies, and as a query parameter on the recommendation `GET /items/next`): the cc of the `session_id` session row as seen when the
+  request was made. A session row keeps its id across /clear, so the gate and the claim-owner check judge the writer by this value - when it
+  differs from the row's current cc the request is a late one from the conversation before /clear: it passes only if that conversation is the
+  asker, and never through the claim-holder exception (resume, finish and leave on the same card; finish and leave from a sibling card of the
+  same conversation). The sibling branch exists only for requests that carry this value - when both cards' ledger cc match within one account's
+  device token (README "A claim belongs to the conversation"). A `pick` of a claim a sibling holds is a 409 `claim_held` ("another card of this
+  conversation" - continue there, or `finish` / `fd pick <id> --leave "reason"` from this card), and the recommendation's rejection reason is
+  `claimed-by-sibling`. Without it (an old client) the row's current cc is used, except that an open turn a person handed on the board within that same
   session row (from the conversation before /clear to the current one) is a 409 `handed_off` (`current.unproven: true`, guidance "update fd"). `fd` and MCP read the session row fresh from the
   server for every write and send it.
 - `GET /api/v1/inbox?project=P&view=notifications&for_cc=<cc>[&queue=hide]`: only the calling conversation's share (the token's machine, cc). Without

@@ -236,18 +236,24 @@ func TestItemSessionSQLRuns(t *testing.T) {
 		if names, err := s.ClaimedItemsLabeled(ctx, a.ID); err != nil || !slices.Equal(names, []string{"q/far", "waiter"}) {
 			t.Fatalf("ClaimedItemsLabeled: %v %v", names, err)
 		}
-		if ids, err := s.SiblingClaimedItems(ctx, "p", "m1", "cc-1", b.ID); err != nil || !slices.Equal(ids, []string{"waiter"}) {
+		// 같은 대화 읽기는 한 계정이 연 카드끼리만 형제다(judge.OwnerWriter.Owner) - 이 줄거리 동안만 a · b 를 계정이 연 카드로 적는다
+		// (계정이 연 카드의 놓기는 그 계정 · 기기의 토큰만이라, 아래 주체 없는 ReleaseClaim 앞에서 되돌린다).
+		own := siblingOwner(t, s, a.ID, b.ID)
+		if ids, err := s.SiblingClaimedItems(ctx, "p", b.ID, own); err != nil || !slices.Equal(ids, []string{"waiter"}) {
 			t.Fatalf("SiblingClaimedItems: %v %v", ids, err)
 		}
+		pgExec(t, s, `UPDATE session SET account_id = NULL WHERE id IN (?, ?)`, a.ID, b.ID)
 		if err := s.ReleaseClaim(ctx, "p", "waiter", a.ID); err != nil {
 			t.Fatal(err)
 		}
+		siblingOwner(t, s, a.ID, b.ID)
 		if ids, err := s.ReleasedItems(ctx, a.ID, at(0)); err != nil || !slices.Equal(ids, []string{"waiter"}) {
 			t.Fatalf("ReleasedItems: %v %v", ids, err)
 		}
-		if ids, err := s.SiblingReleasedItems(ctx, "p", "m1", "cc-1", b.ID, at(0)); err != nil || !slices.Equal(ids, []string{"waiter"}) {
+		if ids, err := s.SiblingReleasedItems(ctx, "p", b.ID, own, at(0)); err != nil || !slices.Equal(ids, []string{"waiter"}) {
 			t.Fatalf("SiblingReleasedItems: %v %v", ids, err)
 		}
+		pgExec(t, s, `UPDATE session SET account_id = NULL WHERE id IN (?, ?)`, a.ID, b.ID)
 		// 반납된 행 위의 재선점 - upsert 가 덮는 길이다.
 		if _, err := s.ClaimItem(ctx, "p", "waiter", b.ID, at(23)); err != nil {
 			t.Fatalf("반납된 항목 다시 선점: %v", err)

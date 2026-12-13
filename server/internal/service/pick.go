@@ -600,14 +600,18 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 		// 않는다 — session.beat 의 count 가 두 번 의미를 바꿔 원장 질의가 세 정의를
 		// 걸치게 된 전례가 바로 옆에 있다(session.go 의 그 주석). 대신 outside 를
 		// 더해서 paths - outside 로 Touch 수를 복원하게 둔다.
-		t.LogEvent("item.claim", proj.ID, in.SessionID, map[string]any{
+		claimEv := map[string]any{
 			"item": fresh.ID, "paths": len(fresh.Paths), "overlaps": len(overlaps),
 			"outside": len(outside), "dropped_paths": clipDroppedPaths(outside),
-		})
+		}
+		t.LogEvent("item.claim", proj.ID, in.SessionID, claimEv)
 		c, err := t.ClaimItemAs(proj.ID, fresh.ID, in.SessionID, in.SessionCC, now)
 		if err != nil {
 			return err
 		}
+		// 이 선점의 회차(취득 시각)를 시도 기록에 싣는다 - 선점 이력 접기가 늦게 들어온 앞 회차의 놓기 · 끝내기로 이 구간을 닫지 않게
+		// (store.ClaimRoundAtKey). 예약한 payload 는 흘릴 때 직렬화한다 - 여기서 더한 값이 실린다.
+		claimEv[store.ClaimRoundAtKey] = store.RoundOf(c).At
 		claim = c
 		// 대기열이면 이 pick 한 대화(무인 작업자면 띄운 조정 대화)가 그 차례의 새 물은 세션이다 - 선점과 같은 Tx 다(한쪽만 남지 않는다).
 		if queue != nil {
@@ -719,19 +723,13 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 	if resumed != nil {
 		res.Mode, res.Claim = PickResumed, resumed
 		res.Reason = fmt.Sprintf("이미 이 세션(%s)의 선점이다 — 맥락을 다시 낸다", in.SessionID)
-		resumeEv := map[string]any{"item": item.ID}
-		if resumed.SessionID != in.SessionID {
-			// 같은 대화의 형제 카드가 집은 선점이다(store.Tx.ClaimOwned). 선점 행은 집은 카드에 그대로 둔다 - 그 카드를 함께 적는다.
-			res.Reason = fmt.Sprintf("이미 이 대화의 선점이다(같은 대화의 다른 카드 %s 가 집었다) — 맥락을 다시 낸다", resumed.SessionID)
-			resumeEv["holder_card"] = resumed.SessionID
-		}
 		// 판단을 못 읽어도 **재개 자체를 실패시키지 않는다.** 이 갈래에 도달했다는 것은
 		// 원장이 이미 "이 세션이 쥐고 있다"고 말했다는 뜻이다. 여기서 오류를 올리면
 		// 묶음 경로의 구성원 루프가 그것을 "못 집었다(claim-failed)"로 받아 적고
 		// (rejectionOf), 세션은 **자기가 쥔 항목을 안 쥔 줄 알게 된다** — 만료도
 		// 세션 종료 반납도 없는 판이라 그 항목은 그대로 아무도 못 집는 상태가 된다.
 		s.notesOrNote(ctx, proj.ID, item.ID, &res, d)
-		s.st.LogEvent(ctx, "item.resume", proj.ID, in.SessionID, resumeEv)
+		s.st.LogEvent(ctx, "item.resume", proj.ID, in.SessionID, map[string]any{"item": item.ID})
 		res.Derived = d.result(now)
 		s.log.InfoContext(ctx, "선점 재개", "project", proj.ID, "session_id", in.SessionID, "item", item.ID)
 		return res, nil
@@ -752,8 +750,9 @@ const (
 )
 
 // claimVerdictUnderLock 은 쓰기 잠금 안에서 항목 · 살아 있는 점유자를 다시 읽어 선점 판정(store.JudgeClaim - ClaimItem 과 같은 함수)을
-// 낸다: Resume 이면 cur 가 그 선점이고(같은 카드 또는 같은 대화의 형제 카드 - store.Tx.ClaimOwned), OK 면 실제 새 선점(점유자 없는 claimed
-// 의 복구 선점 포함), 아니면 거절이다(사유는 ClaimItem 이 같은 판정으로 타입을 붙여 낸다). 항목이 없으면 found=false 판정이다.
+// 낸다: Resume 이면 cur 가 그 선점이고(같은 카드의 지금 대화 - store.Tx.ClaimOwned 의 ClaimSelf. 같은 대화의 다른 카드가 쥔 선점은 재개가
+// 아니라 거절이다), OK 면 실제 새 선점(점유자 없는 claimed 의 복구 선점 포함), 아니면 거절이다(사유는 ClaimItem 이 같은 판정으로 타입을
+// 붙여 낸다). 항목이 없으면 found=false 판정이다.
 func claimVerdictUnderLock(t *store.Tx, project, itemID string, w store.ClaimWriter) (store.ClaimVerdict, model.Claim, model.Item, error) {
 	found := true
 	it, err := t.GetItem(project, itemID)
@@ -771,11 +770,11 @@ func claimVerdictUnderLock(t *store.Tx, project, itemID string, w store.ClaimWri
 	case !errors.Is(err, store.ErrNotFound):
 		return store.ClaimVerdict{}, model.Claim{}, model.Item{}, err
 	}
-	mine, err := t.ClaimOwned(holder, w)
+	own, err := t.ClaimOwned(holder, w)
 	if err != nil {
 		return store.ClaimVerdict{}, model.Claim{}, model.Item{}, err
 	}
-	return store.JudgeClaim(found, it.State, holder, w.Session, mine), cur, it, nil
+	return store.JudgeClaim(found, it.State, holder, w.Session, own), cur, it, nil
 }
 
 // refuseOpenChildren 은 실제 새 선점 앞의 열린 자식 판정이다: 쓰기 잠금 안에서 부모 it 의 열린 자식을 요청 세션의 열람 범위(readScope -
@@ -808,6 +807,13 @@ func (s *Service) openChildrenUnread(ctx context.Context, project, item string, 
 	return &OpenChildrenUnreadError{Item: item}
 }
 
+// member 는 묶음의 구성원 하나를 집는 입력이다: 묶음 요청을 **복사하고** 항목만 바꾼다(ItemIDs 는 비운다 - 구성원은 단독 선점이다).
+// 칸을 골라 새로 지으면 대화 증명(SessionCC) 같은 칸이 빠져, /clear 전 대화의 늦은 묶음이 단건과 달리 지금 대화의 선점으로 판정된다.
+func (in PickInput) member(id string) PickInput {
+	in.ItemID, in.ItemIDs = id, nil
+	return in
+}
+
 // pickBundle 은 세션이 지정한 묶음을 선점한다.
 //
 // 지키는 것 둘:
@@ -829,8 +835,7 @@ func (s *Service) pickBundle(ctx context.Context, proj model.Project, in PickInp
 
 	// ① 선두 — 기존 단독 경로를 그대로 탄다. 실패하면 여기서 즉시 반환한다:
 	// 트랜잭션을 하나도 안 열었으니 되돌릴 것도 없다(원자성이 공짜로 나온다).
-	res, err := s.pickExplicit(ctx, proj,
-		PickInput{Project: in.Project, SessionID: in.SessionID, ItemID: lead}, live, selfCC, d, now, ids)
+	res, err := s.pickExplicit(ctx, proj, in.member(lead), live, selfCC, d, now, ids)
 	if err != nil {
 		return PickResult{}, err
 	}
@@ -852,8 +857,7 @@ func (s *Service) pickBundle(ctx context.Context, proj model.Project, in PickInp
 	heldItems := []model.Item{*res.Item} // 이 호출이 쥔 항목(선두 · 집은 구성원) - 같은 일의 갈래 표지의 내 쪽 재료
 	for _, id := range rest {
 		m := BundleMember{Link: judge.Link{Item: id, Detail: "세션이 함께 지정했다"}}
-		sub, serr := s.pickExplicit(ctx, proj,
-			PickInput{Project: in.Project, SessionID: in.SessionID, ItemID: id}, live, selfCC, d, now, ids)
+		sub, serr := s.pickExplicit(ctx, proj, in.member(id), live, selfCC, d, now, ids)
 		if serr != nil {
 			m.Rejection = rejectionOf(id, serr)
 			// pickExplicit 이 실패로 던진 PickResult 는 비어 있다(Item 도 포함해서) —
@@ -1112,6 +1116,8 @@ func rejectionOf(id string, err error) *model.Rejection {
 		return &model.Rejection{Item: id, Reason: RejectClaimFailed, Detail: unread.Error()}
 	case errors.Is(err, store.ErrNotFound):
 		code = RejectClaimNotFound
+	case errors.As(err, &held) && held.Sibling:
+		code = judge.RejectClaimedBySibling // 같은 대화의 다른 카드가 쥐었다 — 적격 판정 축과 같은 코드를 쓴다(재개는 카드마다다)
 	case errors.As(err, &held):
 		code = judge.RejectClaimed // 남이 이미 선점했다 — 적격 판정 축과 같은 코드를 쓴다
 	case errors.As(err, &refused):
@@ -1339,6 +1345,25 @@ func bundleScope(total int, sibRead, closeRead bool) string {
 	return sc
 }
 
+// siblingCards 는 카드 sessionID 와 같은 대화의 다른 카드 가운데 부른 주체에게 형제인 카드(세션 id → 워크트리 끝 이름)다 - 추천의 탈락
+// 사유가 그 카드의 선점을 남의 것과 가른다(judge.RejectClaimedBySibling). 읽기는 배너와 같은 store.ConversationClaims 하나다(선점 주인
+// 판정과 같은 함수). 못 읽으면 nil 이고 파생 실패로 남긴다 - 사유만 「남의 선점」으로 접히고 순위는 같다(선점된 항목은 어느 쪽이든 탈락).
+func (s *Service) siblingCards(ctx context.Context, sessionID string, d *derive) map[string]string {
+	if sessionID == "" {
+		return nil
+	}
+	cs, err := s.st.ConversationClaims(ctx, sessionID, store.OwnerAuthOf(principalOf(ctx)))
+	if err != nil {
+		d.fail("conversation-claims", err)
+		return nil
+	}
+	out := map[string]string{}
+	for _, c := range cs {
+		out[c.Card] = c.Worktree
+	}
+	return out
+}
+
 // pickRecommend 는 적격 항목 하나를 고르고 탈락 사유 전부를 남긴다.
 func (s *Service) pickRecommend(ctx context.Context, proj model.Project, in PickInput,
 	live []judge.LiveSession, selfCC string, d *derive, now time.Time) (PickResult, error) {
@@ -1357,6 +1382,7 @@ func (s *Service) pickRecommend(ctx context.Context, proj model.Project, in Pick
 	closed, closeRead := s.closeDeclarations(ctx, proj.ID, cands)
 	best, rejected := judge.EligibleBundle(judge.EligibleInput{
 		Self: in.SessionID, SelfCC: selfCC, Candidates: cands, Live: live, Facts: facts, HeldResources: held,
+		SiblingCards: s.siblingCards(ctx, in.SessionID, d),
 		// ★ 맵과 bool 을 **함께** 싣는다. 빈 맵 하나로 접으면 "선언 0건"과 "이 축을 아예
 		// 못 읽었다"가 judge 안에서 같은 값이 되고, Go 의 nil 맵 조회는 zero 를 내므로
 		// 순수 함수 시험이 두 상태를 가를 관측점을 하나도 못 갖는다. 같은 구조체의

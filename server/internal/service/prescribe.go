@@ -215,8 +215,11 @@ func (s *Service) Prescriptions(ctx context.Context, sessionID string) (Prescrib
 	// ★ GetItem 을 **안 부른다.** 이 축은 항목 id 만 나르고 선언 경로를 안 싣는다 —
 	// 실으면 outside 가 형제의 경로를 기준으로 돌기 시작한다(judge 쪽 SiblingClaims 주석).
 	// 덤으로 턴당 질의가 형제 항목 수만큼 늘지 않는다.
-	if in.SiblingClaims, err = s.st.SiblingClaimedItems(
-		ctx, sess.Project, sess.MachineID, sess.CCSessionID, sessionID); err != nil {
+	//
+	// ★ 「같은 대화」는 배너 · finish · leave 와 같은 주인 판정 하나다(store 의 siblingClaims - 한 계정의 한 기기 토큰 안 같은 원장 cc).
+	//   이 축만 (기계, cc) 조인으로 넓히면 공용 토큰 · 계정 없이 연 형제의 선점을 처방은 「이 대화 것」으로 세는데 finish 는 거절한다.
+	owner := store.OwnerAuthOf(principalOf(ctx))
+	if in.SiblingClaims, err = s.st.SiblingClaimedItems(ctx, sess.Project, sessionID, owner); err != nil {
 		return PrescribeResult{}, err
 	}
 
@@ -257,8 +260,7 @@ func (s *Service) Prescriptions(ctx context.Context, sessionID string) (Prescrib
 	// 뜬다(카드 B). 이것이 없으면 규율대로 마무리한 그 순간 카드 B 가 "한 번도 안 집었다"와
 	// 똑같이 보인다 — 카드 단위에서 Closed 축이 이미 고친 결함이 대화 단위에 그대로 남는다.
 	// 같은 since 를 쓰는 이유도 위와 같다.
-	siblingReleased, err := s.st.SiblingReleasedItems(
-		ctx, sess.Project, sess.MachineID, sess.CCSessionID, sessionID, since)
+	siblingReleased, err := s.st.SiblingReleasedItems(ctx, sess.Project, sessionID, owner, since)
 	if err != nil {
 		return PrescribeResult{}, err
 	}

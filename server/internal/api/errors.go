@@ -11,6 +11,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/shellq"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -399,12 +400,26 @@ func ClassifyError(err error) Classified {
 
 	var held *store.ClaimHeldError
 	if errors.As(err, &held) {
+		guidance := "그 세션에 물어라 — 회수는 사람만 할 수 있고 사유가 필수다."
+		switch {
+		case held.Sibling:
+			// 같은 대화의 다른 카드(한 계정의 한 기기 안)다 - 주인은 이 대화라 회수가 아니라 이 카드에서 닫거나 그 카드에서 이어 한다.
+			// 칠 명령의 항목 id 는 셸 인용 도우미 하나로 감싸고, 제어 문자가 든 id 면 명령 줄을 내지 않는다.
+			guidance = "같은 대화의 다른 카드가 쥔 선점이다 — 그 카드(워크트리)에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다(pick 재개는 카드마다다)."
+			if shellq.Plain(held.ItemID) {
+				id := shellq.Word(held.ItemID)
+				guidance = "같은 대화의 다른 카드가 쥔 선점이다 — 그 카드(워크트리)에서 이어 하거나, 이 카드에서 `fd finish " + id +
+					"` · `fd pick " + id + " --leave \"사유\"` 로 닫는다(pick 재개는 카드마다다)."
+			}
+		case held.SameCard:
+			guidance = "이 카드의 선점이다 — 지금 대화(/clear 뒤)에서, 그 카드를 연 계정 · 기기의 토큰(`fd login`)으로 다시 불러라."
+		}
 		return Classified{
 			Status: http.StatusConflict,
 			Code:   "claim_held",
 			Message: fmt.Sprintf("항목 %s 는 세션 %s 가 쥐고 있다(%s부터). %s",
 				held.ItemID, held.Holder, held.At.UTC().Format("2006-01-02 15:04Z"), held.Reason),
-			Guidance: "그 세션에 물어라 — 회수는 사람만 할 수 있고 사유가 필수다.",
+			Guidance: guidance,
 		}
 	}
 

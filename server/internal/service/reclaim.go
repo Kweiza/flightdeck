@@ -275,6 +275,9 @@ func reclaimTx(t *store.Tx, w reclaimWrite) (model.Judgment, error) {
 type LeaveInput struct {
 	Project   string `json:"project"`
 	SessionID string `json:"session_id"`
+	// SessionCC 는 이 요청을 만든 대화다(요청을 만들 때 본 그 세션 행의 cc - 비면 밝히지 않음, judge.WriterOf). 같은 대화의 다른 카드가 쥔
+	// 선점을 지목해 놓는 갈래는 이것을 밝힌 요청에만 선다(밝히지 않은 옛 클라이언트는 카드 id 만 - store.Tx.ClaimOwned).
+	SessionCC string `json:"session_cc,omitempty"`
 	ItemID    string `json:"item_id"`
 	Reason    string `json:"reason"`
 }
@@ -333,31 +336,35 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 		return ClaimLeaveResult{}, err
 	}
 
-	// 대상 후보는 트랜잭션 **밖**에서 읽는다(회수가 신호를 밖에서 읽는 것과 같은 이유 —
-	// 쓰기 잠금을 쥔 채 커넥션 풀을 기다리면 그 대기가 다른 쓰기 전부를 세운다).
-	// 권위는 아래 트랜잭션 안의 LiveClaim 이다: 후보가 낡았으면 거기서 걸린다.
-	targets := []string{strings.TrimSpace(itemID)}
-	if targets[0] == "" {
-		mine, err := s.st.ClaimedItems(ctx, sessionID)
-		if err != nil {
-			return ClaimLeaveResult{}, err
-		}
-		if len(mine) == 0 {
-			return ClaimLeaveResult{}, &RefusedError{What: "claim leave",
-				Reason:   "이 세션이 쥔 선점이 없다",
-				Guidance: "이미 놓았거나 애초에 안 집은 것이다. 보드가 지금 무엇을 쥐고 있는지 낸다."}
-		}
-		targets = mine
-	}
-
+	// ★ 대상은 트랜잭션 **안**에서 정한다. 항목을 지목하면 그 하나, 비면 이 카드가 이 프로젝트에서 쥔 전부다 - (project, session_id = 이
+	//   카드)로 같은 잠금 안에서 읽는다. 밖에서 항목 id 만 모아 안에서 「주인이면 놓는다」로 재면, 형제 카드가 같은 id 를 쥔 다른
+	//   프로젝트의 선점이나 그 사이 형제가 다시 집은 선점까지 일괄로 풀린다 - 일괄 놓기는 이 카드의 것만이다(형제의 선점은 지목해서만).
+	item := strings.TrimSpace(itemID)
 	now := s.now()
 	var out ClaimLeaveResult
+	var targets []string
+	nothing := false
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
+		targets = []string{item}
+		if item == "" {
+			mine, err := t.ClaimedItemsIn(project, sessionID)
+			if err != nil {
+				return err
+			}
+			if len(mine) == 0 {
+				nothing = true
+				return &RefusedError{What: "claim leave",
+					Reason:   "이 세션이 쥔 선점이 없다",
+					Guidance: "이미 놓았거나 애초에 안 집은 것이다. 같은 대화의 다른 카드가 쥔 선점은 항목을 지목해 놓는다: `fd pick <id> --leave \"사유\"`. 보드가 지금 무엇을 쥐고 있는지 낸다."}
+			}
+			targets = mine
+		}
 		// 시도를 반납보다 먼저 예약한다 — 롤백돼도 남는다(회수와 같은 결선).
-		// ★ holders 는 항목마다 놓은 선점을 쥔 카드다(행위 카드는 이벤트의 세션). 같은 대화의 형제 카드가 집은 선점을 이 카드가 놓으면 둘이
-		//   갈린다 - 선점 이력 접기(store 의 claimFold)는 이 칸으로 「제 구간」을 가린다. 아래 고리가 이 Tx 안에서 다시 읽은 점유자로 채운다
-		//   (예약한 payload 는 흘릴 때 복사한다 - 커밋 뒤 이 맵의 마지막 값이 실린다).
-		holders := map[string]string{}
+		// ★ holders 는 항목마다 놓은 선점의 회차(쥔 카드 · 취득 시각 - store.ClaimRound)다(행위 카드는 이벤트의 세션). 같은 대화의 형제
+		//   카드가 집은 선점을 이 카드가 놓으면 둘이 갈리고, 늦게 기록된 놓기가 그 사이의 재취득 구간을 닫으면 안 된다 - 선점 이력
+		//   접기(store 의 claimFold)는 이 칸으로 「제 구간」을 가린다. 아래 고리가 이 Tx 안에서 다시 읽은 점유자로 채운다(예약한 payload 는
+		//   흘릴 때 직렬화한다 - 커밋 뒤 이 맵의 마지막 값이 실린다).
+		holders := map[string]store.ClaimRound{}
 		t.LogEvent("claim.leave", project, sessionID, map[string]any{
 			"items": targets, "bytes": len(reason), store.LeaveHoldersKey: holders,
 		})
@@ -368,19 +375,19 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 			}
 			// ★ 방벽이 회수와 **반대 방향**이다: 남의 것이면 거절하고 회수 표면으로 보낸다.
 			//   이걸 빼면 반납이 조용한 회수가 되고, steal_reason 을 거절해 좁게 잠근 축이 함께 풀린다.
-			//   「내 것」은 선점 주인 판정 하나다(store.Tx.ClaimOwned - 같은 카드이거나 한 계정의 한 기기 안에서 같은 대화의 형제 카드).
-			//   항목 없는 일괄 놓기의 대상은 위에서 이 카드가 쥔 것으로만 골랐다(형제 카드의 선점까지 한꺼번에 놓지 않는다).
-			mine, oerr := t.ClaimOwned(live.SessionID, store.ClaimWriter{Session: sessionID, At: now})
+			//   「내 것」은 선점 주인 판정 하나다(store.Tx.ClaimOwned 의 Owns - 같은 카드의 지금 대화이거나, 대화를 밝힌 요청이 한 계정의 한
+			//   기기 안에서 같은 원장 cc 의 형제 카드). 일괄이면 대상이 이 카드의 선점이라 Self 만 나온다.
+			own, oerr := t.ClaimOwned(live.SessionID, store.ClaimWriter{Session: sessionID, CC: in.SessionCC, At: now})
 			if oerr != nil {
 				return oerr
 			}
-			if !mine {
+			if !own.Owns() {
 				return &RefusedError{What: "claim leave",
 					Reason: fmt.Sprintf("%s 는 내 선점이 아니다 — 세션 %s 가 쥐고 있다", id, clip(live.SessionID, 64)),
 					Guidance: "남의 선점을 푸는 것은 회수다. 사람이 신호 나이를 보고 판정해라: " +
 						"`fd claim release --item " + clip(id, 64) + " --reason \"...\"`."}
 			}
-			holders[id] = live.SessionID
+			holders[id] = store.RoundOf(live)
 			if err := t.ForceReleaseClaim(project, id, reason); err != nil {
 				return err
 			}
@@ -412,6 +419,9 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 		out = ClaimLeaveResult{Items: targets, Session: sessionID, JudgmentID: j.ID}
 		return nil
 	})
+	if err != nil && nothing {
+		return ClaimLeaveResult{}, err // 놓을 것이 없다 - 쓰기 전의 거절이라 실패 계측도 안 남긴다(옛 길이 Tx 앞에서 거절하던 결말)
+	}
 	if err != nil {
 		s.logFail(ctx, "claim.leave", project, sessionID, err, failAbout{Item: strings.Join(targets, ",")})
 		s.log.ErrorContext(ctx, "선점 반납 실패",

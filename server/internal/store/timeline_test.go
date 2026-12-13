@@ -165,21 +165,37 @@ func TestClaimFoldClosesOnLeaveAndDrop(t *testing.T) {
 	}
 }
 
-// 놓기는 그 놓기가 놓은 선점을 쥔 카드(payload holders)의 구간을 닫는다: 같은 대화의 형제 카드(행위 카드 s1b)가 s1 의 선점을 놓으면
-// s1 의 구간이 닫히고, 커밋 뒤 늦게 들어온 놓기(쥔 카드가 지금 구간의 카드가 아니다)는 다음 선점의 구간을 닫지 않는다. holders 가 없는 옛
-// 행은 행위 카드로 잰다. holders 의 글 아닌 값 · 객체 아닌 holders 는 없음이다.
-func TestClaimFoldClosesTheHoldersSpanOnASiblingsLeave(t *testing.T) {
+// 놓기 · 끝내기는 그것이 놓은 선점의 회차(payload holders · holder - 쥔 카드와 취득 시각)의 구간만 닫는다.
+//   - 같은 대화의 형제 카드(행위 카드 s1b)가 s1 의 선점을 놓으면 s1 의 구간이 닫힌다.
+//   - 커밋 뒤 늦게 들어온 놓기는 다른 카드의 다음 선점 구간도, 같은 카드가 곧바로 다시 집은 다음 회차의 구간도 닫지 않는다(그 재선점은
+//     회차가 달라 앞 구간을 닫고 새로 연다).
+//   - 회차를 실은 끝내기도 같은 규칙이다. holders · holder 가 없는 옛 행은 행위 카드 · 열린 구간으로 잰다(옛 뜻). 꼴이 아닌 값은 없음이다.
+func TestClaimFoldClosesOnlyTheRoundItReleased(t *testing.T) {
 	t0 := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
 	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
 	evs := []claimEvent{
-		{1, at(0), "item.claim", "s1", "", `{"item":"a"}`},
-		{2, at(1), "claim.leave", "s1b", "", `{"items":["a"],"holders":{"a":"s1"}}`}, // 형제가 s1 의 선점을 놓았다
-		{3, at(2), "item.claim", "s2", "", `{"item":"b"}`},
-		{4, at(3), "claim.leave", "s1b", "", `{"items":["b"],"holders":{"b":"s1"}}`}, // 늦은 놓기 - b 의 지금 구간은 s2 다
-		{5, at(4), "claim.leave", "s3", "", `{"items":["b"]}`},                       // holders 없는 옛 행 - 행위 카드 s3 ≠ s2
-		{6, at(5), "claim.leave", "s3", "", `{"items":["b"],"holders":{"b":7}}`},     // 글 아닌 값은 없음 - 행위 카드로
-		{7, at(6), "claim.leave", "s3", "", `{"items":["b"],"holders":["s2"]}`},      // 객체 아닌 holders 는 없음
+		{1, at(0), "item.claim", "s1", "", `{"item":"a","claimed_at":"R1"}`},
+		{2, at(1), "claim.leave", "s1b", "", `{"items":["a"],"holders":{"a":{"card":"s1","at":"R1"}}}`}, // 형제가 s1 의 선점을 놓았다
+		{3, at(2), "item.claim", "s2", "", `{"item":"b","claimed_at":"R2"}`},
+		{4, at(3), "claim.leave", "s1b", "", `{"items":["b"],"holders":{"b":{"card":"s1","at":"R0"}}}`}, // 늦은 놓기 - b 의 지금 구간은 s2 다
+		{5, at(4), "claim.leave", "s3", "", `{"items":["b"]}`},                                          // holders 없는 옛 행 - 행위 카드 s3 ≠ s2
+		{6, at(5), "claim.leave", "s3", "", `{"items":["b"],"holders":{"b":"s2"}}`},                     // 객체 아닌 값은 없음 - 행위 카드로
+		{7, at(6), "claim.leave", "s3", "", `{"items":["b"],"holders":["s2"]}`},                         // 객체 아닌 holders 는 없음
 		{8, at(7), "claim.leave", "s2", "", `{"items":["b"]}`},
+		// 같은 카드의 재취득: 형제 s4b 가 s4 의 R3 을 놓았는데 그 놓기가 s4 의 재선점(R4)보다 늦게 들어왔다.
+		{9, at(8), "item.claim", "s4", "", `{"item":"c","claimed_at":"R3"}`},
+		{10, at(9), "item.claim", "s4", "", `{"item":"c","claimed_at":"R4"}`},
+		{11, at(10), "claim.leave", "s4b", "", `{"items":["c"],"holders":{"c":{"card":"s4","at":"R3"}}}`},
+		// 회차를 실은 끝내기: 늦은 앞 회차의 끝내기는 다음 회차를 닫지 않고, 제 회차의 끝내기는 닫는다. 회차 없는 옛 끝내기는 열린 구간을 닫는다.
+		{12, at(11), "item.claim", "s5", "", `{"item":"d","claimed_at":"R6"}`},
+		{13, at(12), "item.finish", "s5b", "", `{"item":"d","holder":{"card":"s5","at":"R5"}}`},
+		{14, at(13), "item.finish", "s5b", "", `{"item":"d","holder":{"card":"s5","at":"R6"}}`},
+		{15, at(14), "item.claim", "s6", "", `{"item":"e"}`},
+		{16, at(15), "item.finish", "s7", "", `{"item":"e"}`},
+		// 같은 회차의 재선점(회차를 모르는 옛 행 포함)은 구간을 끊지 않는다.
+		{17, at(16), "item.claim", "s8", "", `{"item":"f","claimed_at":"R8"}`},
+		{18, at(17), "item.claim", "s8", "", `{"item":"f","claimed_at":"R8"}`},
+		{19, at(18), "item.claim", "s8", "", `{"item":"f"}`},
 	}
 	fold := newClaimFold(nil)
 	for _, e := range evs {
@@ -195,7 +211,9 @@ func TestClaimFoldClosesTheHoldersSpanOnASiblingsLeave(t *testing.T) {
 		}
 		got = append(got, fmt.Sprintf("%s %s %s~%s", sp.Item, sp.SessionID, sp.Start.Sub(t0), end))
 	}
-	if want := []string{"a s1 0s~1s", "b s2 2s~7s"}; !slices.Equal(got, want) {
+	slices.Sort(got)
+	want := []string{"a s1 0s~1s", "b s2 2s~7s", "c s4 8s~9s", "c s4 9s~열림", "d s5 11s~13s", "e s6 14s~15s", "f s8 16s~열림"}
+	if !slices.Equal(got, want) {
 		t.Fatalf("구간 %q(기대 %q)", got, want)
 	}
 }

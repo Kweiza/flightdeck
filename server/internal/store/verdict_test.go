@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -134,32 +135,38 @@ func TestPlanMigrationNeverWritesOverDataWithoutBackup(t *testing.T) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 func TestJudgeClaim(t *testing.T) {
+	self := ClaimOwnership{ClaimOwner: judge.ClaimSelf}
+	sibling := ClaimOwnership{ClaimOwner: judge.ClaimSibling, HolderWorktree: "wt-x"}
+	other := ClaimOwnership{}
 	cases := []struct {
 		name         string
 		found        bool
 		state        model.ItemState
 		holder       string
 		requester    string
-		mine         bool // 카드가 다른 형제 주인(store.Tx.ClaimOwned 의 형제 갈래) - 같은 카드는 표가 holder == requester 로 친다
+		own          ClaimOwnership // 요청과 선점의 관계(store.Tx.ClaimOwned)
 		wantOK       bool
 		wantResume   bool
 		wantInReason string
 	}{
-		{"열린 미선점 항목", true, model.ItemOpen, "", "S1", false, true, false, "선점 가능"},
-		{"이미 자기 것이면 재개", true, model.ItemClaimed, "S1", "S1", false, true, true, "이미 이 세션의 선점"},
-		{"같은 대화의 형제 카드가 쥐었으면 재개 - 집은 카드를 사유에", true, model.ItemClaimed, "S2", "S1", true, true, true, "이미 이 대화의 선점이다(같은 대화의 다른 카드 S2"},
-		{"남이 쥐고 있으면 그 이름이 사유에", true, model.ItemClaimed, "S2", "S1", false, false, false, "S2"},
-		{"형제여도 끝난 항목은 끝났다", true, model.ItemDone, "S2", "S1", true, false, false, "이미 끝난"},
-		{"없는 항목", false, "", "", "S1", false, false, false, "그런 항목이 없다"},
-		{"끝난 항목", true, model.ItemDone, "", "S1", false, false, false, "이미 끝난"},
-		{"폐기된 항목", true, model.ItemDropped, "", "S1", false, false, false, "폐기된"},
-		{"요청자가 비었다", true, model.ItemOpen, "", "", false, false, false, "요청자"},
+		{"열린 미선점 항목", true, model.ItemOpen, "", "S1", other, true, false, "선점 가능"},
+		{"이미 자기 것이면 재개", true, model.ItemClaimed, "S1", "S1", self, true, true, "이미 이 세션의 선점"},
+		{"같은 대화의 다른 카드가 쥐었으면 거절 - 재개는 카드마다, 집은 카드와 워크트리를 사유에", true, model.ItemClaimed, "S2", "S1", sibling,
+			false, false, "같은 대화의 다른 카드 S2(워크트리 wt-x) 가 쥔 선점이다"},
+		{"같은 카드라도 그 주인이 아닌 요청은 거절 - 남이라고 하지 않는다", true, model.ItemClaimed, "S1", "S1", other, false, false,
+			"이 카드의 선점이지만 이 요청은 그 주인이 아니다"},
+		{"남이 쥐고 있으면 그 이름이 사유에", true, model.ItemClaimed, "S2", "S1", other, false, false, "세션 S2 가 이미 선점"},
+		{"형제여도 끝난 항목은 끝났다", true, model.ItemDone, "S2", "S1", sibling, false, false, "이미 끝난"},
+		{"없는 항목", false, "", "", "S1", other, false, false, "그런 항목이 없다"},
+		{"끝난 항목", true, model.ItemDone, "", "S1", other, false, false, "이미 끝난"},
+		{"폐기된 항목", true, model.ItemDropped, "", "S1", other, false, false, "폐기된"},
+		{"요청자가 비었다", true, model.ItemOpen, "", "", other, false, false, "요청자"},
 		// 표 밖: 점유자는 없는데 상태만 claimed 인 불일치. 조용히 통과시키면 그 흔적이 사라진다.
-		{"점유자 없는 claimed 상태", true, model.ItemClaimed, "", "S1", false, true, false, "점유자가 없다"},
+		{"점유자 없는 claimed 상태", true, model.ItemClaimed, "", "S1", other, true, false, "점유자가 없다"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			v := JudgeClaim(c.found, c.state, c.holder, c.requester, c.mine || c.holder != "" && c.holder == c.requester)
+			v := JudgeClaim(c.found, c.state, c.holder, c.requester, c.own)
 			if v.OK != c.wantOK {
 				t.Errorf("OK = %v, want %v (사유: %s)", v.OK, c.wantOK, v.Reason)
 			}
@@ -184,7 +191,11 @@ func TestJudgeClaimAlwaysNamesTheHolder(t *testing.T) {
 		for _, st := range states {
 			for _, h := range holders {
 				for _, r := range requesters {
-					v := JudgeClaim(found, st, h, r, h != "" && h == r)
+					own := ClaimOwnership{}
+					if h != "" && h == r {
+						own.ClaimOwner = judge.ClaimSelf
+					}
+					v := JudgeClaim(found, st, h, r, own)
 					closed := st == model.ItemDone || st == model.ItemDropped
 					if strings.TrimSpace(v.Reason) == "" {
 						t.Fatalf("사유가 비었다: found=%v state=%q holder=%q req=%q", found, st, h, r)

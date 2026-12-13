@@ -75,9 +75,13 @@ dropped) · 물은 차례를 건드리는 `label`(사람 상태를 바꾸거나 
   작업자 닫기 훅의 다시 태우기가 싣는다(`fd finish --expect-turn N` - 관문 표지가 없는 서버면 보내지 않는다, 쓰기 0). 다시 태우기는 이
   `finish` 하나만 보낸다(선점 · 꼬리표 떼기를 먼저 보내면 끝난 차례를 되살린다). 차례 번호가 없는 `asker_only` 묶음은 보내지 않고 인계한다.
 - `POST /api/v1/notifications/{id}/ack` 본문 `session_id`(선택): 실으면 그 세션의 확인이고, 지금 열린 차례에 묶인 미확인 답이면 관문을 탄다.
-- 대화 증명 `session_cc`(선택 - `pick`(`POST /items/{id}/claim`) · `finish` · 꼬리표 · 손 확인 본문, 추천 `GET /items/next` 의 질의 인자):
-  그 요청을 만들 때 본 `session_id` 세션 행의 cc 다. 세션 행은 /clear 를 지나도 같은 id 라, 관문은 이 값을 쓴 대화로 잰다 - 지금 cc 와
-  다르면 /clear 전 대화의 늦은 요청이라 물은 대화일 때만 지나고 선점 행 예외도 못 탄다. 안 실으면(옛 클라이언트) 그 행의 지금 cc 로
+- 대화 증명 `session_cc`(선택 - `pick`(`POST /items/{id}/claim`) · `finish` · 선점 놓기(`POST /claims/leave`) · 꼬리표 · 손 확인 본문,
+  추천 `GET /items/next` 의 질의 인자): 그 요청을 만들 때 본 `session_id` 세션 행의 cc 다. 세션 행은 /clear 를 지나도 같은 id 라, 관문과
+  선점 주인 판정은 이 값을 쓴 대화로 잰다 - 지금 cc 와 다르면 /clear 전 대화의 늦은 요청이라 물은 대화일 때만 지나고 선점 행 예외(같은
+  카드의 재개 · 마무리 · 놓기, 같은 대화의 형제 카드의 마무리 · 놓기)도 못 탄다. 형제 갈래는 이 값을 실은 요청에만 있다 - 계정 · 기기
+  토큰 하나 안에서 두 카드의 원장 cc 가 같을 때다(README 「선점은 대화의 것이다」). 형제가 쥔 선점의 `pick` 은 409 `claim_held`(「같은
+  대화의 다른 카드」 - 거기서 이어 하거나 이 카드에서 `finish` · `fd pick <id> --leave "사유"`)이고, 추천의 탈락 사유는 `claimed-by-sibling`
+  이다. 안 실으면(옛 클라이언트) 그 행의 지금 cc 로
   읽되, 사람이 보드에서 같은 세션 행 안(/clear 전 대화 → 지금 대화)으로 넘긴 열린 차례는 409 `handed_off`(`current.unproven: true`, 안내 「fd 를 올려라」)다. `fd` 와
   MCP 는 쓰기마다 세션 행을 서버에서 방금 읽어 싣는다.
 - `GET /api/v1/inbox?project=P&view=notifications&for_cc=<cc>[&queue=hide]`: 부른 대화(토큰의 기계, cc)의 몫만 낸다. 빼면 가르지 않는다. 응답에 선택

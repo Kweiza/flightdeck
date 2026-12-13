@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,64 +89,68 @@ func (f ownerFixture) holder(t *testing.T, item string) string {
 	return holder
 }
 
-func TestSiblingCardOfTheSameConversationOwnsTheClaim(t *testing.T) {
+// finishAs 는 주체 c 로 카드 session 이 항목을 끝낸다(요청이 밝힌 대화 cc - 비면 밝히지 않음).
+func (f ownerFixture) finishAs(c context.Context, item, session, cc string) error {
+	return f.s.Tx(c, func(t *Tx) error {
+		_, err := t.FinishItemAs(model.ItemRef{Project: "p", Item: item}, model.ItemDone, "",
+			Closer{Via: CloseViaDirect, SessionID: session, SessionCC: cc, At: time.Now()})
+		return err
+	})
+}
+
+// 같은 대화의 형제 카드는 그 대화의 선점을 끝낸다(대화를 밝힌 요청 - 형제 cc 는 두 카드의 원장 cc 끼리). pick 재개는 카드마다라 형제의
+// pick 은 「같은 대화의 다른 카드」 거절이고(병렬 작업자끼리 배타), cc 글만 같은 다른 계정 · 다른 기기 · 다른 대화 · 기기 토큰이 아닌 주체는
+// 남이다.
+func TestSiblingCardFinishesButDoesNotResumeTheConversationsClaim(t *testing.T) {
 	f := newOwnerFixture(t)
-	held, err := f.claimAs(f.devA, "x", f.a1.ID, "")
-	if err != nil {
+	if _, err := f.claimAs(f.devA, "x", f.a1.ID, "cc-x"); err != nil {
 		t.Fatal(err)
 	}
 
-	// 재개: 워크트리 카드가 같은 항목을 집으면 새 선점이 아니라 이어 쥐기다 - 선점 행은 집은 카드 그대로다(쓰기 0).
-	again, err := f.claimAs(f.devA, "x", f.a2.ID, "cc-x")
-	if err != nil || again.SessionID != f.a1.ID || !again.At.Equal(held.At) {
-		t.Fatalf("형제 카드의 pick 이 재개가 아니다: %+v %v", again, err)
+	// pick: 형제의 재개는 거절이다 - 남이 아니라 같은 대화의 다른 카드라고, 그 카드의 워크트리 끝 이름과 함께 말한다(선점 행은 그대로).
+	var held *ClaimHeldError
+	if _, err := f.claimAs(f.devA, "x", f.a2.ID, "cc-x"); !errors.As(err, &held) || !held.Sibling || held.Holder != f.a1.ID ||
+		!strings.Contains(held.Reason, "같은 대화의 다른 카드") || !strings.Contains(held.Reason, "워크트리 p") {
+		t.Fatalf("형제 카드의 pick 이 같은 대화 거절이 아니다: %v (%+v)", err, held)
+	}
+	// 같은 카드라도 /clear 전 대화의 늦은 요청은 재개가 아니다 - 남이라고 하지 않고 그 사유를 말한다.
+	if _, err := f.claimAs(f.devA, "x", f.a1.ID, "cc-old"); !errors.As(err, &held) || !held.SameCard || held.Sibling {
+		t.Fatalf("같은 카드 · 지난 대화의 pick: %v (%+v)", err, held)
 	}
 
-	// 남: 같은 기기의 다른 대화 · 같은 계정의 다른 기기 · 다른 계정 · 기기 토큰이 아닌 주체(형제 갈래 없음)
+	// 남: 같은 기기의 다른 대화 · 같은 계정의 다른 기기 · 다른 계정 · 기기 토큰이 아닌 주체(형제 갈래 없음) · 대화를 밝히지 않은 형제
 	shared := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin})
 	for _, c := range []struct {
 		name    string
 		ctx     context.Context
 		session string
+		cc      string
 	}{
-		{"같은 기기의 다른 대화", f.devA, f.a3.ID},
-		{"같은 계정의 다른 기기 · 같은 cc 글", f.devA2, f.a4.ID},
-		{"다른 계정 · 다른 기기 · 같은 cc 글", f.devB, f.b1.ID},
-		{"공용 토큰 주체의 형제 카드", shared, f.a2.ID},
-		{"게이트를 안 지난 호출의 형제 카드", context.Background(), f.a2.ID},
+		{"같은 기기의 다른 대화", f.devA, f.a3.ID, "cc-y"},
+		{"같은 계정의 다른 기기 · 같은 cc 글", f.devA2, f.a4.ID, "cc-x"},
+		{"다른 계정 · 다른 기기 · 같은 cc 글", f.devB, f.b1.ID, "cc-x"},
+		{"공용 토큰 주체의 형제 카드", shared, f.a2.ID, "cc-x"},
+		{"게이트를 안 지난 호출의 형제 카드", context.Background(), f.a2.ID, "cc-x"},
+		{"대화를 밝히지 않은 형제(옛 클라이언트)", f.devA, f.a2.ID, ""},
+		{"형제의 cc 를 대도 쓴 카드의 원장 cc 가 다르면(/clear 뒤 새 대화의 카드)", f.devA, f.a3.ID, "cc-x"},
 	} {
-		var held *ClaimHeldError
-		if _, err := f.claimAs(c.ctx, "x", c.session, ""); !errors.As(err, &held) || held.Holder != f.a1.ID {
+		if _, err := f.claimAs(c.ctx, "x", c.session, c.cc); !errors.As(err, &held) || held.Holder != f.a1.ID || held.Sibling {
 			t.Errorf("%s: pick 이 남의 선점 거절이 아니다: %v", c.name, err)
 		}
-		if err := f.s.Tx(c.ctx, func(t *Tx) error { return t.ReleaseClaim("p", "x", c.session) }); !errors.As(err, &held) {
-			t.Errorf("%s: leave 가 남의 선점 거절이 아니다: %v", c.name, err)
-		}
-		if err := f.s.FinishItem(c.ctx, "p", "x", c.session, model.ItemDone, ""); !errors.As(err, &held) {
+		if err := f.finishAs(c.ctx, "x", c.session, c.cc); !errors.As(err, &held) {
 			t.Errorf("%s: finish 가 남의 선점 거절이 아니다: %v", c.name, err)
 		}
 		if h := f.holder(t, "x"); h != f.a1.ID {
 			t.Fatalf("%s: 거절 뒤 선점이 바뀌었다: %q", c.name, h)
 		}
 	}
-
-	// 같은 카드라도 /clear 전 대화의 늦은 요청(밝힌 cc 가 그 카드의 지금 cc 가 아님)은 남이다.
-	var stale *ClaimHeldError
-	if _, err := f.claimAs(f.devA, "x", f.a1.ID, "cc-old"); !errors.As(err, &stale) {
-		t.Errorf("같은 카드 · 지난 대화의 pick 이 거절이 아니다: %v", err)
+	// 대화를 밝히지 않는 store 길(ReleaseClaim)은 같은 카드만이다.
+	if err := f.s.Tx(f.devA, func(t *Tx) error { return t.ReleaseClaim("p", "x", f.a2.ID) }); !errors.As(err, &held) {
+		t.Errorf("대화를 밝히지 않은 형제의 ReleaseClaim 이 거절이 아니다: %v", err)
 	}
 
-	// 형제의 놓기 · 끝내기는 선다.
-	if err := f.s.Tx(f.devA, func(t *Tx) error { return t.ReleaseClaim("p", "x", f.a2.ID) }); err != nil {
-		t.Fatalf("형제 카드의 leave: %v", err)
-	}
-	if h := f.holder(t, "x"); h != "" {
-		t.Fatalf("형제 카드가 놓았는데 선점이 남았다: %q", h)
-	}
-	if _, err := f.claimAs(f.devA, "x", f.a1.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.FinishItem(f.devA, "p", "x", f.a2.ID, model.ItemDone, ""); err != nil {
+	// 형제의 끝내기는 선다(대화를 밝힌 요청).
+	if err := f.finishAs(f.devA, "x", f.a2.ID, "cc-x"); err != nil {
 		t.Fatalf("형제 카드의 finish: %v", err)
 	}
 	if it, err := f.s.GetItem(context.Background(), "p", "x"); err != nil || it.State != model.ItemDone {
@@ -153,20 +158,47 @@ func TestSiblingCardOfTheSameConversationOwnsTheClaim(t *testing.T) {
 	}
 }
 
-// 형제 갈래는 쓰기 Tx 안에서 다시 잰 기기 주체에만 선다: 토큰이 철회된 기기 · 계정 없이 열린 카드는 형제가 아니다.
-func TestSiblingBranchNeedsTheRemeasuredDeviceAndAccountOpenedCards(t *testing.T) {
+// 계정이 연 카드의 선점은 같은 카드라도 쓰기 Tx 안에서 다시 잰 그 계정 · 그 기기의 기기 토큰만 다룬다: 공용 토큰 · 주체 없는 호출 · 다른
+// 기기 토큰은 카드 id 를 대도 주인이 아니다. 계정 없이 연 카드(전환 주체의 행)의 선점은 옛 동작 그대로 카드 id 만이다. 철회된 토큰은
+// 빈 주체로 접히지 않고 오류다(같은 카드 예외로 떨어져 놓기가 커밋되지 않게).
+func TestAccountOwnedClaimNeedsTheRemeasuredOwnerEvenOnTheSameCard(t *testing.T) {
 	f := newOwnerFixture(t)
-	if _, err := f.claimAs(f.devA, "x", f.a1.ID, ""); err != nil {
+	if _, err := f.claimAs(f.devA, "x", f.a1.ID, "cc-x"); err != nil {
 		t.Fatal(err)
 	}
+	shared := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin})
+	for name, c := range map[string]context.Context{"공용 토큰": shared, "주체 없는 호출": context.Background(), "같은 계정의 다른 기기 토큰": f.devA2} {
+		var held *ClaimHeldError
+		if _, err := f.claimAs(c, "x", f.a1.ID, "cc-x"); !errors.As(err, &held) || !held.SameCard {
+			t.Errorf("%s: 계정이 연 카드의 재개가 거절이 아니다: %v", name, err)
+		}
+		if err := f.finishAs(c, "x", f.a1.ID, "cc-x"); !errors.As(err, &held) {
+			t.Errorf("%s: 계정이 연 카드의 finish 가 거절이 아니다: %v", name, err)
+		}
+		if err := f.s.Tx(c, func(t *Tx) error { return t.ReleaseClaim("p", "x", f.a1.ID) }); !errors.As(err, &held) {
+			t.Errorf("%s: 계정이 연 카드의 놓기가 거절이 아니다: %v", name, err)
+		}
+	}
+	if again, err := f.claimAs(f.devA, "x", f.a1.ID, "cc-x"); err != nil || again.SessionID != f.a1.ID {
+		t.Fatalf("그 계정 · 기기의 재개: %+v %v", again, err)
+	}
+
+	// 철회: 같은 카드 · 형제 모두 오류(ErrActorGone)이고 선점은 그대로다.
 	pgExec(t, f.s, `UPDATE machine SET revoked_at = ? WHERE id = 'm-a'`, fmtTime(authT0))
-	var held *ClaimHeldError
-	if err := f.s.FinishItem(f.devA, "p", "x", f.a2.ID, model.ItemDone, ""); !errors.As(err, &held) {
-		t.Fatalf("철회된 기기 토큰의 형제 finish 가 거절이 아니다: %v", err)
+	for name, session := range map[string]string{"같은 카드": f.a1.ID, "형제": f.a2.ID} {
+		if err := f.finishAs(f.devA, "x", session, "cc-x"); !errors.Is(err, auth.ErrActorGone) {
+			t.Errorf("%s: 철회된 기기 토큰의 finish 가 ErrActorGone 이 아니다: %v", name, err)
+		}
+		if err := f.s.Tx(f.devA, func(t *Tx) error { return t.ReleaseClaim("p", "x", session) }); !errors.Is(err, auth.ErrActorGone) {
+			t.Errorf("%s: 철회된 기기 토큰의 놓기가 ErrActorGone 이 아니다: %v", name, err)
+		}
+	}
+	if h := f.holder(t, "x"); h != f.a1.ID {
+		t.Fatalf("철회된 토큰의 거절 뒤 선점이 %q 다", h)
 	}
 	pgExec(t, f.s, `UPDATE machine SET revoked_at = NULL WHERE id = 'm-a'`)
 
-	// 계정 없이 열린 카드(전환 단계 주체가 연 행)는 같은 기계 · 같은 cc 라도 형제가 아니다.
+	// 계정 없이 연 카드(전환 단계 주체가 연 행): 카드 id 만으로 재개 · 놓기(옛 동작). 같은 기계 · 같은 cc 라도 계정이 연 형제와는 남이다.
 	bare, _, err := f.s.OpenSessionAs(context.Background(), "p", "m-a", "/repo/p/.flightdeck/worktrees/z", "cc-x", "", model.HarnessClaude, time.Time{})
 	if err != nil {
 		t.Fatal(err)
@@ -174,15 +206,23 @@ func TestSiblingBranchNeedsTheRemeasuredDeviceAndAccountOpenedCards(t *testing.T
 	if _, err := f.claimAs(context.Background(), "y", bare.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.FinishItem(f.devA, "p", "y", f.a2.ID, model.ItemDone, ""); !errors.As(err, &held) || held.Holder != bare.ID {
-		t.Fatalf("계정 없이 열린 카드의 선점을 형제로 끝냈다: %v", err)
+	if again, err := f.claimAs(context.Background(), "y", bare.ID, ""); err != nil || again.SessionID != bare.ID {
+		t.Fatalf("계정 없이 연 카드의 카드 id 재개: %+v %v", again, err)
 	}
-	if err := f.s.FinishItem(f.devA, "p", "x", f.a2.ID, model.ItemDone, ""); err != nil {
+	var held *ClaimHeldError
+	if err := f.finishAs(f.devA, "y", f.a2.ID, "cc-x"); !errors.As(err, &held) || held.Holder != bare.ID {
+		t.Fatalf("계정 없이 연 카드의 선점을 형제로 끝냈다: %v", err)
+	}
+	if err := f.s.Tx(context.Background(), func(t *Tx) error { return t.ReleaseClaim("p", "y", bare.ID) }); err != nil {
+		t.Fatalf("계정 없이 연 카드의 카드 id 놓기: %v", err)
+	}
+	if err := f.finishAs(f.devA, "x", f.a2.ID, "cc-x"); err != nil {
 		t.Fatalf("철회를 되돌린 뒤의 형제 finish: %v", err)
 	}
 }
 
-// 배너 · 보드의 같은 대화 선점(ConversationClaims)은 지목 연산과 같은 판정이다: 카드 자신의 선점은 빼고, 다른 계정 · 기기의 같은 cc 글은 없다.
+// 배너 · 보드의 같은 대화 선점(ConversationClaims)은 지목 연산과 같은 판정이다: 카드 자신의 선점은 빼고, 다른 계정 · 기기의 같은 cc 글과
+// 같은 기계 · 같은 cc 라도 계정 없이 연 카드의 선점은 없다.
 func TestConversationClaimsListsOnlySiblingsTheCallerOwns(t *testing.T) {
 	f := newOwnerFixture(t)
 	if _, err := f.claimAs(f.devA, "x", f.a1.ID, ""); err != nil {
@@ -191,11 +231,22 @@ func TestConversationClaimsListsOnlySiblingsTheCallerOwns(t *testing.T) {
 	if _, err := f.claimAs(f.devB, "y", f.b1.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	got, err := f.s.ConversationClaims(context.Background(), f.a2.ID, OwnerAuthOf(auth.Principal{Kind: auth.KindDevice, AccountID: "acc-a", MachineID: "m-a"}))
-	if err != nil || len(got) != 1 || got[0].Item != "x" || got[0].Card != f.a1.ID || got[0].Label != "x" || got[0].Worktree != "p" {
-		t.Fatalf("형제 카드의 선점 = %+v, %v", got, err)
+	if err := f.s.AddItem(context.Background(), model.Item{Project: "p", ID: "z", Title: "z", Body: "z", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
 	}
-	if got, err := f.s.ConversationClaims(context.Background(), f.a1.ID, OwnerAuthOf(auth.Principal{Kind: auth.KindDevice, AccountID: "acc-a", MachineID: "m-a"})); err != nil || len(got) != 0 {
+	bare, _, err := f.s.OpenSessionAs(context.Background(), "p", "m-a", "/repo/p/.flightdeck/worktrees/z", "cc-x", "", model.HarnessClaude, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.claimAs(context.Background(), "z", bare.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	devA := OwnerAuthOf(auth.Principal{Kind: auth.KindDevice, AccountID: "acc-a", MachineID: "m-a"})
+	got, err := f.s.ConversationClaims(context.Background(), f.a2.ID, devA)
+	if err != nil || len(got) != 1 || got[0].Item != "x" || got[0].Card != f.a1.ID || got[0].Label != "x" || got[0].Worktree != "p" {
+		t.Fatalf("형제 카드의 선점 = %+v, %v (계정 없이 연 카드의 z 는 빠져야 한다)", got, err)
+	}
+	if got, err := f.s.ConversationClaims(context.Background(), f.a1.ID, devA); err != nil || len(got) != 0 {
 		t.Fatalf("카드 자신의 선점이 같은 대화 칸에 섞였다: %+v, %v", got, err)
 	}
 	if got, err := f.s.ConversationClaims(context.Background(), f.b1.ID, OwnerAuthOf(auth.Principal{Kind: auth.KindDevice, AccountID: "acc-b", MachineID: "m-b"})); err != nil || len(got) != 0 {
@@ -203,5 +254,14 @@ func TestConversationClaimsListsOnlySiblingsTheCallerOwns(t *testing.T) {
 	}
 	if got, err := f.s.ConversationClaims(context.Background(), f.a2.ID, OwnerAuthOf(auth.Principal{Kind: auth.KindShared})); err != nil || len(got) != 0 {
 		t.Fatalf("기기 토큰이 아닌 주체에 같은 대화 선점이 보였다: %+v, %v", got, err)
+	}
+}
+
+// 워크트리 끝 이름은 클라이언트 기기의 경로라 서버 OS 와 무관하게 두 구분자를 다 끊는다.
+func TestWorktreeTailCutsBothSeparators(t *testing.T) {
+	for in, want := range map[string]string{`/repo/p/.flightdeck/worktrees/x`: "x", `C:\repo\p\wt\y`: "y", `/repo/p/`: "p", `plain`: "plain", ``: ``} {
+		if got := WorktreeTail(in); got != want {
+			t.Errorf("WorktreeTail(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

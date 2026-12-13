@@ -14,8 +14,8 @@ import (
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-// ccSpy 는 관문이 걸리는 쓰기(선점 · 마무리 · 꼬리표)의 본문과 추천 질의가 실은 대화 증명(session_cc)을 경로 끝말("claim" · "finish" ·
-// "label" · "next")마다 받아 둔다.
+// ccSpy 는 관문이 걸리는 쓰기(선점 · 마무리 · 꼬리표)와 선점 놓기의 본문, 추천 질의가 실은 대화 증명(session_cc)을 경로 끝말("claim" ·
+// "finish" · "label" · "leave" · "next")마다 받아 둔다.
 type ccSpy struct {
 	mu  sync.Mutex
 	got map[string][]string
@@ -23,13 +23,13 @@ type ccSpy struct {
 
 func (s *ccSpy) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/v1/items/") {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/items/") || r.URL.Path == claimLeavePath() {
 			verb := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 			cc, seen := "", false
 			switch {
 			case r.Method == http.MethodGet && verb == "next":
 				cc, seen = r.URL.Query().Get("session_cc"), true
-			case r.Method == http.MethodPost && (verb == "claim" || verb == "finish" || verb == "label"):
+			case r.Method == http.MethodPost && (verb == "claim" || verb == "finish" || verb == "label" || verb == "leave"):
 				raw, _ := io.ReadAll(r.Body)
 				r.Body = io.NopCloser(bytes.NewReader(raw))
 				var body struct {
@@ -97,7 +97,14 @@ func TestWritesCarryTheConversationThatMadeThem(t *testing.T) {
 		Body: "끝"}); err != nil {
 		t.Fatalf("MCP 마무리: %v", err)
 	}
-	want := map[string][]string{"next": {"cc-mcp-after"}, "claim": {"cc-mcp-after"}, "label": {"cc-mcp-after"}, "finish": {"cc-mcp-after"}}
+	if _, err := be.Pick(ctx, service.PickInput{Project: h.project, SessionID: sess, ItemID: "cc-w3"}); err != nil {
+		t.Fatalf("MCP 선점(놓을 것): %v", err)
+	}
+	if _, err := be.LeaveClaim(ctx, service.LeaveInput{Project: h.project, SessionID: sess, ItemID: "cc-w3", Reason: "놓는다"}); err != nil {
+		t.Fatalf("MCP 놓기: %v", err)
+	}
+	want := map[string][]string{"next": {"cc-mcp-after"}, "claim": {"cc-mcp-after", "cc-mcp-after"}, "label": {"cc-mcp-after"},
+		"finish": {"cc-mcp-after"}, "leave": {"cc-mcp-after"}}
 	if got := spy.take(); !sameCC(got, want) {
 		t.Fatalf("MCP 쓰기의 session_cc %v, want %v", got, want)
 	}
@@ -106,12 +113,14 @@ func TestWritesCarryTheConversationThatMadeThem(t *testing.T) {
 		{"pick", "cc-w2"},
 		{"label", "cc-w2", "--add", "x"},
 		{"finish", "cc-w2", "--body", "끝"},
+		{"pick", "cc-w3"},
+		{"pick", "cc-w3", "--leave", "놓는다"},
 	} {
 		if code, out := h.runAs("cc-cli-a", args...); code != 0 {
 			t.Fatalf("fd %v(%d):\n%s", args, code, out)
 		}
 	}
-	want = map[string][]string{"claim": {"cc-cli-a"}, "label": {"cc-cli-a"}, "finish": {"cc-cli-a"}}
+	want = map[string][]string{"claim": {"cc-cli-a", "cc-cli-a"}, "label": {"cc-cli-a"}, "finish": {"cc-cli-a"}, "leave": {"cc-cli-a"}}
 	if got := spy.take(); !sameCC(got, want) {
 		t.Fatalf("fd 쓰기의 session_cc %v, want %v", got, want)
 	}

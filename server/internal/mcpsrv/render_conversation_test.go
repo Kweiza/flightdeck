@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -168,6 +169,72 @@ func TestConversationClaimsLineAndSameOwnerMark(t *testing.T) {
 	for id, mark := range map[string]string{"s-self": "*", "s-sib": "+", "s-other": " "} {
 		if !strings.Contains(out, mark+ShortID(id)) {
 			t.Errorf("%s 카드의 표지가 %q 가 아니다:\n%s", id, mark, out)
+		}
+	}
+}
+
+// 다른 프로젝트에서 쥔 선점에는 「여기서 finish · leave」를 안 붙이고 따로 낸다 - 이 카드의 프로젝트에서 그 id 를 부르면 다른 항목이다.
+func TestConversationClaimsLineSplitsOtherProjects(t *testing.T) {
+	got := ConversationClaimsLine([]store.ConversationClaim{
+		{Project: "p", Item: "x", Label: "x", Card: "01ABCDEFGHJK", Worktree: "main"},
+		{Project: "q", Item: "y", Label: "q/y", Card: "01ZYXWVUTSRQ", Worktree: "wt"},
+	})
+	lines := strings.Split(got, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("같은 프로젝트 · 다른 프로젝트 두 줄이어야 한다: %q", got)
+	}
+	if !strings.Contains(lines[0], "여기서 finish · leave") || !strings.Contains(lines[0], "x(01ABCDEF… · main)") || strings.Contains(lines[0], "q/y") {
+		t.Fatalf("같은 프로젝트 줄 = %q", lines[0])
+	}
+	if !strings.Contains(lines[1], "다른 프로젝트") || !strings.Contains(lines[1], "q/y(01ZYXWVU… · wt)") || strings.Contains(lines[1], "여기서 finish") {
+		t.Fatalf("다른 프로젝트 줄 = %q", lines[1])
+	}
+	if only := ConversationClaimsLine([]store.ConversationClaim{{Project: "q", Item: "y", Label: "q/y", Card: "01ZYXWVUTSRQ"}}); strings.Contains(only, "여기서 finish") {
+		t.Fatalf("다른 프로젝트 선점만 있는데 「여기서 finish」가 붙었다: %q", only)
+	}
+}
+
+// finish 의 「남은 선점이 없다」는 이 카드 것(StillHeld)과 같은 대화의 다른 카드 것(ConversationHeld)이 둘 다 빈 목록일 때만이다. 다른 카드
+// 것을 못 읽었으면(nil) 그렇다고 말하고, 남았으면 이름을 부른다. 형제가 끝낸 선점의 쥔 카드에 남은 레인 · 줄 행도 알린다.
+func TestFinishSaysNoClaimsLeftOnlyWhenTheConversationHasNone(t *testing.T) {
+	none := []string{}
+	empty := []store.ConversationClaim{}
+	left := []store.ConversationClaim{{Project: "p", Item: "y", Label: "y", Card: "01ABCDEFGHJK", Worktree: "repo"}}
+	for name, c := range map[string]struct {
+		conv     *[]store.ConversationClaim
+		want     string
+		mustNot  string
+		wantList bool
+	}{
+		"둘 다 없음":     {&empty, "남은 선점이 없다", "", false},
+		"다른 카드 못 읽음": {nil, "이 응답이 못 읽었다", "남은 선점이 없다", false},
+		"다른 카드에 남았다": {&left, "이 카드가 쥔 항목은 이제 0건이다", "남은 선점이 없다", true},
+	} {
+		out := RenderFinish(service.FinishResult{StillHeld: &none, ConversationHeld: c.conv})
+		if !strings.Contains(out, c.want) || (c.mustNot != "" && strings.Contains(out, c.mustNot)) {
+			t.Errorf("%s: %q 가 있고 %q 가 없어야 한다:\n%s", name, c.want, c.mustNot, out)
+		}
+		if got := strings.Contains(out, "y(01ABCDEF… · repo)"); got != c.wantList {
+			t.Errorf("%s: 같은 대화의 남은 선점 이름 = %v:\n%s", name, got, out)
+		}
+	}
+	out := RenderFinish(service.FinishResult{StillHeld: &none, ConversationHeld: &empty, HolderCard: "01ZYXWVUTSRQ",
+		HolderLanes: []string{"lane"}, HolderQueued: true})
+	if !strings.Contains(out, "01ZYXWVU") || !strings.Contains(out, "레인 lane · 랜딩 줄 행이 남았다") || !strings.Contains(out, "fd land --leave") {
+		t.Fatalf("쥔 카드에 남은 레인 · 줄 행을 안 알렸다:\n%s", out)
+	}
+	// 새 줄은 영어 표가 줄 전체를 옮긴다(남은 것 꼴 셋 · 대화 선점 줄 · 못 읽음 줄).
+	for _, r := range []service.FinishResult{
+		{StillHeld: &none, ConversationHeld: &left, HolderCard: "01ZYXWVUTSRQ", HolderLanes: []string{"lane"}, HolderQueued: true},
+		{StillHeld: &none, HolderCard: "01ZYXWVUTSRQ", HolderLanes: []string{"lane", "env:db"}},
+		{StillHeld: &none, HolderCard: "01ZYXWVUTSRQ", HolderQueued: true},
+	} {
+		for _, ln := range strings.Split(RenderFinish(r), "\n") {
+			if strings.Contains(ln, "01ZYXWVU") || strings.Contains(ln, "0건이다") || strings.Contains(ln, "같은 대화") || strings.Contains(ln, "주인은 이 대화다") {
+				if en := lang.English.Text(ln); lang.HasHangul(en) {
+					t.Errorf("영어 표가 못 옮긴 줄: %q", en)
+				}
+			}
 		}
 	}
 }

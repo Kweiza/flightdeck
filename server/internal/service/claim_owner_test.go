@@ -4,16 +4,20 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
-// 선점 주인은 대화다(store.Tx.ClaimOwned): 한 계정의 한 기기 안에서 같은 대화(cc)가 워크트리마다 연 형제 카드는 서로의 선점을 재개 ·
-// 놓기 · 끝내기 한다. 자원(레인)과 랜딩 줄 행은 카드 단위 그대로다 - 형제의 finish 가 다른 형제의 레인 · 줄 행을 건드리지 않는다.
+// 선점 주인은 대화다(store.Tx.ClaimOwned): 한 계정의 한 기기 안에서 같은 원장 cc 의 형제 카드는 서로의 선점을 끝내고(finish) 놓는다(항목을
+// 지목한 leave - 요청이 대화를 밝혀야 한다). pick 재개는 카드마다다 - 형제가 쥔 선점의 pick 은 「같은 대화의 다른 카드」 거절이다. 자원(레인)과
+// 랜딩 줄 행은 카드 단위 그대로다 - 형제의 finish 가 다른 형제의 레인 · 줄 행을 건드리지 않고, 남은 것을 응답이 알린다.
 
 type ownerSvc struct {
 	s              *Service
@@ -29,9 +33,9 @@ func ownerDev(account, machine string) context.Context {
 		MachineID: machine, DeviceToken: "th-" + machine})
 }
 
-func newOwnerSvc(t *testing.T) ownerSvc {
+func newOwnerSvc(t *testing.T, opts ...Option) ownerSvc {
 	t.Helper()
-	s, st := newSvc(t)
+	s, st := newSvc(t, opts...)
 	repo, wt := newRepoWithWorktree(t, "x")
 	at := "'2026-01-01T00:00:00.000000Z'"
 	rawExec(t, st,
@@ -86,12 +90,24 @@ func (f ownerSvc) holder(t *testing.T, item string) string {
 	return h
 }
 
-func TestSiblingCardResumesAndLeavesTheConversationsClaim(t *testing.T) {
+// leave 는 카드 sess 가 항목 item(빈 글이면 이 카드가 쥔 전부)을 대화 cc 로 놓는다.
+func (f ownerSvc) leave(c context.Context, sess, cc, item string) (ClaimLeaveResult, error) {
+	return f.s.LeaveClaim(c, LeaveInput{Project: "p", SessionID: sess, SessionCC: cc, ItemID: item, Reason: "r"})
+}
+
+func refusedWith(err error, want string) bool {
+	var refused *RefusedError
+	return errors.As(err, &refused) && strings.Contains(refused.Reason, want)
+}
+
+func TestSiblingCardLeavesButDoesNotResumeTheConversationsClaim(t *testing.T) {
 	f := newOwnerSvc(t)
 
-	res, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a2, SessionCC: "cc-x", ItemID: "x"})
-	if err != nil || res.Mode != PickResumed || res.Claim == nil || res.Claim.SessionID != f.a1 {
-		t.Fatalf("형제 카드의 pick 이 재개가 아니다: %+v %v", res, err)
+	// pick 재개는 카드마다다: 형제가 쥔 선점의 pick 은 남의 선점과 갈린 「같은 대화의 다른 카드」 거절이다.
+	var held *store.ClaimHeldError
+	if res, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a2, SessionCC: "cc-x", ItemID: "x"}); !errors.As(err, &held) ||
+		!held.Sibling || held.SameCard || held.Holder != f.a1 || !strings.Contains(held.Reason, "같은 대화의 다른 카드") {
+		t.Fatalf("형제 카드의 pick 이 형제 거절이 아니다: %+v %v", res.Mode, err)
 	}
 
 	// 남: 같은 계정의 다른 기기 · 다른 계정의 기기(둘 다 같은 cc 글 cc-x)
@@ -99,13 +115,11 @@ func TestSiblingCardResumesAndLeavesTheConversationsClaim(t *testing.T) {
 		ctx     context.Context
 		session string
 	}{"같은 계정의 다른 기기": {f.devA2, f.a4}, "다른 계정 · 다른 기기": {f.devB, f.b1}} {
-		var held *store.ClaimHeldError
-		if res, err := f.s.Pick(c.ctx, PickInput{Project: "p", SessionID: c.session, SessionCC: "cc-x", ItemID: "x"}); !errors.As(err, &held) || held.Holder != f.a1 {
+		if res, err := f.s.Pick(c.ctx, PickInput{Project: "p", SessionID: c.session, SessionCC: "cc-x", ItemID: "x"}); !errors.As(err, &held) ||
+			held.Holder != f.a1 || held.Sibling || held.SameCard {
 			t.Errorf("%s: pick 이 남의 선점 거절이 아니다: %+v %v", name, res.Mode, err)
 		}
-		var refused *RefusedError
-		if _, err := f.s.LeaveClaim(c.ctx, LeaveInput{Project: "p", SessionID: c.session, ItemID: "x", Reason: "r"}); !errors.As(err, &refused) ||
-			!strings.Contains(refused.Reason, "내 선점이 아니다") {
+		if _, err := f.leave(c.ctx, c.session, "cc-x", "x"); !refusedWith(err, "내 선점이 아니다") {
 			t.Errorf("%s: leave 가 남의 선점 거절이 아니다: %v", name, err)
 		}
 		if _, err := f.s.Finish(c.ctx, FinishInput{Project: "p", SessionID: c.session, SessionCC: "cc-x", ItemID: "x",
@@ -117,14 +131,22 @@ func TestSiblingCardResumesAndLeavesTheConversationsClaim(t *testing.T) {
 		}
 	}
 
-	// 항목 없는 일괄 놓기의 대상은 이 카드가 쥔 것뿐이다 - 형제의 선점까지 한꺼번에 놓지 않는다.
-	var refused *RefusedError
-	if _, err := f.s.LeaveClaim(f.devA, LeaveInput{Project: "p", SessionID: f.a2, Reason: "r"}); !errors.As(err, &refused) {
+	// 형제의 leave 는 대화를 밝혀야 한다: cc 없는 요청(옛 클라이언트) · 원장 cc 와 다른 cc(/clear 전 대화)는 형제 갈래가 없다. 항목 없는
+	// 일괄 놓기의 대상은 이 카드가 쥔 것뿐이다 - 형제의 선점까지 한꺼번에 놓지 않는다.
+	for name, cc := range map[string]string{"cc 없음": "", "다른 대화": "cc-old"} {
+		if _, err := f.leave(f.devA, f.a2, cc, "x"); !refusedWith(err, "내 선점이 아니다") {
+			t.Errorf("%s 의 형제 leave 가 거절이 아니다: %v", name, err)
+		}
+	}
+	if _, err := f.leave(f.devA, f.a2, "cc-x", ""); !refusedWith(err, "쥔 선점이 없다") {
 		t.Fatalf("형제 선점만 있는 카드의 일괄 놓기가 거절이 아니다: %v", err)
+	}
+	if h := f.holder(t, "x"); h != f.a1 {
+		t.Fatalf("거절된 놓기 뒤 선점이 %q 다", h)
 	}
 
 	before := time.Now()
-	if out, err := f.s.LeaveClaim(f.devA, LeaveInput{Project: "p", SessionID: f.a2, ItemID: "x", Reason: "r"}); err != nil || len(out.Items) != 1 {
+	if out, err := f.leave(f.devA, f.a2, "cc-x", "x"); err != nil || len(out.Items) != 1 {
 		t.Fatalf("형제 카드의 leave: %+v %v", out, err)
 	}
 	// 현재 선점과 이력 재구성이 둘 다 닫힌다: 이력 접기가 형제의 놓기를 「다른 카드의 늦은 반납」으로 버리면 a1 이 아직 쥔 것으로 남는다.
@@ -136,6 +158,107 @@ func TestSiblingCardResumesAndLeavesTheConversationsClaim(t *testing.T) {
 	}
 	if h, err := f.st.ClaimHolderAt(context.Background(), "p", "x", before); err != nil || h != f.a1 {
 		t.Fatalf("놓기 전 이력의 점유자 = %q(기대 a1) %v", h, err)
+	}
+	// claim.leave 는 놓은 선점의 회차(쥔 카드 · 취득 시각)를 싣는다 - 취득 시각은 그 선점의 item.claim 이 실은 값과 같다.
+	if n := countRows(t, f.st, `SELECT count(*) FROM event l JOIN event c ON c.kind = 'item.claim' AND c.session_id = $2
+		AND c.payload::jsonb->>'item' = 'x' AND c.payload::jsonb->>'claimed_at' = l.payload::jsonb->'holders'->'x'->>'at'
+		WHERE l.kind = 'claim.leave' AND l.session_id = $1 AND l.payload::jsonb->'holders'->'x'->>'card' = $2`, f.a2, f.a1); n != 1 {
+		t.Fatalf("claim.leave 의 회차가 a1 의 item.claim 과 안 맞는다: %d", n)
+	}
+}
+
+// 항목 없는 일괄 놓기는 같은 Tx 에서 (project, session_id = 행위 카드)로 고른다: 형제가 쥔 다른 항목도, 후보를 읽은 뒤 형제가 다시 집은 같은 id
+// 도 대상이 아니다. 추천의 탈락 사유도 형제가 쥔 선점을 남의 것과 가른다.
+func TestBulkLeaveTakesOnlyTheActingCardsClaimsInsideTheLock(t *testing.T) {
+	var armed atomic.Bool
+	var onNow func()
+	f := newOwnerSvc(t, WithClock(func() time.Time {
+		if armed.CompareAndSwap(true, false) {
+			onNow()
+		}
+		return time.Now()
+	}))
+
+	// a2 의 추천: x 는 형제 a1(주 트리 repo)이 쥐어 「같은 대화의 다른 카드」로 탈락하고 y 를 권한다. a2 가 y 를 집는다.
+	rec, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a2, SessionCC: "cc-x"})
+	if err != nil || rec.Item == nil || rec.Item.ID != "y" {
+		t.Fatalf("a2 의 추천: %+v %v", rec, err)
+	}
+	sibling := false
+	for _, r := range rec.Rejected {
+		if r.Item == "x" {
+			sibling = r.Reason == judge.RejectClaimedBySibling && strings.Contains(r.Detail, "워크트리 repo")
+		}
+	}
+	if !sibling {
+		t.Fatalf("추천이 형제의 선점을 형제로 안 갈랐다: %+v", rec.Rejected)
+	}
+	if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a2, SessionCC: "cc-x", ItemID: "y"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 일괄 놓기는 이 카드 것(x)만이다 - 형제가 쥔 y 는 그대로다.
+	if out, err := f.leave(f.devA, f.a1, "cc-x", ""); err != nil || strings.Join(out.Items, ",") != "x" {
+		t.Fatalf("a1 의 일괄 놓기: %+v %v", out, err)
+	}
+	if h := f.holder(t, "y"); h != f.a2 {
+		t.Fatalf("a1 의 일괄 놓기가 형제의 y 를 건드렸다: %q", h)
+	}
+
+	// a1 이 x 를 다시 쥔 뒤 일괄 놓기를 부르고, 그 시계 읽기(Tx 앞) 자리에서 a1 이 x 를 놓고 형제 a2 가 x 를 집는다. 대상을 잠금 밖에서 미리
+	// 골랐다면 Tx 안의 x 는 형제 것이라 주인 판정이 형제로 통과시켜 a2 의 x 를 푼다.
+	if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a1, SessionCC: "cc-x", ItemID: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	onNow = func() {
+		if _, err := f.leave(f.devA, f.a1, "cc-x", "x"); err != nil {
+			t.Errorf("끼움: a1 의 놓기: %v", err)
+		}
+		if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a2, SessionCC: "cc-x", ItemID: "x"}); err != nil {
+			t.Errorf("끼움: a2 의 집기: %v", err)
+		}
+	}
+	armed.Store(true)
+	if _, err := f.leave(f.devA, f.a1, "cc-x", ""); !refusedWith(err, "쥔 선점이 없다") {
+		t.Fatalf("끼움 뒤 a1 의 일괄 놓기가 「쥔 선점이 없다」가 아니다: %v", err)
+	}
+	if armed.Load() {
+		t.Fatal("끼움이 안 닿았다(시계를 안 읽었다)")
+	}
+	if h := f.holder(t, "x"); h != f.a2 {
+		t.Fatalf("끼움 뒤 형제가 집은 x 가 %q 다(a2 기대)", h)
+	}
+}
+
+// 같은 카드라도 /clear 전 대화의 늦은 요청(요청 cc 가 원장 cc 와 다르다)은 주인이 아니다 - pick 재개 · 묶음 pick · finish · leave 모두 요청
+// cc 를 판정에 싣는다. 대화를 안 밝힌 요청(옛 클라이언트)과 지금 대화는 같은 카드의 주인이다.
+func TestStaleConversationOnTheSameCardIsNotTheOwner(t *testing.T) {
+	f := newOwnerSvc(t)
+	var held *store.ClaimHeldError
+	if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a1, SessionCC: "cc-old", ItemID: "x"}); !errors.As(err, &held) ||
+		!held.SameCard || held.Sibling {
+		t.Fatalf("/clear 전 대화의 pick 재개가 같은 카드 거절이 아니다: %v", err)
+	}
+	if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a1, SessionCC: "cc-old", ItemIDs: []string{"x", "y"}}); err == nil {
+		t.Fatal("/clear 전 대화의 묶음 pick 이 지났다 - 묶음 구성원 판정이 요청 cc 를 잃었다")
+	}
+	if h := f.holder(t, "y"); h != "" {
+		t.Fatalf("거절된 묶음 pick 이 y 를 %q 로 집었다", h)
+	}
+	if _, err := f.s.Finish(f.devA, FinishInput{Project: "p", SessionID: f.a1, SessionCC: "cc-old", ItemID: "x",
+		Outcome: model.ItemDone, Title: "t", Body: "b"}); !errors.As(err, &held) || !held.SameCard {
+		t.Fatalf("/clear 전 대화의 finish 가 같은 카드 거절이 아니다: %v", err)
+	}
+	if _, err := f.leave(f.devA, f.a1, "cc-old", "x"); !refusedWith(err, "내 선점이 아니다") {
+		t.Fatalf("/clear 전 대화의 leave 가 거절이 아니다: %v", err)
+	}
+	if h := f.holder(t, "x"); h != f.a1 {
+		t.Fatalf("거절 뒤 선점이 %q 다", h)
+	}
+	for _, cc := range []string{"cc-x", ""} {
+		if res, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a1, SessionCC: cc, ItemID: "x"}); err != nil || res.Mode != PickResumed {
+			t.Fatalf("cc %q 의 같은 카드 재개: %+v %v", cc, res.Mode, err)
+		}
 	}
 }
 
@@ -167,18 +290,89 @@ func TestSiblingFinishLeavesTheOtherCardsLaneAndQueueRow(t *testing.T) {
 	if n := countRows(t, f.st, `SELECT count(*) FROM landing_queue WHERE id = $1 AND left_kind = 'finish'`, sib.RowID); n != 1 {
 		t.Fatalf("끝낸 카드(a2) 자신의 줄 행이 finish 로 안 닫혔다(id=%d)", sib.RowID)
 	}
-	if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'item.finish' AND session_id = $1 AND payload LIKE $2`,
-		f.a2, `%"holder_card":"`+f.a1+`"%`); n != 1 {
-		t.Fatalf("item.finish 에 쥔 카드(holder_card)가 안 실렸다: %d", n)
+	// 응답이 쥔 카드에 남은 레인 · 줄 행을 알리고, 같은 대화의 다른 카드가 아직 쥔 선점(이제 없다)을 「모름」이 아닌 빈 목록으로 낸다.
+	if res.HolderCard != f.a1 || len(res.HolderLanes) != 1 || !res.HolderQueued {
+		t.Fatalf("쥔 카드의 남은 것 = %q %v %v", res.HolderCard, res.HolderLanes, res.HolderQueued)
+	}
+	if res.ConversationHeld == nil || len(*res.ConversationHeld) != 0 {
+		t.Fatalf("같은 대화의 남은 선점 = %v", res.ConversationHeld)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM event f JOIN event c ON c.kind = 'item.claim' AND c.session_id = $2
+		AND c.payload::jsonb->>'item' = 'x' AND c.payload::jsonb->>'claimed_at' = f.payload::jsonb->'holder'->>'at'
+		WHERE f.kind = 'item.finish' AND f.session_id = $1 AND f.payload::jsonb->'holder'->>'card' = $2`, f.a2, f.a1); n != 1 {
+		t.Fatalf("item.finish 에 쥔 선점의 회차가 안 실렸다: %d", n)
 	}
 	if h, err := f.st.ClaimHolderAt(context.Background(), "p", "x", time.Now()); err != nil || h != "" {
 		t.Fatalf("형제의 finish 뒤 이력 재구성이 선점을 못 닫았다: holder=%q %v", h, err)
 	}
 }
 
+// 물은 차례 관문의 선점 행 마무리(PassHolder)도 같은 주인 판정이다(store.Tx.AskerGateInputOn 의 계정 칸 · fillGate 의 쥔 카드 행): 다른
+// 기기의 조정 대화가 물은 차례 카드를 a1 이 쥐고 있으면, 형제 a2 의 finish 는 PassHolder 로 지나고 같은 cc 글의 a4 · b1 은
+// 409 asker_only 다. 관문이 「남」이라 하고 FinishItemAs 가 「주인」이라 하는 갈림이 생기면 형제의 finish 가 막힌다.
+func TestAskerGatePassesTheSiblingsCloseOfTheConversationsClaim(t *testing.T) {
+	f := newOwnerSvc(t)
+	var mu sync.Mutex
+	var verdicts []judge.GateVerdict
+	f.s.gateSeen = func(_ judge.GateInput, v judge.GateVerdict) {
+		mu.Lock()
+		verdicts = append(verdicts, v)
+		mu.Unlock()
+	}
+	// 물은 대화 q1: 같은 계정의 다른 기기 m-a2 에서 사람이 연 조정 대화(띄움 관측 attended - judge.AskerFit)
+	yes := true
+	q, err := f.s.OpenSession(f.devA2, OpenSessionInput{Project: "p", MachineID: "claimed", Hostname: "h", Worktree: "/w/q",
+		CCSessionID: "cc-q", Harness: model.HarnessClaude, Attended: &yes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q1 := q.Session
+	addItem(t, f.s, "p", "g", nil, nil)
+	if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a1, SessionCC: "cc-x", ItemID: "g"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.SetLabels(f.devA2, LabelInput{Project: "p", SessionID: q1.ID, SessionCC: "cc-q", ItemID: "g",
+		Add: []string{judge.StatusHuman}}); err != nil {
+		t.Fatalf("q1 의 물음: %v", err)
+	}
+	if err := f.s.Beat(f.devA2, q1.ID, model.SignalPrompt, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, c := range map[string]struct {
+		ctx     context.Context
+		session string
+	}{"같은 계정의 다른 기기": {f.devA2, f.a4}, "다른 계정 · 다른 기기": {f.devB, f.b1}} {
+		_, err := f.s.Finish(c.ctx, FinishInput{Project: "p", SessionID: c.session, SessionCC: "cc-x", ItemID: "g",
+			Outcome: model.ItemDone, Title: "t", Body: "b"})
+		asAskerOnly(t, name+" 의 finish", err)
+	}
+	if h := f.holder(t, "g"); h != f.a1 {
+		t.Fatalf("거절 뒤 g 의 선점이 %q 다", h)
+	}
+	mu.Lock()
+	verdicts = nil
+	mu.Unlock()
+	if _, err := f.s.Finish(f.devA, FinishInput{Project: "p", SessionID: f.a2, SessionCC: "cc-x", ItemID: "g",
+		Outcome: model.ItemDone, Title: "g 끝", Body: "형제 카드가 끝낸다"}); err != nil {
+		t.Fatalf("형제 a2 의 finish 가 관문에 막혔다: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(verdicts) != 1 || verdicts[0].Kind != judge.PassHolder {
+		t.Fatalf("형제 a2 의 finish 관문 판정 = %+v (PassHolder 하나 기대)", verdicts)
+	}
+}
+
 // 배너(OpenSession)와 보드의 「같은 대화의 다른 카드가 쥔 선점」은 별도 칸이다 - res.Claims(fd close · 종료 훅 가드가 쓰는 카드 단위)는 그대로다.
+// 같은 기기 · 같은 cc 라도 계정 없이 연 카드(옛 원장 · 전이 주체)의 선점은 형제가 아니다 - SQL 이 아닌 주인 판정이 거른다.
 func TestBannerAndBoardShowTheConversationsClaimsApartFromTheCards(t *testing.T) {
 	f := newOwnerSvc(t)
+	bare, _, err := f.st.OpenSessionAs(context.Background(), "p", "m-a", "/w/bare", "cc-x", "", model.HarnessClaude, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawExec(t, f.st, `INSERT INTO claim(project, item_id, session_id, at) VALUES ('p', 'y', '`+bare.ID+`', '2026-01-01T00:00:00.000000Z')`)
 
 	re := f.open(t, f.devA, f.wt)
 	if len(re.Claims) != 0 {
@@ -199,7 +393,7 @@ func TestBannerAndBoardShowTheConversationsClaimsApartFromTheCards(t *testing.T)
 	for _, c := range view.Sessions {
 		marked[c.View.Session.ID] = c.SameOwner
 	}
-	if !marked[f.a1] || marked[f.b1] || marked[f.a4] || marked[f.a2] {
+	if !marked[f.a1] || marked[f.b1] || marked[f.a4] || marked[f.a2] || marked[bare.ID] {
 		t.Fatalf("보드의 같은 주인 표지 = %v (a1 만 기대)", marked)
 	}
 	view, err = f.s.Board(f.devB, "p", BoardOptions{Self: f.b1})

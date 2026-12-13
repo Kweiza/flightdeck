@@ -86,10 +86,32 @@ func ShortID(id string) string {
 
 // ConversationClaimsLine 은 같은 대화의 다른 카드가 쥔 선점 한 줄이다(service.SessionResult.ConversationClaims - 세션 시작 배너 · fd open ·
 // 압축 초안이 같은 줄을 낸다). 없으면 빈 글이다(못 읽은 것은 Failures 의 conversation-claims 가 말한다). 순수 함수다.
+//
+// ★ 「여기서 finish · leave 한다」는 이 카드의 프로젝트 것에만 붙인다. 다른 프로젝트의 선점은 대상 프로젝트 관문(워크스페이스 명부)이
+// 이 카드의 좌표로 거절할 수 있어 그 프로젝트를 지목(`--project`)하라고만 적는다.
 func ConversationClaimsLine(cs []store.ConversationClaim) string {
-	if len(cs) == 0 {
-		return ""
+	var here, away []store.ConversationClaim
+	for _, c := range cs {
+		if c.OtherProject() {
+			away = append(away, c)
+		} else {
+			here = append(here, c)
+		}
 	}
+	var parts []string
+	if len(here) > 0 {
+		parts = append(parts, "같은 대화의 다른 카드가 쥔 선점(주인은 이 대화다 - 여기서 finish · leave 한다, pick 재개는 그 카드에서): "+
+			conversationClaimList(here))
+	}
+	if len(away) > 0 {
+		parts = append(parts, "같은 대화의 다른 카드가 다른 프로젝트에서 쥔 선점(그 프로젝트를 --project 로 지목해 다룬다): "+
+			conversationClaimList(away))
+	}
+	return strings.Join(parts, "\n")
+}
+
+// conversationClaimList 는 같은 대화 선점 목록의 표기다: 항목(집은 카드 앞자리 · 워크트리 끝 이름)을 빈칸으로 잇는다. 순수 함수다.
+func conversationClaimList(cs []store.ConversationClaim) string {
 	parts := make([]string, 0, len(cs))
 	for _, c := range cs {
 		where := ShortID(c.Card)
@@ -98,7 +120,7 @@ func ConversationClaimsLine(cs []store.ConversationClaim) string {
 		}
 		parts = append(parts, fmt.Sprintf("%s(%s)", c.Label, where))
 	}
-	return "같은 대화의 다른 카드가 쥔 선점(주인은 이 대화다 - 여기서 finish · leave 한다): " + strings.Join(parts, " ")
+	return strings.Join(parts, " ")
 }
 
 // FormatFreshness 는 파생 신선도 한 줄이다. 순수 함수다.
@@ -2461,19 +2483,45 @@ func RenderFinish(r service.FinishResult) string {
 	// 표면이 하나도 없었고, schema.sql 에는 만료가 없고 세션이 닫혀도 선점이 안
 	// 풀리므로 그 2건은 **사람이 강제로 풀 때까지 아무도 못 집는다.**
 	// 여기서 침묵하면 그 상태가 만들어지는 것을 아무도 모른 채 지나간다.
+	//
+	// ★ 「남은 선점이 없다」는 이 카드 것(StillHeld)과 같은 대화의 다른 카드 것(ConversationHeld) 둘 다 빈 목록일 때만 말한다 - 주 트리에서
+	// 묶음을 집고 워크트리 카드로 하나를 끝낸 대화는 이 카드 몫이 0건이어도 다른 카드에 선점이 남는다.
 	switch {
 	case r.StillHeld == nil:
 		// nil 은 "0건"이 아니다 — 조회가 실패했거나 서버 판이 이 축을 안 낸다.
 		b.WriteString("이 세션이 아직 쥔 다른 항목이 있는지는 이 응답이 못 읽었다 — " +
 			"`fd status` 로 확인해라(있는데 안 닫으면 아무도 그것을 못 집는다).\n")
-	case len(*r.StillHeld) == 0:
+	case len(*r.StillHeld) == 0 && r.ConversationHeld == nil:
+		b.WriteString("이 카드가 쥔 항목은 이제 0건이다 — 같은 대화의 다른 카드가 쥔 선점은 이 응답이 못 읽었다(`fd status` 로 확인해라).\n")
+	case len(*r.StillHeld) == 0 && len(*r.ConversationHeld) == 0:
 		b.WriteString("이 세션이 쥔 항목은 이제 0건이다 — 남은 선점이 없다.\n")
+	case len(*r.StillHeld) == 0:
+		b.WriteString("이 카드가 쥔 항목은 이제 0건이다.\n")
 	default:
 		fmt.Fprintf(&b, "★ 이 세션이 **아직 쥐고 있는** 항목 %d건: %s\n",
 			len(*r.StillHeld), strings.Join(*r.StillHeld, ", "))
 		b.WriteString("  finish 는 항목 하나만 닫는다 — 항목마다 자기 판단이 필요하기 때문이다. " +
 			"위 항목들은 여전히 이 세션의 선점이라 **남이 못 집는다.** " +
 			"각각 finish 로 닫거나, 안 할 거면 그 판단을 남기고 닫아라.\n")
+	}
+	if r.ConversationHeld != nil && len(*r.ConversationHeld) > 0 {
+		fmt.Fprintf(&b, "★ 같은 대화의 다른 카드가 **아직 쥐고 있는** 항목 %d건: %s\n", len(*r.ConversationHeld),
+			conversationClaimList(*r.ConversationHeld))
+		b.WriteString("  주인은 이 대화다 — 같은 프로젝트 것은 이 카드에서 finish · leave 로 닫는다(pick 재개는 카드마다다).\n")
+	}
+	// 남은 것의 글은 셋 중 하나로 고정한다 - 레인 이름만 끼우는 자리라 영어 표(lang 의 catalog)가 줄 전체를 한 규칙으로 옮긴다.
+	if r.HolderCard != "" && (len(r.HolderLanes) > 0 || r.HolderQueued) {
+		var left string
+		switch lanes := strings.Join(r.HolderLanes, ", "); {
+		case lanes != "" && r.HolderQueued:
+			left = "레인 " + lanes + " · 랜딩 줄 행이"
+		case lanes != "":
+			left = "레인 " + lanes + " 이"
+		default:
+			left = "랜딩 줄 행이"
+		}
+		fmt.Fprintf(&b, "★ 이 선점을 집은 같은 대화의 다른 카드 %s 에 %s 남았다 — 자원 · 줄은 카드 단위라 이 finish 가 놓지 않는다. "+
+			"그 카드에서 `fd land --leave \"사유\"` 로 놓아라.\n", ShortID(r.HolderCard), left)
 	}
 	// 문장이 조건부인 이유: 중복 id 후속은 트랜잭션 밖으로 빠졌다(finish.go 의 ② 주석).
 	// 넷이 한 트랜잭션이라고 그대로 적으면 그 응답에서만 거짓이 된다.

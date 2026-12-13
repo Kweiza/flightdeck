@@ -5,14 +5,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// 형제 카드 선점 조회의 **조인 축 셋**을 각각 잠근다.
+// siblingOwner 는 카드들을 계정 acc-1 이 연 카드로 적고 그 계정의 기기 m1 주체 몫을 낸다. 「같은 대화」는 선점 주인 판정 하나다
+// (judge.OwnerWriter.Owner - 한 계정의 한 기기 토큰 안 같은 원장 cc). 계정 없이 연 카드(전환 단계)는 형제가 아니다.
+func siblingOwner(t *testing.T, s *Store, ids ...string) judge.OwnerAuth {
+	t.Helper()
+	if pgCount(t, s, `SELECT count(*) FROM account WHERE id = 'acc-1'`) == 0 {
+		addAccount(t, s, "acc-1", auth.RoleAdmin)
+	}
+	for _, id := range ids {
+		pgExec(t, s, `UPDATE session SET account_id = 'acc-1' WHERE id = ?`, id)
+	}
+	return judge.OwnerAuth{Account: "acc-1", Machine: "m1"}
+}
+
+// 형제 카드 선점 조회의 **축**을 각각 잠근다: 프로젝트(이 읽기의 범위), 기계 · 대화(cc), 그리고 그 카드를 연 계정.
 //
-// ★ 왜 축마다 시험이 필요한가. 대화는 (project, machine_id, cc_session_id) 로 정의했는데,
-// 축 하나를 빼도 시험이 안 죽으면 그 축은 근거 없이 넣은 것이다. 이 파일이 그 되돌림을
-// 미리 잠근다 — WHERE 절에서 축 하나를 지우면 대응하는 서브테스트 **하나만** 빨개져야 한다.
+// ★ 왜 축마다 시험이 필요한가. 축 하나를 빼도 시험이 안 죽으면 그 축은 근거 없이 넣은 것이다. 프로젝트 축은 SQL 의 범위 조건이라
+// 그것을 지우면 「프로젝트가 다르면 남이다」 하나가 빨개진다. 기계 · cc · 계정은 선점 주인 판정(judge.OwnerWriter.Owner)이 가르고 SQL 의
+// (기계, cc) 조건은 그 후보를 색인으로 좁힐 뿐이다 - 판정의 겹마다는 judge 표 시험이 따로 잠근다.
 //
 // 이 조회는 카드를 합치지 않는다. 카드 3중키도 claim 의 소유 축(session_id)도 그대로이고,
 // 넓히는 것은 **읽기 하나뿐**이다.
@@ -39,6 +54,7 @@ func TestSiblingClaimedItemsSeparatesEachJoinAxis(t *testing.T) {
 		item              string
 		wantSeenAsSibling bool
 		why               string
+		bare              bool
 	}{
 		{
 			name: "워크트리만 다르면 형제다", project: "p", machine: "m1",
@@ -60,12 +76,21 @@ func TestSiblingClaimedItemsSeparatesEachJoinAxis(t *testing.T) {
 			worktree: "/w/tree5", cc: "cc-B", item: "it-otherconversation", wantSeenAsSibling: false,
 			why: "WHERE 에서 s.cc_session_id 가 빠지면 배타 방벽이 통째로 사라진다 — 남의 작업이 내 선점처럼 보인다",
 		},
+		{
+			name: "계정 없이 연 카드는 남이다", project: "p", machine: "m1",
+			worktree: "/w/tree6", cc: "cc-A", item: "it-bare", wantSeenAsSibling: false, bare: true,
+			why: "형제는 한 계정의 한 기기 안에서만이다 — 전환 단계에 계정 없이 연 카드의 선점을 finish 는 거절하는데 처방이 「이 대화 것」으로 세면 규칙이 둘이 된다",
+		},
 	}
 
+	own := siblingOwner(t, s, me.ID)
 	for _, c := range cards {
 		sess, _, err := s.OpenSession(ctx, c.project, c.machine, c.worktree, c.cc, "", time.Time{})
 		if err != nil {
 			t.Fatalf("%s: 카드 등록 실패: %v", c.name, err)
+		}
+		if !c.bare {
+			siblingOwner(t, s, sess.ID)
 		}
 		if sess.ID == me.ID {
 			t.Fatalf("%s: 기준 카드와 같은 카드가 나왔다 — 3중키가 안 갈렸다", c.name)
@@ -80,7 +105,7 @@ func TestSiblingClaimedItemsSeparatesEachJoinAxis(t *testing.T) {
 		}
 	}
 
-	got, err := s.SiblingClaimedItems(ctx, "p", "m1", "cc-A", me.ID)
+	got, err := s.SiblingClaimedItems(ctx, "p", me.ID, own)
 	if err != nil {
 		t.Fatalf("형제 선점 조회 실패: %v", err)
 	}
@@ -124,7 +149,7 @@ func TestSiblingClaimedItemsExcludesMyOwnCard(t *testing.T) {
 		t.Fatalf("전제가 깨졌다 — 내 카드에 선점이 없다: %v", own)
 	}
 
-	got, err := s.SiblingClaimedItems(ctx, "p", "m1", "cc-A", me.ID)
+	got, err := s.SiblingClaimedItems(ctx, "p", me.ID, siblingOwner(t, s, me.ID))
 	if err != nil {
 		t.Fatalf("형제 선점 조회 실패: %v", err)
 	}
@@ -160,8 +185,9 @@ func TestSiblingClaimedItemsDropsAReleasedClaim(t *testing.T) {
 	if _, err := s.ClaimItem(ctx, "p", "it-x", sib.ID, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
+	own := siblingOwner(t, s, me.ID, sib.ID)
 	// 대조 전제: 반납 전에는 분명히 형제로 보인다.
-	if got, _ := s.SiblingClaimedItems(ctx, "p", "m1", "cc-A", me.ID); len(got) != 1 {
+	if got, _ := s.SiblingClaimedItems(ctx, "p", me.ID, own); len(got) != 1 {
 		t.Fatalf("전제가 깨졌다 — 살아 있는 형제 선점이 안 보인다: %v", got)
 	}
 
@@ -169,7 +195,7 @@ func TestSiblingClaimedItemsDropsAReleasedClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := s.SiblingClaimedItems(ctx, "p", "m1", "cc-A", me.ID)
+	got, err := s.SiblingClaimedItems(ctx, "p", me.ID, own)
 	if err != nil {
 		t.Fatalf("형제 선점 조회 실패: %v", err)
 	}
@@ -208,8 +234,9 @@ func TestSiblingReleasedItemsSeesOnlyThisTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	own := siblingOwner(t, s, me.ID, sib.ID)
 	// 방금 반납됐으므로 넉넉히 과거를 기준으로 하면 보인다.
-	recent, err := s.SiblingReleasedItems(ctx, "p", "m1", "cc-A", me.ID, time.Now().Add(-time.Hour))
+	recent, err := s.SiblingReleasedItems(ctx, "p", me.ID, own, time.Now().Add(-time.Hour))
 	if err != nil {
 		t.Fatalf("형제 반납 조회 실패: %v", err)
 	}
@@ -218,7 +245,7 @@ func TestSiblingReleasedItemsSeesOnlyThisTurn(t *testing.T) {
 	}
 
 	// 같은 반납을 미래 기준으로 물으면 안 보여야 한다 — 구간이 살아 있다는 증거다.
-	future, err := s.SiblingReleasedItems(ctx, "p", "m1", "cc-A", me.ID, time.Now().Add(time.Hour))
+	future, err := s.SiblingReleasedItems(ctx, "p", me.ID, own, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("형제 반납 조회 실패: %v", err)
 	}

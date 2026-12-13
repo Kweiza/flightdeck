@@ -1,11 +1,13 @@
 package service
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 형제 카드 축 — 한 대화가 카드 여러 장일 때 선점 판정이 무엇을 봐야 하는가.
@@ -42,8 +44,24 @@ func openSiblingCards(t *testing.T, s *Service, cc string) (cardA, cardB string)
 			"worktree %q 와 %q 가 한 좌표로 접혔다면 DESIGN §3(조상 트리 등록을 물려받지 않는다)이 무너진 것이다",
 			repo, wt)
 	}
+	ownCards(t, s, a.Session.ID, b.Session.ID)
 	return a.Session.ID, b.Session.ID
 }
+
+// ownCards 는 기기 m1 을 소유자 계정과 기기 토큰에 묶고 카드 ids 를 그 계정이 연 카드로 표시한다. 형제는 한 계정의 한 기기 안에서만
+// 선다(store.Tx.ClaimOwned - 계정 없이 연 카드나 주체 없는 부름에는 형제 축이 없다). 그 카드를 부르는 쪽은 siblingDev 로 부른다.
+func ownCards(t *testing.T, s *Service, ids ...string) {
+	t.Helper()
+	at := "'2026-01-01T00:00:00.000000Z'"
+	rawExec(t, s.st,
+		`INSERT INTO account(id, login, display_name, role, created_at) VALUES ('`+store.OwnerAccountID+`', 'owner', 'owner', 'admin', `+at+`)
+			ON CONFLICT (id) DO NOTHING`,
+		`UPDATE machine SET account_id = '`+store.OwnerAccountID+`', token_hash = 'th-m1' WHERE id = 'm1'`,
+		`UPDATE session SET account_id = '`+store.OwnerAccountID+`' WHERE id IN ('`+strings.Join(ids, "', '")+`')`)
+}
+
+// siblingDev 는 ownCards 가 묶은 기기 m1 의 주체다.
+func siblingDev() context.Context { return ownerDev(store.OwnerAccountID, "m1") }
 
 // TestSiblingWorktreeCardIsNotCalledUnclaimed 는 이 항목의 전부다 —
 // **형제 카드가 쥔 선점을 판정이 봐야 한다.**
@@ -60,7 +78,7 @@ func TestSiblingWorktreeCardIsNotCalledUnclaimed(t *testing.T) {
 	// 그 뒤 워크트리로 들어가 일한다. 훅은 그쪽 카드에 쓴다.
 	touchPathForPrescribeTest(t, st, cardB, "cmd/fd/hook.go")
 
-	res, err := svc.Prescriptions(ctx(), cardB)
+	res, err := svc.Prescriptions(siblingDev(), cardB)
 	if err != nil {
 		t.Fatalf("처방 실패: %v", err)
 	}
@@ -84,7 +102,7 @@ func TestUnclaimedFiresWhenNoSiblingHoldsAClaim(t *testing.T) {
 
 	touchPathForPrescribeTest(t, st, cardB, "cmd/fd/hook.go")
 
-	res, err := svc.Prescriptions(ctx(), cardB)
+	res, err := svc.Prescriptions(siblingDev(), cardB)
 	if err != nil {
 		t.Fatalf("처방 실패: %v", err)
 	}
@@ -115,7 +133,7 @@ func TestAnotherConversationsClaimDoesNotSilenceUnclaimed(t *testing.T) {
 
 	touchPathForPrescribeTest(t, st, cardB, "cmd/fd/hook.go")
 
-	res, err := svc.Prescriptions(ctx(), cardB)
+	res, err := svc.Prescriptions(siblingDev(), cardB)
 	if err != nil {
 		t.Fatalf("처방 실패: %v", err)
 	}
@@ -145,14 +163,14 @@ func TestSiblingFinishDoesNotLookLikeUnclaimedWork(t *testing.T) {
 	touchPathForPrescribeTest(t, st, cardB, "cmd/fd/hook.go")
 
 	// 규율대로 끝낸다 — MCP 로 가므로 카드 A 다.
-	if _, err := svc.Finish(ctx(), FinishInput{
+	if _, err := svc.Finish(siblingDev(), FinishInput{
 		Project: "p", SessionID: cardA, ItemID: "fd-x", Outcome: model.ItemDone,
 		Title: "끝냈다", Body: "무엇을 정했고 무엇을 기각했나",
 	}); err != nil {
 		t.Fatalf("finish 실패: %v", err)
 	}
 
-	res, err := svc.Prescriptions(ctx(), cardB)
+	res, err := svc.Prescriptions(siblingDev(), cardB)
 	if err != nil {
 		t.Fatalf("처방 실패: %v", err)
 	}
@@ -183,7 +201,7 @@ func TestSiblingClaimDoesNotTurnOnOutside(t *testing.T) {
 	// 이 카드는 그 선언 밖을 만진다 — 형제 경로를 기준으로 삼으면 여기서 outside 가 켜진다.
 	touchPathForPrescribeTest(t, st, cardB, "internal/store/item.go")
 
-	res, err := svc.Prescriptions(ctx(), cardB)
+	res, err := svc.Prescriptions(siblingDev(), cardB)
 	if err != nil {
 		t.Fatalf("처방 실패: %v", err)
 	}

@@ -135,8 +135,9 @@ func TestPrescribeEventRecordsSiblingAndWorkspaceAxesApart(t *testing.T) {
 	stranger := openSession(t, svc, "p", repo, repo, "cc-남", "남의 대화").Session.ID
 	touchPathForPrescribeTest(t, st, stranger, "cmd/fd/hook.go")
 	touchPathForPrescribeTest(t, st, card, "cmd/fd/hook.go")
+	ownCards(t, svc, card, sibling) // 형제는 한 계정의 한 기기 안에서만이다(store.Tx.ClaimOwned)
 
-	if _, err := svc.Prescriptions(ctx(), card); err != nil {
+	if _, err := svc.Prescriptions(siblingDev(), card); err != nil {
 		t.Fatalf("처방 실패: %v", err)
 	}
 

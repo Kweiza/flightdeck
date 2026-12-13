@@ -52,6 +52,26 @@ func TestClaimedStateStillReportsClaim(t *testing.T) {
 	}
 }
 
+// 같은 대화의 다른 카드(SiblingCards - 부른 주체에게 형제인 카드)가 쥔 선점은 남의 선점과 사유가 갈린다: 처방이 「남에게 묻기」가 아니라
+// 「그 카드에서 이어 하거나 이 카드에서 finish · leave」다. 형제 목록에 없는 카드의 선점은 그대로 남의 것이다.
+func TestSiblingClaimHasItsOwnRejection(t *testing.T) {
+	cands := []Candidate{
+		{Item: model.Item{Project: "p", ID: "sib", State: model.ItemClaimed}, ClaimedBy: "S1"},
+		{Item: model.Item{Project: "p", ID: "other", State: model.ItemClaimed}, ClaimedBy: "S3"},
+	}
+	_, rej := EligibleBundle(EligibleInput{Self: "S2", Candidates: cands, SiblingCards: map[string]string{"S1": "fd-x"}}, SiblingIndex{})
+	got := map[string]model.Rejection{}
+	for _, r := range rej {
+		got[r.Item] = r
+	}
+	if r := got["sib"]; r.Reason != RejectClaimedBySibling || !strings.Contains(r.Detail, "워크트리 fd-x") {
+		t.Errorf("형제 카드의 선점 사유 = %+v — %q 여야 한다", r, RejectClaimedBySibling)
+	}
+	if r := got["other"]; r.Reason != RejectClaimed {
+		t.Errorf("형제 아닌 카드의 선점 사유 = %+v — %q 여야 한다", r, RejectClaimed)
+	}
+}
+
 // state=claimed 인데 **선점 행이 없다**. rejectionsFor 의 ③ 축이 맡는 자리다.
 //
 // ★ 무엇이 깨지나. ③ 을 통째로 지워도 전 스위트가 초록이었다(실측). 위 두 시험은

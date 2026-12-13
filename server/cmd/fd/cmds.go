@@ -2018,18 +2018,20 @@ var followupLegacyKeys = []string{"blocks"}
 // (claim release 가 같은 규율을 적어 뒀다).
 func (a *App) leaveClaim(ctx context.Context, fromFlag, project string, itemIDs []string, reason string, out io.Writer) int {
 	a.cli.Flush(ctx)
-	sess, err := a.sessionID(ctx, fromFlag)
+	// 세션은 pick 과 같은 단서 대조로 정하고(requiredSession), 그 행을 방금 읽은 cc 를 대화 증명으로 싣는다 - 같은 대화의 다른 카드가 쥔
+	// 선점을 지목해 놓는 갈래는 서버가 그것을 밝힌 요청에만 연다(/clear 전 대화의 늦은 놓기가 새 대화의 형제 선점을 놓지 않게).
+	sess, err := a.requiredSession(ctx, fromFlag, "pick")
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("반납하지 못했다", err, nil))
 		return 1
 	}
-	a.cli.Session = sess
+	a.cli.Session = sess.ID
 	item := ""
 	if len(itemIDs) > 0 {
 		item = itemIDs[0]
 	}
 	res, err := a.cli.Write(ctx, CmdClaimLeave, claimLeavePath(), claimLeaveReq{
-		Project: project, SessionID: sess, ItemID: item, Reason: reason,
+		Project: project, SessionID: sess.ID, SessionCC: sess.CC, ItemID: item, Reason: reason,
 	})
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("반납하지 못했다", err, nil))

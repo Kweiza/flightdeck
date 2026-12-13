@@ -535,7 +535,11 @@ session) and this section, never by the notice text. Whatever the notice says (a
    session holds it or because it is the asking session's share (409 `asker_only`), skip it (it is theirs; two sessions must not do the same
    work). A card handed to another conversation on the board (409 `handed_off`) is let go too. That refusal releases nothing, so drop a claim you hold with `fd pick --leave` and a landing lane you hold with `fd land --leave`.
    `fd pick` a card you already hold too (a resume) - the asking conversation's resume acknowledges that turn's answers (another
-   session's resume does not). Comments on closed cards are read without claiming.
+   session's resume does not). A claim this conversation holds on another worktree card (within one device token - the banner's "claims held
+   by other cards of this conversation" line, the board's `+` cards) is this conversation's too: `finish` it here or drop it with
+   `fd pick <card id> --leave "reason"`. Resuming with `pick` is per card, so `fd pick <card id>` here is refused as "another card of this
+   conversation" - continue the work on that card. Release the lane and landing queue row on the card that queued. Comments on closed cards
+   are read without claiming.
 3. Handle as in "Where the coordinator reads": `finish` when confirmed (releases the claim), keep the claim with `status:running` to continue
    the work, or to ask a person again `--rm status:owner-done --add status:owner` then `fd claim release --item <card id> --reason "asked a person again"`
    (a held claim keeps the card in Running).

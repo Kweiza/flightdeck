@@ -75,11 +75,15 @@ land            queue for the landing lane → merge on your turn → land(resul
 
 **A claim belongs to the conversation.** There is one card per device · worktree · conversation, so picking on the main tree and then
 moving into the work worktree splits the card in two. The claim stays on the card that took it, but its owner is the conversation - finish it
-or `fd pick --leave <id>` from the worktree card, and a fresh `pick` resumes it. This holds only within one account on one device (the device
-token from `fd login`). The same conversation id on another device or another person's machine is someone else, and devices on the shared
-token (`FD_TOKEN`) or unauthenticated stay per card as before. The landing lane and queue row belong to the card that queued, so another card's
-`finish` does not release them. The session-start banner and `fd open` show "claims held by another card of this conversation" on a line of
-their own, and the board marks those cards with `+`. A `--cc-session` that differs from this window's session environment is refused.
+from the worktree card, or drop it with `fd pick <id> --leave "reason"`. Resuming with `pick` is per card: picking that item again on the
+worktree card is refused as "held by another card of this conversation", so continue the work on the card that took it. This holds only within
+one account on one device (the device token from `fd login`) and only between cards the ledger records under the same conversation. The same
+conversation id on another device or another person's machine is someone else, and devices on the shared token (`FD_TOKEN`) or
+unauthenticated stay per card as before (a card opened under an account is handled only with that account's device token, even for its own
+claim). The landing lane and queue row belong to the card that queued, so another card's `finish` does not release them, and the response says
+what is left on that card. The session-start banner and `fd open` show "claims held by another card of this conversation" on a line of their
+own (claims in other projects on another line), and the board marks those cards with `+`. A `--cc-session` that differs from this window's
+session environment is refused.
 
 Overlap, the landing lane, item states and activity signals are covered in [Concepts](docs/concepts.md).
 

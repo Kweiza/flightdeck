@@ -240,6 +240,9 @@ func claimLeavePath() string { return "/api/v1/claims/leave" }
 type claimLeaveReq struct {
 	Project   string `json:"project"`
 	SessionID string `json:"session_id"`
+	// SessionCC 는 이 놓기를 만든 대화다(그 세션 행을 방금 읽은 cc - writerRef). 같은 대화의 다른 카드가 쥔 선점을 지목해 놓는 갈래는
+	// 서버가 이것을 밝힌 요청에만 연다. 옛 서버는 모르는 칸을 버린다(카드 id 만 - 옛 동작).
+	SessionCC string `json:"session_cc,omitempty"`
 	ItemID    string `json:"item_id,omitempty"`
 	Reason    string `json:"reason"`
 }

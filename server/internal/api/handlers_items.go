@@ -384,6 +384,8 @@ func (s *server) serveReclaim(w http.ResponseWriter, r *http.Request, in service
 type claimLeaveRequest struct {
 	Project   string `json:"project"`
 	SessionID string `json:"session_id"`
+	// SessionCC 는 이 놓기를 만든 대화다(비면 밝히지 않음 - 같은 대화의 다른 카드가 쥔 선점을 놓는 갈래가 없다, service.LeaveInput).
+	SessionCC string `json:"session_cc"`
 	ItemID    string `json:"item_id"`
 	Reason    string `json:"reason" nul:"text"` // 왜 안 했나. **비면 service 가 거절한다**
 }
@@ -399,7 +401,7 @@ func (s *server) handleLeaveClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.svc.LeaveClaim(r.Context(), service.LeaveInput{
-		Project: req.Project, SessionID: strings.TrimSpace(req.SessionID),
+		Project: req.Project, SessionID: strings.TrimSpace(req.SessionID), SessionCC: req.SessionCC,
 		ItemID: strings.TrimSpace(req.ItemID), Reason: req.Reason,
 	})
 	if err != nil {

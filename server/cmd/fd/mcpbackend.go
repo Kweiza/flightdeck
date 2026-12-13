@@ -520,7 +520,7 @@ func (b *mcpBackend) LeaveClaim(ctx context.Context, in service.LeaveInput) (ser
 	b.app.cli.Session = in.SessionID
 	var res service.ClaimLeaveResult
 	raw, err := b.write(ctx, CmdClaimLeave, claimLeavePath(), claimLeaveReq{
-		Project: in.Project, SessionID: in.SessionID, ItemID: in.ItemID, Reason: in.Reason,
+		Project: in.Project, SessionID: in.SessionID, SessionCC: b.conversation(ctx, in.SessionID), ItemID: in.ItemID, Reason: in.Reason,
 	})
 	if err != nil {
 		return res, err
