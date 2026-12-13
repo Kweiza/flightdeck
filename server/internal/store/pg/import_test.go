@@ -285,7 +285,7 @@ func TestAdditionOfPicksOneBranch(t *testing.T) {
 		}
 		got = append(got, fmt.Sprintf("%d %s %d", st.To, branch, len(add.Indexes)))
 	}
-	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1", "26 칸 0", "27 칸 1", "28 표 0", "29 표 0", "30 칸 1", "31 표 0", "32 표 0", "33 표 0", "34 표 0", "35 칸 0", "36 표 0", "37 인덱스 1", "39 인덱스 1", "40 칸 0", "41 표 0", "42 인덱스 1", "43 표 0", "44 인덱스 1", "45 인덱스 2"}; !slices.Equal(got, want) {
+	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1", "26 칸 0", "27 칸 1", "28 표 0", "29 표 0", "30 칸 1", "31 표 0", "32 표 0", "33 표 0", "34 표 0", "35 칸 0", "36 표 0", "37 인덱스 1", "39 인덱스 1", "40 칸 0", "41 표 0", "42 인덱스 1", "43 표 0", "44 인덱스 1", "45 인덱스 3"}; !slices.Equal(got, want) {
 		t.Fatalf("더하기만 한 증분 %v(기대 %v)", got, want)
 	}
 	low := pg.Step{To: 21, SQL: "CREATE TABLE n21 (x text);"}

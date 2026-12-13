@@ -1,5 +1,5 @@
--- 045 · 세션 카드의 대화 표지를 세션으로, 채팅 답 엇갈림을 항목으로 찾는다 (schema_version 44 → 45). 인덱스 둘만 더한다 - 표 · 칸 · 행은
--- 그대로다.
+-- 045 · 세션 카드의 대화 표지를 세션으로 · 끝난 대화의 미확인 표지를 프로젝트로, 채팅 답 엇갈림을 항목으로 찾는다 (schema_version 44 → 45).
+-- 인덱스 셋만 더한다 - 표 · 칸 · 행은 그대로다.
 --
 -- ★ 진행 화면 세션 줄의 대화 표지 읽기(store 의 SessionMarksOf - 그 세션 · 지금 대화의 질문 표지 · 연결할 카드 미확인 · 사람 손 판정 ·
 --   최근 소유자 지시)가 event_session_mark_by_session 을 탄다: (세션, 종류, 대화) 범위의 끝 몇 행이다. 세션의 박동은 훅마다 쌓이므로 세션
@@ -11,6 +11,9 @@
 -- ★ 식은 이 네 종류의 쓰기마다 payload 를 JSON 으로 푼다 - 문서가 아니거나 어느 글에든 \u0000 이 있으면 그 쓰기가 실패한다. 업무 쓰기는
 --   원장 칸 관문(store 의 cellgate - event.payload 는 JSON 칸이다)이 문서가 아닌 값 · 짝 없는 서로게이트 · 키의 U+0000 을 거절하고 글 값의
 --   \u0000 을 바꿔 넣은 뒤에 닿는다(pg.Cell - 이관도 같은 함수). 시험: store 의 TestSessionMarkNULPassesTheCCIndex · service 의 TestSessionMarkWritesSurviveTheCCIndex.
+-- ★ 진행 화면의 「끝난 대화의 연결할 카드 미확인」 읽기(store 의 EndedUnlinkedSessions - 창(2시간) 밖으로 나간 세션의 미확인 창(7일) 안
+--   표지)가 event_unlinked_by_project 를 탄다: (프로젝트, 시각 하한) 범위다. (project, kind, id) 범위는 그 프로젝트의 미확인 이력 전부를,
+--   (kind, at) 범위는 남의 프로젝트의 창까지 훑는다. 계획 시험: store 의 planUnlinkedByProject.
 -- ★ 카드 상세의 「답 엇갈림」 읽기(store 의 AnswerFactsOf - 카드의 차례 진입 뒤 마지막 item.answer_conflict)가 event_answer_conflict_by_item 을
 --   탄다. 042 · 044 와 같은 꼴이다.
 -- ★ 내림(45 → 44)은 기록을 잃지 않는다 - 44 는 이 표지를 읽지 않고, 엇갈림 기록은 그대로 남는다(색인만 걷힌다).
@@ -18,3 +21,4 @@
 
 CREATE INDEX event_session_mark_by_session ON event(session_id, kind, md5(payload::json ->> 'cc'), id) WHERE kind IN ('session.ask_mark', 'session.unlinked', 'session.human', 'session.prompt_head');
 CREATE INDEX event_answer_conflict_by_item ON event(project, (payload::json ->> 'item'), id) WHERE kind = 'item.answer_conflict';
+CREATE INDEX event_unlinked_by_project ON event(project, at) WHERE kind = 'session.unlinked';

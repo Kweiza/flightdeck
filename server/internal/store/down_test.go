@@ -45,7 +45,7 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 	}
 	wantIdx := []string{"event_by_project_kind", "event_human_turn_by_item", "item_by_subproject_pin", "item_by_parent", "session_launched",
 		"session_by_conversation", "event_asker_handoff_by_item", "event_answer_candidate_by_item", "event_answer_reaffirm_by_item", "event_session_mark_by_session",
-		"event_answer_conflict_by_item"}
+		"event_answer_conflict_by_item", "event_unlinked_by_project"}
 	wantCols := []string{"item.subproject_pin", "project_subproject_revision.pinned_open", "project_subproject_revision.pinned_closed",
 		"session.launch_rel", "session.attended", "item.parent_project", "item.parent_id",
 		"session.launched_at", "session.launched_rel", "session.launched_attended",

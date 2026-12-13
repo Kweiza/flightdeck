@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/board"
@@ -165,7 +164,7 @@ type markField struct {
 // 표지 요청의 결과 갈래다.
 const (
 	markSent  = iota // 적혔다(또는 이미 적힌 것의 재생)
-	markDrop         // 다시 보내도 안 적힌다(꼴 거절 · 그 대화가 세션 행을 떠남) - 올린 것으로 친다
+	markDrop         // 다시 보내도 안 적힌다(꼴 거절 · 그 대화가 세션 행을 떠남 · 세션 행 없음 · 남의 기기 행 · 이미 다른 행에 적힘) - 올린 것으로 친다
 	markRetry        // 결과 모름 · 서버 실패 - 다음 자식이 다시
 	markStop         // 서버에 표지 경로가 없다(옛 판으로 내림) - 이번 실행은 그만
 )
@@ -273,9 +272,13 @@ func keepUnlinked(d *privDir, seqs []string) []string {
 	return out
 }
 
-// postMark 는 표지 하나를 보낸다. 멱등 키는 (세션, 대화, 종류, 표지 이름)에서 짓는다 - 같은 표지의 재시도는 같은 키다.
+// postMark 는 표지 하나를 보낸다. 멱등 키는 (대화, 종류, 표지 이름)에서 짓는다 - 같은 표지의 재시도는 같은 키다. 세션 id 는 키에 넣지
+// 않는다: 같은 표지가 세션 행 둘로 갈 수 있다(같은 대화가 다른 워크트리 · 기기에서 세션 행을 또 열었을 때 - 자식은 지금 대화로 연 행에,
+// 기기 훑기는 표지에 적힌 행에 보낸다). 키가 같으면 먼저 닿은 행 하나에만 한 번 남고, 다른 행으로 간 같은 표지는 경로가 달라 409
+// idempotency_conflict 로 거절된다 - 이미 적힌 표지라 버린다(markDrop). 같은 번호의 미확인 표지를 덮어쓴 뒤(까닭이 바뀜) 다시 보낸 것도 같다
+// (먼저 적힌 것이 남는다).
 func (s *settler) postMark(ctx context.Context, session, kind, ident string, f markField) int {
-	sum := sha256.Sum256([]byte(strconv.Itoa(len(session)) + ":" + session + "\x00" + f.CC + "\x00" + kind + "\x00" + ident))
+	sum := sha256.Sum256([]byte(f.CC + "\x00" + kind + "\x00" + ident))
 	_, _, err := s.a.cli.do(ctx, http.MethodPost, "/api/v1/sessions/"+urlPath(session)+"/signals", markBody{Kind: kind, Mark: f},
 		"fd-mark-"+hex.EncodeToString(sum[:])[:24])
 	if err == nil {
@@ -287,7 +290,12 @@ func (s *settler) postMark(ctx context.Context, session, kind, ident string, f m
 	}
 	switch {
 	case ae.Status == http.StatusBadRequest && ae.Code == service.CodeBadMark,
-		ae.Status == http.StatusConflict && ae.Code == service.CodeCCChanged:
+		ae.Status == http.StatusConflict && ae.Code == service.CodeCCChanged,
+		ae.Status == http.StatusConflict && ae.Code == service.CodeIdempotencyConflict,
+		// 세션 행이 없어졌거나(404 not_found) 이 기기 것이 아니다(403 session_not_yours) - 다시 보내도 안 적힌다. 기기 훑기는 표지에 적힌
+		// 행으로만 보내므로 버리지 않으면 매 훑기가 같은 거절로 예산을 쓴다.
+		ae.Status == http.StatusNotFound && ae.Code == "not_found",
+		ae.Status == http.StatusForbidden && ae.Code == "session_not_yours":
 		s.a.log.Info("settle: 대화 표지를 버렸다", "event", "session.mark", "shape", ae.Code)
 		return markDrop
 	case ae.Status == http.StatusNotFound && (ae.Code == judge.NoRouteCode || ae.Code == ""),

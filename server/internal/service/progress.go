@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -164,11 +166,12 @@ func (s *Service) Progress(ctx context.Context, project string) (ProgressView, e
 	}
 
 	coord, coordIDs := s.progressCoordinator(ctx, project, d)
-	rows, err := s.progressRows(ctx, bv, snap, coordIDs)
+	convs, ended := s.progressConversations(ctx, project, bv, now, d)
+	rows, err := s.progressRows(ctx, bv, snap, slices.Concat(coordIDs, ended))
 	if err != nil {
 		return ProgressView{}, err
 	}
-	list, facts, cards, footless := progressFacts(bv, snap, rows, s.progressConversations(ctx, bv, now, d))
+	list, facts, cards, footless := progressFacts(bv, snap, rows, convs, ended)
 	view.Footless = footless
 	view.People = board.ProgressTree(list, cards, accounts)
 	view.Claims = s.progressClaims(ctx, project, snap, facts)
@@ -198,18 +201,57 @@ func (s *Service) Progress(ctx context.Context, project string) (ProgressView, e
 // axisConversation 은 세션 줄 대화 표지의 파생 축이다(못 읽으면 표지를 모른다 - 「표지 없음」이 아니다).
 const axisConversation = "conversation"
 
-// progressConversations 는 창 안 세션마다 지금 대화(세션 행의 cc)의 표지다(store.SessionMarksOf). 못 읽으면 실패 한 줄(conversation)과 nil 이다.
-func (s *Service) progressConversations(ctx context.Context, bv BoardView, now time.Time, d *derive) map[string]*board.ProgressConversation {
+// progressConversations 는 진행 줄의 대화 표지다(store.SessionMarksOf): 창 안 세션마다 지금 대화(세션 행의 cc)의 표지, 그리고 창 밖 세션 가운데
+// 미확인 창(board.ConvUnlinkedWindow) 안에 지금 대화의 「연결할 카드 미확인」 표지를 가진 것(ended - 늦은 표지 순)의 그 표지만
+// (endedConversation). 끝난 대화의 미확인 표지는 정산 자식 · 기기 훑기가 늦게 올리므로 그 세션은 대개 창 밖이다 - 창 안 세션만 읽으면
+// 보드에 끝내 안 보인다. 표지는 활동이 아니다: ended 세션도 창 판정은 그대로(창 밖 줄)다. 못 읽으면 실패 한 줄(conversation)이고 읽은
+// 데까지만 싣는다. ended 가 상한을 넘으면 그 사실을 한 줄 남긴다(안 보임 ≠ 없음).
+func (s *Service) progressConversations(ctx context.Context, project string, bv BoardView, now time.Time, d *derive) (
+	map[string]*board.ProgressConversation, []string) {
 	convs := make([]store.SessionConv, 0, len(bv.Sessions))
+	inSpan := make([]string, 0, len(bv.Sessions))
 	for _, c := range bv.Sessions {
 		convs = append(convs, store.SessionConv{Session: c.View.Session.ID, CC: c.View.Session.CCSessionID})
+		inSpan = append(inSpan, c.View.Session.ID)
 	}
 	out, err := s.st.SessionMarksOf(ctx, convs, now)
 	if err != nil {
 		d.fail(axisConversation, err)
+		return nil, nil
+	}
+	late, more, err := s.st.EndedUnlinkedSessions(ctx, project, inSpan, now, progressEndedMax)
+	if err != nil {
+		d.fail(axisConversation, err)
+		return out, nil
+	}
+	if more {
+		d.note(axisConversation, fmt.Sprintf("끝난 대화의 연결할 카드 미확인이 세션 %d개를 넘는다 - 늦은 %d개만 싣는다", progressEndedMax, progressEndedMax))
+	}
+	marks, err := s.st.SessionMarksOf(ctx, late, now)
+	if err != nil {
+		d.fail(axisConversation, err)
+		return out, nil
+	}
+	var ended []string
+	for _, c := range late {
+		if conv := endedConversation(marks[c.Session]); conv != nil {
+			out[c.Session] = conv
+			ended = append(ended, c.Session)
+		}
+	}
+	return out, ended
+}
+
+// progressEndedMax 는 진행 화면에 싣는 「끝난 대화의 미확인」 세션 수다.
+const progressEndedMax = 50
+
+// endedConversation 은 창 밖 세션의 대화 표지에서 「연결할 카드 미확인」만 남긴 것이다(없으면 nil). 질문 대기 · 소유자 지시 · 사람 손은 그
+// 대화의 **지금** 상태라 끝난 대화에는 그리지 않는다. 순수 함수다.
+func endedConversation(c *board.ProgressConversation) *board.ProgressConversation {
+	if c == nil || c.Unlinked == nil {
 		return nil
 	}
-	return out
+	return &board.ProgressConversation{Unlinked: c.Unlinked, Heads: []board.ConvHead{}}
 }
 
 // progressRows 는 진행 줄에 필요한 세션 칸(기기 · 계정 · 신호 · 상태)이다: 스냅숏에 든 것(선점 · 띄운 세션)에 창 안 세션 · 조정 세션을
@@ -247,9 +289,11 @@ func (s *Service) addSessions(ctx context.Context, rows map[string]store.BoardSe
 	return nil
 }
 
-// progressFacts 는 진행 묶음(board.ProgressTree)의 입력이다: 세션 줄(창 안 → 창 밖 선점 → 선점 · 띄운 세션 순으로 처음 본 것), 그 표,
+// progressFacts 는 진행 묶음(board.ProgressTree)의 입력이다: 세션 줄(창 안 → 창 밖 선점 → 끝난 대화의 미확인(ended) → 선점 · 띄운 세션 순으로
+// 처음 본 것), 그 표,
 // 열린 · 선점 카드, 창 안인데 발자국이 없는 세션 id. 순수 함수다.
-func progressFacts(bv BoardView, snap store.BoardSnapshot, rows map[string]store.BoardSession, convs map[string]*board.ProgressConversation) (
+func progressFacts(bv BoardView, snap store.BoardSnapshot, rows map[string]store.BoardSession, convs map[string]*board.ProgressConversation,
+	ended []string) (
 	[]board.ProgressSessionFacts, map[string]board.ProgressSessionFacts, []board.ProgressCardFacts, []string) {
 	facts := map[string]board.ProgressSessionFacts{}
 	order := []string{}
@@ -275,6 +319,14 @@ func progressFacts(bv BoardView, snap store.BoardSnapshot, rows map[string]store
 		}
 		f := sessionFacts(rows[v.Session.ID], v.Session.ID, spanOf(false))
 		f.Label, f.State, f.BlockedWhy = v.Session.Label, string(v.Session.State), v.Session.BlockedWhy
+		put(f)
+	}
+	for _, id := range ended { // 끝난 대화의 미확인 표지를 가진 창 밖 세션 - 창 밖 줄 그대로에 그 표지만 싣는다
+		f, ok := facts[id]
+		if !ok {
+			f = sessionFacts(rows[id], id, spanOf(false))
+		}
+		f.Conversation = convs[id]
 		put(f)
 	}
 	cards := make([]board.ProgressCardFacts, 0, len(snap.Items))

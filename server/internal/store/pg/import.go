@@ -414,6 +414,8 @@ var addedIndexes = map[string]AddedIndex{
 	"event_session_mark_by_session": {Table: "event",
 		Def: `CREATE INDEX event_session_mark_by_session ON public.event USING btree (session_id, kind, md5(((payload)::json ->> 'cc'::text)), id) ` +
 			`WHERE (kind = ANY (ARRAY['session.ask_mark'::text, 'session.unlinked'::text, 'session.human'::text, 'session.prompt_head'::text]))`},
+	"event_unlinked_by_project": {Table: "event",
+		Def: `CREATE INDEX event_unlinked_by_project ON public.event USING btree (project, at) WHERE (kind = 'session.unlinked'::text)`},
 	"event_answer_conflict_by_item": {Table: "event",
 		Def: `CREATE INDEX event_answer_conflict_by_item ON public.event USING btree (project, (((payload)::json ->> 'item'::text)), id) ` +
 			`WHERE (kind = 'item.answer_conflict'::text)`},

@@ -854,8 +854,8 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 			return true
 		}
 	}
-	// 보드 · 다른 대화가 먼저 고른 카드면 서버가 엇갈림으로 남겼다 - 채팅 답 정산과 같은 한 줄을 다음 UPS 가 대화에 알린다(이 실행의 엇갈림을
-	// 모아 한 번 - 질문 여럿이 한 답 번호를 나눈다). 써졌는지 모름이 정해졌으면 그 즉시 「연결할 카드 미확인」 표지를 남긴다(askqWriteUnlinked -
+	// 보드 · 다른 대화가 먼저 고른 카드면 서버가 엇갈림으로 남겼다 - 채팅 답 정산과 같은 한 줄을 다음 UPS 가 대화에 알린다(카드마다 줄 파일
+	// 하나 - noteConflicts). 써졌는지 모름이 정해졌으면 그 즉시 「연결할 카드 미확인」 표지를 남긴다(askqWriteUnlinked -
 	// 보존 기한까지 기다리지 않는다).
 	var conflicts turnSettled
 	defer func() {
@@ -1102,7 +1102,8 @@ func (s *settler) saveAskqBody(d *privDir, id string, i int, is *askqItemState) 
 // 것), 동작 없음과 끝 까닭(쓰기 0), 빈 까닭(결과 모름 - 스냅숏을 못 읽음 · 목록 상한에 잘려 안 보임).
 //
 //   - 카드는 열린 물음 · 대기열 인수 후보 · 최근 고름(보드 · 다른 대화가 먼저 골라 닫힌 카드)에서 찾는다 - 최근 고름의 카드에 보낸 답은
-//     서버가 엇갈림(conflict)으로 남긴다(보드 [정정]의 재료). 세 목록 어디에도 없고 잘림도 없을 때만 gone 이다.
+//     서버가 엇갈림(conflict)으로 남긴다(보드 [정정]의 재료). 세 목록 어디에도 없고 잘림도 없을 때만 gone 이다 - 그것도 기록의 처음 번호
+//     (카드를 연 가장 이른 때) 뒤 최근 고름 창 안일 때만이고, 창을 넘었으면 unknown(써졌는지 모름 - 표지)이다.
 //   - 도구가 보여 준 물음이 지금 카드의 물음이어야 한다(askqShown): 물음 지문은 질문 기록으로 다시 지은 값, 차례 · 세대는 처음 본 값
 //     (askqSeen)과 같아야 한다. 다르면 changed(쓰기 0) - 도구 창이 떠 있는 동안 카드의 질문 · 설명이 고쳐졌거나 다시 물었다.
 //   - 가를 수 없는 답(Ambiguous)은 ambiguous(쓰기 0).
@@ -1124,8 +1125,10 @@ func (s *settler) askqAct(ctx context.Context, rec askqRecord, i int, it askqIte
 	switch {
 	case !found && (asks.OpenTruncated || asks.QueueTruncated || asks.RecentTruncated):
 		return nil, service.AskCard{}, "" // 안 보임 ≠ 없음 - 다음에
-	case !found && s.now().Sub(turnSeqTime(rec.AnswerSeq)) >= judge.AskChosenWindow:
-		// 답 뒤 최근 고름 창이 지났다 - 보드가 먼저 고른 카드도 그 목록에서 빠지므로 「없음」이 닫힘인지 창 밖인지 못 가른다(써졌는지 모름 → 표지).
+	case !found && s.now().Sub(turnSeqTime(rec.Seq)) >= judge.AskChosenWindow:
+		// 카드를 연 가장 이른 때(기록의 처음 번호 - Pre) 뒤 최근 고름 창이 지났다 - 보드는 카드가 열린 순간부터 고를 수 있고, 그 고름은 그
+		// 고른 때부터 창을 센다. 답 번호(도구가 답을 낸 때)로 재면 Pre 직후 보드가 고르고 도구 답이 하루 넘어 온 카드가 최근 고름에서 빠진
+		// 것을 「닫힘」(gone)으로 조용히 끝낸다. 「없음」이 닫힘인지 창 밖인지 못 가른다(써졌는지 모름 → 표지).
 		return nil, service.AskCard{}, askqUnknown
 	case !found:
 		return nil, service.AskCard{}, askqGone

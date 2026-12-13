@@ -56,8 +56,9 @@ type ProgressSessionFacts struct {
 	Window  *bool                `json:"in_span"`
 	Derive  *ProgressDerive      `json:"derive"`
 	Note    *ProgressNote        `json:"note"`
-	// Conversation 은 창 안 세션의 지금 대화 표지다(ConversationOf - 질문 대기 · 연결할 카드 미확인 · 최근 소유자 지시 · 사람 손). 창 밖 ·
-	// 표지 없음 · 못 읽음(실패 한 줄 conversation)은 null 이다.
+	// Conversation 은 창 안 세션의 지금 대화 표지다(ConversationOf - 질문 대기 · 연결할 카드 미확인 · 최근 소유자 지시 · 사람 손). 창 밖
+	// 세션은 미확인 창 안의 「연결할 카드 미확인」만 싣는다(끝난 대화의 표지 - 정산 자식 · 기기 훑기가 늦게 올린다). 표지 없음 · 못
+	// 읽음(실패 한 줄 conversation)은 null 이다.
 	Conversation *ProgressConversation `json:"conversation"`
 }
 

@@ -139,6 +139,49 @@ func (s *Store) SessionMarksOf(ctx context.Context, convs []SessionConv, now tim
 	return out, nil
 }
 
+// endedUnlinkedSQL 은 프로젝트(첫째 자리표시)의 미확인 창(둘째 - 시각 하한) 안 「연결할 카드 미확인」 표지를 가진 세션과 그 세션 행의 지금
+// 대화다 - 표지의 대화가 세션 행의 지금 cc 인 것만(SessionMarksOf 와 같은 규칙 - /clear 뒤 새 대화는 앞 대화의 표지를 안 물려받는다), 셋째
+// 자리표시의 세션(창 안 세션 - 이미 읽었다)은 빼고, 가장 늦은 표지 순으로 넷째 자리표시 개.
+//
+// ★ 종류는 글자 그대로 박는다(sessionMarksSQL 과 같은 까닭 - 일반 계획이 부분 색인 조건을 증명하게). event 는 증분 045 의 부분 색인
+// event_unlinked_by_project 의 (project, at 하한) 범위로만 읽는다 - 창 안 행만 닿고, 그 프로젝트의 미확인 이력 전부나 남의 프로젝트 창은
+// 안 훑는다. 계획 시험이 planUnlinkedByProject 로 잠근다.
+// ★ 창 안 표지를 먼저 모으고(MATERIALIZED) 세션 행을 그 표지마다 찾는다 - 세션 쪽에서 시작하는 계획(그 프로젝트의 세션 이력 전부를 돌며
+// 표지를 찾기)을 막는다. 모은 행은 모두 session.unlinked 라 payload 를 JSON 으로 푸는 식이 다른 종류의 행(JSON 이 아닌 payload)에 닿지
+// 않는다(거름 식의 평가 순서는 약속이 아니다).
+const endedUnlinkedSQL = `WITH m AS MATERIALIZED (
+		SELECT id, project, session_id, payload FROM event
+		WHERE kind = 'session.unlinked' AND project = ? AND at >= ? AND session_id <> ALL (?::text[]))
+	SELECT m.session_id, s.cc_session_id FROM m JOIN session s ON s.id = m.session_id
+	WHERE s.project = m.project AND (m.payload::json ->> 'cc') = s.cc_session_id
+	GROUP BY m.session_id, s.cc_session_id ORDER BY max(m.id) DESC, m.session_id LIMIT ?`
+
+// EndedUnlinkedSessions 는 프로젝트 project 에서 skip(창 안 세션 - 부른 쪽이 이미 표지를 읽었다) 밖의, 미확인 창(now 앞 board.ConvUnlinkedWindow)
+// 안에 지금 대화의 「연결할 카드 미확인」 표지를 가진 세션들이다 - 대화가 끝나 창(2시간) 밖으로 나간 세션의 표지를 보드에 싣는 재료다
+// (SessionMarksOf 에 그대로 넘긴다). 가장 늦은 표지 순으로 max 개, 그보다 많으면 more 가 참이다(안 보임 ≠ 없음 - 부른 쪽이 말한다).
+// 읽기만 한다 - 세션 행 · 신호 시각을 안 건드린다(표지는 활동이 아니다).
+func (s *Store) EndedUnlinkedSessions(ctx context.Context, project string, skip []string, now time.Time, max int) (convs []SessionConv, more bool, err error) {
+	if skip == nil {
+		skip = []string{}
+	}
+	args := []any{project, fmtTime(now.Add(-board.ConvUnlinkedWindow)), skip, max + 1}
+	err = eachRow(ctx, s.db, endedUnlinkedSQL, args, "끝난 대화의 미확인 표지", func(rs *rowSet) error {
+		var c SessionConv
+		if err := rs.Scan(&c.Session, &c.CC); err != nil {
+			return err
+		}
+		convs = append(convs, c)
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if len(convs) > max {
+		return convs[:max], true, nil
+	}
+	return convs, false, nil
+}
+
 // convEventOf 는 대화 표지 사건 한 행을 읽은 것이다. 시각 · payload 를 못 읽으면 거짓이다.
 func convEventOf(id int64, kind, at, payload string) (board.ConvEvent, bool) {
 	when, ok := parseStamp(at)

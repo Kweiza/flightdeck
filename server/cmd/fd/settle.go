@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -686,21 +685,23 @@ func conflictLine(item string) string {
 	return "[fd 답 엇갈림] " + clip(item, 80) + " 는 이미 다른 답으로 확정됐다 - 채팅 답은 엇갈림으로만 남겼다. 바꾸려면 보드 「정정」"
 }
 
-// noteConflicts 는 엇갈림(보드 · 다른 대화가 먼저 고른 카드)을 다음 UPS 가 대화에 한 번 알릴 줄로 남긴다(n-<seq>.json). 같은 번호의 줄이
-// 아직 남아 있으면(알리기 전) 합친다 - 질문 도구는 한 기록의 질문 여럿이 한 답 번호를 나누고 자식 여럿에 걸쳐 적힐 수 있다(부르는 쪽은 한
-// 실행의 엇갈림을 모아 한 번 부른다 - runAskq).
+// noteConflicts 는 엇갈림(보드 · 다른 대화가 먼저 고른 카드)을 다음 UPS 가 대화에 한 번 알릴 줄로 남긴다 - 줄마다 파일 하나
+// (conflictNoteName - n-<답 번호>-<카드 지문>.json)이다. 같은 카드의 줄은 같은 이름이라 알리기 전에 또 적혀도 하나다. 한 파일에 합쳐 쓰면 UPS 가 그
+// 파일을 읽은 뒤 · 지우기 전에 자식이 새 줄을 합쳐 다시 쓴 것을 UPS 가 지워 새 줄을 잃는다(readSettleNotes 는 읽은 파일만 지운다 - 새
+// 이름의 파일은 다음 UPS 가 읽는다). 질문 도구는 한 기록의 질문 여럿이 한 답 번호를 나누고 자식 여럿에 걸쳐 적힐 수 있다.
 func (s *settler) noteConflicts(d *privDir, seq string, out turnSettled) {
-	var lines []string
-	_ = readTurnJSON(d, "n-"+seq+".json", &lines)
-	add := false
 	for _, t := range out.Targets {
-		if l := conflictLine(t.Item); t.Outcome == service.OutcomeConflict && !slices.Contains(lines, l) {
-			lines, add = append(lines, l), true
+		if t.Outcome != service.OutcomeConflict {
+			continue
 		}
+		_ = writeTurnJSON(d, conflictNoteName(seq, t.Item), []string{conflictLine(t.Item)})
 	}
-	if add {
-		_ = writeTurnJSON(d, "n-"+seq+".json", lines)
-	}
+}
+
+// conflictNoteName 은 답 번호 seq 의 카드 item 엇갈림 줄 파일 이름이다(카드 id 는 지문으로 - 파일 이름에 남의 글자를 싣지 않는다). 순수 함수다.
+func conflictNoteName(seq, item string) string {
+	sum := sha256.Sum256([]byte(item))
+	return "n-" + seq + "-" + hex.EncodeToString(sum[:8]) + ".json"
 }
 
 // sweep 은 이 기기 · 이 서버의 정산 색인(open.json)에서 밀린 기록(접수 뒤 sweepAge 넘음 - 보강 없는 기록 포함)을 정산한다 - 대화를 가리지

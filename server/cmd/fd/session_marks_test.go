@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -284,5 +285,64 @@ func TestMarkBodyWire(t *testing.T) {
 	const want = `{"kind":"ask_mark","mark":{"cc":"c","seq":1,"shape":"s","text":"h","why":"w","verdict":"v","basis":"x"}}`
 	if string(b) != want {
 		t.Fatalf("표지 몸 = %s, want %s", b, want)
+	}
+}
+
+// writeLateUnlinkedForTest 는 끝난 대화에 남은 미확인 표지 하나(기록의 세션 행 session 이 적힌 것 - 기기 훑기의 몫)를 지금 지문으로 적는다.
+func writeLateUnlinkedForTest(t *testing.T, r *chatRig, seq, session string) {
+	t.Helper()
+	d, err := turnDir(r.state, agentTestServer, chatCC) // 대화 폴더를 연다(처음이면 만든다)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.close()
+	b, _ := json.Marshal(unlinkedMark{V: turnRecordV, Seq: seq, Head: "A로 해", Why: "bare_named", Endpoint: r.endpoint(), Session: session})
+	if err := os.WriteFile(filepath.Join(r.ccDir(), unlinkedPrefix+seq+".json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 기기 훑기가 표지에 적힌 세션 행으로 올린 미확인 표지가 세션 행 없음(404 not_found) · 남의 기기 행(403 session_not_yours)으로 거절되면 버린다 -
+// 다시 보내도 안 적히므로 매 훑기가 같은 거절에 예산을 쓰지 않는다. 결과 모름(503)은 다음 훑기가 같은 키로 다시 보낸다.
+func TestLateMarksDropAGoneOrForeignSession(t *testing.T) {
+	r := newMarksRig(t)
+	seqs := []string{"1767225600000000001-0000000a", "1767225600000000002-0000000b", "1767225600000000003-0000000c"}
+	for i, seq := range seqs {
+		writeLateUnlinkedForTest(t, r, seq, "S"+strconv.Itoa(i+7))
+	}
+	r.markQueue = []string{"404 not_found", "403 session_not_yours", "503 unavailable"}
+	r.sweepHere()
+	if n := len(r.markPosts(service.MarkKindUnlinked)); n != 3 {
+		t.Fatalf("첫 훑기의 표지 요청 %d, want 3", n)
+	}
+	r.sweepHere()
+	r.sweepHere()
+	got := r.markPosts(service.MarkKindUnlinked)
+	if len(got) != 4 || got[3].body.Mark.Seq != turnSeqNum(seqs[2]) || got[3].key != got[2].key {
+		t.Fatalf("훑기 셋 뒤 표지 요청 %+v - 버린 둘은 다시 안 보내고 결과 모름 하나만 같은 키로 한 번 더여야 한다", got)
+	}
+}
+
+// 표지의 멱등 키는 세션 행과 무관하다(대화 · 종류 · 표지 이름): 같은 표지가 다른 세션 행으로 가도 같은 키이고, 서버가 그 키를 이미 다른 행으로
+// 적었다고 거절하면(409 idempotency_conflict) 적힌 것으로 치고 다시 안 보낸다 - 같은 대화의 세션 행 둘에 표지가 두 번 남지 않는다.
+func TestMarkKeyIgnoresTheSessionRow(t *testing.T) {
+	r := newMarksRig(t)
+	const seq = "1767225600000000001-0000000a"
+	writeLateUnlinkedForTest(t, r, seq, "S7")
+	r.sweepHere()
+	// 그 표지를 다른 세션 행으로 다시 보내게 한다(올린 상태를 지우고 표지의 세션 행을 바꾼다).
+	if err := os.Remove(filepath.Join(r.ccDir(), marksSentFile)); err != nil {
+		t.Fatal(err)
+	}
+	writeLateUnlinkedForTest(t, r, seq, "S8")
+	r.markQueue = []string{"409 " + service.CodeIdempotencyConflict}
+	r.sweepHere()
+	r.sweepHere()
+	got := r.markPosts(service.MarkKindUnlinked)
+	if len(got) != 2 || got[0].key != got[1].key {
+		t.Fatalf("표지 요청 %+v - 두 세션 행에 같은 키로 한 번씩이어야 한다(거절된 둘째는 다시 안 보낸다)", got)
+	}
+	if to := r.unlinkedPostsTo("S8"); len(to) != 1 {
+		t.Fatalf("둘째 세션 행으로 간 요청 %d, want 1", len(to))
 	}
 }

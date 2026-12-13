@@ -17,6 +17,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/service"
 )
 
 // 질문 도구(hook_askq.go)를 chatRig 가짜 서버로 잰다. payload 꼴은 실측 꼴(questions[].{question, header, options[].{label, description},
@@ -1364,6 +1365,35 @@ func TestAskToolConflictsOfOneRecordAreAllNoted(t *testing.T) {
 	}
 }
 
+// 작음(엇갈림 줄과 UPS): 엇갈림 줄은 카드마다 파일 하나다 - UPS 가 알림 줄을 읽은 뒤 · 지우기 전에 자식이 같은 답 번호의 새 엇갈림을 적어도,
+// UPS 는 읽은 파일만 지우므로 새 줄은 다음 UPS 가 읽는다. 같은 카드의 줄은 같은 파일이라 둘이 되지 않는다.
+func TestConflictNotesSurviveTheUPSRemoval(t *testing.T) {
+	d, err := turnDir(t.TempDir(), agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	s := &settler{now: time.Now}
+	conflict := func(items ...string) turnSettled {
+		var out turnSettled
+		for _, it := range items {
+			out.Targets = append(out.Targets, settledTarget{Project: "p", Item: it, Outcome: service.OutcomeConflict})
+		}
+		return out
+	}
+	const seq = "1767225600000000001-0000000a"
+	s.noteConflicts(d, seq, conflict("q1"))
+	lines, names := readSettleNotes(d) // UPS 가 읽었다
+	s.noteConflicts(d, seq, conflict("q1", "q2"))
+	for _, n := range names { // UPS 가 실은 줄을 지운다(commitEmits)
+		_ = d.remove(n)
+	}
+	next, _ := readSettleNotes(d)
+	if len(lines) != 1 || !strings.Contains(lines[0], "q1") || len(next) != 1 || !strings.Contains(next[0], "q2") {
+		t.Fatalf("첫 UPS %q · 다음 UPS %q - q1 한 줄 뒤 q2 한 줄이어야 한다", lines, next)
+	}
+}
+
 // 작음(카드 질문만): 미확인 표지는 카드 질문의 답만 센다 - 예/아니오 질문(카드 없음)의 답이 앞에 있어도 머리글은 카드 질문의 답이다.
 func TestAskToolUnlinkedMarkCountsOnlyCardQuestions(t *testing.T) {
 	qs := []map[string]any{askqQ("지금 배포할까요?", false, "Yes", "No"), askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
@@ -1395,8 +1425,9 @@ func TestAskToolUnlinkedMarkCountsOnlyCardQuestions(t *testing.T) {
 	}
 }
 
-// 작음(하루 지난 gone): 답을 적은 지 최근 고름 창(하루)이 지나 카드가 어디에도 안 보이면 닫힘인지 창 밖인지 모른다 - gone 으로 조용히 끝내지
-// 않고 써졌는지 모름으로 끝내며 그 즉시 「연결할 카드 미확인」 표지를 남기고 그 대화의 자식이 올린다. 창 안이면 gone(표지 없음)이다.
+// 작음(하루 지난 gone): 카드를 연 지(기록의 처음 번호 - Pre) 최근 고름 창(하루)이 지나 카드가 어디에도 안 보이면 닫힘인지 창 밖인지 모른다 -
+// 보드가 Pre 직후 골랐으면 도구 답이 방금 왔어도 그 고름은 최근 고름에서 빠졌다. gone 으로 조용히 끝내지 않고 써졌는지 모름으로 끝내며 그
+// 즉시 「연결할 카드 미확인」 표지를 남기고 그 대화의 자식이 올린다. 창 안이면 gone(표지 없음)이다.
 func TestAskToolLateGoneIsUnknownWithAMark(t *testing.T) {
 	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
 	for _, late := range []bool{false, true} {
@@ -1415,9 +1446,9 @@ func TestAskToolLateGoneIsUnknownWithAMark(t *testing.T) {
 		if err := json.Unmarshal(raw, &rec); err != nil {
 			t.Fatal(err)
 		}
-		if late {
+		if late { // 카드를 연 때(기록의 처음 번호)가 하루 전이다 - 도구 답은 방금(답 번호는 지금)이다
 			seq, _ := newTurnSeq(time.Now().Add(-judge.AskChosenWindow - time.Hour))
-			rec.AnswerSeq = seq
+			rec.Seq = seq
 			raw, _ = json.Marshal(rec)
 			if err := os.WriteFile(path, raw, 0o600); err != nil {
 				t.Fatal(err)

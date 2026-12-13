@@ -10,6 +10,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 진행 화면(Progress · Judgments)의 원장 축을 잰다 - 옛 대시보드의 「지금」 · 큐 표의 종료 선언 · 판단 검색 시험을 서비스 응답으로
@@ -449,5 +450,131 @@ func TestJudgmentsCarryTheirCards(t *testing.T) {
 	}
 	if c, ok := got["h-p"]; !ok || c == nil || len(c) != 0 {
 		t.Errorf("건 카드 없는 넘김의 카드 %#v(있음 %v) - [] 여야 한다", c, ok)
+	}
+}
+
+// TestProgressShowsEndedConversationsUnlinked - 끝난 대화(창 밖으로 나간 세션)의 「연결할 카드 미확인」 표지가 진행 화면 응답에 보인다: 그 세션은
+// 창 밖 줄(in_span 거짓 · git 안 읽음 · 신호 그대로 - 표지는 활동이 아니다)이고 대화 표지는 미확인만이다(질문 대기는 그 대화의 지금 상태라
+// 안 싣는다). 미확인 창(7일) 밖 · 세션 행의 지금 대화가 아닌 표지(/clear 뒤) · 남의 프로젝트의 표지는 안 싣고, 창 안 세션은 전과 같다.
+func TestProgressShowsEndedConversationsUnlinked(t *testing.T) {
+	now := time.Now().UTC()
+	clock := now
+	s, st := newSvcWithClock(t, func() time.Time { return clock })
+	repo, other := newRepo(t), newRepo(t)
+	ended := openSession(t, s, "p", repo, repo, "cc-ended", "끝남").Session
+	cleared := openSession(t, s, "p", repo, repo, "cc-cleared", "지움").Session
+	aged := openSession(t, s, "p", repo, repo, "cc-aged", "오래됨").Session
+	live := openSession(t, s, "p", repo, repo, "cc-live", "창 안").Session
+	foreign := openSession(t, s, "q", other, other, "cc-q", "남").Session
+	moved := openSession(t, s, "p", repo, repo, "cc-moved", "옮김").Session
+	mark := func(sess, cc string, seq int64) {
+		t.Helper()
+		if err := s.RecordSessionMark(ctx(), sess, SessionMarkInput{Kind: MarkKindUnlinked, CC: cc, Seq: seq, Head: "A로 해", Why: "bare_named"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock = now.Add(-board.ConvUnlinkedWindow - time.Hour)
+	mark(aged.ID, "cc-aged", 1)
+	clock = now
+	if err := s.RecordSessionMark(ctx(), ended.ID, SessionMarkInput{Kind: MarkKindAsk, CC: "cc-ended", Seq: 2, Shape: board.AskShapeYesNo,
+		Head: "배포할까?"}); err != nil {
+		t.Fatal(err)
+	}
+	mark(ended.ID, "cc-ended", 3)
+	mark(ended.ID, "cc-ended", 4)
+	mark(cleared.ID, "cc-cleared", 5)
+	mark(live.ID, "cc-live", 6)
+	if err := s.RecordSessionMark(ctx(), live.ID, SessionMarkInput{Kind: MarkKindAsk, CC: "cc-live", Seq: 8, Shape: board.AskShapeYesNo,
+		Head: "지금 할까?"}); err != nil {
+		t.Fatal(err)
+	}
+	mark(foreign.ID, "cc-q", 7)
+	mark(moved.ID, "cc-moved", 9)
+	rawExec(t, st, `UPDATE session SET cc_session_id = 'cc-new' WHERE id = '`+cleared.ID+`'`, // /clear 뒤 새 대화
+		`UPDATE session SET project = 'q' WHERE id = '`+moved.ID+`'`) // 세션 행이 지금은 남의 프로젝트 것
+	signals := func(id string) *time.Time {
+		t.Helper()
+		rows := map[string]store.BoardSession{}
+		if err := s.addSessions(ctx(), rows, []string{id}); err != nil {
+			t.Fatal(err)
+		}
+		return rows[id].LastSignal
+	}
+	before := signals(ended.ID)
+
+	clock = now.Add(3 * time.Hour) // 창(기본 2시간) 밖으로
+	if err := s.Beat(ctx(), live.ID, model.SignalTool, nil); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Progress(ctx(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := map[string]board.ProgressSessionFacts{}
+	for _, p := range v.People {
+		for _, ss := range p.Sessions {
+			lines[ss.ID] = ss.ProgressSessionFacts
+		}
+	}
+	f, ok := lines[ended.ID]
+	switch {
+	case !ok:
+		t.Fatalf("끝난 대화의 세션 줄이 응답에 없다: %+v · 실패 %v", lines, v.Failures)
+	case f.Window == nil || *f.Window || f.Derive != nil:
+		t.Errorf("끝난 대화의 세션 = %+v - 창 밖 줄이어야 한다(표지는 활동이 아니다)", f)
+	case f.Conversation == nil || f.Conversation.Unlinked == nil || f.Conversation.Unlinked.Count != 2 || f.Conversation.Unlinked.Head != "A로 해":
+		t.Errorf("끝난 대화의 표지 = %+v - 미확인 2건이어야 한다", f.Conversation)
+	case f.Conversation.AskMark != nil || f.Conversation.Human != nil || len(f.Conversation.Heads) != 0:
+		t.Errorf("끝난 대화에 지금 상태 표지를 실었다: %+v", f.Conversation)
+	}
+	if after := signals(ended.ID); (before == nil) != (after == nil) || before != nil && !before.Equal(*after) {
+		t.Errorf("표지가 신호 시각을 바꿨다: %v → %v", before, after)
+	}
+	for id, why := range map[string]string{cleared.ID: "/clear 뒤 앞 대화", aged.ID: "미확인 창 밖", foreign.ID: "남의 프로젝트", moved.ID: "남의 프로젝트 세션 행"} {
+		if g, ok := lines[id]; ok && g.Conversation != nil {
+			t.Errorf("%s 의 표지를 실었다: %+v", why, g.Conversation)
+		}
+	}
+	if g := lines[live.ID]; g.Window == nil || !*g.Window || g.Conversation == nil || g.Conversation.Unlinked == nil || g.Conversation.Unlinked.Count != 1 ||
+		g.Conversation.AskMark == nil {
+		t.Errorf("창 안 세션 = %+v · %+v - 전과 같아야 한다", g, g.Conversation)
+	}
+	// 후보 읽기는 그 거름을 문장 안에서 한다 - 거른 뒤 남을 세션만 상한(늦은 순)을 차지한다(밖에서 다시 거르면 상한이 버릴 후보에 쓰인다).
+	got, more, err := st.EndedUnlinkedSessions(ctx(), "p", []string{live.ID}, clock, 1)
+	if err != nil || more || len(got) != 1 || got[0] != (store.SessionConv{Session: ended.ID, CC: "cc-ended"}) {
+		t.Errorf("끝난 대화 후보 = %+v · 더 %v · %v - 끝난 대화 하나여야 한다", got, more, err)
+	}
+	if got, more, err := st.EndedUnlinkedSessions(ctx(), "p", nil, clock, 1); err != nil || !more || len(got) != 1 || got[0].Session != live.ID {
+		t.Errorf("상한 1 · 창 안 세션을 안 뺀 후보 = %+v · 더 %v · %v - 늦은 표지의 세션 하나와 「더 있음」이어야 한다", got, more, err)
+	}
+	// 화면이 받는 꼴 그대로: 그 세션 줄은 in_span 거짓 · conversation.unlinked 를 싣는다.
+	raw, err := json.Marshal(v.People)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire []struct {
+		Sessions []struct {
+			ID           string `json:"id"`
+			InSpan       *bool  `json:"in_span"`
+			Conversation *struct {
+				Unlinked *struct {
+					Count int `json:"count"`
+				} `json:"unlinked"`
+			} `json:"conversation"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for _, p := range wire {
+		for _, ss := range p.Sessions {
+			if ss.ID == ended.ID {
+				seen = ss.InSpan != nil && !*ss.InSpan && ss.Conversation != nil && ss.Conversation.Unlinked != nil && ss.Conversation.Unlinked.Count == 2
+			}
+		}
+	}
+	if !seen {
+		t.Errorf("응답 JSON 에 끝난 대화의 미확인이 없다: %s", raw)
 	}
 }

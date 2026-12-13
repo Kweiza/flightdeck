@@ -69,6 +69,10 @@ const (
 	// 묶음 열(c.sid · c.cc)이라 Index Cond 에 $n 이 안 남는다 - 일반 계획 표지는 그 대신 종류가 글자인지로 본다(kind = $n 이면 이 색인을 못
 	// 탄다). 대화가 Index Cond 에 없으면(cc 를 사후 거름) 한 세션 행에 쌓인 앞 대화들의 행을 지금 대화의 행이 나올 때까지 다 훑는다.
 	planSessionMarkBySession
+	// planUnlinkedByProject: event 를 event_unlinked_by_project(증분 045 - kind 'session.unlinked' 부분 색인)의 (project, at 하한) 범위로만
+	// 읽는다 - 그 프로젝트의 미확인 이력 전부((project, kind, id) 범위)도 남의 프로젝트의 창((kind, at) 범위)도 아니다. 진행 화면의 「끝난
+	// 대화의 미확인」 읽기(endedUnlinkedSQL)다.
+	planUnlinkedByProject
 )
 
 // eventPlanStatement 는 잴 문장 하나다. pgArgs 는 EXECUTE 에 넣는 SQL 상수 목록이다. built 는 실행 중에 잇는 문장이다 - 소스에
@@ -97,6 +101,7 @@ var eventPlanStatements = []eventPlanStatement{
 	{"재확인 순번(LastReaffirmSeq)", lastReaffirmSQL, "'p03', 'i63', 1, 'm1', 'cc1'", planReaffirmByItem, false},
 	{"답 엇갈림(AnswerFactsOf)", answerConflictSQL, "'p03', 'i63', 1", planConflictByItem, false},
 	{"대화 표지(SessionMarksOf)", sessionMarksSQL, "ARRAY['s3','s4'], ARRAY['cc0','cc1'], 3, " + planWindowStart + ", 32", planSessionMarkBySession, false},
+	{"끝난 대화의 미확인(EndedUnlinkedSessions)", endedUnlinkedSQL, "'p03', " + planWindowStart + ", ARRAY['s3','s4'], 21", planUnlinkedByProject, false},
 	{"세션 사건(ListSessionEvents)", listSessionEventsSQL, "'s3', 'session.beat', 'session.beat', " + planWindowStart, planWindow, false},
 	{"물은 차례 일괄(askedTurnsIn)", askedTurnsSQL, "ARRAY['i63','i64'], 'p03', 'p03', 'p03'", planAskedTurnByItem, false},
 	{"마지막 사람 차례 진입 · 동작(칸반 turn_at · back_at)", lastHumanTurnsSQL, "ARRAY['i63','i64'], 'p03', 'p03'", planHumanTurnByItem, false},
@@ -254,6 +259,12 @@ func pgPlanFault(root planNode, want eventPlan) string {
 		if sorted {
 			bad = append(bad, "id 순서를 인덱스에서 안 받고 다시 정렬한다 - LIMIT 에서 못 멈춘다")
 		}
+	case planUnlinkedByProject:
+		for _, n := range idx {
+			if n.Index != "event_unlinked_by_project" || !strings.Contains(n.IndexCond, "(project = $") || !pgWindowRange(n) {
+				bad = append(bad, n.Type+" "+n.Index+" 가 (프로젝트, at 하한) 범위가 아니다: "+n.IndexCond)
+			}
+		}
 	case planClaimHistory:
 		for _, n := range idx {
 			if n.Index != "event_by_project_kind" || !strings.Contains(n.IndexCond, "(kind = ") ||
@@ -400,6 +411,9 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 			{Type: "Index Scan", Index: "event_asker_handoff_by_item",
 				IndexCond: "((project = $4) AND (((payload)::json ->> 'item'::text) = t.item) AND (id > GREATEST(COALESCE(e.id, 0))))"}}},
 		planSessionMarkBySession: markPlan(markCC),
+		planUnlinkedByProject: {Type: "Limit", Plans: []planNode{{Type: "Nested Loop", Plans: []planNode{
+			{Type: "Index Scan", Index: "event_unlinked_by_project", IndexCond: "((project = $1) AND (at >= $2))"},
+			{Type: "Index Scan", Index: "session_pkey", IndexCond: "(id = e.session_id)"}}}}},
 		planClaimHistory: {Type: "Sort", Plans: []planNode{heap(planNode{Type: "BitmapOr", Plans: []planNode{
 			pk("((project = $1) AND (kind = ANY ('{item.claim,item.finish}'::text[])))"),
 			pk("((project IS NULL) AND (kind = ANY ('{claim.reclaim,web.claim.reclaim}'::text[])))"),
@@ -476,6 +490,11 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 		{"대화 표지의 대화를 사후 거름(옛 (세션, 종류, id) 색인)", markPlan(""), planSessionMarkBySession},
 		{"대화 표지의 대화를 원문 키로(지문 아닌 옛 045 색인)", markPlan(" AND (((payload)::json ->> 'cc'::text) = c.cc)"), planSessionMarkBySession},
 		{"대화 표지의 지문 충돌을 원문으로 다시 안 거름", markPlanF(markCC, ""), planSessionMarkBySession},
+		{"끝난 대화의 미확인을 프로젝트 이력으로", heap(pk("((project = $1) AND (kind = 'session.unlinked'::text))")), planUnlinkedByProject},
+		{"끝난 대화의 미확인을 모든 프로젝트 창으로", heap(planNode{Type: "Bitmap Index Scan", Index: "event_by_kind",
+			IndexCond: "((kind = 'session.unlinked'::text) AND (at >= $2))"}), planUnlinkedByProject},
+		{"끝난 대화의 미확인을 창 없이", planNode{Type: "Index Scan", Index: "event_unlinked_by_project", IndexCond: "(project = $1)"},
+			planUnlinkedByProject},
 		{"항목 범위를 다시 정렬", planNode{Type: "Sort", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
 			IndexCond: "((project = $1) AND (kind = 'item.human_act'::text) AND (((payload)::json ->> 'item'::text) = $2))"}}},
 			planHumanTurnByItem},
