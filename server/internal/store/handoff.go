@@ -42,7 +42,7 @@ type HandoffWrite struct {
 // HandAsker 는 카드의 열린 물은 차례를 받을 대화 w.To 로 넘긴다: 넘기기 기록 한 줄을 이 Tx 에 넣고(그 id 가 새 세대다), 같은 Tx 에서 그
 // 차례의 답(turn = 그 차례 또는 묶음 없음 - judge.TurnBound, 계획기가 지금 카드 제한으로 울리는 것)의 planned 시도 가운데 받을 대화가
 // 아닌 대화에 고정된 것을 끝내고(expired · reassigned), 그 알림의 열린 받는 계정에 계획 신호를 낸다 - 커밋 뒤 첫 기기 GET 부터 옛 대화의
-// 임대는 0 건이고 계획이 곧 받을 대화로 고른다. 같은 Tx 에서 그 카드의 열린 보드 답 전달 줄도 받을 대화로 옮긴다(reassignDeliveries).
+// 임대는 0 건이고 계획이 곧 받을 대화로 고른다. 같은 Tx 에서 그 차례의 열린 보드 답 전달 줄도 받을 대화로 옮긴다(reassignDeliveries - 지난 차례의 줄은 덮는다).
 // 판정은 부른 쪽의 몫이다(이 함수는 다시 재지 않는다).
 func (t *Tx) HandAsker(w HandoffWrite) (int64, error) {
 	switch {
@@ -78,8 +78,8 @@ func (t *Tx) HandAsker(w HandoffWrite) (int64, error) {
 	if err := t.expireReassigned(w.Project, w.Item, w.From.Turn, w.To, at); err != nil {
 		return 0, err
 	}
-	// 그 카드의 아직 안 닿은 보드 답은 새 받을 대화로 옮긴다(옛 줄 superseded + 새 pending - 증분 043).
-	if err := t.reassignDeliveries(w.Project, w.Item, w.To, at); err != nil {
+	// 그 차례의 아직 안 닿은 보드 답은 새 받을 대화로 옮긴다(옛 줄 superseded + 새 pending - 증분 043). 지난 차례의 줄은 옮기지 않고 덮는다.
+	if err := t.reassignDeliveries(w.Project, w.Item, w.From.Turn, w.To, at); err != nil {
 		return 0, err
 	}
 	return id, nil

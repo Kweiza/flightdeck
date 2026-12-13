@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -374,5 +375,227 @@ func TestHandoffReassignsTheOpenDelivery(t *testing.T) {
 	if out, err := f.s.DeliveryReceived(farDevice(), deliveryIn(ds[1].id, far, "cc-f")); err != nil ||
 		out.Delivery.State != judge.DeliveryReceived {
 		t.Fatalf("새 대화의 수령 %+v %v", out, err)
+	}
+}
+
+// lastTurnOf 는 카드의 마지막 물은 차례(처음 진입 id - 전달 줄의 turn 과 수령 판정이 맞대는 값)다.
+func lastTurnOf(t *testing.T, st *store.Store, project, item string) int64 {
+	t.Helper()
+	var turn int64
+	if err := st.Tx(ctx(), func(tx *store.Tx) error {
+		o, err := tx.LastAskedTurn(project, item)
+		turn = o.Turn
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return turn
+}
+
+// plantDelivery 는 카드 item(프로젝트 p)에 열린 전달 줄 하나를 원장에 바로 넣는다 - 서버 길로는 생기지 않는 꼴(이 판 앞 서버가 남긴 줄 ·
+// 지난 차례의 줄 · 이미 받을 대화에 있는 줄)을 세운다. id 를 낸다.
+func plantDelivery(t *testing.T, st *store.Store, id, item string, turn int64, machine, cc string) string {
+	t.Helper()
+	rawExec(t, st, fmt.Sprintf(`INSERT INTO answer_delivery(id, project, item_id, turn, act_event_id, judgment_id, choice, machine_id,
+		cc_session_id, state, emit_count, created_at) VALUES ('%s', 'p', '%s', %d, 1, 'j-planted', '가', '%s', '%s', 'pending', 0,
+		'2026-01-01T00:00:00.000000Z')`, id, item, turn, machine, cc))
+	return id
+}
+
+// 새 고르기는 받을 대화와 무관하게 그 카드의 열린 줄을 모두 덮는다: 물은 대화 자신의 채팅 답(받을 대화 없음 - 새 줄을 안 쓴다)이어도, 그
+// 카드에 먼저 열려 있던 줄은 덮이고 그 대화의 asks.deliveries 에서 빠진다(옛 답이 새 답 뒤에 계속 실리지 않게).
+func TestNewChoiceSupersedesEveryOpenDeliveryOfTheCard(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "c1", proj)
+	f.beat(t, proj)
+	old := plantDelivery(t, f.st, "c1c1c1c1c1c1", "c1", lastTurnOf(t, f.st, "p", "c1"), "m", "cc-p")
+	if a := f.s.NoticeAsks(ownerDevice(), proj, "cc-p"); !slices.Equal(deliveryIDs(a), []string{old}) {
+		t.Fatalf("전제: 심은 줄이 물은 대화에 안 실린다 %v", deliveryIDs(a))
+	}
+	if _, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "c1", board.ActChoose, "가", proj, "cc-p", 1))); err != nil {
+		t.Fatalf("물은 대화의 채팅 답: %v", err)
+	}
+	if d := oneDelivery(t, f.st, "c1"); d.id != old || d.state != judge.DeliverySuperseded {
+		t.Fatalf("새 고르기 뒤 옛 줄 %+v, want %s superseded(새 줄 없음)", d, old)
+	}
+	if a := f.s.NoticeAsks(ownerDevice(), proj, "cc-p"); len(a.Deliveries) != 0 {
+		t.Fatalf("새 고르기 뒤에도 옛 답이 실린다 %v", deliveryIDs(a))
+	}
+}
+
+// (리뷰 재현 b) 보드 답이 닿기 전에 같은 카드를 다시 물으면(새 차례) 옛 답의 줄은 차례 진입과 같은 Tx 에서 덮이고, 옛 줄의 늦은 수령은 409 ·
+// 닫기 0 이다 - 다시 물은 묻기 카드가 낡은 답의 수령으로 닫히지 않는다. 덮이지 않고 열린 채 남은 지난 차례의 줄(이 판 앞 서버가 남긴 꼴)도
+// 수령 판정이 줄의 차례를 지금 물은 차례와 맞대 409 · 닫기 0 이다.
+func TestReaskSupersedesTheOldAnswersDelivery(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCardLabeled(t, "rb", proj, board.SrcChatAsk)
+	f.beat(t, proj)
+	f.chooseOn(t, "p", "rb", "가")
+	old := oneDelivery(t, f.st, "rb")
+	for _, l := range []string{judge.StatusHumanDone, judge.StatusHuman} { // 조정자의 다시 묻기
+		if _, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", ItemID: "rb", Add: []string{l}}); err != nil {
+			t.Fatalf("다시 묻기: %v", err)
+		}
+	}
+	if d := oneDelivery(t, f.st, "rb"); d.id != old.id || d.state != judge.DeliverySuperseded {
+		t.Fatalf("다시 묻기 뒤 옛 답의 줄 %+v, want superseded", d)
+	}
+	if a := f.s.NoticeAsks(ownerDevice(), proj, "cc-p"); len(a.Deliveries) != 0 {
+		t.Fatalf("다시 묻기 뒤에도 옛 답이 실린다 %v", deliveryIDs(a))
+	}
+	before := deliveriesOf(t, f.st, "rb")
+	_, err := f.s.DeliveryReceived(ownerDevice(), deliveryIn(old.id, proj, "cc-p"))
+	asDeliveryRefusal(t, "다시 물은 뒤 옛 줄의 수령", err, CodeDeliverySuperseded)
+	if it := f.itemOf(t, "rb"); it.State.Closed() || !slices.Equal(deliveriesOf(t, f.st, "rb"), before) {
+		t.Fatalf("옛 줄의 수령이 썼다(카드 %s)", it.State)
+	}
+
+	// 지난 차례의 줄이 열린 채 남았다(이 판 앞 서버) - 수령은 줄의 차례로 거절한다.
+	rawExec(t, f.st, `UPDATE answer_delivery SET state = 'pending', settled_at = NULL WHERE id = '`+old.id+`'`)
+	if n := countRows(t, f.st, `SELECT count(*) FROM answer_delivery WHERE id = $1 AND turn <> $2`, old.id, lastTurnOf(t, f.st, "p", "rb")); n != 1 {
+		t.Fatal("전제: 옛 줄의 차례가 다시 물은 카드의 지금 차례와 다르지 않다")
+	}
+	_, err = f.s.DeliveryReceived(ownerDevice(), deliveryIn(old.id, proj, "cc-p"))
+	asDeliveryRefusal(t, "열린 채 남은 지난 차례 줄의 수령", err, CodeDeliverySuperseded)
+	if it := f.itemOf(t, "rb"); it.State.Closed() {
+		t.Fatalf("지난 차례 줄의 수령이 다시 물은 카드를 닫았다(%s)", it.State)
+	}
+	if d := oneDelivery(t, f.st, "rb"); d.state != judge.DeliveryPending || d.receipt != "" {
+		t.Fatalf("거절한 수령이 줄을 썼다 %+v", d)
+	}
+}
+
+// (리뷰 재현 a) 보드 답이 물은 대화에 닿기 전에 그 대화가 채팅으로 정정하면(새 차례 + 그 대화의 답 - 받을 대화 없음) 옛 보드 답의 줄은 덮이고
+// 새 줄은 없다 - 그 대화의 asks.deliveries 에 옛 답이 남지 않는다.
+func TestChatCorrectionSupersedesTheBoardAnswersDelivery(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "ra", proj)
+	f.beat(t, proj)
+	f.chooseOn(t, "p", "ra", "가")
+	old := oneDelivery(t, f.st, "ra")
+	out, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "ra", board.ActCorrect, "나 (추천)", proj, "cc-p", 1)))
+	if err != nil || out.Outcome != OutcomeCorrected {
+		t.Fatalf("물은 대화의 채팅 정정 %+v: %v", out, err)
+	}
+	if d := oneDelivery(t, f.st, "ra"); d.id != old.id || d.state != judge.DeliverySuperseded {
+		t.Fatalf("채팅 정정 뒤 옛 보드 답의 줄 %+v, want superseded(새 줄 없음)", d)
+	}
+	if a := f.s.NoticeAsks(ownerDevice(), proj, "cc-p"); len(a.Deliveries) != 0 {
+		t.Fatalf("채팅 정정 뒤에도 옛 보드 답이 실린다 %v", deliveryIDs(a))
+	}
+}
+
+// 넘기기는 넘긴 차례의 줄만 새 대화로 옮긴다: 지난 차례의 열린 줄(이 판 앞 서버가 남긴 꼴)은 덮고 옮기지 않는다.
+func TestHandoffMovesOnlyTheHandedTurnsDelivery(t *testing.T) {
+	f := newAckFixture(t)
+	proj, far := f.id["proj"], f.id["far"]
+	f.askCard(t, "p", "h1", proj)
+	f.beat(t, proj)
+	f.beat(t, far)
+	f.chooseOn(t, "p", "h1", "가")
+	cur := oneDelivery(t, f.st, "h1")
+	turn := lastTurnOf(t, f.st, "p", "h1")
+	stale := plantDelivery(t, f.st, "5a1e05a1e05a", "h1", turn+1000, "m", "cc-p")
+	if _, err := f.hand(ctx(), far, "cc-f", "", handCard(t, f.st, "h1")); err != nil {
+		t.Fatalf("넘기기: %v", err)
+	}
+	open := 0
+	for _, d := range deliveriesOf(t, f.st, "h1") {
+		switch {
+		case d.id == stale || d.id == cur.id:
+			if d.state != judge.DeliverySuperseded {
+				t.Errorf("넘긴 뒤 옛 줄 %+v, want superseded", d)
+			}
+		case judge.DeliveryOpen(d.state):
+			open++
+			if d.machine != "m2" || d.cc != "cc-f" || d.choice != "가" {
+				t.Errorf("넘긴 줄 %+v, want (m2, cc-f) · 가", d)
+			}
+		}
+	}
+	var turns []int64
+	rows, err := f.st.DB().Query(`SELECT turn FROM answer_delivery WHERE item_id = 'h1' AND state IN ('pending', 'emitted')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v int64
+		if err := rows.Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		turns = append(turns, v)
+	}
+	if open != 1 || !slices.Equal(turns, []int64{turn}) {
+		t.Fatalf("넘긴 뒤 열린 줄 %d 개 · 차례 %v, want 넘긴 차례(%d)의 한 줄", open, turns, turn)
+	}
+}
+
+// 넘기기의 받을 대화에 이미 열린 줄은 그대로다 - 같은 id · 같은 출력 시도 수(덮고 다시 넣지 않는다).
+func TestHandoffKeepsTheLineAlreadyAtTheNewAsker(t *testing.T) {
+	f := newAckFixture(t)
+	proj, far := f.id["proj"], f.id["far"]
+	f.askCard(t, "p", "h2", proj)
+	f.beat(t, proj)
+	f.beat(t, far)
+	f.chooseOn(t, "p", "h2", "가")
+	d := oneDelivery(t, f.st, "h2")
+	rawExec(t, f.st, `UPDATE answer_delivery SET machine_id = 'm2', cc_session_id = 'cc-f' WHERE id = '`+d.id+`'`)
+	if out, err := f.s.DeliveryEmitted(farDevice(), deliveryIn(d.id, far, "cc-f")); err != nil || out.Delivery.EmitCount != 1 {
+		t.Fatalf("전제: 받을 대화의 출력 시도 %+v %v", out, err)
+	}
+	if _, err := f.hand(ctx(), far, "cc-f", "", handCard(t, f.st, "h2")); err != nil {
+		t.Fatalf("넘기기: %v", err)
+	}
+	if got := oneDelivery(t, f.st, "h2"); got.id != d.id || got.state != judge.DeliveryEmitted || got.emits != 1 || got.cc != "cc-f" {
+		t.Fatalf("받을 대화에 있던 줄 %+v, want 같은 id %s · emitted · 시도 1", got, d.id)
+	}
+}
+
+// 이동의 잇기는 차례(처음 진입 id)를 이으므로 그 차례의 아직 안 닿은 답은 덮이지 않고 옮긴 자리에서 수령으로 끝난다. 지난 차례의 열린 줄은
+// 이동과 같은 Tx 에서 덮인다.
+func TestMoveKeepsTheSameTurnsDelivery(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "mv", proj)
+	f.beat(t, proj)
+	f.chooseOn(t, "p", "mv", "가")
+	d := oneDelivery(t, f.st, "mv")
+	stale := plantDelivery(t, f.st, "5a1e05a1e05a", "mv", lastTurnOf(t, f.st, "p", "mv")+1000, "m", "cc-p") // 지난 차례의 열린 줄(이 판 앞 서버)
+	if _, err := f.s.MoveItem(ctx(), MoveInput{Project: "p", ItemID: "mv", To: "q"}); err != nil {
+		t.Fatalf("옮기기: %v", err)
+	}
+	var project, state string
+	if err := f.st.DB().QueryRow(`SELECT project, state FROM answer_delivery WHERE id = $1`, d.id).Scan(&project, &state); err != nil ||
+		project != "q" || state != judge.DeliveryPending {
+		t.Fatalf("옮긴 뒤 줄 (%s, %s) %v, want (q, pending)", project, state, err)
+	}
+	if err := f.st.DB().QueryRow(`SELECT state FROM answer_delivery WHERE id = $1`, stale).Scan(&state); err != nil ||
+		state != judge.DeliverySuperseded {
+		t.Fatalf("옮긴 뒤 지난 차례의 줄 %s %v, want superseded", state, err)
+	}
+	if out, err := f.s.DeliveryReceived(ownerDevice(), deliveryIn(d.id, proj, "cc-p")); err != nil ||
+		out.Delivery.State != judge.DeliveryReceived {
+		t.Fatalf("옮긴 자리의 수령 %+v %v", out, err)
+	}
+}
+
+// asks.deliveries 는 상한(judge.AsksCap)까지 싣고, 넘치면 잘림 표지를 세운다(상한과 같은 수는 잘림이 아니다).
+func TestNoticeAsksClipsDeliveriesAtTheCap(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.beat(t, proj)
+	for i := range judge.AsksCap + 1 {
+		id := fmt.Sprintf("cap%d", i)
+		f.askCard(t, "p", id, proj)
+		f.chooseOn(t, "p", id, "가")
+		a := f.s.NoticeAsks(ownerDevice(), proj, "cc-p")
+		want, trunc := min(i+1, judge.AsksCap), i+1 > judge.AsksCap
+		if len(a.Deliveries) != want || a.DeliveriesTruncated != trunc {
+			t.Fatalf("줄 %d 개일 때 deliveries %d 개 · 잘림 %v, want %d · %v", i+1, len(a.Deliveries), a.DeliveriesTruncated, want, trunc)
+		}
 	}
 }

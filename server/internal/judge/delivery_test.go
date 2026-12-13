@@ -67,18 +67,24 @@ func TestDeliverySteps(t *testing.T) {
 		state              string
 		asks, closed, held bool
 		want               DeliveryStep
+		stale              bool // 줄의 차례가 지금 물은 차례가 아니다(나머지 칸은 지금 차례)
 	}{
-		{"작업 카드", DeliveryPending, false, false, false, DeliveryStep{Next: DeliveryReceived}},
-		{"작업 카드 · 쥠", DeliveryEmitted, false, false, true, DeliveryStep{Next: DeliveryReceived}},
-		{"묻기 카드", DeliveryEmitted, true, false, false, DeliveryStep{Next: DeliveryClosed, Close: true}},
-		{"이미 닫힌 묻기 카드", DeliveryPending, true, true, false, DeliveryStep{Next: DeliveryClosed}},
-		{"쥔 묻기 카드", DeliveryPending, true, false, true, DeliveryStep{Next: DeliveryReceived, Held: true}},
-		{"이미 받음", DeliveryReceived, true, false, false, DeliveryStep{Next: DeliveryReceived, Unchanged: true}},
-		{"이미 닫힘", DeliveryClosed, true, true, false, DeliveryStep{Next: DeliveryClosed, Unchanged: true}},
-		{"덮임", DeliverySuperseded, true, false, false, DeliveryStep{Next: DeliverySuperseded, Unchanged: true, Superseded: true}},
-		{"모르는 상태", "lost", false, false, false, DeliveryStep{Next: "lost", Unchanged: true, Superseded: true}},
+		{"작업 카드", DeliveryPending, false, false, false, DeliveryStep{Next: DeliveryReceived}, false},
+		{"작업 카드 · 쥠", DeliveryEmitted, false, false, true, DeliveryStep{Next: DeliveryReceived}, false},
+		{"묻기 카드", DeliveryEmitted, true, false, false, DeliveryStep{Next: DeliveryClosed, Close: true}, false},
+		{"이미 닫힌 묻기 카드", DeliveryPending, true, true, false, DeliveryStep{Next: DeliveryClosed}, false},
+		{"쥔 묻기 카드", DeliveryPending, true, false, true, DeliveryStep{Next: DeliveryReceived, Held: true}, false},
+		{"이미 받음", DeliveryReceived, true, false, false, DeliveryStep{Next: DeliveryReceived, Unchanged: true}, false},
+		{"이미 닫힘", DeliveryClosed, true, true, false, DeliveryStep{Next: DeliveryClosed, Unchanged: true}, false},
+		{"덮임", DeliverySuperseded, true, false, false, DeliveryStep{Next: DeliverySuperseded, Unchanged: true, Superseded: true}, false},
+		{"모르는 상태", "lost", false, false, false, DeliveryStep{Next: "lost", Unchanged: true, Superseded: true}, false},
+		{"지난 차례의 열린 줄 · 묻기 카드", DeliveryEmitted, true, false, false,
+			DeliveryStep{Next: DeliveryEmitted, Unchanged: true, Superseded: true}, true},
+		{"지난 차례의 열린 줄 · 작업 카드", DeliveryPending, false, false, false,
+			DeliveryStep{Next: DeliveryPending, Unchanged: true, Superseded: true}, true},
+		{"지난 차례 · 이미 받음(되풀이)", DeliveryReceived, true, false, false, DeliveryStep{Next: DeliveryReceived, Unchanged: true}, true},
 	} {
-		if got := DeliveryReceiveStep(c.state, c.asks, c.closed, c.held); got != c.want {
+		if got := DeliveryReceiveStep(c.state, !c.stale, c.asks, c.closed, c.held); got != c.want {
 			t.Errorf("수령 %s: %+v, want %+v", c.name, got, c.want)
 		}
 	}

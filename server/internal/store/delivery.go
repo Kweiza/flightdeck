@@ -14,9 +14,13 @@ import (
 // 보드 답의 전달 상태(증분 043 의 answer_delivery) - 쓰는 자리와 읽는 자리. 판정(받을 대화 · 상태 옮김)은 judge 의 delivery.go 가 하고,
 // 이 파일은 같은 Tx 에서 줄을 읽고 쓴다.
 //
-// ★ 쓰는 자리는 넷이다: 고르기 기록과 같은 Tx 의 EnqueueAnswerDelivery, 넘기기(HandAsker)와 같은 Tx 의 reassignDeliveries, 받을 대화의
-//   출력 시도(SetDeliveryEmitted) · 수령(SetDeliveryReceived - 부르는 쪽이 같은 Tx 에서 카드 닫기까지). 계정 알림의 확인(AckNotification ·
-//   흔적 확인)은 이 표를 안 건드린다 - 둘은 독립이다(judge 의 delivery.go 머리).
+// ★ 쓰는 자리는 다섯이다: 고르기 기록과 같은 Tx 의 EnqueueAnswerDelivery, 넘기기(HandAsker)와 같은 Tx 의 reassignDeliveries, 차례 진입
+//   (EnterHumanTurn · 이동의 잇기 carryHumanTurn)과 같은 Tx 의 supersedeOffTurn, 받을 대화의 출력 시도(SetDeliveryEmitted) · 수령
+//   (SetDeliveryReceived - 부르는 쪽이 같은 Tx 에서 카드 닫기까지). 계정 알림의 확인(AckNotification · 흔적 확인)은 이 표를 안 건드린다 - 둘은
+//   독립이다(judge 의 delivery.go 머리).
+// ★ 열린 줄을 덮는(superseded) 자리는 supersedeOpenDeliveries 하나다 - 고르기(새 답이 옛 답을 대신한다 - 받을 대화와 무관하게 전부),
+//   차례 진입(지금 차례가 아닌 줄), 넘기기(넘긴 차례가 아닌 줄)가 남길 차례만 달리 넘겨 같은 것을 부른다. 줄은 한 차례의 한 답에만 묶인다:
+//   다시 묻기 · 정정이 연 새 차례에 옛 답이 배달되거나, 옛 답의 수령이 새 물음 카드를 닫지 않게.
 // ★ 상태 옮김 UPDATE 는 문장에 지금 상태 조건을 다시 건다(열린 줄만) - 바뀐 행이 하나가 아니면 Tx 를 되감는다.
 
 // deliveryCols 는 answer_delivery 를 읽는 칸 순서다(scanDelivery 와 짝).
@@ -93,10 +97,18 @@ type DeliveryWrite struct {
 	At                      time.Time
 }
 
-// EnqueueAnswerDelivery 는 고르기 w 의 전달 줄을 같은 Tx 에 쓴다: 카드의 마지막 물은 차례(LastAskedTurn - 정정이 새로 연 차례면 그 차례)를
-// 이 Tx 에서 읽어 받을 대화(judge.DeliveryTarget)가 있을 때만, 같은 카드의 열린 줄을 덮고(superseded - 새 답이 옛 답의 전달을 대신한다)
-// pending 한 줄을 넣는다. 받을 대화가 없으면 아무것도 안 쓰고 빈 id 다.
+// EnqueueAnswerDelivery 는 고르기 w 의 전달 줄을 같은 Tx 에 쓴다: 먼저 같은 카드의 열린 줄을 **받을 대화와 무관하게** 모두 덮고(superseded -
+// 새 답이 옛 답의 전달을 대신한다. 새 답을 물은 대화 자신이 썼거나 건넬 대화가 없어도 옛 답이 그 대화에 계속 실리지 않게), 카드의 마지막
+// 물은 차례(LastAskedTurn - 정정이 새로 연 차례면 그 차례)를 이 Tx 에서 읽어 받을 대화(judge.DeliveryTarget)가 있을 때만 pending 한 줄을
+// 넣는다. 받을 대화가 없으면 새 줄 없이 빈 id 다.
 func (t *Tx) EnqueueAnswerDelivery(w DeliveryWrite) (string, error) {
+	at := w.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	if err := t.supersedeOpenDeliveries(w.Project, w.Item, 0, at); err != nil {
+		return "", err
+	}
 	open, err := t.LastAskedTurn(w.Project, w.Item)
 	if err != nil {
 		return "", err
@@ -105,15 +117,7 @@ func (t *Tx) EnqueueAnswerDelivery(w DeliveryWrite) (string, error) {
 	if to == nil || open.Turn <= 0 {
 		return "", nil
 	}
-	at := w.At
-	if at.IsZero() {
-		at = time.Now()
-	}
 	stamp := fmtTime(atStamp(at))
-	if _, err := t.tx.ExecContext(t.ctx, `UPDATE answer_delivery SET state = ?, settled_at = ?
-		WHERE project = ? AND item_id = ? AND `+deliveryOpenSQL, judge.DeliverySuperseded, stamp, w.Project, w.Item); err != nil {
-		return "", fmt.Errorf("같은 카드의 옛 전달 줄 덮기 실패(project=%q item=%q): %w", clip(w.Project, 64), clip(w.Item, 64), err)
-	}
 	return t.insertDelivery(Delivery{Project: w.Project, Item: w.Item, Turn: open.Turn, ActEvent: w.ActEvent, Judgment: w.Judgment,
 		Choice: w.Choice, Machine: to.Machine, CC: to.CC}, stamp)
 }
@@ -129,10 +133,45 @@ func (t *Tx) insertDelivery(d Delivery, stamp string) (string, error) {
 	return id, nil
 }
 
-// reassignDeliveries 는 넘기기(HandAsker)의 같은 Tx 몫이다: 카드의 열린 전달 줄 가운데 받을 대화가 to 가 아닌 것을 superseded 로 두고, 같은
-// 답(차례 · 동작 기록 · 노트 · 답)을 to 에 pending 한 줄로 다시 넣는다(출력 시도 수는 0 부터 - 새 대화는 아직 아무것도 못 봤다). to 에 이미
-// 열린 줄이면 그대로다.
-func (t *Tx) reassignDeliveries(project, item string, to judge.CardSession, at time.Time) error {
+// supersedeOpenDeliveries 는 카드 (project, item)의 열린 전달 줄 가운데 차례가 keepTurn 이 아닌 것을 superseded 로 덮는다(keepTurn 이 0 이면
+// 전부 - 줄의 turn 은 늘 양수다). 열린 줄을 덮는 유일한 자리다(머리의 ★). 카드 열쇠의 부분 색인(answer_delivery_by_item)을 탄다.
+func (t *Tx) supersedeOpenDeliveries(project, item string, keepTurn int64, at time.Time) error {
+	if _, err := t.tx.ExecContext(t.ctx, `UPDATE answer_delivery SET state = ?, settled_at = ?
+		WHERE project = ? AND item_id = ? AND `+deliveryOpenSQL+` AND turn <> ?`, judge.DeliverySuperseded, fmtTime(atStamp(at)), project, item,
+		keepTurn); err != nil {
+		return fmt.Errorf("카드의 열린 전달 줄 덮기 실패(project=%q item=%q): %w", clip(project, 64), clip(item, 64), err)
+	}
+	return nil
+}
+
+// supersedeOffTurn 은 차례 진입(EnterHumanTurn - 다시 묻기 · 정정, 이동의 잇기 carryHumanTurn)과 같은 Tx 몫이다: 진입 기록을 쓴 뒤 카드의
+// 마지막 물은 차례(LastAskedTurn - 수령 판정이 맞대는 것과 같은 읽기)가 아닌 열린 줄을 덮는다. 새 진입은 새 차례라 열린 줄이 모두 덮이고,
+// 이동의 잇기는 옛 차례(처음 진입 id)를 그대로 이으므로 그 차례의 아직 안 닿은 답은 옮긴 자리에서 수령으로 끝난다(move.go 의 표 목록 ★).
+// 열린 줄이 없으면 차례를 읽지 않는다(진입마다 전역 쓰기 잠금 안의 읽기를 늘리지 않게).
+func (t *Tx) supersedeOffTurn(project, item string) error {
+	var one int
+	switch err := t.tx.QueryRowContext(t.ctx, `SELECT 1 FROM answer_delivery WHERE project = ? AND item_id = ? AND `+deliveryOpenSQL+` LIMIT 1`,
+		project, item).Scan(&one); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("카드의 열린 전달 줄 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(item, 64), err)
+	}
+	open, err := t.LastAskedTurn(project, item)
+	if err != nil {
+		return err
+	}
+	return t.supersedeOpenDeliveries(project, item, open.Turn, time.Now())
+}
+
+// reassignDeliveries 는 넘기기(HandAsker)의 같은 Tx 몫이다: 넘긴 차례(turn)가 아닌 열린 줄을 먼저 덮고(supersedeOpenDeliveries - 지난 차례의
+// 답은 새 대화로 옮기지 않는다), 남은 열린 줄 가운데 받을 대화가 to 가 아닌 것을 superseded 로 두고 같은 답(차례 · 동작 기록 · 노트 · 답)을
+// to 에 pending 한 줄로 다시 넣는다(출력 시도 수는 0 부터 - 새 대화는 아직 아무것도 못 봤다). to 에 이미 열린 줄이면 그대로다(id · 출력
+// 시도 수를 잇는다).
+func (t *Tx) reassignDeliveries(project, item string, turn int64, to judge.CardSession, at time.Time) error {
+	if err := t.supersedeOpenDeliveries(project, item, turn, at); err != nil {
+		return err
+	}
 	var moved []Delivery
 	if err := eachRow(t.ctx, t.tx, `SELECT `+deliveryCols+` FROM answer_delivery WHERE project = ? AND item_id = ? AND `+deliveryOpenSQL+`
 		AND NOT (machine_id = ? AND cc_session_id = ?) ORDER BY created_at, id`, []any{project, item, to.Machine, to.CC},

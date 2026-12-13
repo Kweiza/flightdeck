@@ -41,8 +41,15 @@ var gateExempt = map[string]string{
 	"DropItem":     "화면의 폐기(웹 세션 · 사람 표면 - CloseViaWeb 과 같은 관문 밖)다. 선점이 있으면 회수 판정(CanReclaim)을 지난다",
 	"humanActLabels": "사람 동작(humanActOnce · humanAnswerTx)의 꼬리표 쓰기다. 보드 동작은 humanActOnce 와 같은 관문 밖이고, 채팅 답은 " +
 		"같은 Tx 앞의 authorizeChatAnswer 가 물은 대화(PassAsker · 대기열 인수)만 지나게 한 뒤다",
-	"closeAnsweredAsk": "채팅이 연 물음 카드를 그 대화의 답과 같은 Tx 에서 닫는다 - 채팅 답만 부르고, 같은 Tx 앞의 authorizeChatAnswer 가 " +
-		"물은 대화(PassAsker · 대기열 인수)만 지나게 한 뒤다(CloseViaChat)",
+	"closeAnsweredAsk": "채팅 · 도구가 연 물음 카드를 답이 그 물은 대화에 닿은 쓰기와 같은 Tx 에서 닫는다 - 부르는 자리는 둘뿐이다" +
+		"(gateExemptCallers): 채팅 답(humanAnswerTx - 같은 Tx 앞의 authorizeChatAnswer 가 물은 대화(PassAsker · 대기열 인수)만 지나게 한 뒤, " +
+		"CloseViaChat)과 보드 답의 수령(DeliveryReceived - 같은 Tx 앞의 deliveryOfMine 이 그 줄의 받을 대화 증명을 세운 뒤, CloseViaDelivery)",
+}
+
+// gateExemptCallers 는 관문 밖 허용 함수 가운데 남이 부르는 조각(부르는 자리가 관문 밖 까닭의 일부인 것)의 호출자 목록이다. 허용의 까닭은
+// 「누가 부르나」에 기대므로 호출자가 늘면 까닭을 다시 써야 한다 - 소스에서 찾은 호출자와 맞댄다(TestGateExemptCallersAreLocked).
+var gateExemptCallers = map[string][]string{
+	"closeAnsweredAsk": {"DeliveryReceived", "humanAnswerTx"},
 }
 
 // gateAuditFunc 는 함수 하나에서 본 것이다.
@@ -297,6 +304,61 @@ func TestAskerGateAuditCatchesItsShapes(t *testing.T) {
 		got := strings.Join(bad, "\n")
 		if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
 			t.Errorf("%s: 감사 %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// 관문 밖 허용 조각(gateExemptCallers)을 부르는 service 함수는 소스에서 찾은 것이 목록과 같다 - 새 호출자는 허용 까닭을 다시 쓰게 빨갛다.
+func TestGateExemptCallersAreLocked(t *testing.T) {
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	got := map[string][]string{}
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				c, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				callee := ""
+				switch f := c.Fun.(type) {
+				case *ast.SelectorExpr:
+					callee = f.Sel.Name
+				case *ast.Ident:
+					callee = f.Name
+				}
+				if _, watched := gateExemptCallers[callee]; watched && !slices.Contains(got[callee], fn.Name.Name) {
+					got[callee] = append(got[callee], fn.Name.Name)
+				}
+				return true
+			})
+		}
+	}
+	for callee, want := range gateExemptCallers {
+		if _, ok := gateExempt[callee]; !ok {
+			t.Errorf("%s 가 관문 밖 허용 목록에 없다(표가 낡았다)", callee)
+		}
+		sort.Strings(got[callee])
+		if !slices.Equal(got[callee], want) {
+			t.Errorf("%s 를 부르는 함수 %q, 소스에서 찾은 것이 %q 여야 한다(새 호출자면 gateExempt 의 까닭과 이 목록을 다시 써라)", callee, got[callee], want)
 		}
 	}
 }

@@ -71,7 +71,8 @@ func (t *Tx) logHumanTurnEntry(project, itemID string, before, after []string, w
 
 // EnterHumanTurn 은 카드 (project, itemID)에 사람 차례 진입 기록 한 줄을 이 Tx 에 넣는다 - 꼬리표 쓰기의 진입(logHumanTurnEntry)과 꼬리표를
 // 바꾸지 않는 진입(사람 동작의 정정 - 「새 차례 + 그 차례의 고르기」를 한 Tx 로)이 같은 사다리 · 같은 꼴로 쓴다. writer 는 그 쓰기의 세션
-// id 다(세션 없는 쓰기면 빈 글 - 그러면 사다리 2 의 앞 차례 물은 대화가 이어진다).
+// id 다(세션 없는 쓰기면 빈 글 - 그러면 사다리 2 의 앞 차례 물은 대화가 이어진다). 같은 Tx 에서 지난 차례의 열린 보드 답 전달 줄을 덮는다
+// (supersedeOffTurn - 새 차례에 옛 답이 배달되거나 옛 답의 수령이 새 물음을 닫지 않게).
 func (t *Tx) EnterHumanTurn(project, itemID, writer string) error {
 	m, mark, err := t.askerMaterial(project, itemID, writer, judge.LadderEntry)
 	if err != nil {
@@ -81,8 +82,11 @@ func (t *Tx) EnterHumanTurn(project, itemID, writer string) error {
 	if m.Writer != nil {
 		sess = m.Writer.ID
 	}
-	return t.insertHumanTurnEntry(project, itemID, sess, turnMark{known: true, asker: turnAskerOfSession(judge.AskerOf(m, judge.LadderEntry)),
-		dispatch: &mark})
+	if err := t.insertHumanTurnEntry(project, itemID, sess, turnMark{known: true, asker: turnAskerOfSession(judge.AskerOf(m, judge.LadderEntry)),
+		dispatch: &mark}); err != nil {
+		return err
+	}
+	return t.supersedeOffTurn(project, itemID)
 }
 
 // ladderRow 는 사다리가 읽는 카드 한 줄이다(띄운 쌍 · 물려받은 쌍 · 띄움 표지 · 만든 세션과 그 cc · 생성 시각).
@@ -912,7 +916,17 @@ func legacyChoiceNote(ctx context.Context, q Reader, project, itemID string) (*m
 // 옮겨도 「모름」이 「앎」이 되지 않는다. 경계는 이 기록의 id 이지 시각이 아니다. 이어 남긴 진입 · 동작 기록은 옛 차례의 물은 세션 칸과
 // 경계 표지(carried_turn)를 싣는다 - 새 프로젝트에 같은 id 로 살다 떠난 옛 카드의 진입이 이 카드의 물은 세션으로 읽히지 않게(askedTurnOf).
 // 이어 남긴 동작 기록은 옛 동작의 출처(채팅이면 쓴 대화 · 순번 - HumanActMeta)도 잇는다 - 옮긴 뒤에도 같은 대화의 나중 말이 정정으로 읽힌다.
+// 기록을 이은 뒤 같은 Tx 에서 새 프로젝트의 마지막 물은 차례가 아닌 열린 보드 답 전달 줄을 덮는다(supersedeOffTurn - 처음 진입 id 를 이었으면
+// 그 차례의 줄은 남는다).
 func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
+	if err := t.carryHumanTurnRecords(fromProject, itemID, toProject); err != nil {
+		return err
+	}
+	return t.supersedeOffTurn(toProject, itemID)
+}
+
+// carryHumanTurnRecords 는 carryHumanTurn 의 기록 잇기 몸이다(규칙은 carryHumanTurn 의 머리).
+func (t *Tx) carryHumanTurnRecords(fromProject, itemID, toProject string) error {
 	it, err := t.GetItem(toProject, itemID)
 	if err != nil {
 		return err

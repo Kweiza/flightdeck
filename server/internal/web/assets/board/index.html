@@ -1683,7 +1683,7 @@ var FDPure = (function () {
   // same 은 이미 같은 보기로 확정돼 있어 아무것도 안 썼다. 그 밖(chosen · outcome 없는 옛 서버)은 okText 다.
   function chooseSay(body, choice, okText) {
     var outcome = body && body.outcome, kept = body && body.view ? String(body.view.chosen || "") : "";
-    var via = body && body.chosen_via === "chat" ? "채팅" : "보드";
+    var via = body && body.chosen_via === "chat" ? "채팅으로 고름" : "보드에서 고름"; // 문맥 있는 글 - 짧은 낱말은 옮김 표에서 다른 리터럴과 겹친다
     if (outcome === "conflict") return { text: "이미 「" + kept + "」(" + via + ")로 확정됨 - 엇갈림만 기록했다. 「" + choice + "」 는 적지 않았다.", bad: true };
     if (outcome === "same") return { text: "이미 「" + kept + "」(" + via + ")로 확정돼 있다 - 다시 적지 않았다.", bad: false };
     return { text: okText, bad: false };

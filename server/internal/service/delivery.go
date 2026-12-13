@@ -36,7 +36,7 @@ type DeliveryResult struct {
 const (
 	CodeDeliveryForbidden  = "delivery_forbidden"  // 403 - 대화 증명이 안 선다(기기 토큰 아님 · 남의 세션 행 · 지난 cc)
 	CodeDeliveryNotFound   = "not_found"           // 404 - 없는 줄 · 남의 대화 몫 줄
-	CodeDeliverySuperseded = "delivery_superseded" // 409 - 받을 대화가 바뀐 · 새 답이 덮은 줄의 수령
+	CodeDeliverySuperseded = "delivery_superseded" // 409 - 받을 대화가 바뀐 · 새 답이 덮은 · 지난 차례 줄의 수령
 	CodeDeliveryBadInput   = "bad_delivery"        // 400 - 보고하는 대화 칸이 없다 · 수령 근거 꼴이 아니다
 )
 
@@ -90,8 +90,9 @@ func (s *Service) DeliveryEmitted(ctx context.Context, in DeliveryInput) (Delive
 }
 
 // DeliveryReceived 는 받을 대화의 수령을 적는다: 열린 줄을 받음(received)으로 끝내고, 그 카드가 묻기 카드(board.ClosesOnChatAnswer)면 같은
-// Tx 에서 닫는다(closed). 이미 받음 · 닫힘이면 쓰기 0(Unchanged - 같은 수령의 되풀이). 덮인 줄이면 409(쓰기 0). 판정은
-// judge.DeliveryReceiveStep 하나다(카드의 열림 · 선점은 이 Tx 에서 다시 읽은 값).
+// Tx 에서 닫는다(closed). 이미 받음 · 닫힘이면 쓰기 0(Unchanged - 같은 수령의 되풀이). 덮인 줄 · 줄의 차례가 카드의 지금(마지막) 물은
+// 차례가 아닌 줄이면 409(쓰기 0 · 닫기 0). 판정은 judge.DeliveryReceiveStep 하나다(카드의 열림 · 선점 · 물은 차례는 이 Tx 에서 다시 읽은 값).
+// 수령 근거 action 을 원장 사건과 맞대지 않는 까닭은 judge 의 Receipt* 아래 ★.
 func (s *Service) DeliveryReceived(ctx context.Context, in DeliveryInput) (DeliveryResult, error) {
 	if err := checkDeliveryInput(in, true); err != nil {
 		return DeliveryResult{}, err
@@ -111,10 +112,14 @@ func (s *Service) DeliveryReceived(ctx context.Context, in DeliveryInput) (Deliv
 		if err != nil {
 			return err
 		}
-		step := judge.DeliveryReceiveStep(d.State, board.ClosesOnChatAnswer(it.Labels), it.State.Closed(), held)
+		open, err := t.LastAskedTurn(d.Project, d.Item)
+		if err != nil {
+			return err
+		}
+		step := judge.DeliveryReceiveStep(d.State, d.Turn == open.Turn, board.ClosesOnChatAnswer(it.Labels), it.State.Closed(), held)
 		if step.Superseded {
 			return &DeliveryRefusedError{Status: http.StatusConflict, Code: CodeDeliverySuperseded,
-				Reason:   "받을 대화가 바뀌었거나 같은 카드의 새 답이 덮은 줄이다",
+				Reason:   "받을 대화가 바뀌었거나 같은 카드의 새 답 · 새 차례가 덮은 줄이다",
 				Guidance: "이 줄의 출력을 멈춰라 - 지금 받을 몫은 notices 의 asks.deliveries 에 있다."}
 		}
 		out.Unchanged = step.Unchanged

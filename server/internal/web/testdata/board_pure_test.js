@@ -757,21 +757,21 @@ test("고르기의 200 엇갈림은 성공으로 알리지 않는다 - 확정 �
   const ok = "「B」 로 골랐다 - 조정자 차례로 돌아갔다.";
   const conflict = J(P.chooseSay({ outcome: "conflict", chosen_via: "chat", view: { chosen: "A" } }, "B", ok));
   assert.equal(conflict.bad, true);
-  assert.ok(conflict.text.includes("「A」(채팅)") && conflict.text.includes("엇갈림") && conflict.text.includes("「B」 는 적지 않았다"), conflict.text);
+  assert.ok(conflict.text.includes("「A」(채팅으로 고름)") && conflict.text.includes("엇갈림") && conflict.text.includes("「B」 는 적지 않았다"), conflict.text);
   assert.ok(!conflict.text.includes("골랐다"), conflict.text);
   const fromBoard = J(P.chooseSay({ outcome: "conflict", chosen_via: "board", view: { chosen: "A" } }, "B", ok));
-  assert.ok(fromBoard.bad && fromBoard.text.includes("「A」(보드)"), fromBoard.text);
+  assert.ok(fromBoard.bad && fromBoard.text.includes("「A」(보드에서 고름)"), fromBoard.text);
   const same = J(P.chooseSay({ outcome: "same", chosen_via: "chat", view: { chosen: "B" } }, "B", ok));
   assert.equal(same.bad, false);
-  assert.ok(same.text.includes("이미 「B」(채팅)") && same.text.includes("다시 적지 않았다"), same.text);
+  assert.ok(same.text.includes("이미 「B」(채팅으로 고름)") && same.text.includes("다시 적지 않았다"), same.text);
   assert.deepEqual(J(P.chooseSay({ outcome: "chosen", view: { chosen: "B" } }, "B", ok)), { text: ok, bad: false });
   assert.deepEqual(J(P.chooseSay({ view: { chosen: "B" } }, "B", ok)), { text: ok, bad: false }); // outcome 없는 옛 서버
   assert.deepEqual(J(P.chooseSay(null, "B", ok)), { text: ok, bad: false });
   // 영어 화면은 같은 판정의 영어 글이다.
   const en = J(E.chooseSay({ outcome: "conflict", chosen_via: "chat", view: { chosen: "A" } }, "B", "ok"));
-  assert.equal(en.text, "Already settled as 「A」(chat) - only the mismatch was recorded. 「B」 was not written.");
+  assert.equal(en.text, "Already settled as 「A」(chosen in chat) - only the mismatch was recorded. 「B」 was not written.");
   assert.equal(J(E.chooseSay({ outcome: "same", chosen_via: "board", view: { chosen: "B" } }, "B", "ok")).text,
-    "Already settled as 「B」(board) - nothing written again.");
+    "Already settled as 「B」(chosen on the board) - nothing written again.");
 });
 
 test("409 의 지금 표지는 개정 번호가 같을 때만 그대로 쓴다", () => {
