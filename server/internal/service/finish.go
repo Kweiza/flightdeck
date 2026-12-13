@@ -412,6 +412,9 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			return err
 		}
 		heldTurn := judge.CloseHeldTurn(gateIn, gateV)
+		if err := refuseDroppingAnsweredAsk(t, in); err != nil {
+			return err
+		}
 		// ★ 시도를 **먼저** 예약한다. Tx.LogEvent 는 롤백된 뒤에도 흘러가므로
 		//   "무엇을 시도했다 실패했나"가 원장에 남는다 — 끝에 두면 성공한 것만 세게 되고,
 		//   그러면 §10 의 "세션당 쓰기 호출 수"가 실패를 못 본다.
@@ -1322,6 +1325,32 @@ func refuseSpentTurnNote(t *store.Tx, j model.Judgment) error {
 		}
 	}
 	return nil
+}
+
+// refuseDroppingAnsweredAsk 는 답이 있는 물음 카드의 폐기를 잠금 안에서 거절한다(409 already_chosen - 쓰기 · 이벤트 0): 채팅 · 도구가 연
+// 묻기 카드(board.ClosesOnChatAnswer)의 지금 차례에 고른 답이 있으면 dropped 로 닫지 않는다. 그 답은 받을 대화에 전달 중이다 - 같은 질문을
+// 다시 물어 앞 카드를 대체하는 닫기(cmd/fd 의 supersedeAsks)가 그 사이 사람이 보드에서 고른 카드를 「폐기」로 덮지 않게. 물은 차례 조건
+// (expect_turn)은 고르기로 바뀌지 않아 이 경합을 못 가른다. 작업 카드 · done 마무리는 그대로다. 순수하지 않다(잠금 안 읽기).
+func refuseDroppingAnsweredAsk(t *store.Tx, in FinishInput) error {
+	if in.Outcome != model.ItemDropped {
+		return nil
+	}
+	// 차례를 먼저 본다 - 고른 답이 없는 흔한 폐기는 카드 행(선행 표 포함)을 더 읽지 않는다.
+	turn, err := t.HumanTurn(in.Project, in.ItemID)
+	if err != nil || turn.Acted != board.ActChoose {
+		return err
+	}
+	it, err := t.GetItem(in.Project, in.ItemID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil // 없는 항목은 종료 술어가 낸다
+	case err != nil:
+		return err
+	case !board.ClosesOnChatAnswer(it.Labels):
+		return nil
+	}
+	return &HumanActConflictError{Code: CodeAlreadyChosen, Reason: fmt.Sprintf("항목 %s 의 이 차례에 이미 고른 답이 있다 - 폐기로 닫지 않는다",
+		clip(in.ItemID, 64)), Guidance: "답은 받을 대화에 전달되고 받으면 닫힌다. 지금 닫아야 하면 done 으로 마무리하라."}
 }
 
 // Alloc 은 논리 카운터의 다음 번호를 발급한다.

@@ -6,7 +6,7 @@ import (
 )
 
 // 확인 줄 대조는 핵심 부분(표지 + (카드, 보기) + 「적을까요?」, 묶음은 쌍마다)으로 잰다: 꼬리 안내를 빼거나 줄이거나, 따옴표 꼴을 바꾸거나,
-// 강조로 감싸도 보인 것이다. 토큰을 다른 보기 · 다른 카드로 옮긴 줄, 묶음의 한 쌍을 바꾼 줄, 다른 토큰은 보인 것이 아니다.
+// 강조로 감싸거나, 조사 · 띄어쓰기를 바꿔 옮겨도(표지 뒤에서 꺼낸 카드 id · 따옴표 보기가 같으면) 보인 것이다. 토큰을 다른 보기 · 다른 카드로 옮긴 줄, 묶음의 한 쌍을 바꾼 줄, 다른 토큰은 보인 것이 아니다.
 func TestConfirmShownMatchesTheCore(t *testing.T) {
 	const tok = "c0000beef"
 	one := []ChatTarget{{Item: "q1", Choice: "A안: 빠른 길"}}
@@ -24,6 +24,10 @@ func TestConfirmShownMatchesTheCore(t *testing.T) {
 		{"꼬리 다 뺌", strings.SplitAfter(l1, confirmAsk)[0], one, true},
 		{"둥근 따옴표", strings.Replace(strings.Replace(l1, "'", "‘", 1), "'", "’", 1), one, true},
 		{"강조 · 공백", "**[fd 확인 #" + tok + "]**  q1 를  'A안: 빠른 길' 로 적을까요?", one, true},
+		{"조사 · 띄어쓰기 바꿈", "[fd 확인 #" + tok + "] q1을 'A안: 빠른 길'으로 적을까요?", one, true},
+		{"조사 붙인 다른 카드", "[fd 확인 #" + tok + "] q2를 'A안: 빠른 길'로 적을까요?", one, false},
+		{"보기 앞뒤에 덧붙임", "[fd 확인 #" + tok + "] q1 를 'A안: 빠른 길 말고 B안' 로 적을까요?", one, false},
+		{"표지 뒤 다른 말", "[fd 확인 #" + tok + "] 그럼 q1 를 'A안: 빠른 길' 로 적을까요?", one, false},
 		{"다른 보기", strings.Replace(l1, "A안: 빠른 길", "B안", 1), one, false},
 		{"다른 카드", strings.Replace(l1, "q1", "q2", 1), one, false},
 		{"다른 토큰", strings.Replace(l1, tok, "c0000bee1", 1), one, false},

@@ -621,14 +621,14 @@ func (g *gateRig) mustWait() {
 }
 
 // 막음 7 관문: Stop 이 결정 꼴 카드를 열 일을 자식에게 넘기고, 그 자식이 카드를 열기 **전에** 사람이 「추천대로」를 치면 그 답은 미정산으로
-// 기다렸다가 카드가 열려 제시 기록에 이어진 뒤 그 카드에 적힌다(written) - 실제 훅 바이너리 · 분리 자식으로.
+// 기다렸다가 카드가 열려 제시 기록에 이어진 뒤 그 카드에 적힌다(written) - 실제 훅 바이너리 · 분리 자식으로. 「추천대로」의 접수 보강
+// 스냅숏에는 카드가 없다(물음은 자식을 풀기 직전에야 실린다) - 미룬 판정이 연결 뒤 물음을 다시 읽어야만(resolveWait) 적힌다.
 func TestGateAnswerBeforeTheCardOpensIsWrittenAfterTheLink(t *testing.T) {
 	g := newGateRig(t)
 	g.setOpen(`[]`)
 	g.ups(chatCC, "골라 줘")
 	g.quiet()
 	askID := chatAskID(chatCC, stopAskGround)
-	g.setOpen(`[` + askCardOf(askID, decisionOf(t, stopDecisionText)) + `]`)
 	g.hold("GET /healthz")
 	g.stopHook(chatCC, stopDecisionText)
 	g.waitHit("GET /healthz")
@@ -637,6 +637,7 @@ func TestGateAnswerBeforeTheCardOpensIsWrittenAfterTheLink(t *testing.T) {
 	if n := g.count("POST", "/items/card"); n != 0 {
 		t.Fatalf("「추천대로」 전에 카드가 열렸다(%d) - 연결 전 답이 아니다", n)
 	}
+	g.setOpen(`[` + askCardOf(askID, decisionOf(t, stopDecisionText)) + `]`)
 	g.release("GET /healthz")
 	g.quiet()
 	acts := g.acts("")

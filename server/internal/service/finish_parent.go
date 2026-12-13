@@ -193,8 +193,9 @@ func finishLeavesNoTrace(err error) bool {
 	var askerOnly *AskerOnlyError
 	var turnChanged *TurnChangedError
 	var receiverChanged *ReceiverChangedError
+	var answered *HumanActConflictError
 	return finishWriterRefused(err) || (errors.As(err, &closed) && closed.Reclose()) || errors.As(err, &askerOnly) ||
-		errors.As(err, &turnChanged) || errors.As(err, &receiverChanged)
+		errors.As(err, &turnChanged) || errors.As(err, &receiverChanged) || errors.As(err, &answered)
 }
 
 // refuseClosedFinish 는 이미 닫힌 항목 in.ItemID 의 마무리를 트랜잭션 앞에서 끊는다(409 item_closed - 쓰기 · 이벤트 0). 상태 칸 하나만

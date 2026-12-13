@@ -525,10 +525,11 @@ func TestBareNonAnswerIsNotUnlinkedEvenAfterAPresentation(t *testing.T) {
 	}
 }
 
-// 중요: 같은 세션이 닫힌 질문을 똑같이 다시 물으면 카드 열기의 같은 본문이 앞 회차의 성공을 재생한다 - 재생도 지금 카드와 맞대, 닫힌 옛 카드를
-// 제시하지 않고 다음 id 로 새 카드를 연다.
+// 중요: 같은 세션이 닫힌 질문을 똑같이 다시 물으면 카드 열기의 같은 본문이 앞 회차의 성공을 재생한다 - 멱등 범위가 회차(Stop 번호)마다
+// 달라 재생이 아니라 409 이고, 닫힌 옛 카드를 제시하지 않고 이 회차 범위의 다음 id 로 새 카드를 연다.
 func TestReplayedCardOfAnEarlierRoundIsNotPresented(t *testing.T) {
 	r := newChatRig(t)
+	r.autoOpen = true
 	r.setOpen(`[]`)
 	r.prompt("골라 줘")
 	r.stop(stopDecisionText, stopTurnNormal)
@@ -537,15 +538,12 @@ func TestReplayedCardOfAnEarlierRoundIsNotPresented(t *testing.T) {
 	r.mu.Lock()
 	r.cardClosed[askID] = true // 사람이 보드에서 답해 닫혔다
 	r.mu.Unlock()
-	dec := decisionOf(t, stopDecisionText)
-	next := chatAskIDNext(askID, judge.OptsHash(board.DecisionChoices(dec)), 1)
-	r.setOpen(`[` + askCardOf(next, dec) + `]`) // 새로 열릴 카드가 물음에 실린다
 	r.prompt("다시 물어봐")
 	r.stop(stopDecisionText, stopTurnNormal)
 	r.runChild(r.lastStopChild())
-	ids := r.cardIDs()
+	ids, next := r.cardIDs(), r.lastOpened()
 	items := presentedItems(r.presented())
-	if len(ids) != 2 || !slices.Contains(ids, next) || !slices.Equal(items, []string{next}) {
+	if len(ids) != 2 || next == askID || !slices.Equal(items, []string{next}) {
 		t.Fatalf("다시 물은 질문: 카드 %v · 제시 %v - 닫힌 %s 말고 새 카드를 열어 제시해야 한다", ids, items, askID)
 	}
 }
@@ -580,37 +578,26 @@ func TestReplayOfThisJobsOwnCardIsNotReasked(t *testing.T) {
 	}
 }
 
-// 중요: 앞 회차의 닫힌 같은 질문을 새 회차가 다시 물었는데 첫 자식이 409 뒤 카드 읽기에서 순간 장애(503)로 결과 모름이 되면, 다음 자식은 그
-// id 를 「내가 연 카드」로 읽지 않는다 - 멱등 범위가 회차마다 달라 앞 회차 성공이 재생되지 않고, 다음 자식도 409 대조로 닫힌 것을 보고 새
-// 카드를 연다.
-func TestEarlierRoundCardAfterTransientShowStillOpensTheNewQuestion(t *testing.T) {
+// 막음: 409 duplicate 뒤에는 그 id 의 카드를 읽어 맞대지 않는다(열려 있고 보기가 같아도 같은 질문의 근거가 아니다) - 카드 읽기가 순간
+// 장애(503)여도 첫 자식이 이 회차 범위의 다음 id 로 새 카드를 열어 제시한다.
+func TestDuplicateIDOpensTheNextCardWithoutReadingIt(t *testing.T) {
 	r := newChatRig(t)
+	r.autoOpen = true
 	r.setOpen(`[]`)
 	r.prompt("골라 줘")
 	r.stop(stopDecisionText, stopTurnNormal)
 	r.runChild(r.lastStopChild())
 	askID := chatAskID(chatCC, stopAskGround)
-	r.mu.Lock()
-	r.cardClosed[askID] = true
-	r.mu.Unlock()
-	dec := decisionOf(t, stopDecisionText)
-	next := chatAskIDNext(askID, judge.OptsHash(board.DecisionChoices(dec)), 1)
-	r.setOpen(`[` + askCardOf(next, dec) + `]`)
 	r.prompt("다시 물어봐")
 	r.stop(stopDecisionText, stopTurnNormal)
-	child := r.lastStopChild()
 	r.mu.Lock()
 	r.viewStatus = http.StatusServiceUnavailable
 	r.mu.Unlock()
-	r.runChild(child) // 첫 자식: 카드 읽기 503 - 결과 모름
-	if ids := r.cardIDs(); slices.Contains(ids, next) || len(filesWithPrefix(r, stopJobPrefix)) != 1 {
-		t.Fatalf("첫 자식 뒤 카드 %v · 일 파일 %v - 새 카드 없이 일이 남아야 한다", ids, filesWithPrefix(r, stopJobPrefix))
-	}
-	r.mu.Lock()
-	r.viewStatus = 0
-	r.mu.Unlock()
-	r.runChild(child)
-	if ids, items := r.cardIDs(), presentedItems(r.presented()); !slices.Contains(ids, next) || !slices.Equal(items, []string{next}) {
-		t.Fatalf("다음 자식 뒤 카드 %v · 제시 %v - 새 질문 카드 %s 를 열어 제시해야 한다", ids, items, next)
+	r.runChild(r.lastStopChild())
+	next := r.lastOpened()
+	if ids, items := r.cardIDs(), presentedItems(r.presented()); len(ids) != 2 || next == askID || !slices.Equal(items, []string{next}) ||
+		len(filesWithPrefix(r, stopJobPrefix)) != 0 || r.count("GET", "/items/"+askID) != 0 {
+		t.Fatalf("카드 %v · 제시 %v · 일 파일 %v · 옛 카드 읽기 %d 번 - 읽지 않고 새 카드를 열어 제시해야 한다", ids, items,
+			filesWithPrefix(r, stopJobPrefix), r.count("GET", "/items/"+askID))
 	}
 }

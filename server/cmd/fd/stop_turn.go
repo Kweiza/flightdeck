@@ -36,19 +36,21 @@ import (
 //   카드 id 꼴 낱말만 싣는다. 자식이 일찍 죽으면 남은 일 파일은 다음 Stop 자식이 이어받고(turnScrapAge 안), 그 뒤는 가지치기가 걷는다.
 
 const (
-	askMarkFile   = "ask.json" // 이 대화의 질문 표지(계측 - 덮어씀)
-	chatAskIDHex  = 12         // 결정 꼴 카드 id 의 해시 몫 길이
-	chatAskTries  = 4          // 결정 하나에 맞대 보는 카드 id 수(첫 id + 보기 지문을 넣은 이음 id)
-	stopRefsMax   = 256        // 일 파일에 싣는 카드 id 꼴 낱말 수
-	stopRefPieces = 8          // 「.」으로 이어진 낱말 하나에서 보는 조각 수
-	stopJobPrefix = "s-"       // Stop 이 자식에게 넘기는 일 파일 머리(s-<번호>.json)
+	askMarkFile   = "ask.json"  // 이 대화의 질문 표지(계측 - 덮어씀)
+	chatAskIDHex  = 12          // 결정 꼴 카드 id 의 해시 몫 길이
+	chatAskTries  = 4           // 결정 하나에 맞대 보는 카드 id 수(첫 id + 이 Stop 범위의 이음 id)
+	chatAskPrefix = "chat-ask-" // 결정 꼴 카드 id 머리
+	stopRefsMax   = 256         // 일 파일에 싣는 카드 id 꼴 낱말 수
+	stopRefPieces = 8           // 「.」으로 이어진 낱말 하나에서 보는 조각 수
+	stopJobPrefix = "s-"        // Stop 이 자식에게 넘기는 일 파일 머리(s-<번호>.json)
 )
 
-// stopDecision 은 Stop 이 응답에서 읽은 결정 하나다. ID 는 첫 카드 id(chatAskID - 대화 · 「같은 질문」 근거), Input 은 칸마다 가린 카드 쓰기 칸,
-// Refs 는 결정 덩이 안 · 바로 위의 카드 id 꼴 낱말이다. Opts 는 자식이 Input 으로 짓는 카드의 보기 지문(추천 표지 포함 - 파일에 안 싣는다:
-// 칸에서 늘 다시 지어 옛 판이 쓴 일 파일도 같은 값을 본다).
+// stopDecision 은 Stop 이 응답에서 읽은 결정 하나다. ID 는 첫 카드 id(chatAskID - 대화 · 근거), Title 은 카드 제목(가린 근거 - 비면 질문 첫
+// 줄, 옛 판이 쓴 일 파일에도 없다), Input 은 칸마다 가린 카드 쓰기 칸, Refs 는 결정 덩이 안 · 바로 위의 카드 id 꼴 낱말이다. Opts 는 자식이
+// Input 으로 짓는 카드의 보기 지문(추천 표지 포함 - 파일에 안 싣는다: 칸에서 늘 다시 지어 옛 판이 쓴 일 파일도 같은 값을 본다).
 type stopDecision struct {
 	ID    string              `json:"id"`
+	Title string              `json:"title,omitempty"`
 	Input board.DecisionInput `json:"input"`
 	Refs  []string            `json:"refs,omitempty"`
 	Opts  string              `json:"-"`
@@ -96,13 +98,14 @@ func stopKind(p HookPayload) string {
 	return stopTurnNormal
 }
 
-// chatAskID 는 결정 꼴 카드의 첫 id 다: chat-ask-<hash(cc, 정규화한 근거 ground) 앞 12자>. ground 는 「같은 질문」 근거(board.ChatDecision.Ground
-// - 둘레 글과 질문에서 일반 물음 줄을 뺀 것)다. 같은 대화의 같은 근거는 같은 id 이고, 「같은 질문」 판정은 이 id 하나뿐이다: 서버가 같은 id 를
-// 409 duplicate 로 거절하면 자식이 그 카드의 보기 지문 · 상태를 맞대 되풀이인지 가른다(openCard). 순수 함수다.
+// chatAskID 는 결정 꼴 카드의 첫 id 다: chat-ask-<hash(cc, 정규화한 근거 ground) 앞 12자>. ground 는 근거(board.ChatDecision.Ground - 둘레
+// 글과 질문에서 일반 물음 줄을 뺀 것)다. 이 id 는 이름일 뿐 「같은 질문」 판정이 아니다: 같은 id 의 카드가 이미 있으면(409 duplicate) 그
+// 카드가 열려 있고 보기가 같아도 제시하지 않고 이 Stop 범위의 다음 id 로 새 카드를 연다(openCard) - 근거가 일반 머리 문단(「결정이 하나
+// 필요합니다.」)뿐인 다른 질문이 옛 카드로 합쳐지면 새 질문을 보고 친 「추천대로」가 옛 카드를 확정한다. 순수 함수다.
 func chatAskID(cc, ground string) string {
 	key := strings.ToLower(strings.Join(strings.Fields(norm.NFC.String(ground)), " "))
 	sum := sha256.Sum256([]byte(cc + "\x00" + key))
-	return "chat-ask-" + hex.EncodeToString(sum[:])[:chatAskIDHex]
+	return chatAskPrefix + hex.EncodeToString(sum[:])[:chatAskIDHex]
 }
 
 // askGroundKey 는 결정 dec 의 카드 id 재료다: 근거(Ground)가 있으면 그것, 없으면(일반 물음 줄뿐) 이 응답의 제시 기록 번호 seq 를 묶은 글 -
@@ -114,14 +117,15 @@ func askGroundKey(seq string, dec board.ChatDecision) string {
 	return "\x00seq\x00" + seq + "\x00" + dec.Head
 }
 
-// chatAskIDNext 는 첫 id base 가 이미 다른 결정 · 닫힌 카드의 것일 때 맞대 볼 n 번째 id 다(n 이 0 이면 base): chat-ask-<hash(base, 보기 지문,
-// n) 앞 12자>. 같은 근거의 다른 결정(보기가 다름)은 다른 id 로, 닫힌 같은 질문의 되물음은 다음 id 로 간다. 순수 함수다.
-func chatAskIDNext(base, opts string, n int) string {
+// chatAskIDNext 는 첫 id base 의 카드가 이미 있을 때 열어 볼 n 번째 id 다(n 이 0 이면 base): chat-ask-<hash(base, 보기 지문, 범위 scope, n)
+// 앞 12자>. scope 는 이 Stop 의 번호(일 파일의 seq)라 같은 근거를 되풀이 물어도 Stop 마다 다른 id 이고(앞 회차 카드와 겹쳐 id 가 바닥나지
+// 않는다), 같은 일의 재시도는 같은 id 다(카드 열기의 멱등 재생). 순수 함수다.
+func chatAskIDNext(base, opts, scope string, n int) string {
 	if n == 0 {
 		return base
 	}
-	sum := sha256.Sum256([]byte(base + "\x00" + opts + "\x00" + strconv.Itoa(n)))
-	return "chat-ask-" + hex.EncodeToString(sum[:])[:chatAskIDHex]
+	sum := sha256.Sum256([]byte(base + "\x00" + opts + "\x00" + scope + "\x00" + strconv.Itoa(n)))
+	return chatAskPrefix + hex.EncodeToString(sum[:])[:chatAskIDHex]
 }
 
 // redactDecision 은 결정 칸마다 비밀을 가린다(auth.RedactSecrets - 카드 본문이 원장에 간다). 같은 글은 같게 가려지므로 추천 이름과 보기
@@ -138,9 +142,10 @@ func redactDecision(in board.DecisionInput) board.DecisionInput {
 	return out
 }
 
-// stopDecisionOf 는 응답의 결정 하나를 일 파일 칸으로 옮긴다(가린 칸 · 덩이 둘레의 카드 id 꼴 낱말).
+// stopDecisionOf 는 응답의 결정 하나를 일 파일 칸으로 옮긴다(가린 칸 · 가린 근거 제목 · 덩이 둘레의 카드 id 꼴 낱말).
 func stopDecisionOf(cc, seq string, dec board.ChatDecision, known map[string]bool) stopDecision {
-	return stopDecision{ID: chatAskID(cc, askGroundKey(seq, dec)), Input: redactDecision(dec.Input), Refs: refsIn(auth.RedactSecrets(dec.Around), known)}
+	return stopDecision{ID: chatAskID(cc, askGroundKey(seq, dec)), Title: auth.RedactSecrets(dec.Ground), Input: redactDecision(dec.Input),
+		Refs: refsIn(auth.RedactSecrets(dec.Around), known)}
 }
 
 // isRefByte 는 카드 id 낱말을 이루는 바이트다(「.」은 id 글자이면서 문장 끝일 수 있어 refsIn 이 조각으로도 본다).
@@ -469,7 +474,7 @@ func (s *settler) runStopJobs(ctx context.Context, d *privDir, cc, seq string) {
 			}
 			continue
 		}
-		opened, done := s.openCards(ctx, session, job, before)
+		opened, done := s.openCards(ctx, session, cc, job, before)
 		if js == seq && ctx.Err() == nil {
 			s.fillPresented(ctx, d, cc, seq, job.Refs, opened, done)
 		}
@@ -508,9 +513,9 @@ func (s *settler) askSnapshot(ctx context.Context, cc string) *service.NoticeAsk
 
 // reuseCard 는 결정 dec 를 새로 열지 않고 제시할 기존 카드다(asks 는 카드를 열기 전의 이 대화 몫 물음 - nil 이면 판정 없이 연다). 근거는
 // 결정 덩이 안 · 바로 위에 적힌 카드 id(옮겨 적은 기존 카드의 결정)뿐이다 - 이 대화 몫 열린 물음 · 대기열 인수 후보 가운데 그 id 의 카드가
-// 프로젝트까지 하나뿐이고 보기 지문(보기 원문 · 순서 · 추천 표지)이 이 결정과 같을 때. 보기 지문만으로는 합치지 않는다 - 보기가 「지금(추천)
-// / 나중에」로 같은 두 질문을 합치면 새 질문을 보고 친 「추천대로」가 옛 카드를 확정한다. 같은 질문의 되풀이는 여기서 가르지 않는다: 같은
-// 근거는 같은 카드 id(chatAskID)라 카드 열기의 409 대조(openCard)가 한 자리에서 가른다. 카드 본문은 고치지 않는다. 없으면 빈 글(연다).
+// 프로젝트까지 하나뿐이고 보기 지문(보기 원문 · 순서 · 추천 표지)이 이 결정과 같을 때. 보기 지문 · 근거 · 카드 id 가 같다는 추측으로는
+// 합치지 않는다 - 보기가 「지금(추천) / 나중에」로 같은 두 질문을 합치면 새 질문을 보고 친 「추천대로」가 옛 카드를 확정한다. 같은 질문을
+// 다시 물었으면 새 카드를 열고 답 없는 앞 카드를 닫는다(supersedeAsks). 카드 본문은 고치지 않는다. 없으면 빈 글(연다).
 func reuseCard(dec stopDecision, asks *service.NoticeAsks) string {
 	if asks == nil {
 		return ""
@@ -530,12 +535,18 @@ func reuseCard(dec stopDecision, asks *service.NoticeAsks) string {
 	return ""
 }
 
-// cardTitle 은 결정 꼴 카드의 제목이다(질문 첫 줄).
-func cardTitle(question string) string { return clip(firstLine(question, ""), 120) }
+// cardTitle 은 결정 꼴 카드의 제목이다: 근거(가린 것 - 무엇을 묻는지)가 있으면 그것, 없으면 질문 첫 줄. 물음 줄이 「어느 쪽으로
+// 할까요?」뿐인 두 카드가 보드에서 갈린다.
+func cardTitle(dec stopDecision) string {
+	if t := strings.TrimSpace(dec.Title); t != "" {
+		return clip(firstLine(t, ""), 120)
+	}
+	return clip(firstLine(dec.Input.Question, ""), 120)
+}
 
 // openCards 는 일 job 의 결정 꼴 카드를 연다(또는 기존 카드로 본다 - reuseCard). 제시할 카드 id 와 그 카드에 기대하는 보기 지문, 그리고 다
 // 끝냈나(거짓이면 결과 모름이 있어 다음 자식이 다시 한다)를 돌려준다.
-func (s *settler) openCards(ctx context.Context, session string, job stopJob, asks *service.NoticeAsks) (map[string]string, bool) {
+func (s *settler) openCards(ctx context.Context, session, cc string, job stopJob, asks *service.NoticeAsks) (map[string]string, bool) {
 	opened, done := map[string]string{}, true
 	for _, dec := range job.Decisions {
 		if ctx.Err() != nil {
@@ -553,6 +564,7 @@ func (s *settler) openCards(ctx context.Context, session string, job stopJob, as
 		switch id, out := s.openCard(ctx, session, job, dec); out {
 		case cardOpened:
 			opened[id] = dec.Opts
+			s.supersedeAsks(ctx, session, cc, job, id, dec.Opts, asks)
 		case cardRetry:
 			done = false
 		}
@@ -562,53 +574,82 @@ func (s *settler) openCards(ctx context.Context, session string, job stopJob, as
 
 // openCard 의 결과.
 const (
-	cardOpened  = iota // 열었다 · 같은 질문의 열린 카드가 이미 있다(제시한다)
-	cardDropped        // 열지 않는다(서버 거절 · 맞는 id 를 못 찾음)
-	cardRetry          // 결과 모름(미도달 · 5xx · 같은 id 대조를 못 읽음) - 제시하지 않고 다음 자식이 다시 한다
+	cardOpened  = iota // 열었다(이 일의 재시도로 연 카드가 아직 열려 있음 포함 - 제시한다)
+	cardDropped        // 열지 않는다(서버 거절 · 맞는 id 를 못 찾음 · 재시도인데 그새 닫힘)
+	cardRetry          // 결과 모름(미도달 · 5xx · 재생 대조를 못 읽음) - 제시하지 않고 다음 자식이 다시 한다
 )
 
 // openCard 는 결정 하나의 카드를 연다(POST /items/card, 꼬리표 src:chat-ask - 사람 차례는 서버가 들인다). 같은 id 가 이미 있으면(409
-// duplicate) 그 카드를 읽어 맞댄다: 열려 있고 보기 지문이 같으면 같은 질문의 되풀이(그 카드), 닫혔거나 보기가 다르면(같은 근거의 다른
-// 결정 · 앞 회차의 닫힌 같은 질문) 다음 id(chatAskIDNext)로 다시 연다. 맞대기 전에는 제시하지 않는다 - 옛 카드의 추천이 이 결정의 답으로
-// 확정되지 않게.
+// duplicate) 그 카드는 읽지도 제시하지도 않고 이 Stop 범위의 다음 id(chatAskIDNext)로 연다 - 열려 있고 보기가 같아도 같은 질문이라는
+// 근거가 아니다(근거가 일반 머리 문단뿐인 다른 질문이 같은 id 를 짓는다). 같은 질문의 되물음이면 열린 앞 카드는 supersedeAsks 가 닫는다.
 //
 // ★ 카드 열기의 멱등 키는 본문 해시에 **이 Stop 의 번호(job.Seq)를 범위로** 섞는다(WriteScoped). 그래서 서버의 재생 응답(Replayed)은 늘
 //
-//	이 일의 재시도다(앞 자식이 보내고 응답을 잃음 - 일 파일은 Stop 마다 새 번호다). 앞 회차가 같은 본문으로 연 같은 질문은 키가 달라
-//	재생이 아니라 409 duplicate 로 온다 - 위의 대조가 가른다. 재생도 지금 카드를 읽어 맞댄다: 열려 있고 보기가 같으면 제시, 아니면(내가
-//	연 카드가 그새 답해져 닫혔다) 다시 묻지 않고 놓는다.
+//	이 일의 재시도다(앞 자식이 보내고 응답을 잃음 - 일 파일은 Stop 마다 새 번호다). 재생은 지금 카드를 읽어 맞댄다: 열려 있고 보기가
+//	같으면 제시, 아니면(내가 연 카드가 그새 답해져 닫혔다) 다시 묻지 않고 놓는다.
 func (s *settler) openCard(ctx context.Context, session string, job stopJob, dec stopDecision) (string, int) {
 	in := dec.Input
 	for n := range chatAskTries {
-		id := chatAskIDNext(dec.ID, dec.Opts, n)
+		id := chatAskIDNext(dec.ID, dec.Opts, job.Seq, n)
 		res, err := s.a.cli.WriteScoped(ctx, "add", "/api/v1/items", addReq{Project: job.Project, SessionID: session, ID: id,
-			Title: cardTitle(in.Question), Labels: []string{board.SrcChatAsk}, Decision: &in}, stopJobPrefix+job.Seq)
+			Title: cardTitle(dec), Labels: []string{board.SrcChatAsk}, Decision: &in}, stopJobPrefix+job.Seq)
 		var ae *APIError
 		switch {
 		case err == nil && res.Sent && !res.Replayed:
 			s.a.log.Info("settle: 결정 꼴 카드를 열었다", "event", "chat.ask.card", "shape", "chat")
 			return id, cardOpened
-		case err == nil && res.Sent: // 재생 - 이 일의 재시도다. 아래에서 지금 카드를 맞댄다
+		case err == nil && res.Sent: // 재생 - 이 일의 재시도다. 지금 카드를 맞댄다
+			it, _, st := s.itemShow(ctx, job.Project, id)
+			switch {
+			case st == 0:
+				return "", cardRetry
+			case st == http.StatusOK && !it.State.Closed() && judge.OptsHash(board.ChoicesOf(it.Body)) == dec.Opts:
+				return id, cardOpened
+			}
+			s.a.log.Info("settle: 이 일이 연 결정 꼴 카드가 그새 닫혔다 - 다시 묻지 않는다", "event", "chat.ask.card", "shape", "replay_closed")
+			return "", cardDropped
 		case err == nil, !errors.As(err, &ae), ae.Status >= 500:
 			s.a.log.Warn("settle: 결정 꼴 카드 열기 결과를 모른다", "reason", diagCode(apiCode(err)))
 			return "", cardRetry
-		case ae.Status != http.StatusConflict || ae.Code != "duplicate":
+		case ae.Status == http.StatusConflict && ae.Code == "duplicate":
+			continue // 그 id 의 카드가 이미 있다 - 무엇이든 합치지 않고 다음 id
+		default:
 			s.a.log.Warn("settle: 결정 꼴 카드를 못 열었다", "reason", diagCode(ae.Code))
-			return "", cardDropped
-		}
-		it, _, st := s.itemShow(ctx, job.Project, id)
-		switch {
-		case st == 0:
-			return "", cardRetry
-		case st == http.StatusOK && !it.State.Closed() && judge.OptsHash(board.ChoicesOf(it.Body)) == dec.Opts:
-			return id, cardOpened
-		case err == nil:
-			s.a.log.Info("settle: 이 일이 연 결정 꼴 카드가 그새 닫혔다 - 다시 묻지 않는다", "event", "chat.ask.card", "shape", "replay_closed")
 			return "", cardDropped
 		}
 	}
 	s.a.log.Warn("settle: 결정 꼴 카드의 id 를 못 정했다", "reason", "id_exhausted")
 	return "", cardDropped
+}
+
+// supersedeAsks 는 새로 연 결정 꼴 카드 id(보기 지문 opts)가 대체한 앞 카드를 닫는다: 카드를 열기 전 스냅숏 asks 의 이 대화가 물은 열린
+// 차례(Open - 아직 답 없음) 가운데 같은 프로젝트의 결정 꼴 카드(chat-ask- id)이고 보기 지문이 같고 채팅 답 후보도 없는 것. 같은 대화가 같은
+// 보기로 다시 물었으면 사람이 볼 물음은 새 카드 하나다 - 앞 카드가 열린 채 남으면 근거가 흔들려 응답마다 새 카드가 쌓인다. 닫기는 기존
+// 동사(finish dropped)이고, 스냅숏의 물은 차례 · 세대를 조건(expect_turn · expect_mark)으로 싣는다 - 그 사이 넘겼거나 옮겼으면 서버가
+// 거절하고, 사람이 보드에서 골랐으면 답 있는 물음 카드의 폐기 거절(서버 refuseDroppingAnsweredAsk - 409 already_chosen)이 막는다(쓰기 0).
+// 대체된 카드로 늦게 온 채팅 답은 서버가 고름 없이 닫힌 카드로 거절한다(item_closed → stale).
+// 실패는 로그만 남긴다(앞 카드가 열린 채 남을 뿐, 제시는 새 카드뿐이다). asks 가 nil(못 읽음)이면 아무것도 닫지 않는다.
+func (s *settler) supersedeAsks(ctx context.Context, session, cc string, job stopJob, id, opts string, asks *service.NoticeAsks) {
+	if asks == nil {
+		return
+	}
+	for _, c := range asks.Open {
+		if c.Item == id || c.Project != job.Project || !strings.HasPrefix(c.Item, chatAskPrefix) || c.OptsHash != opts || c.Candidate != "" {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		_, err := s.a.cli.Write(ctx, "finish", "/api/v1/items/"+urlPath(c.Item)+"/finish", finishReq{Project: c.Project, SessionID: session,
+			SessionCC: cc, Outcome: "dropped", Title: "다시 물은 질문으로 대체",
+			Body:        "같은 대화가 같은 보기로 다시 물어 " + id + " 로 대체했다 - 답은 새 카드에서 받는다.",
+			CloseReason: "superseded by " + id, ExpectTurn: c.AskedTurn, ExpectMark: c.AskedMark})
+		if err != nil {
+			s.a.log.Warn("settle: 대체된 결정 꼴 카드를 못 닫았다", "reason", diagCode(apiCode(err)))
+			continue
+		}
+		s.a.log.Info("settle: 대체된 결정 꼴 카드를 닫았다", "event", "chat.ask.superseded")
+	}
 }
 
 // apiCode 는 오류의 서버 코드다(없으면 빈 글).

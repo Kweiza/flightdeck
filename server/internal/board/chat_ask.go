@@ -23,8 +23,9 @@ import (
 
 // ChatDecision 은 모델 응답 글에 쓴 결정 하나다. Input 은 결정 카드 쓰기(/items/card 의 decision 칸) 그대로의 칸, Head 는 질문의 요약 한
 // 줄, Around 는 그 결정 덩이의 줄과 바로 위의 빈 아닌 줄 한 줄(적힌 순서)이다 - 덩이 안 · 바로 위에 적힌 기존 카드 id 를 찾는 재료다
-// (「카드 X 에 대해:」 뒤에 옮겨 적은 결정은 그 카드다). Ground 는 「같은 질문」 근거(askGround - 카드 id 의 재료)이고, 빈 글이면 근거가
-// 없다(일반 물음 줄뿐 - 어느 카드와도 같은 질문이 아니다).
+// (「카드 X 에 대해:」 뒤에 옮겨 적은 결정은 그 카드다). Ground 는 무엇을 묻는지의 근거(askGround - 카드 제목 · 첫 카드 id 의 재료)이고,
+// 빈 글이면 근거가 없다(일반 물음 줄뿐). 근거는 카드를 합치는 정체가 아니다 - 같은 근거라도 열린 카드로 합쳐 제시하지 않는다(카드
+// 재사용은 덩이 둘레에 적힌 카드 id 뿐이다).
 type ChatDecision struct {
 	Input  DecisionInput
 	Head   string
@@ -392,7 +393,11 @@ func (lr *listReader) decisionAt(li int) (listDecision, bool) {
 	if recs > 1 { // 추천 표지 둘 이상 - 어느 것이 추천인지 모른다
 		return listDecision{}, false
 	}
-	ground := askGround(in, lr.topicAbove(ctx, l.indent), background)
+	topic := lr.topicAbove(ctx, l.indent)
+	ground := askGround(in, topic, background)
+	if topic != "" { // 주제 문단은 카드 배경 앞머리에 싣는다 - 물음 줄이 「어느 쪽으로 할까요?」뿐이면 보드에서 무엇을 묻는지는 이 문단뿐이다
+		in.Background = topic + "\n\n" + background
+	}
 	lines = append(append(lines, ctx...), lr.trailingAsk(end, question, opts)...)
 	return listDecision{in: in, ground: ground, lines: lines}, true
 }
@@ -539,8 +544,9 @@ var reaskParticles = []string{"으로", "에서", "와", "과", "은", "는", "�
 // reaskChoiceStems 는 「~할지」 고르기 서술(「어느 쪽으로 진행할지 알려 주세요」)의 앞 줄기다 - 고르는 뜻만 있고 새 거리가 아니다.
 var reaskChoiceStems = []string{"", "진행", "선택", "결정", "적용", "채택"}
 
-// reasks 는 목록 뒤 문장 sent 가 결정(질문 question · 보기 opts)을 되묻는가다: 지시 대명 꼴 · 질문 · 보기 이름 · 보기 수 안의 순번
-// 낱말뿐이다(reaskOnly). 새 거리(「로그 보존」 · 「7일」)를 들이는 낱말이 하나라도 있으면 다른 질문이다. 순수 함수다.
+// reasks 는 목록 뒤 문장 sent 가 결정(질문 question · 보기 opts)을 되묻는가다: 서술어가 고르기 서술어이고 나머지가 지시 대명 꼴 · 질문 ·
+// 보기 이름 · 보기 수 안의 순번 낱말뿐이다(reaskOnly). 새 거리(「로그 보존」 · 「7일」)를 들이는 낱말이 하나라도 있거나 서술어가 비교 ·
+// 평가(「어느 쪽이 더 위험할까요?」)면 다른 질문이다. 순수 함수다.
 func reasks(sent, question string, opts []listOption) bool {
 	names := make([]string, 0, len(opts)+1)
 	names = append(names, question)
@@ -564,16 +570,32 @@ func genericAsk(sent string, in DecisionInput) bool {
 	return reaskOnly(sent, names, len(in.Options))
 }
 
-// reaskOnly 는 문장 sent 가 마지막 낱말(서술어)을 빼면 낱말마다 조사를 걷은 줄기가 지시 대명 꼴(reaskWords) · 「~할지」 고르기 서술 ·
-// 보기 n 개 안의 번호 · 글자 순번(「1번」 · 「2안」 · 「A안」 - judge.OrdinalWithin)이거나 hay 의 어느 글에 그대로 나오는 낱말뿐인가다.
-// 순수 함수다.
+// reaskPredicates 는 고르기를 청하는 서술어의 머리다(「할까요」 · 「갈까요」 · 「진행할까요」 · 「고를까요」 · 「나을까요」 · 「좋으세요」 ·
+// 「원하세요」 · 「알려 주세요」의 「알려」). 비교 · 평가 서술어(「위험할까요」 · 「빠를까요」 · 「안전할까요」)는 보기의 성질을 묻는 다른
+// 질문이라 없다 - 그 물음 뒤 「1번」은 이 결정의 답이 아닐 수 있다.
+var reaskPredicates = []string{"할", "하시", "하실", "해", "갈", "가실", "가시", "가요", "진행", "고르", "고를", "골라", "정할", "정하", "정해",
+	"선택", "결정", "나을", "나으", "낫", "좋을", "좋으", "좋겠", "괜찮", "원하", "알려"}
+
+// reaskAux 는 서술어 뒤에 붙는 보조 낱말이다(「알려 주세요」 · 「골라 주시겠어요」 - 서술어는 그 앞 낱말이다).
+var reaskAux = []string{"주세요", "주시겠어요", "주실래요", "주시겠습니까", "줘", "줘요", "주십시오"}
+
+// reaskOnly 는 문장 sent 가 서술어(마지막 낱말 - 보조 낱말이면 그 앞까지)가 고르기 서술어(reaskPredicates)이거나 지시 대명 꼴(「어느
+// 쪽?」)이고, 서술어를 뺀 낱말마다 조사를 걷은 줄기가 지시 대명 꼴(reaskWords) · 「~할지」 고르기 서술 · 보기 n 개 안의 번호 · 글자
+// 순번(「1번」 · 「2안」 · 「A안」 - judge.OrdinalWithin)이거나 hay 의 어느 글에 그대로 나오는 낱말뿐인가다. 순수 함수다.
 func reaskOnly(sent string, hay []string, n int) bool {
 	flat := make([]string, len(hay))
 	for i, h := range hay {
 		flat[i] = strings.ReplaceAll(h, " ", "")
 	}
-	words := strings.Fields(strings.TrimRight(strings.ReplaceAll(sent, "**", ""), "?？ "))
+	words := strings.Fields(strings.TrimRight(strings.ReplaceAll(sent, "**", ""), "?？.!。 "))
+	if len(words) > 1 && slices.Contains(reaskAux, words[len(words)-1]) {
+		words = words[:len(words)-1]
+	}
 	if len(words) == 0 {
+		return false
+	}
+	pred := words[len(words)-1]
+	if !slices.ContainsFunc(reaskPredicates, func(p string) bool { return strings.HasPrefix(pred, p) }) && !slices.Contains(reaskWords, pred) {
 		return false
 	}
 	for _, w := range words[:len(words)-1] {

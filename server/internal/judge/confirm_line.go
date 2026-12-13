@@ -75,29 +75,63 @@ func ConfirmLine(tok string, targets []ChatTarget) string {
 	return head + " " + strings.Join(pairs, ", ") + " - " + confirmYes + confirmTailMany
 }
 
-// ConfirmShown 은 응답 text 가 후보 tok · 대상 targets 의 확인 줄을 사람에게 보였나다: 한 줄이 접은 뒤 핵심 head 를 품고, 묶음이면 그 뒤
-// 같은 줄에 쌍마다 「카드=보기」가 낱말 경계로 있다. 순수 함수다.
+// ConfirmShown 은 응답 text 가 후보 tok · 대상 targets 의 확인 줄을 사람에게 보였나다: 한 줄에 표지(「[fd 확인 #토큰]」)가 있고 그 뒤
+// 같은 줄에 「적을까요?」가 있으며, 한 장이면 표지와 「적을까요?」 사이에서 꺼낸 카드 id(표지 바로 뒤 낱말 - 붙은 조사 「를 · 을」은 뗀다)와
+// 작은따옴표 보기(첫 ' 와 마지막 ' 사이)가 대상과 같고, 묶음이면 「적을까요?」 뒤에 쌍마다 「카드=보기」가 낱말 경계로 있다. 조사 · 띄어쓰기
+// (「q1을 'A안'으로」)를 바꿔 옮겨도 사람이 본 (카드, 보기)가 같으면 보인 것이다. 순수 함수다.
 func ConfirmShown(text, tok string, targets []ChatTarget) bool {
 	if tok == "" || len(targets) == 0 {
 		return false
 	}
-	head, pairs := confirmCore(tok, targets)
-	head = confirmFold(head)
+	mark := confirmFold(confirmHead + tok + "]")
+	_, pairs := confirmCore(tok, targets)
 	for i := range pairs {
 		pairs[i] = confirmFold(pairs[i])
 	}
 	for _, l := range strings.Split(text, "\n") {
 		f := confirmFold(l)
-		i := strings.Index(f, head)
+		i := strings.Index(f, mark)
 		if i < 0 {
 			continue
 		}
-		rest := f[i+len(head):]
+		seg, rest, ok := strings.Cut(f[i+len(mark):], confirmAsk)
+		if !ok {
+			continue
+		}
+		if pairs == nil {
+			if item, choice, ok := confirmPairOf(seg); ok && item == confirmFold(ClipRunes(targets[0].Item, confirmItemRunes)) &&
+				choice == confirmFold(ClipRunes(targets[0].Choice, confirmChoiceRunes)) {
+				return true
+			}
+			continue
+		}
 		if !slices.ContainsFunc(pairs, func(p string) bool { return !pairIn(rest, p) }) {
 			return true
 		}
 	}
 	return false
+}
+
+// confirmPairOf 는 한 장 확인 줄의 표지와 「적을까요?」 사이 글 seg(접은 꼴)에서 카드 id 와 보기를 꺼낸다: 카드 id 는 첫 낱말(공백 · 따옴표
+// 앞까지)에서 붙은 조사 「를 · 을」을 뗀 것, 보기는 첫 ' 와 마지막 ' 사이다. 둘 중 하나라도 없으면 거짓이다.
+func confirmPairOf(seg string) (item, choice string, ok bool) {
+	seg = strings.TrimSpace(seg)
+	end := strings.IndexAny(seg, " '")
+	if end <= 0 {
+		return "", "", false
+	}
+	item = seg[:end]
+	for _, p := range []string{"를", "을"} {
+		if t, cut := strings.CutSuffix(item, p); cut && t != "" {
+			item = t
+			break
+		}
+	}
+	a, b := strings.Index(seg, "'"), strings.LastIndex(seg, "'")
+	if a < 0 || b <= a {
+		return "", "", false
+	}
+	return item, seg[a+1 : b], true
 }
 
 // pairIn 은 글 s 에 쌍 p(「카드=보기」)가 낱말 경계로 있나다: 앞은 글 처음 · 공백 · 「,」, 뒤는 글 끝 · 공백 · 「,」 · 「-」. 「q1=A」가

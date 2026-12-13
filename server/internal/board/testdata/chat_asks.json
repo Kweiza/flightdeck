@@ -1357,6 +1357,62 @@
      "reason": "other"
     }
    ]
+  },
+  {
+   "name": "trailing_compare_riskier_stays_other",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n어느 쪽이 더 위험할까요?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "prose",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none",
+     "reason": "other"
+    }
+   ]
+  },
+  {
+   "name": "trailing_compare_faster_stays_other",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n둘 중 어떤 게 더 빠를까요?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "prose",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none",
+     "reason": "other"
+    }
+   ]
   }
  ]
 }

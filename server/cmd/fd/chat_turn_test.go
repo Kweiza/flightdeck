@@ -67,6 +67,10 @@ type chatRig struct {
 	forCC      string                   // notices asks 의 for_cc(비면 ok)
 	delStatus  int                      // 0 이 아니면 전달 보고가 이 상태로 거절한다(코드 delCode)
 	delCode    string
+	autoOpen   bool                           // 참이면 notices 의 열린 물음에 카드 열기로 연 카드(닫히지 않은 것)를 연 순서로 더한다
+	opened     []string                       // 카드 열기로 새로 연 id(연 순서)
+	openedDec  map[string]board.DecisionInput // 새로 연 카드의 결정 칸
+	finishes   []string                       // 닫기(POST /items/{id}/finish) 받은 카드 id(받은 순서)
 }
 
 // rigSession 은 가짜 서버가 대화 cc 에 내는 세션 행 id 다 - 대화마다 다르다(이 대화 chatCC 는 S1). /act 는 본문의 session 이 그 session_cc 에
@@ -149,6 +153,21 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	hz, notices, st, gate := r.hz, strings.Replace(strings.Replace(r.notices, "DELIV", r.deliveries, 1), "FORCC", forCC, 1), r.actStatus, r.hzGate
 	if q.URL.Path == "/api/v1/notices" && len(r.noticesQ) > 0 {
 		notices, r.noticesQ = r.noticesQ[0], r.noticesQ[1:]
+	}
+	if q.URL.Path == "/api/v1/notices" && r.autoOpen && notices != "" {
+		var extra []string
+		for _, id := range r.opened {
+			if !r.cardClosed[id] {
+				extra = append(extra, askCardOf(id, r.openedDec[id]))
+			}
+		}
+		if len(extra) > 0 {
+			sep := ","
+			if strings.Contains(notices, `"open":[]`) {
+				sep = ""
+			}
+			notices = strings.Replace(notices, `"open":[`, `"open":[`+strings.Join(extra, ",")+sep, 1)
+		}
 	}
 	if strings.HasSuffix(q.URL.Path, "/act") && len(r.actQueue) > 0 {
 		st, r.actQueue = r.actQueue[0], r.actQueue[1:]
@@ -261,9 +280,13 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		}
 		if !dup {
 			if r.cardKeys == nil {
-				r.cardKeys = map[string]string{}
+				r.cardKeys, r.openedDec = map[string]string{}, map[string]board.DecisionInput{}
 			}
 			r.cardKeys[q.Header.Get("Idempotency-Key")] = in.ID
+			r.opened = append(r.opened, in.ID)
+			if in.Decision != nil {
+				r.openedDec[in.ID] = *in.Decision
+			}
 		}
 		r.mu.Unlock()
 		if dup {
@@ -285,6 +308,16 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 			return
 		}
 		fmt.Fprint(w, `{"delivery":{"id":"x","state":"emitted"},"unchanged":false}`)
+	case q.Method == http.MethodPost && strings.HasPrefix(p, "/api/v1/items/") && strings.HasSuffix(p, "/finish"):
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/api/v1/items/"), "/finish")
+		r.mu.Lock()
+		r.finishes = append(r.finishes, id)
+		if r.cardClosed == nil {
+			r.cardBody, r.cardClosed = map[string]string{}, map[string]bool{}
+		}
+		r.cardClosed[id] = true
+		r.mu.Unlock()
+		fmt.Fprint(w, `{"item_id":"x"}`)
 	case strings.HasPrefix(p, "/api/v1/items/"):
 		if vst != 0 {
 			w.WriteHeader(vst)
@@ -299,6 +332,16 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	default:
 		http.NotFound(w, q)
 	}
+}
+
+// lastOpened 는 카드 열기로 마지막에 새로 연 id 다(없으면 빈 글).
+func (r *chatRig) lastOpened() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.opened) == 0 {
+		return ""
+	}
+	return r.opened[len(r.opened)-1]
 }
 
 func (r *chatRig) env() map[string]string {

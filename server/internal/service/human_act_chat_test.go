@@ -805,3 +805,63 @@ func TestChatAnswerAskHashCatchesAChangedQuestion(t *testing.T) {
 		t.Fatalf("물음 밖 본문만 바뀐 카드의 답 = %q: %v, want chosen", res.Outcome, err)
 	}
 }
+
+// 채팅 결정 꼴 카드의 대체(cmd/fd 의 supersedeAsks): 같은 대화가 같은 보기로 다시 물어 새 카드를 열면, 앞 카드를 열기 전 스냅숏(notices asks)의
+// 물은 차례 · 세대를 조건으로 실은 finish dropped 로 닫는다 - 물은 대화의 닫기라 관문을 지난다. 대체된 카드로 늦게 온 채팅 답은 고름 없이 닫힌
+// 카드라 409 item_closed(쓰기 0)다. 스냅숏 뒤 사람이 보드에서 먼저 골랐으면 물은 차례 조건은 그대로라 못 가르고, 답 있는 물음 카드의
+// 폐기 거절(refuseDroppingAnsweredAsk - 409 already_chosen, 쓰기 · 이벤트 0)이 막아 고른 값이 그대로 남는다.
+func TestSupersededAskRefusesTheLateAnswer(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	for _, id := range []string{"old", "raced"} {
+		if err := f.st.AddItem(ctx(), model.Item{Project: "p", ID: id, Title: "t", Body: askBody, CreatedSession: proj,
+			Labels: []string{judge.StatusHuman, board.SrcChatAsk}, Assignee: "owner"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.beat(t, proj)
+	snap := map[string]AskCard{}
+	for _, c := range f.s.NoticeAsks(ownerDevice(), proj, "cc-p").Open {
+		snap[c.Item] = c
+	}
+	if snap["old"].AskedTurn <= 0 || snap["old"].AskedMark <= 0 || snap["raced"].AskedTurn <= 0 {
+		t.Fatalf("스냅숏 %+v - 두 카드가 이 대화의 열린 물음이어야 한다", snap)
+	}
+	supersede := func(id string) error {
+		_, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: proj, SessionCC: "cc-p", ItemID: id, Outcome: model.ItemDropped,
+			Title: "다시 물은 질문으로 대체", Body: "새 카드로 대체했다", CloseReason: "superseded by new", ExpectTurn: snap[id].AskedTurn,
+			ExpectMark: snap[id].AskedMark})
+		return err
+	}
+
+	if err := supersede("old"); err != nil || f.itemOf(t, "old").State != model.ItemDropped {
+		t.Fatalf("대체 닫기 = %v · 상태 %s - dropped 로 닫혀야 한다", err, f.itemOf(t, "old").State)
+	}
+	before := f.marksOf(t, "old")
+	_, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "old", board.ActChoose, "나 (추천)", proj, "cc-p", 7)))
+	wantCode(t, "대체된 카드의 늦은 채팅 답", err, CodeItemClosed)
+	if got := f.marksOf(t, "old"); got != before {
+		t.Fatalf("늦은 답이 원장을 썼다 %+v → %+v", before, got)
+	}
+
+	f.chooseOn(t, "p", "raced", "가")
+	finishEvents := func() int {
+		return countRows(t, f.st, `SELECT count(*) FROM event WHERE kind LIKE 'item.finish%' AND (payload::json ->> 'item') = 'raced'`)
+	}
+	racedBefore := finishEvents()
+	wantCode(t, "스냅숏 뒤 보드에서 고른 카드의 대체 닫기", supersede("raced"), CodeAlreadyChosen)
+	if n := finishEvents(); n != racedBefore {
+		t.Fatalf("거절된 대체 닫기가 이벤트를 남겼다(%d → %d)", racedBefore, n)
+	}
+	if it, v := f.itemOf(t, "raced"), f.shownView(t, "raced"); it.State.Closed() || v.Chosen != "가" {
+		t.Fatalf("거절된 대체 뒤 상태 %s · 고른 값 %q - 열린 채 「가」여야 한다", it.State, v.Chosen)
+	}
+
+	// 작업 카드(채팅 · 도구가 연 묻기 카드가 아님)는 고른 뒤에도 폐기로 닫힌다 - 이 거절은 묻기 카드만이다.
+	f.askCard(t, "p", "work", proj)
+	f.chooseOn(t, "p", "work", "가")
+	if _, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: proj, ItemID: "work", Outcome: model.ItemDropped, Title: "t",
+		Body: "버린다", CloseReason: "뜻을 잃었다"}); err != nil || f.itemOf(t, "work").State != model.ItemDropped {
+		t.Fatalf("고른 작업 카드의 폐기 = %v · 상태 %s - 닫혀야 한다", err, f.itemOf(t, "work").State)
+	}
+}
