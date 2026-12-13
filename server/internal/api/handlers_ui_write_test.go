@@ -206,7 +206,7 @@ func TestUIWritesRefuseForeignOriginsAndBearers(t *testing.T) {
 }
 
 // TestUIConcurrentChooseOneWins 는 성공 기준을 화면 길로 잰다: 두 계정(담당자 · 관리자)의 웹 세션이 같은 결정 카드에 같은 표지로 다른
-// 보기를 동시에 고르면 성공 1 · 409 1(already_chosen, current 에 이긴 보기) · 고르기 판단 1 이다. 여러 회, 매번 새 카드.
+// 보기를 동시에 고르면 200 chosen 1 · 200 conflict 1(이긴 보기를 지키고 엇갈림만 적음) · 고르기 판단 1 이다. 여러 회, 매번 새 카드.
 func TestUIConcurrentChooseOneWins(t *testing.T) {
 	u := newUIEnv(t)
 	admWeb := u.webSession(u.adminID)

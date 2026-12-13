@@ -58,6 +58,9 @@ const (
 	// planCandidateByItem: event 를 event_answer_candidate_by_item(증분 042 - kind 'item.answer_candidate' 부분 색인)의 (project, 항목) 범위로만
 	// 읽고 id 순서를 인덱스에서 받는다. 사람 동작의 「지금 후보」 읽기(currentCandidateSQL)다.
 	planCandidateByItem
+	// planReaffirmByItem: event 를 event_answer_reaffirm_by_item(증분 044 - kind 'item.answer_reaffirm' 부분 색인)의 (project, 항목, id 하한)
+	// 범위로만 읽는다. 사람 동작의 「그 대화의 마지막 재확인 순번」 읽기(lastReaffirmSQL)다.
+	planReaffirmByItem
 )
 
 // eventPlanStatement 는 잴 문장 하나다. pgArgs 는 EXECUTE 에 넣는 SQL 상수 목록이다. built 는 실행 중에 잇는 문장이다 - 소스에
@@ -83,6 +86,7 @@ var eventPlanStatements = []eventPlanStatement{
 	{"물은 차례 경계(askedTurnOf)", humanTurnBoundarySQL, "'p03', 'i63', 1", planHumanTurnByItem, false},
 	{"물은 차례 넘기기(askedTurnOf)", humanTurnHandoffSQL, "'p03', 'i63', 1", planHandoffByItem, false},
 	{"지금 후보(CurrentCandidate)", currentCandidateSQL, "'p03', 'i63', 1", planCandidateByItem, false},
+	{"재확인 순번(LastReaffirmSeq)", lastReaffirmSQL, "'p03', 'i63', 1, 'm1', 'cc1'", planReaffirmByItem, false},
 	{"물은 차례 일괄(askedTurnsIn)", askedTurnsSQL, "ARRAY['i63','i64'], 'p03', 'p03', 'p03'", planAskedTurnByItem, false},
 	{"마지막 사람 차례 진입 · 동작(칸반 turn_at · back_at)", lastHumanTurnsSQL, "ARRAY['i63','i64'], 'p03', 'p03'", planHumanTurnByItem, false},
 	{"AckReach", ackReachSQL, "chr(31), 'p03'" + strings.Repeat(", "+planWindowStart, 4), planProjectKindOrWindow, false},
@@ -202,7 +206,7 @@ func pgPlanFault(root planNode, want eventPlan) string {
 		if !windowed {
 			bad = append(bad, "at 하한으로 자른 인덱스 범위가 없다 - 그 프로젝트의 그 종류 이력을 다 읽고 거른다")
 		}
-	case planHumanTurnByItem, planHandoffByItem, planAskedTurnByItem, planCandidateByItem:
+	case planHumanTurnByItem, planHandoffByItem, planAskedTurnByItem, planCandidateByItem, planReaffirmByItem:
 		for _, n := range idx {
 			if why := itemRangeFault(n, want); why != "" {
 				bad = append(bad, why)
@@ -240,17 +244,21 @@ func itemRangeFault(n planNode, want eventPlan) string {
 	item := strings.Contains(n.IndexCond, "->> 'item'::text) = $") || strings.Contains(n.IndexCond, "->> 'item'::text) = t.item)")
 	project := strings.Contains(n.IndexCond, "(project = $")
 	switch {
-	case n.Index == "event_human_turn_by_item" && want != planHandoffByItem && want != planCandidateByItem:
+	case n.Index == "event_human_turn_by_item" && want != planHandoffByItem && want != planCandidateByItem && want != planReaffirmByItem:
 		if !project || !strings.Contains(n.IndexCond, "(kind = 'item.human_") || !item {
 			return "범위 조건이 project · kind · 항목 셋 다가 아니다: " + n.IndexCond
 		}
-	case n.Index == "event_asker_handoff_by_item" && want != planHumanTurnByItem && want != planCandidateByItem:
+	case n.Index == "event_asker_handoff_by_item" && want != planHumanTurnByItem && want != planCandidateByItem && want != planReaffirmByItem:
 		if !project || !item {
 			return "넘기기 범위 조건이 project · 항목 둘 다가 아니다: " + n.IndexCond
 		}
 	case n.Index == "event_answer_candidate_by_item" && want == planCandidateByItem:
 		if !project || !item {
 			return "후보 범위 조건이 project · 항목 둘 다가 아니다: " + n.IndexCond
+		}
+	case n.Index == "event_answer_reaffirm_by_item" && want == planReaffirmByItem:
+		if !project || !item || !strings.Contains(n.IndexCond, "(id > $") {
+			return "재확인 범위 조건이 project · 항목 · id 하한 셋 다가 아니다: " + n.IndexCond
 		}
 	default:
 		return n.Type + " " + n.Index + " 로도 읽는다"
@@ -325,6 +333,8 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 			IndexCond: "((project = $1) AND (((payload)::json ->> 'item'::text) = $2) AND (id > $3))"}}},
 		planCandidateByItem: {Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_answer_candidate_by_item",
 			IndexCond: "((project = $1) AND (((payload)::json ->> 'item'::text) = $2) AND (id > $3))"}}},
+		planReaffirmByItem: {Type: "Aggregate", Plans: []planNode{{Type: "Index Scan", Index: "event_answer_reaffirm_by_item",
+			IndexCond: "((project = $1) AND (((payload)::json ->> 'item'::text) = $2) AND (id > $3))"}}},
 		planAskedTurnByItem: {Type: "Nested Loop", Plans: []planNode{
 			{Type: "Index Scan", Index: "event_human_turn_by_item",
 				IndexCond: "((project = $2) AND (kind = 'item.human_turn'::text) AND (((payload)::json ->> 'item'::text) = t.item))"},
@@ -383,6 +393,11 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 			IndexCond: "((project = $1) AND (((payload)::json ->> 'item'::text) = $2))"}, planCandidateByItem},
 		{"후보 항목을 사후 거름", planNode{Type: "Index Scan", Index: "event_answer_candidate_by_item", IndexCond: "(project = $1)"},
 			planCandidateByItem},
+		{"재확인을 종류 색인으로", planNode{Type: "Index Scan", Index: "event_by_kind", IndexCond: "(kind = 'item.answer_reaffirm'::text)"},
+			planReaffirmByItem},
+		{"재확인을 (project, kind) 범위로", heap(pk("((project = $1) AND (kind = 'item.answer_reaffirm'::text) AND (id > $2))")), planReaffirmByItem},
+		{"재확인 id 하한을 사후 거름", planNode{Type: "Index Scan", Index: "event_answer_reaffirm_by_item",
+			IndexCond: "((project = $1) AND (((payload)::json ->> 'item'::text) = $2))"}, planReaffirmByItem},
 		{"사람 차례 읽기가 넘기기 색인을 탐", planNode{Type: "Index Scan", Index: "event_asker_handoff_by_item",
 			IndexCond: "((project = $1) AND (((payload)::json ->> 'item'::text) = $2))"}, planHumanTurnByItem},
 		{"일괄의 넘기기를 표 훑기로", planNode{Type: "Nested Loop", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",

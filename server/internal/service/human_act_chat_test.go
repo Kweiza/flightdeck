@@ -281,6 +281,46 @@ func TestChatAnswerSameConversationLaterWins(t *testing.T) {
 	}
 }
 
+// 같은 값의 재확인(지금 「가」인 카드에 같은 대화가 「아니 가로 바꿔」)도 그 대화의 마지막 답 순번을 전진시킨다 - 쓰기는 재확인 기록 하나뿐이고
+// 동작 기록 · 고르기 노트 · 차례 진입은 그대로다(outcome same). 그 뒤 늦게 닿은 앞선 순번의 다른 답(정정 꼴이어도)은 outran 이다 - 나중
+// 말이 이긴다. 같은 순번의 재확인 재전송은 기록을 더 쓰지 않는다. 보드가 고른 카드도 같다(재확인한 대화의 앞선 정정이 뒤집지 않는다).
+func TestChatAnswerSameValueAdvancesTheSeq(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	reaffirms := func(id string) int { return f.evN(t, "item.answer_reaffirm", id) }
+	f.askCard(t, "p", "a", proj)
+	f.beat(t, proj)
+	if res, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-p", 4))); err != nil ||
+		res.Outcome != OutcomeChosen {
+		t.Fatalf("첫 채팅 답 = %q: %v", res.Outcome, err)
+	}
+	f.askCard(t, "p", "b", proj)
+	f.chooseOn(t, "p", "b", "가")
+	for _, id := range []string{"a", "b"} {
+		m0 := f.marksOf(t, id)
+		for range 2 { // 같은 순번 재전송은 기록을 더 쓰지 않는다
+			res, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, id, board.ActCorrect, "가", proj, "cc-p", 6)))
+			if err != nil || res.Outcome != OutcomeSame || res.View.Chosen != "가" {
+				t.Fatalf("%s: 같은 값 재확인 = %q 고른 %q: %v, want same", id, res.Outcome, res.View.Chosen, err)
+			}
+		}
+		if got, n := f.marksOf(t, id), reaffirms(id); got != m0 || n != 1 {
+			t.Fatalf("%s: 재확인의 자국 %+v → %+v · 재확인 기록 %d - 동작 · 노트 · 진입은 그대로, 재확인 기록 하나여야 한다", id, m0, got, n)
+		}
+		res, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, id, board.ActCorrect, "나 (추천)", proj, "cc-p", 5)))
+		if err != nil || res.Outcome != OutcomeOutran || res.View.Chosen != "가" {
+			t.Fatalf("%s: 재확인보다 앞선 순번의 정정 = %q 고른 %q: %v, want outran", id, res.Outcome, res.View.Chosen, err)
+		}
+		if got := f.marksOf(t, id); got != m0 {
+			t.Fatalf("%s: outran 이 원장을 썼다 %+v → %+v", id, m0, got)
+		}
+		res, err = actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, id, board.ActCorrect, "나 (추천)", proj, "cc-p", 7)))
+		if err != nil || res.Outcome != OutcomeCorrected || res.View.Chosen != "나 (추천)" {
+			t.Fatalf("%s: 재확인보다 늦은 순번의 정정 = %q 고른 %q: %v, want corrected", id, res.Outcome, res.View.Chosen, err)
+		}
+	}
+}
+
 func actInChoice(id, action, choice string, v board.View) HumanActInput {
 	in := actIn(id, action, v)
 	in.Choice = choice
@@ -465,6 +505,11 @@ func TestJudgeAnswerOrder(t *testing.T) {
 		{"창 밖 보드 정정", base(board.ActCorrect), "나", answerNow{View: v, Now: late, Turn: chosenBy("board", "", "", 0)}, verdictCorrect, ""},
 		{"창 밖 채팅 후보", chatAs(board.ActCandidate, 5), "나", answerNow{View: v, Writer: me, Now: late, Turn: chosenBy("board", "", "", 0)}, verdictCandidate, ""},
 		{"창 밖 같은 답", chatIn(5), "가", answerNow{View: v, Writer: me, Now: late, Turn: chosenBy("chat", "m", "cc", 3)}, verdictSame, ""},
+		{"재확인보다 앞선 순번의 정정", chatAs(board.ActCorrect, 5), "나", answerNow{View: v, Writer: me, Now: soon, Reaffirmed: 6, Turn: chosenBy("board", "", "", 0)}, verdictOutran, ""},
+		{"재확인보다 늦은 순번의 정정", chatAs(board.ActCorrect, 7), "나", answerNow{View: v, Writer: me, Now: soon, Reaffirmed: 6, Turn: chosenBy("board", "", "", 0)}, verdictCorrect, ""},
+		{"고른 답보다 앞선 순번의 정정", chatAs(board.ActCorrect, 2), "나", answerNow{View: v, Writer: me, Now: soon, Turn: chosenBy("chat", "m", "cc", 3)}, verdictOutran, ""},
+		{"재확인보다 앞선 같은 대화 늦은 순번", chatIn(5), "나", answerNow{View: v, Writer: me, Now: soon, Reaffirmed: 6, Turn: chosenBy("chat", "m", "cc", 3)}, verdictOutran, ""},
+		{"다른 대화의 고른 순번은 안 셈", chatAs(board.ActCorrect, 2), "나", answerNow{View: v, Writer: me, Now: soon, Turn: chosenBy("chat", "m", "cc2", 3)}, verdictCorrect, ""},
 	}
 	for _, c := range cases {
 		got, err := judgeAnswer(c.in, c.key, c.now)

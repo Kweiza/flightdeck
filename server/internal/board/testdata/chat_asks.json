@@ -852,6 +852,157 @@
      "choice": "내일 배포"
     }
    ]
+  },
+  {
+   "name": "trailing_other_choosing_question_stays_other",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n별도로 로그 보존은 7일 또는 30일 중 어느 쪽으로 할까요?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "prose",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "30일로 해",
+     "kind": "none"
+    }
+   ]
+  },
+  {
+   "name": "trailing_reask_naming_options_absorbed",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n한 번에와 나눠서 중 어느 쪽으로 갈까요?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "2번",
+     "kind": "exact",
+     "choice": "나눠서"
+    }
+   ]
+  },
+  {
+   "name": "trailing_reask_question_words_absorbed",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n그럼 배포 방식은 둘 중 어느 쪽이 좋을까요?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "2번",
+     "kind": "exact",
+     "choice": "나눠서"
+    }
+   ]
+  },
+  {
+   "name": "only_choosing_verbs_settle",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "2번으로 가정해",
+     "kind": "none",
+     "reason": "nomatch"
+    },
+    {
+     "prompt": "2번으로 비교해 줘",
+     "kind": "none",
+     "reason": "nomatch"
+    },
+    {
+     "prompt": "나눠서로 검토해",
+     "kind": "none",
+     "reason": "nomatch"
+    },
+    {
+     "prompt": "2번으로 설명해줘",
+     "kind": "none",
+     "reason": "nomatch"
+    },
+    {
+     "prompt": "2번으로 생각해 봐",
+     "kind": "none",
+     "reason": "nomatch"
+    },
+    {
+     "prompt": "2번으로 정해",
+     "kind": "exact",
+     "choice": "나눠서"
+    },
+    {
+     "prompt": "2번으로 골라 줘",
+     "kind": "exact",
+     "choice": "나눠서"
+    },
+    {
+     "prompt": "2번으로 만들어줘",
+     "kind": "exact",
+     "choice": "나눠서"
+    },
+    {
+     "prompt": "2번으로 계속해",
+     "kind": "exact",
+     "choice": "나눠서"
+    },
+    {
+     "prompt": "2번으로 진행하자",
+     "kind": "exact",
+     "choice": "나눠서"
+    },
+    {
+     "prompt": "2번으로 할게",
+     "kind": "exact",
+     "choice": "나눠서"
+    }
+   ]
   }
  ]
 }

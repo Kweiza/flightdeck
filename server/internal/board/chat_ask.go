@@ -388,7 +388,7 @@ func (lr *listReader) decisionAt(li int) (listDecision, bool) {
 	if recs > 1 { // 추천 표지 둘 이상 - 어느 것이 추천인지 모른다
 		return listDecision{}, false
 	}
-	lines = append(append(lines, ctx...), lr.trailingAsk(end)...)
+	lines = append(append(lines, ctx...), lr.trailingAsk(end, question, opts)...)
 	return listDecision{in: in, lines: lines}, true
 }
 
@@ -487,10 +487,11 @@ func (lr *listReader) paragraphBefore(li int) []int {
 	return out
 }
 
-// trailingAsk 는 목록 끝 줄 end 바로 뒤 문단이 한 문장짜리 고르는 물음(「어느 쪽으로 할까요?」 - judge.ChooseAsk)이면 그 줄들이다 - 그
-// 결정의 질문을 되물은 것이라 「다른 질문」으로 세지 않는다. 예/아니오 물음(「그리고 서버도 올릴까요?」)은 다른 일을 묻는 것이라 나머지 글에
-// 남긴다 - 삼키면 다른 질문이 있는데 일반 지시어가 이 결정으로 확정된다.
-func (lr *listReader) trailingAsk(end int) []int {
+// trailingAsk 는 목록 끝 줄 end 바로 뒤 문단이 그 결정의 질문을 되묻는 한 문장짜리 고르는 물음(judge.ChooseAsk)이면 그 줄들이다 - 그
+// 결정의 질문을 되물은 것이라 「다른 질문」으로 세지 않는다. 되묻는 문장은 reasks 가 가른다. 예/아니오 물음(「그리고 서버도 올릴까요?」)과
+// 제 거리를 묻는 고르는 물음(「별도로 로그 보존은 7일 또는 30일 중 어느 쪽으로 할까요?」)은 다른 일을 묻는 것이라 나머지 글에 남긴다 -
+// 삼키면 다른 질문이 있는데 일반 지시어가 이 결정으로 확정된다.
+func (lr *listReader) trailingAsk(end int, question string, opts []listOption) []int {
 	k := end + 1
 	for k < len(lr.lines) && lr.lines[k].blank {
 		k++
@@ -500,10 +501,49 @@ func (lr *listReader) trailingAsk(end int) []int {
 	for ; k < len(lr.lines) && !lr.lines[k].blank && lr.usable(k); k++ {
 		para, out = append(para, strip(lr.bl.text(k))), append(out, k)
 	}
-	if s := judge.Sentences(strings.Join(para, " ")); len(s) == 1 && judge.ChooseAsk(s[0]) {
+	if s := judge.Sentences(strings.Join(para, " ")); len(s) == 1 && judge.ChooseAsk(s[0]) && reasks(s[0], question, opts) {
 		return out
 	}
 	return nil
+}
+
+// reaskWords 는 되묻는 문장에서 내용으로 세지 않는 낱말이다(이음 · 지시 대명 꼴 · 고르기를 청하는 동사 - 「그럼 둘 중 어느 쪽이
+// 좋을까요?」 · 「둘 중 하나를 골라 주세요」).
+var reaskWords = []string{"그럼", "그러면", "그래서", "자", "이제", "결국", "둘", "셋", "넷", "중", "중에", "중에서", "어느", "어떤", "어떻게",
+	"무엇", "뭐", "뭘", "쪽", "것", "걸", "거", "위", "위의", "이", "보기", "안", "하나", "옵션", "방향", "방식", "선택지", "골라", "정해",
+	"선택해", "결정해", "알려"}
+
+// reaskParticles 는 낱말 끝에서 걷는 조사다(긴 것 먼저).
+var reaskParticles = []string{"으로", "에서", "와", "과", "은", "는", "이", "가", "을", "를", "로", "에", "의", "도", "만"}
+
+// reasks 는 목록 뒤 문장 sent 가 결정(질문 question · 보기 opts)을 되묻는가다: 마지막 낱말(서술어)을 뺀 낱말마다 조사를 걷은 줄기가 지시
+// 대명 꼴(reaskWords)이거나 질문 · 보기 이름에 그대로 나온다 - 새 거리(「로그 보존」 · 「7일」)를 들이는 낱말이 하나라도 있으면 다른
+// 질문이다. 순수 함수다.
+func reasks(sent, question string, opts []listOption) bool {
+	hay := []string{strings.ReplaceAll(question, " ", "")}
+	for _, o := range opts {
+		hay = append(hay, strings.ReplaceAll(o.name, " ", ""))
+	}
+	words := strings.Fields(strings.TrimRight(strings.ReplaceAll(sent, "**", ""), "?？ "))
+	if len(words) == 0 {
+		return false
+	}
+	for _, w := range words[:len(words)-1] {
+		st := strings.Trim(w, ",.:;·「」\"'()")
+		for _, p := range reaskParticles {
+			if t, ok := strings.CutSuffix(st, p); ok && t != "" {
+				st = t
+				break
+			}
+		}
+		if st == "" || slices.Contains(reaskWords, st) {
+			continue
+		}
+		if !slices.ContainsFunc(hay, func(h string) bool { return strings.Contains(h, st) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // cleanAsk 는 질문 · 배경 글에서 굵게 표지를 걷는다.

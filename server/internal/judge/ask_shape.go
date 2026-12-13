@@ -147,9 +147,9 @@ func AskShape(text string) AskShapeKind {
 	return kind
 }
 
-// askParagraphs 는 응답을 문단(빈 줄 · 머리 줄로 나눔)으로 자른다. 코드 덩이 · 인용(>) 줄 · fd 가 넣은 줄([fd …] - 확인 줄을 모델이
-// 그대로 옮긴 것)은 묻기가 아니라 뺀다. 단 확인 줄 표지 뒤에 모델이 제 글을 이어 쓴 몫은 남긴다(fdConfirmRest - 「[fd 확인 #…] 대로
-// 적어 두겠다. 푸시할까요?」의 질문이 표지에 가려지면 「응」이 그 질문 대신 확인 줄을 승격한다).
+// askParagraphs 는 응답을 문단(빈 줄 · 머리 줄로 나눔)으로 자른다. 코드 덩이 · 인용(>) 줄 · fd 가 넣은 줄([fd …] - 확인 줄 · 보드 답 줄을
+// 모델이 그대로 옮긴 것)은 묻기가 아니라 뺀다. 단 fd 줄 뒤에 모델이 제 글을 이어 쓴 몫은 남긴다(fdLineRest - 「[fd 확인 #…] 대로 적어
+// 두겠다. 푸시할까요?」 · 「[fd 보드 답 #d…] … 푸시할까요?」의 질문이 fd 줄에 가려지면 「응」이 그 질문 대신 확인 줄을 승격한다).
 func askParagraphs(text string) [][]string {
 	var out [][]string
 	var cur []string
@@ -171,7 +171,7 @@ func askParagraphs(text string) [][]string {
 			flush()
 		case strings.HasPrefix(t, ">"):
 		case strings.HasPrefix(t, "[fd "):
-			if rest := fdConfirmRest(t); rest != "" {
+			if rest := fdLineRest(t); rest != "" {
 				cur = append(cur, rest)
 			}
 		default:
@@ -182,31 +182,38 @@ func askParagraphs(text string) [][]string {
 	return out
 }
 
-// fdConfirmTails 는 확인 줄(cmd/fd confirmLine)의 정형 꼬리다 - 묻는 문장 「… 적을까요?」 뒤 「그대로면 「예」, 아니면 …」.
-var fdConfirmTails = []string{"그대로면 「예」, 아니면 보기 이름", "그대로면 「예」, 아니면 카드별로", "그대로면 「예」"}
+// fdLine 은 fd 가 응답 앞뒤에 넣는 줄 한 종류다: head 는 줄 머리, end 는 fd 정형 몫의 끝(그 뒤가 모델이 이어 쓴 글), open 은 end 를 못 찾으면
+// 머리(「]」) 뒤 글 전부가 모델의 글인가다(확인 줄 표지만 옮기고 제 글을 쓴 꼴 - 「[fd 확인 #…] 대로 적어 두겠다」). 각 꼴은 그 줄을 짓는
+// 자리(cmd/fd confirmLine · deliveryLine · 엇갈림 줄 · 질문 꼴 막음 줄)의 정형 꼬리와 짝이다.
+type fdLine struct {
+	head string
+	end  *regexp.Regexp
+	open bool
+}
 
-// fdConfirmRest 는 fd 가 넣은 줄 t 에서 모델이 제 글로 이어 쓴 몫이다. 확인 줄 표지(「[fd 확인 #…]」)가 아닌 fd 줄은 통째로 fd 의 것이다(빈
-// 글). 확인 줄은 표지 뒤 정형 문장(「… 적을까요?」와 그 꼬리)까지가 fd 의 몫이고, 정형 문장이 없으면 표지 뒤 글 전부가 모델의 글이다. 순수
-// 함수다.
-func fdConfirmRest(t string) string {
-	if !strings.HasPrefix(t, "[fd 확인 #") {
-		return ""
-	}
-	_, rest, ok := strings.Cut(t, "]")
-	if !ok {
-		return ""
-	}
-	_, after, asked := strings.Cut(rest, "적을까요?")
-	if !asked {
-		return strings.TrimSpace(rest)
-	}
-	for _, tail := range fdConfirmTails {
-		if i := strings.Index(after, tail); i >= 0 {
-			after = after[i+len(tail):]
-			break
+var fdLines = []fdLine{
+	{"[fd 확인 #", regexp.MustCompile(`적을까요\?(?:.*?그대로면 「예」(?:, 아니면 (?:보기 이름|카드별로))?)?`), true},
+	{"[fd 보드 답 #", regexp.MustCompile(`\(보드, [^)]*전\)(?: - 처리: fd pick \S+)?`), false},
+	{"[fd 답 엇갈림]", regexp.MustCompile(`바꾸려면 보드 「정정」`), false},
+	{"[fd 질문 꼴]", regexp.MustCompile(`그대로 끝내도 된다\(다시 막지 않는다\)\.`), false},
+}
+
+// fdLineRest 는 fd 가 넣은 줄 t(「[fd 」 머리)에서 모델이 제 글로 이어 쓴 몫이다 - fd 줄마다 정형 몫(fdLines 의 end 까지)만 걷는다. 정형
+// 끝을 못 찾은 줄과 모르는 fd 줄은 통째로 fd 의 것이다(빈 글) - 단 확인 줄은 표지 뒤 글 전부가 모델의 것이다. 순수 함수다.
+func fdLineRest(t string) string {
+	for _, k := range fdLines {
+		if !strings.HasPrefix(t, k.head) {
+			continue
 		}
+		if loc := k.end.FindStringIndex(t); loc != nil {
+			return strings.TrimSpace(t[loc[1]:])
+		}
+		if _, rest, ok := strings.Cut(t, "]"); ok && k.open {
+			return strings.TrimSpace(rest)
+		}
+		return ""
 	}
-	return strings.TrimSpace(after)
+	return ""
 }
 
 // askParagraph 는 문단 하나의 점수와 꼴이다. 마지막 묻는 문장을 본다:

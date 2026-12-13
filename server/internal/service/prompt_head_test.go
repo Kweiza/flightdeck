@@ -22,8 +22,14 @@ func TestBeatPromptRecordsTheRedactedHead(t *testing.T) {
 	if err := f.s.BeatPrompt(ctx(), proj, model.SignalPrompt, nil, &PromptHead{Seq: 7, Head: "이 카드 먼저 " + secret}); err != nil {
 		t.Fatal(err)
 	}
-	if n := heads(); n != 1 {
-		t.Fatalf("prompt_head 사건 %d, want 1", n)
+	if err := f.s.BeatPrompt(ctx(), proj, model.SignalPrompt, nil, &PromptHead{Seq: 11, Head: `{"password":"s3cr3t s3cr3t"} 이거`}); err != nil {
+		t.Fatal(err)
+	}
+	if n := heads(); n != 2 {
+		t.Fatalf("prompt_head 사건 %d, want 2", n)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = $1 AND payload LIKE '%s3cr3t%'`, store.EventSessionPromptHead); n != 0 {
+		t.Fatalf("prompt_head 원장에 원값이 남은 줄 %d", n)
 	}
 	if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = $1 AND payload NOT LIKE '%s3cr3t%'
 		AND (payload::json ->> 'seq') = '7' AND (payload::json ->> 'cc') = 'cc-p' AND (payload::json ->> 'head') LIKE '이 카드 먼저%'`,
@@ -45,7 +51,7 @@ func TestBeatPromptRecordsTheRedactedHead(t *testing.T) {
 			t.Fatalf("%s: %v, want 거절", c.name, err)
 		}
 	}
-	if n := heads(); n != 1 {
+	if n := heads(); n != 2 {
 		t.Fatalf("거절한 신호가 사건을 남겼다: %d", n)
 	}
 }

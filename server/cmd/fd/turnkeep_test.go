@@ -62,8 +62,16 @@ func TestIntakeNeedsABoundProject(t *testing.T) {
 	}
 }
 
-// 디스크의 원문도 가린다: 2,000룬 이하 짧은 프롬프트의 비밀도 원값으로 안 남는다(해시 · 룬 수는 원문의 것).
+// 디스크의 원문도 가린다: 2,000룬 이하 짧은 프롬프트의 비밀도 원값으로 안 남는다(해시 · 룬 수는 원문의 것). 따옴표 JSON 키 · 값(붙여 넣은
+// 설정 조각)도 가린다.
 func TestIntakeRedactsShortSecrets(t *testing.T) {
+	jr := newChatRig(t)
+	jr.srv.Close()
+	jr.prompt(`{"password":"sample-pass","api_key": "two words"} 이거 봐`)
+	jb, err := os.ReadFile(filepath.Join(jr.ccDir(), onlySeq(t, jr)+".in.json"))
+	if err != nil || bytes.Contains(jb, []byte("sample-pass")) || bytes.Contains(jb, []byte("two words")) {
+		t.Fatalf("접수 원문에 JSON 비밀이 남았다: %s (%v)", jb, err)
+	}
 	r := newChatRig(t)
 	r.srv.Close()
 	r.prompt("my password: hunter2hunter2 q1 A안")

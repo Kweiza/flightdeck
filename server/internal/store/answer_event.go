@@ -10,16 +10,17 @@ import (
 	"github.com/kweiza/flightdeck/internal/judge"
 )
 
-// 채팅 답의 곁 기록 둘 - 엇갈림(item.answer_conflict)과 후보(item.answer_candidate). 둘 다 사람 동작(/act)의 쓰기 Tx 안에서 insertEvent 로
-// 남는다(커밋 뒤 예약 LogEvent 가 아니다 - 후보는 「지금 후보 토큰」이라는 상태를 싣고, 예약은 쓰기 실패를 삼킨다).
+// 채팅 답의 곁 기록 셋 - 엇갈림(item.answer_conflict) · 후보(item.answer_candidate) · 재확인(item.answer_reaffirm). 모두 사람 동작(/act)의
+// 쓰기 Tx 안에서 insertEvent 로 남는다(커밋 뒤 예약 LogEvent 가 아니다 - 후보 · 재확인은 판정이 읽는 상태를 싣고, 예약은 쓰기 실패를 삼킨다).
 //
-// ★ 둘은 사람 동작 기록(EventItemHumanAct)이 **아니다**. 그래서 사람 차례 세대(humanTurnOf - 마지막 동작 · 고른 보기)와 물은 차례 경계
+// ★ 셋은 사람 동작 기록(EventItemHumanAct)이 **아니다**(재확인도 고르기 기록을 다시 만들지 않는다). 그래서 사람 차례 세대(humanTurnOf - 마지막 동작 · 고른 보기)와 물은 차례 경계
 // (askedTurnOf)는 이 둘을 안 읽는다 - 엇갈림을 적어도 확정 값(turnChoice)은 그대로이고, 후보를 적어도 사람 상태 · 고른 보기가 안 바뀐다.
 // ★ 「지금 후보」는 그 차례(사람 차례 진입 id - view.turn) 뒤의 마지막 후보 기록이다. 정정(새 차례)이 들어가면 앞 차례의 후보는 저절로 낡는다.
 // 항목 키 색인(증분 042 의 event_answer_candidate_by_item)을 탄다 - 전역 쓰기 잠금 안의 읽기라 프로젝트 이력에 비례하지 않게.
 const (
 	EventItemAnswerConflict  = "item.answer_conflict"
 	EventItemAnswerCandidate = "item.answer_candidate"
+	EventItemAnswerReaffirm  = "item.answer_reaffirm"
 )
 
 // AnswerConflict 는 엇갈림 기록 하나다: 차례 Turn 에 이미 확정된 값(Kept · 그 출처 KeptVia · 채팅이면 KeptCC)을 그대로 두고, 늦게 온 다른
@@ -102,4 +103,37 @@ func (t *Tx) RecordPromptHead(project, session, cc string, seq int64, head strin
 		return fmt.Errorf("프롬프트 머리 직렬화 실패: %w", err)
 	}
 	return t.insertEvent(at, project, session, EventSessionPromptHead, string(body))
+}
+
+// AnswerReaffirm 은 재확인 기록 하나다: 차례 Turn 에 이미 고른 값과 같은 답을 대화(Machine, CC)가 순번 Seq 로 다시 말했다. 확정 값 · 사람
+// 상태는 그대로이고, 그 대화의 마지막 답 순번만 앞으로 간다 - 늦게 닿은 앞선 순번의 다른 답이 이 말을 뒤집지 않게(나중 말이 이긴다).
+type AnswerReaffirm struct {
+	Turn        int64
+	Machine, CC string
+	Seq         int64
+}
+
+// RecordAnswerReaffirm 은 재확인 기록 한 줄을 이 Tx 에 넣는다.
+func (t *Tx) RecordAnswerReaffirm(project, itemID, session string, r AnswerReaffirm, at time.Time) error {
+	body, err := humanTurnPayload(itemID, map[string]any{"turn": r.Turn, "machine": r.Machine, "cc": r.CC, "seq": r.Seq})
+	if err != nil {
+		return err
+	}
+	return t.insertEvent(at, project, session, EventItemAnswerReaffirm, body)
+}
+
+// lastReaffirmSQL 은 카드의 차례 진입 id 뒤 그 대화(기계, cc)의 재확인 기록 가운데 가장 큰 순번이다(kind 는 글자 그대로). 항목 키 색인
+// (증분 044 의 event_answer_reaffirm_by_item)을 (project, 항목, id > 차례 진입) 범위로 탄다 - 전역 쓰기 잠금 안의 읽기라 프로젝트 이력에
+// 비례하지 않게. 훑는 것은 그 카드 그 차례의 재확인 기록뿐이다.
+const lastReaffirmSQL = `SELECT COALESCE(MAX((payload::json ->> 'seq')::bigint), 0) FROM event
+	WHERE project = ? AND kind = 'item.answer_reaffirm' AND (payload::json ->> 'item') = ? AND id > ?
+	AND (payload::json ->> 'machine') = ? AND (payload::json ->> 'cc') = ?`
+
+// LastReaffirmSeq 는 카드의 차례 turn(사람 차례 진입 id) 뒤 대화(machine, cc)의 재확인 순번 최댓값이다(없으면 0). 읽기 오류는 오류다.
+func (t *Tx) LastReaffirmSeq(project, itemID string, turn int64, machine, cc string) (int64, error) {
+	var seq int64
+	if err := t.tx.QueryRowContext(t.ctx, lastReaffirmSQL, project, itemID, turn, machine, cc).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("재확인 순번 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	}
+	return seq, nil
 }

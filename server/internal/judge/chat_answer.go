@@ -331,6 +331,13 @@ func (m matcher) generalRefs(withRecent bool) []int {
 	return out
 }
 
+// generalWide 는 일반 지시어가 어느 카드를 말했는지 하나로 안 정해지나다: 맞출 카드(general)가 둘 이상이거나, 사람이 본 제시 기록의 카드가
+// 둘 이상이었다. 단일성은 사람이 답을 칠 때 본 카드 수로 잰다 - X · Y 를 함께 제시한 뒤 Y 가 스냅숏에서 빠져(다른 대화로 넘어감 · 닫힘)
+// 지금 목록에 X 만 남아도 「A로 해」는 어느 카드의 답인지 모른다.
+func (m matcher) generalWide(general []int) bool {
+	return len(general) > 1 || m.pr.Known && len(m.pr.Cards) > 1
+}
+
 // resolve 는 지시 꼴 글 s 의 줄기마다 가리킨 것을 모은다. 카드마다 보기가 둘 이상으로 갈리면 그 카드는 동률이다.
 func (m matcher) resolve(s string, withRecent bool) []hit {
 	general := m.generalRefs(withRecent)
@@ -350,26 +357,11 @@ func (m matcher) resolve(s string, withRecent bool) []hit {
 // idSeps 는 카드 id 와 그 뒤 지시어 사이에 오는 구분이다.
 var idSeps = []string{" ", ":", "=", ",", "은 ", "는 ", "의 "}
 
-// resolveStem 은 줄기 하나가 가리킨 것이다: 카드 id + 보기(자기 식별), 서술형 보기 이름(이 대화 물음 안에서 하나뿐이고 selfName 이면
-// 자기 식별), 일반 지시어(general 카드에서).
+// resolveStem 은 줄기 하나가 가리킨 것이다: 카드 id + 보기(그 id 의 카드가 프로젝트까지 하나뿐이면 자기 식별), 서술형 보기 이름(이 대화
+// 물음 안에서 하나뿐이고 selfName 이면 자기 식별), 일반 지시어(general 카드에서).
 func (m matcher) resolveStem(stem string, general []int) []hit {
-	for i, r := range m.refs {
-		rest, ok := strings.CutPrefix(stem, r.c.Item)
-		if !ok || rest == "" {
-			continue
-		}
-		for _, sep := range idSeps {
-			if sub, ok := strings.CutPrefix(rest, sep); ok {
-				sub = strings.TrimSpace(sub)
-				opt := pickName(r.c, sub)
-				if opt == optNone {
-					opt = pickGeneral(r.c, sub)
-				}
-				if opt != optNone {
-					return []hit{{ref: i, opt: opt, self: true}}
-				}
-			}
-		}
+	if ids := m.idHits(stem); len(ids) > 0 {
+		return ids
 	}
 	var named []hit
 	for i, r := range m.refs {
@@ -390,9 +382,38 @@ func (m matcher) resolveStem(stem string, general []int) []hit {
 	var out []hit // 일반 지시어 · 짧은 이름 · 여러 카드에 있는 이름은 general 카드에서만
 	for _, h := range named {
 		if slices.Contains(general, h.ref) {
-			h.wide = len(general) > 1
+			h.wide = m.generalWide(general)
 			out = append(out, h)
 		}
+	}
+	return out
+}
+
+// idHits 는 「<카드 id><구분><보기>」 꼴 줄기 stem 이 가리킨 것이다. 같은 id 의 카드가 여러 프로젝트에 있으면 모두 내고 자기 식별로 보지
+// 않는다 - id 만으로는 어느 프로젝트 카드인지 모른다(맞은 카드가 둘이라 exact 조건 3 에서도 막힌다).
+func (m matcher) idHits(stem string) []hit {
+	var out []hit
+	for i, r := range m.refs {
+		rest, ok := strings.CutPrefix(stem, r.c.Item)
+		if !ok || rest == "" {
+			continue
+		}
+		for _, sep := range idSeps {
+			if sub, ok := strings.CutPrefix(rest, sep); ok {
+				sub = strings.TrimSpace(sub)
+				opt := pickName(r.c, sub)
+				if opt == optNone {
+					opt = pickGeneral(r.c, sub)
+				}
+				if opt != optNone {
+					out = append(out, hit{ref: i, opt: opt})
+					break
+				}
+			}
+		}
+	}
+	if len(out) == 1 {
+		out[0].self = true
 	}
 	return out
 }
@@ -570,10 +591,12 @@ func (m matcher) single(hits []hit, leftover, correct bool) ChatMatch {
 		return ChatMatch{Kind: MatchExact, Interp: InterpExact, Targets: targets}
 	}
 	switch {
+	case correct || r.prior.Via == "chat" && r.prior.ViaCC == m.p.CC:
+		// 명시 정정 · 같은 대화 채팅의 나중 말. 이미 그 보기여도(재확인) 정정으로 보낸다 - 서버가 same 으로 받고 이 말의 순번만 적어, 늦게
+		// 닿은 앞선 말(「B로 바꿔」)이 나중 말(「아니 A로 바꿔」)을 뒤집지 않는다(나중 말이 이긴다).
+		return ChatMatch{Kind: MatchCorrect, Interp: InterpExact, Targets: targets}
 	case r.prior.Chosen == t.Choice:
 		return ChatMatch{Kind: MatchNone, Reason: ReasonSame}
-	case correct || r.prior.Via == "chat" && r.prior.ViaCC == m.p.CC: // 명시 정정 · 같은 대화 채팅의 나중 말
-		return ChatMatch{Kind: MatchCorrect, Interp: InterpExact, Targets: targets}
 	}
 	return ChatMatch{Kind: MatchExact, Interp: InterpExact, Targets: targets} // 보드 · 다른 대화가 고른 카드 - 서버가 엇갈림을 적는다
 }

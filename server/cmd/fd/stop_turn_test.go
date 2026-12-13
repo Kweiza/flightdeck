@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/service"
 )
 
 // Stop 의 채팅 답 몫(stop_turn.go)과 그 자식(settleStop)을 chatRig 가짜 서버로 잰다.
@@ -467,8 +469,14 @@ func TestStopPresentsAnOpenedCardOnlyWithItsOptions(t *testing.T) {
 	}
 }
 
-// 기존 카드: 이 대화의 열린 물음 가운데 보기 지문이 같은 카드(첫 줄을 바꾼 되물음)와, 결정 덩이 바로 위에 적힌 대기열 인수 후보 카드(옮겨
-// 적은 결정)는 새로 열지 않고 그 카드를 제시한다. 지문이 다르면 적혀 있어도 그 카드로 보지 않는다(새 카드를 연다).
+// askCardTitled 는 제목(카드를 연 결정의 질문 첫 줄)이 title 인 물음 카드 한 장이다.
+func askCardTitled(item, title string, in board.DecisionInput) string {
+	return strings.Replace(askCardOf(item, in), `"title":"고를 것"`, `"title":`+strconv.Quote(title), 1)
+}
+
+// 기존 카드: 이 대화의 열린 물음 가운데 같은 질문(질문 첫 줄 정규화 같음 + 보기 지문 같음)의 카드와, 결정 덩이 바로 위에 적힌 대기열 인수
+// 후보 카드(옮겨 적은 결정 - 그 id 의 카드가 하나뿐일 때)는 새로 열지 않고 그 카드를 제시한다. 보기 지문만 같은 다른 질문의 카드는 합치지
+// 않는다(새 카드를 연다). 지문이 다르면 적혀 있어도 그 카드로 보지 않는다.
 func TestStopDecisionReusesTheExistingCard(t *testing.T) {
 	dec := decisionOf(t, stopDecisionText)
 	other := decisionOf(t, "어느 쪽으로 할까요?\n\n1. A안 (추천): 빠르다\n2. B안: 느리다")
@@ -477,8 +485,11 @@ func TestStopDecisionReusesTheExistingCard(t *testing.T) {
 		wantPosts               int
 		want                    string
 	}{
-		{"첫 줄을 바꾼 되물음", askCardOf("chat-ask-earlier00", dec), ``, stopOtherQText, 0, "chat-ask-earlier00"},
+		{"같은 질문의 열린 카드", askCardTitled("chat-ask-earlier00", " 어느 쪽으로  할까요? ", dec), ``, stopDecisionText, 0, "chat-ask-earlier00"},
+		{"첫 줄이 다른 같은 보기 카드", askCardTitled("chat-ask-earlier00", "어느 쪽으로 할까요?", dec), ``, stopOtherQText, 1, ""},
 		{"옮겨 적은 대기열 카드", ``, askCardOf("fd-card-x", dec), "fd-card-x 의 결정을 옮겨 적는다.\n\n" + stopDecisionText, 0, "fd-card-x"},
+		{"두 프로젝트에 같은 id", ``, askCardOf("fd-card-x", dec) + `,` + strings.Replace(askCardOf("fd-card-x", dec), `"testproj"`, `"otherproj"`, 1),
+			"fd-card-x 의 결정을 옮겨 적는다.\n\n" + stopDecisionText, 1, ""},
 		{"보기가 다른 카드", ``, askCardOf("fd-card-x", other), "fd-card-x 의 결정을 옮겨 적는다.\n\n" + stopDecisionText, 1, ""},
 	}
 	for _, c := range cases {
@@ -494,8 +505,38 @@ func TestStopDecisionReusesTheExistingCard(t *testing.T) {
 		if n := r.count("POST", "/items/card"); n != c.wantPosts || (c.want != "" && !slices.Equal(items, []string{c.want})) {
 			t.Fatalf("%s: 카드 쓰기 %d 번 · 제시 %v - %d 번 · %q 여야 한다", c.name, n, items, c.wantPosts, c.want)
 		}
-		if c.want == "" && len(items) > 1 {
-			t.Fatalf("%s: 제시 %v", c.name, items)
+		if c.want == "" && slices.Contains(items, "chat-ask-earlier00") { // 응답에 적힌 카드 id 는 따로 제시된다(fillPresented)
+			t.Fatalf("%s: 제시 %v - 질문이 다른 기존 카드를 제시했다", c.name, items)
+		}
+	}
+}
+
+// 보기만 같은 다른 질문: 열린 카드 X(배포 시점)와 새 질문 Y(백업 시점)의 보기가 둘 다 「지금(추천) / 나중에」여도 Y 는 제 카드를 연다. Y 를
+// 보고 친 「추천대로」가 X 를 확정하지 않는다.
+func TestStopSameOptionsOtherQuestionIsNotMerged(t *testing.T) {
+	r := newChatRig(t)
+	x := decisionOf(t, "언제 배포할까요?\n\n1. 지금 (추천): 오늘 낸다\n2. 나중에: 다음 주에 낸다")
+	r.setCard("chat-ask-deploy00", x, false)
+	open := askCardTitled("chat-ask-deploy00", "언제 배포할까요?", x)
+	r.setOpen(`[` + open + `]`)
+	r.mu.Lock()
+	r.notices = noticesJSON(open, ``)
+	r.mu.Unlock()
+	r.prompt("다음 거 물어봐")
+	r.stop("백업은 언제 할까요?\n\n1. 지금 (추천): 오늘 낸다\n2. 나중에: 다음 주에 낸다", stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	if n, items := r.count("POST", "/items/card"), presentedItems(r.presented()); n != 1 || slices.Contains(items, "chat-ask-deploy00") {
+		t.Fatalf("카드 쓰기 %d 번 · 제시 %v - 백업 질문은 제 카드를 열고 배포 카드를 제시하지 않아야 한다", n, items)
+	}
+	r.prompt("추천대로")
+	r.settleLast()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, q := range r.reqs {
+		var body map[string]any
+		_ = json.Unmarshal(q.body, &body)
+		if strings.HasSuffix(q.path, "/items/chat-ask-deploy00/act") && body["action"] != "candidate" {
+			t.Fatalf("배포 카드에 후보 아닌 쓰기: %s", q.body)
 		}
 	}
 }
@@ -672,5 +713,29 @@ func TestGitOutHasADeadline(t *testing.T) {
 	_, err := gitOut(t.TempDir(), "rev-parse", "--show-toplevel")
 	if err == nil || time.Since(start) > 3*time.Second {
 		t.Fatalf("묶인 git: 오류 %v · %s - 기한에 끊겨야 한다", err, time.Since(start))
+	}
+}
+
+// fd 가 넣는 줄(확인 줄 · 보드 답 · 엇갈림 · 질문 꼴)을 모델이 옮기고 그 뒤에 제 질문을 이어 쓰면 그 질문은 「다른 질문」으로 남고, 줄만
+// 옮기면 묻기가 아니다 - judge 의 fd 줄 정형 꼬리가 여기서 짓는 줄과 짝인지 잰다.
+func TestFdLinesKeepTheModelsOwnQuestion(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	one := judge.ChatMatch{Token: "c0000beef", Targets: []judge.ChatTarget{{Item: "q1", Choice: "B안"}}}
+	two := judge.ChatMatch{Token: "c0000beef", Targets: []judge.ChatTarget{{Item: "q1", Choice: "B안"}, {Item: "q2", Choice: "가"}}}
+	lines := map[string]string{
+		"확인 줄":    confirmLine(one),
+		"묶음 확인 줄": confirmLine(two),
+		"보드 답":    deliveryLine(service.AskDelivery{ID: "0123456789ab", Item: "q9", Title: "배포할까요?", Choice: "지금", ChosenAt: now.Add(-3 * time.Minute), Closes: true}, now),
+		"보드 답 처리": deliveryLine(service.AskDelivery{ID: "0123456789ab", Item: "q9", Title: "배포할까요?", Choice: "지금", ChosenAt: now.Add(-3 * time.Minute)}, now),
+		"엇갈림":     conflictLine("q9"),
+		"질문 꼴":    s4Line("추천이 없다"),
+	}
+	for name, line := range lines {
+		if got := judge.AskShape(line); got != judge.ShapeNone {
+			t.Errorf("%s 만: 묻기 꼴 %q - fd 줄은 묻기가 아니다: %q", name, got, line)
+		}
+		if got := judge.AskShape(line + " 이제 푸시할까요?"); got != judge.ShapeYesNo {
+			t.Errorf("%s 뒤 모델의 질문: 묻기 꼴 %q, want yesno: %q", name, got, line)
+		}
 	}
 }

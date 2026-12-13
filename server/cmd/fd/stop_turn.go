@@ -27,7 +27,7 @@ import (
 // 분리 자식(`fd hook settle --background --stop <번호>`)이 한다 - Stop 본체는 로컬 파일만 만진다.
 //
 // ★ 이 몫은 hookStop 의 재진입(stop_hook_active) · 대기(background_tasks · session_crons) 가드 **앞**에서 돈다: 대기 턴의 응답도 사람이 보는
-//   글이고, 그 턴의 산문 질문은 막음 없이 표지로 남아야 한다(설계 「대기 턴」). 출력은 하지 않는다 - 그 갈래의 stdout 은 0바이트이고
+//   글이고, 그 턴의 산문 질문은 막음 없이 표지로 남아야 한다. 출력은 하지 않는다 - 그 갈래의 stdout 은 0바이트이고
 //   /prescriptions 도 안 부른다. 막음(S4)은 보통 턴 갈래가 이 몫이 돌려준 까닭으로 낸다.
 // ★ 대기 턴 질문 표지는 계측만이다(보드에 안 그린다 - 정밀도 · 재현 합격선 전). 표지는 대화마다 하나(ask.json)라 되풀이되면 덮어쓰고,
 //   다음 사람 출처 프롬프트가 지운다(chat_turn.go intakePrompt). 하네스 출처 프롬프트(기상 턴)는 안 지운다.
@@ -341,7 +341,15 @@ func (a *App) s4Block(d *privDir, ask board.ChatAsk) string {
 	a.log.Info("stop: 산문 고르는 질문을 한 번 막았다", "event", "chat.ask.block", "problems", len(ask.Problems))
 	why := ""
 	if len(ask.Problems) > 0 {
-		why = " (" + clip(ask.Problems[0].Why, 120) + ")"
+		why = ask.Problems[0].Why
+	}
+	return s4Line(why)
+}
+
+// s4Line 은 산문 고르는 질문을 막는 줄이다(why 는 보기를 못 읽은 까닭 - 없으면 빈 글). 끝 문장은 judge 의 fd 줄 정형 꼬리와 짝이다.
+func s4Line(why string) string {
+	if why != "" {
+		why = " (" + clip(why, 120) + ")"
 	}
 	return "[fd 질문 꼴] 사람에게 고르는 질문을 했는데 보기를 읽을 수 없다" + why + ". 보드 카드로 열리도록 결정 꼴로 다시 써라: " +
 		"고르는 물음 한 줄 뒤에 「1. 보기 이름 (추천): 설명」 · 「2. 보기 이름: 설명」처럼 번호 보기를 둘 이상, 추천 보기 이름 끝에 (추천) 하나. " +
@@ -455,27 +463,44 @@ func (s *settler) askSnapshot(ctx context.Context, cc string) *service.NoticeAsk
 }
 
 // reuseCard 는 결정 dec 를 새로 열지 않고 제시할 기존 카드다(asks 는 카드를 열기 전의 이 대화 몫 물음 - nil 이면 판정 없이 연다). 보기
-// 지문(보기 원문 · 순서 · 추천 표지)이 이 결정과 같은 카드만 본다 - 지문이 다른 카드를 제시하면 그 카드의 추천이 사람이 본 결정의 답으로
-// 확정된다. 먼저 결정 덩이 안 · 바로 위에 적힌 카드 id 의 카드(이 대화 몫 열린 물음 · 대기열 인수 후보 - 옮겨 적은 기존 카드의 결정), 다음
-// 이 대화의 열린 물음 가운데 지문이 같은 카드(질문 첫 줄을 조금 바꾼 되물음 - 새로 열면 같은 물음 둘이 열린 채 남는다). 카드 본문은 고치지
-// 않는다(amend 는 질문 첫 줄이 같을 때만 - 설계 「묻기」). 없으면 빈 글(연다).
+// 지문(보기 원문 · 순서 · 추천 표지)이 이 결정과 같아야 하고, 그것만으로는 합치지 않는다 - 보기가 「지금(추천) / 나중에」로 같은 두 질문을
+// 합치면 새 질문을 보고 친 「추천대로」가 옛 카드를 확정한다. 지문은 바뀐 결정을 거르는 데만 쓰고, 재사용 근거는 둘 가운데 하나다:
+//   - 결정 덩이 안 · 바로 위에 적힌 카드 id(옮겨 적은 기존 카드의 결정) - 이 대화 몫 열린 물음 · 대기열 인수 후보 가운데 그 id 의 카드가
+//     프로젝트까지 하나뿐일 때.
+//   - 같은 질문 - 이 대화의 열린 물음 가운데 제목(카드를 연 결정의 질문 첫 줄)이 이 결정의 질문 첫 줄과 정규화해 같은 카드.
+//
+// 카드 본문은 고치지 않는다. 없으면 빈 글(연다).
 func reuseCard(dec stopDecision, asks *service.NoticeAsks) string {
 	if asks == nil {
 		return ""
 	}
+	var named []service.AskCard // 적힌 id 의 카드(열린 물음 · 대기열에 같은 카드가 두 번 실려도 한 장)
 	for _, list := range [][]service.AskCard{asks.Open, asks.QueueTakeable} {
 		for _, c := range list {
-			if c.OptsHash == dec.Opts && slices.Contains(dec.Refs, c.Item) {
-				return c.Item
+			if slices.Contains(dec.Refs, c.Item) &&
+				!slices.ContainsFunc(named, func(n service.AskCard) bool { return n.Project == c.Project && n.Item == c.Item }) {
+				named = append(named, c)
 			}
 		}
 	}
+	if len(named) == 1 && named[0].OptsHash == dec.Opts {
+		return named[0].Item
+	}
+	q := questionKey(dec.Input.Question)
 	for _, c := range asks.Open {
-		if c.OptsHash == dec.Opts {
+		if c.OptsHash == dec.Opts && questionKey(c.Title) == q {
 			return c.Item
 		}
 	}
 	return ""
+}
+
+// cardTitle 은 결정 꼴 카드의 제목이다(질문 첫 줄 - 카드 열기와 같은 질문 대조가 이 하나를 쓴다).
+func cardTitle(question string) string { return clip(firstLine(question, ""), 120) }
+
+// questionKey 는 질문 대조 열쇠다: 카드 제목 꼴(cardTitle)로 옮긴 뒤 NFC · 공백 접기 · 소문자. 카드 제목과 결정의 질문을 같은 꼴로 맞댄다.
+func questionKey(q string) string {
+	return strings.ToLower(strings.Join(strings.Fields(norm.NFC.String(cardTitle(q))), " "))
 }
 
 // openCards 는 일 job 의 결정 꼴 카드를 연다(또는 기존 카드로 본다 - reuseCard). 제시할 카드 id 와 그 카드에 기대하는 보기 지문, 그리고 다
@@ -520,7 +545,7 @@ func (s *settler) openCard(ctx context.Context, session, project string, dec sto
 	for n := range chatAskTries {
 		id := chatAskIDNext(dec.ID, dec.Opts, n)
 		res, err := s.a.cli.Write(ctx, "add", "/api/v1/items", addReq{Project: project, SessionID: session, ID: id,
-			Title: clip(firstLine(in.Question, ""), 120), Labels: []string{board.SrcChatAsk}, Decision: &in})
+			Title: cardTitle(in.Question), Labels: []string{board.SrcChatAsk}, Decision: &in})
 		var ae *APIError
 		switch {
 		case err == nil && res.Sent:

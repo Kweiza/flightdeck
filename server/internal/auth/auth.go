@@ -146,6 +146,9 @@ func RedactTokens(s string) string {
 // SecretMask 는 RedactSecrets 가 비밀 자리에 두는 글이다.
 const SecretMask = "•••"
 
+// secretKeyPattern 은 비밀 낱말 이름이다(secretWordRE · secretJSONRE 가 함께 쓴다): 비밀 낱말 한 마디와 그 뒤 `_` · `-` 로 이은 마디.
+const secretKeyPattern = `(?:password|passwd|pwd|secret|token|api[_-]?key|key|authorization)(?:[_-][A-Za-z0-9]+)*`
+
 var (
 	// secretHeadRE 는 널리 쓰는 서비스 토큰의 머리(sk- · ghp_ 등 · xox?-) 뒤 본문이다. 머리는 남기고 본문을 가린다. 앞 글자가 영숫자면
 	// 낱말 안이라(risk-… ) 토큰 머리가 아니다.
@@ -155,8 +158,13 @@ var (
 	// 마디여도 된다(DB_PASSWORD · secret_key · access_token · client_secret · MY_TOKEN) - 앞 경계가 영숫자만 아니면 되고(`_` 허용), 뒤에
 	// `_` · `-` 마디가 이어져도 된다. 낱말 안(monkey)은 아니다. 값 앞의 인증
 	// 방식(Bearer · Basic · token)은 남기고 그 뒤를 가린다.
-	secretWordRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])((?:password|passwd|pwd|secret|token|api[_-]?key|key|authorization)` +
-		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*|[ \t]+)((?:bearer|basic|token)[ \t]+)?[^\s•]+`)
+	secretWordRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(` + secretKeyPattern +
+		`)([ \t]*[:=][ \t]*|[ \t]+)((?:bearer|basic|token)[ \t]+)?[^\s•]+`)
+	// secretJSONRE 는 따옴표로 감싼 비밀 키 + `:` + 값이다(붙여 넣은 JSON · 사전 꼴 - {"password":"…"} · {'secret': '…'}). 키는 앞에 `_` · `-`
+	// 로 이은 마디가 있어도 된다("db_password"). 키와 따옴표는 남기고
+	// 값만 가린다: 따옴표 값은 닫는 따옴표까지(공백 · 이스케이프한 따옴표 포함, 줄은 넘지 않는다), 맨 값은 `,` · `}` · `]` · 공백 앞까지.
+	secretJSONRE = regexp.MustCompile(`(?i)(["'](?:[A-Za-z0-9]+[_-])*(?:` + secretKeyPattern + `)["'][ \t]*:[ \t]*)` +
+		`(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|[^\s,}\]•"']+)`)
 	// bearerRE 는 비밀 낱말 없이 쓴 인증 머리 값(「Bearer <값>」)이다.
 	bearerRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(bearer|basic)[ \t]+[^\s•]+`)
 	// urlUserinfoRE 는 주소의 사용자 정보 비밀번호(scheme://사용자:비밀번호@호스트)다. 사용자 이름 · 호스트는 남긴다.
@@ -173,6 +181,7 @@ var (
 //   - 서비스 토큰 머리(sk- · ghp_ · gho_ · ghu_ · ghs_ · ghr_ · github_pat_ · xox?-) 뒤 본문
 //   - 비밀 낱말(암호 · 비밀번호 · 토큰 · password · token · key · authorization …, `_` · `-` 로 이은 이름의 마디 포함) 뒤 `:` · `=` ·
 //     공백 다음 한 낱말(인증 방식 낱말은 남김), 비밀 낱말 없는 「Bearer · Basic <값>」
+//   - 따옴표로 감싼 비밀 키의 JSON · 사전 값(「"password":"…"」 - 따옴표 값은 공백이 있어도 닫는 따옴표까지)
 //   - 주소의 사용자 정보 비밀번호(scheme://사용자:•••@호스트)
 //   - 메일 주소의 로컬 부분
 //   - 32자 이상의 base64 · hex 덩어리(hex 는 숫자 · 글자를 함께, base64 는 대 · 소문자 · 숫자를 함께 품을 때 - 케밥 꼴 카드 id · 경로
@@ -184,6 +193,7 @@ func RedactSecrets(s string) string {
 	s = RedactTokens(s)
 	s = secretHeadRE.ReplaceAllString(s, "${1}${2}"+SecretMask)
 	s = urlUserinfoRE.ReplaceAllString(s, "${1}:"+SecretMask+"@")
+	s = secretJSONRE.ReplaceAllStringFunc(s, redactJSONValue)
 	s = secretWordRE.ReplaceAllString(s, "${1}${2}${3}${4}"+SecretMask)
 	s = bearerRE.ReplaceAllString(s, "${1}${2} "+SecretMask)
 	s = secretWordKoRE.ReplaceAllString(s, "${1}${2}${3}"+SecretMask)
@@ -194,6 +204,19 @@ func RedactSecrets(s string) string {
 		}
 		return run
 	})
+}
+
+// redactJSONValue 는 secretJSONRE 한 맞음의 값을 가린다(키 · 따옴표 꼴은 남긴다).
+func redactJSONValue(m string) string {
+	sub := secretJSONRE.FindStringSubmatchIndex(m)
+	head := m[:sub[3]]
+	switch rest := m[sub[3]:]; {
+	case strings.HasPrefix(rest, `"`):
+		return head + `"` + SecretMask + `"`
+	case strings.HasPrefix(rest, "'"):
+		return head + "'" + SecretMask + "'"
+	}
+	return head + SecretMask
 }
 
 // blobSecret 은 base64 · hex 글자 덩어리 run 이 비밀 꼴인가다: hex 글자만이면 숫자와 글자를 함께, 아니면 대문자 · 소문자 · 숫자를 함께 품는다.

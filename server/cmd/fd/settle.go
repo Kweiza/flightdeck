@@ -495,12 +495,17 @@ func (s *settler) itemView(ctx context.Context, project, item string) (*board.Vi
 	return v, st
 }
 
+// conflictLine 은 엇갈림 한 줄이다(끝 문장은 judge 의 fd 줄 정형 꼬리와 짝이다).
+func conflictLine(item string) string {
+	return "[fd 답 엇갈림] " + clip(item, 80) + " 는 이미 다른 답으로 확정됐다 - 채팅 답은 엇갈림으로만 남겼다. 바꾸려면 보드 「정정」"
+}
+
 // noteConflicts 는 엇갈림(보드 · 다른 대화가 먼저 고른 카드)을 다음 UPS 가 대화에 한 번 알릴 줄로 남긴다.
 func (s *settler) noteConflicts(d *privDir, seq string, out turnSettled) {
 	var lines []string
 	for _, t := range out.Targets {
 		if t.Outcome == service.OutcomeConflict {
-			lines = append(lines, "[fd 답 엇갈림] "+clip(t.Item, 80)+" 는 이미 다른 답으로 확정됐다 - 채팅 답은 엇갈림으로만 남겼다. 바꾸려면 보드 「정정」")
+			lines = append(lines, conflictLine(t.Item))
 		}
 	}
 	if len(lines) > 0 {

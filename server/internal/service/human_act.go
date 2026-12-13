@@ -96,7 +96,7 @@ type HumanActResult struct {
 // 고르기 · 정정 · 후보의 결과(HumanActResult.Outcome)다.
 const (
 	OutcomeChosen    = "chosen"    // 이 차례의 답을 적었다
-	OutcomeSame      = "same"      // 이 차례에 이미 같은 답이 있다 - 쓰기 0
+	OutcomeSame      = "same"      // 이 차례에 이미 같은 답이 있다 - 쓰기 0(채팅의 늦은 재확인은 순번 기록만)
 	OutcomeConflict  = "conflict"  // 이 차례에 이미 다른 답이 있다(보드 · 다른 대화) - 먼저 값을 두고 엇갈림 기록만 더했다
 	OutcomeCorrected = "corrected" // 새 차례 진입 + 그 차례의 고르기로 답을 바꿨다(정정 · 같은 대화의 나중 말)
 	OutcomeOutran    = "outran"    // 같은 대화의 더 늦은 답이 이미 적혀 있다 - 이 답은 그보다 앞의 말이라 쓰기 0
@@ -363,15 +363,35 @@ func judgeHumanAct(in HumanActInput, now board.View, acted string) error {
 //   - Mark: 카드의 마지막 물은 차례의 세대(store 의 LastAskedTurn - 닫힌 카드도). OptsHash: 지금 본문 보기의 지문.
 //   - Candidate: 그 차례의 지금 후보 토큰(요청이 토큰을 실었을 때만 읽는다 - 아니면 빈 글).
 //   - Writer: 채팅 답을 쓴 대화(증명이 선 세션 행의 기계와 요청의 cc - 보드면 빈 값). Now: 잠금을 얻은 뒤의 지금(정정 창 대조).
+//   - Reaffirmed: 이 차례에 Writer 가 같은 값을 다시 말한 재확인 기록의 가장 큰 순번(store 의 LastReaffirmSeq - 채팅 답이 고른 차례에 닿았을
+//     때만 읽는다, 없으면 0).
 type answerNow struct {
-	View      board.View
-	Turn      model.HumanTurn
-	Closed    bool
-	Mark      int64
-	OptsHash  string
-	Candidate string
-	Writer    judge.CardSession
-	Now       time.Time
+	View       board.View
+	Turn       model.HumanTurn
+	Closed     bool
+	Mark       int64
+	OptsHash   string
+	Candidate  string
+	Writer     judge.CardSession
+	Reaffirmed int64
+	Now        time.Time
+}
+
+// writerKnown 은 채팅 답을 쓴 대화(기계, cc)를 아는가다.
+func (n answerNow) writerKnown() bool { return n.Writer.Machine != "" && n.Writer.CC != "" }
+
+// chosenByWriter 는 이 차례의 고르기가 Writer 대화의 채팅 답인가다.
+func (n answerNow) chosenByWriter() bool {
+	return n.writerKnown() && n.Turn.Via == model.HumanActViaChat && n.Turn.ViaMachine == n.Writer.Machine && n.Turn.ViaCC == n.Writer.CC
+}
+
+// writerSeq 는 이 차례에서 Writer 대화가 남긴 마지막 답의 순번이다: 그 대화가 고른 답의 순번과 재확인 순번 가운데 큰 것(없으면 0).
+func (n answerNow) writerSeq() int64 {
+	seq := n.Reaffirmed
+	if n.chosenByWriter() && n.Turn.ViaSeq > seq {
+		seq = n.Turn.ViaSeq
+	}
+	return seq
 }
 
 // chosenAt 은 이 차례의 고르기 노트의 때다(노트가 없으면 0 - judge.ChosenRecent 가 창 밖으로 본다).
@@ -400,9 +420,11 @@ const (
 //  1. 낡은 요청: 화면 · 정산이 본 차례(expected_turn) · 세대(expect_mark) · 보기 지문(opts_hash) · 후보 토큰이 지금과 다르면 409(쓰기 0).
 //  2. 이 차례에 이미 고른 답이 있으면 - 카드가 **닫혔어도** 여기서 가른다(닫힘 검사는 그 뒤다. 채팅 답으로 확정돼 닫힌 카드를 이미 열려
 //     있던 보드가 누르면 item_closed 가 아니라 엇갈림이다): 같은 답 → same, 후보 → 후보 기록, 채팅 답인데 고른 때가 정정 창
-//     (judge.ChosenRecent - notices 의 recent_chosen 과 같은 함수) 밖 → conflict, 정정 → correct, 같은 대화(기계, cc)의 채팅끼리면
-//     순번이 엄격히 더 늦은 답 → correct · 엄격히 앞선 답 → outran(쓰기 0), 그 밖(같은 순번 · 보드 · 다른 대화가 끼면) → conflict(먼저 값
-//     유지 + 엇갈림 기록). 같은 순번의 다른 답은 한 말을 두 번 다르게 읽은 것이라 조용히 버리지 않는다.
+//     (judge.ChosenRecent - notices 의 recent_chosen 과 같은 함수) 밖 → conflict, 그 대화가 이 차례에 남긴 마지막 답(고른 답 · 같은 값
+//     재확인 - writerSeq)보다 엄격히 앞선 순번 → outran(쓰기 0, 정정 꼴이어도 - 나중 말이 이긴다), 정정 → correct, 같은 대화(기계, cc)의
+//     채팅끼리면 순번이 엄격히 더 늦은 답 → correct, 그 밖(같은 순번 · 보드 · 다른 대화가 끼면) → conflict(먼저 값 유지 + 엇갈림 기록).
+//     같은 순번의 다른 답은 한 말을 두 번 다르게 읽은 것이라 조용히 버리지 않는다. 같은 답이 채팅이고 그 대화의 마지막 순번보다 늦으면
+//     부르는 쪽이 재확인 기록을 남긴다(sameAdvances).
 //  3. 이 차례가 「했어」로 끝났으면: 닫혔으면 item_closed, 아니면 turn_changed.
 //  4. 고름 없이 닫힌 카드 → item_closed.
 //  5. 지금 길의 표지 대조: 개정 · 열 · 사람 상태 · 사람 차례(todo).
@@ -424,8 +446,8 @@ func judgeAnswer(in HumanActInput, key string, now answerNow) (answerVerdict, er
 	switch now.Turn.Acted {
 	case "":
 	case board.ActChoose:
-		sameConv := in.chat() && now.Turn.Via == model.HumanActViaChat && now.Turn.ViaMachine == now.Writer.Machine &&
-			now.Turn.ViaCC == now.Writer.CC && now.Writer.Machine != "" && now.Writer.CC != ""
+		sameConv := in.chat() && now.chosenByWriter()
+		seen := now.writerSeq()
 		switch chosen := board.ChosenOf(now.Turn); {
 		case key == chosen:
 			return verdictSame, nil
@@ -433,12 +455,12 @@ func judgeAnswer(in HumanActInput, key string, now answerNow) (answerVerdict, er
 			return verdictCandidate, nil
 		case in.chat() && !judge.ChosenRecent(chosen, now.chosenAt(), now.Now):
 			return verdictConflict, nil // 정정 창 밖의 고름은 채팅이 바꾸지 않는다 - 보드 정정만
+		case in.chat() && now.writerKnown() && in.Seq < seen:
+			return verdictOutran, nil
 		case in.Action == board.ActCorrect:
 			return verdictCorrect, nil
-		case sameConv && in.Seq > now.Turn.ViaSeq:
+		case sameConv && in.Seq > seen:
 			return verdictCorrect, nil
-		case sameConv && in.Seq < now.Turn.ViaSeq:
-			return verdictOutran, nil
 		}
 		return verdictConflict, nil
 	default:
@@ -465,6 +487,12 @@ func judgeAnswer(in HumanActInput, key string, now answerNow) (answerVerdict, er
 		return verdictCandidate, nil
 	}
 	return verdictChoose, nil
+}
+
+// sameAdvances 는 같은 답(same)이 재확인 기록을 남기나다: 채팅 답이고, 쓴 대화를 알고, 그 대화가 이 차례에 남긴 마지막 답보다 순번이
+// 늦다. 확정 값 · 동작 기록은 그대로이고 순번만 앞으로 간다 - 같은 순번 재전송 · 앞선 순번은 아무것도 안 쓴다. 순수 함수다.
+func sameAdvances(in HumanActInput, verdict answerVerdict, now answerNow) bool {
+	return verdict == verdictSame && in.chat() && now.writerKnown() && in.Seq > now.writerSeq()
 }
 
 // humanActNote 는 동작이 남길 노트의 제목 · 본문이다(board 꾸러미의 꼴 - 보드 · 서버 · HumanNoteAct 가 같은 꼴을 읽고 쓴다).
@@ -666,7 +694,8 @@ func (s *Service) humanActReread(t *store.Tx, in HumanActInput, res *HumanActRes
 
 // humanAnswerTx 는 차례의 답을 다루는 동작(고르기 · 정정 · 후보)의 판정과 쓰기다(같은 Tx, 거절은 쓰기 앞). 재료를 잠금 아래에서 다시 읽고
 // (answerNow) judgeAnswer 의 갈래대로 쓴다:
-//   - same · outran: 쓰기 0. conflict: 엇갈림 기록 하나(확정 값 · 사람 상태는 그대로). candidate: 후보 기록 하나.
+//   - same · outran: 쓰기 0(같은 답이 그 대화의 더 늦은 순번이면 재확인 기록 하나만 - sameAdvances). conflict: 엇갈림 기록 하나(확정
+//     값 · 사람 상태는 그대로). candidate: 후보 기록 하나.
 //   - chosen · corrected: 대기열 인수(take_queue - 판정이 정한 넘기기) → 정정이면 새 차례 진입 → 꼬리표(human-done) → 노트 · 동작 기록(출처
 //     meta) → 채팅이 연 물음 카드면 같은 Tx 에서 닫기.
 func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz, res *HumanActResult) error {
@@ -690,6 +719,11 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 			return err
 		}
 	}
+	if in.chat() && an.writerKnown() && turn.Acted == board.ActChoose {
+		if an.Reaffirmed, err = t.LastReaffirmSeq(cur.Project, cur.ID, view.Turn, an.Writer.Machine, an.Writer.CC); err != nil {
+			return err
+		}
+	}
 	verdict, err := judgeAnswer(in, key, an)
 	if err != nil {
 		return err
@@ -710,6 +744,12 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 	}
 	switch verdict {
 	case verdictSame, verdictOutran:
+		if sameAdvances(in, verdict, an) {
+			if err := t.RecordAnswerReaffirm(cur.Project, cur.ID, in.Session, store.AnswerReaffirm{Turn: view.Turn, Machine: an.Writer.Machine,
+				CC: an.Writer.CC, Seq: in.Seq}, at); err != nil {
+				return err
+			}
+		}
 		res.Unchanged = true
 		res.Item, res.Assignee, res.View = cur, cur.Assignee, view
 		return nil

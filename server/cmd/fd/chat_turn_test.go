@@ -480,6 +480,7 @@ func TestPromptHeadOnlyForHumanTurns(t *testing.T) {
 		want                 bool
 	}{
 		{"사람 · 예", "1", "이 카드를 먼저 봐 " + secret + strings.Repeat(" 덧붙임", 20), true},
+		{"JSON 비밀", "1", `{"password":"s3cr3t-s3cr3t"} 이거 봐`, true},
 		{"기상 턴", "1", "<task-notification>\n</task-notification>", false},
 		{"사람 손 모름", "", "이 카드를 먼저 봐", false},
 	}

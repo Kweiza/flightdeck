@@ -155,6 +155,26 @@
    "name": "version_number_keeps_question_head",
    "text": "어느 판으로 1.2 를 올릴까요",
    "want": "prose"
+  },
+  {
+   "name": "fd_delivery_line_then_question",
+   "text": "[fd 보드 답 #d0123456789ab] q9 「배포할까요?」 → 지금 (보드, 3분 전) 이제 푸시할까요?",
+   "want": "yesno"
+  },
+  {
+   "name": "fd_delivery_line_only",
+   "text": "[fd 보드 답 #d0123456789ab] q9 「배포할까요?」 → 지금 (보드, 3분 전) - 처리: fd pick q9",
+   "want": ""
+  },
+  {
+   "name": "fd_conflict_line_then_question",
+   "text": "[fd 답 엇갈림] q9 는 이미 다른 답으로 확정됐다 - 채팅 답은 엇갈림으로만 남겼다. 바꾸려면 보드 「정정」 그래도 다시 열까요?",
+   "want": "yesno"
+  },
+  {
+   "name": "fd_doorbell_line_only",
+   "text": "[fd 보드 알림] 보드에 변경 있음 - 볼까요?",
+   "want": ""
   }
  ]
 }

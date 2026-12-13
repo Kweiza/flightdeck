@@ -59,13 +59,31 @@ var (
 		"진행해", "진행", "갑시다", "가자", "해", "가", "요"}
 	answerParticles = []string{"으로", "대로", "로", "가", "이", "를", "을"}
 	roParticles     = []string{"으로", "대로", "로"}
-	// verbTailRE 는 「<지시어>로 <한 낱말 동사>」의 동사 꼬리다: …줘 · …주세요 · …해 · …자(「1번으로 만들어줘」 · 「A로 계속해」 · 「B로 짓자」).
-	// 앞은 반드시 로 · 으로 · 대로로 끝나야 한다 - 「B를 빼줘」(목적어 + 동사)는 고름이 아니다. 남는 낱말 0 규칙은 그대로다: 동사가 한
-	// 낱말이 아니면 꼴이 아니다.
-	verbTailRE = regexp.MustCompile(`^(.+?(?:으로|대로|로)) ([가-힣]{1,6}(?: ?(?:줘|주세요|줘요))|[가-힣]{0,5}(?:해요|해|하자|자))$`)
-	// negVerbRE 는 부정 동사 머리다(「A로 안해」 · 「못해」 · 「말자」) - 동사 꼬리로 걷지 않는다.
-	negVerbRE = regexp.MustCompile(`^(?:안|못|말)`)
+	// verbTailRE 는 「<지시어>로 <동사 한 덩이>」 꼴이다(「1번으로 만들어줘」 · 「A로 계속해」 · 「B로 짓자」). 앞은 반드시 로 · 으로 · 대로로
+	// 끝나야 한다 - 「B를 빼줘」(목적어 + 동사)는 고름이 아니다. 동사는 choiceVerb 가 고른다.
+	verbTailRE = regexp.MustCompile(`^(.+?(?:으로|대로|로)) (\S+(?: ?(?:줘|주세요|줘요|봐))?)$`)
+	// choiceVerbStems 는 고르는 뜻이 분명한 동사 줄기다(「하다」 꼴 - 진행하다 · 결정하다 …). 가정 · 비교 · 검토 · 설명 · 생각처럼 고르지 않고
+	// 다루기만 하는 동사는 넣지 않는다 - 「A로 가정해」가 「A로 해」와 같은 확정이 되면 안 된다.
+	choiceVerbStems = []string{"", "진행", "선택", "결정", "확정", "계속", "채택", "적용", "정", "택"}
+	// choiceVerbHaTails 는 「하다」 꼴 줄기 뒤 어미다.
+	choiceVerbHaTails = []string{"해", "해요", "하자", "할게", "할게요", "할래", "합시다", "하죠", "해줘", "해 줘", "해주세요", "해 주세요"}
+	// choiceVerbForms 는 「하다」 꼴이 아닌 고르는 동사의 꼴이다(가다 · 고르다 · 만들다 · 짓다 · 쓰다 · 적다).
+	choiceVerbForms = []string{"가", "가요", "가자", "갈게", "갑시다", "골라", "골라줘", "골라 줘", "골라요", "고를게", "만들어", "만들어줘",
+		"만들어 줘", "만들자", "지어", "지어줘", "지어 줘", "짓자", "써", "써줘", "써 줘", "쓰자", "적어", "적어줘", "적어 줘", "적자"}
 )
+
+// choiceVerb 는 v 가 고르는 뜻이 분명한 동사 한 덩이인가다(허용 목록 - choiceVerbStems × choiceVerbHaTails, choiceVerbForms).
+func choiceVerb(v string) bool {
+	if slices.Contains(choiceVerbForms, v) {
+		return true
+	}
+	for _, st := range choiceVerbStems {
+		if tail, ok := strings.CutPrefix(v, st); ok && slices.Contains(choiceVerbHaTails, tail) {
+			return true
+		}
+	}
+	return false
+}
 
 // answerStem 은 지시 꼴 글에서 어미 · 조사를 뗀 줄기 하나다. bare 는 아무것도 안 뗐다, ro 는 조사 로 · 으로 · 대로를 뗐다.
 type answerStem struct {
@@ -98,7 +116,7 @@ func answerStems(s string) []answerStem {
 			}
 		}
 	}
-	if m := verbTailRE.FindStringSubmatch(s); m != nil && !negVerbRE.MatchString(m[2]) {
+	if m := verbTailRE.FindStringSubmatch(s); m != nil && choiceVerb(m[2]) {
 		for _, p := range roParticles {
 			if s2, ok := strings.CutSuffix(m[1], p); ok {
 				add(s2, false, true)
@@ -321,19 +339,25 @@ func pickName(c ChatCard, sub string) int {
 	return at
 }
 
-// correctionOf 는 정정 꼴이면 그 지시어 부분이다(「아니 B」 · 「B로 바꿔」).
+// correctionOf 는 정정 꼴이면 그 지시어 부분이다(「아니 B」 · 「B로 바꿔」 · 둘을 함께 쓴 「아니 B로 바꿔」).
 func correctionOf(n string) (string, bool) {
+	sub, found := n, false
 	for _, p := range correctPrefixes {
-		if sub, ok := strings.CutPrefix(n, p); ok && strings.TrimSpace(sub) != "" {
-			return strings.TrimSpace(sub), true
+		if rest, ok := strings.CutPrefix(sub, p); ok && strings.TrimSpace(rest) != "" {
+			sub, found = strings.TrimSpace(rest), true
+			break
 		}
 	}
 	for _, s := range correctSuffixes {
-		if sub, ok := strings.CutSuffix(n, s); ok && strings.TrimSpace(sub) != "" {
-			return strings.TrimSpace(sub), true
+		if rest, ok := strings.CutSuffix(sub, s); ok && strings.TrimSpace(rest) != "" {
+			sub, found = strings.TrimSpace(rest), true
+			break
 		}
 	}
-	return "", false
+	if !found {
+		return "", false
+	}
+	return sub, true
 }
 
 // declineOf 는 버림 꼴인가다(수량 머리는 있어도 된다 - 「둘 다 버려」).
