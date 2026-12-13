@@ -162,11 +162,12 @@ const (
 
 var secretFieldWords = []string{secretFieldAuth, secretFieldCookie}
 
-// cookieFieldRE 의 조각: 쿠키 이름, 값 낱말(공백 · 「;」 · 「,」 · 따옴표 · 백슬래시 · 가림 글자 앞까지), `=` 앞뒤 공백을 받은 「=값」.
+// cookieFieldRE 의 조각: 쿠키 이름, 값 낱말(공백 · 「;」 · 따옴표 · 백슬래시 · 가림 글자 앞까지 — 「,」는 바로 뒤에 글자가
+// 붙으면 값 안(「sid=abc,def」), 띄어지면 쌍 구분), `=` 앞뒤 공백을 받은 「=값」.
 const (
 	cookieName = `[A-Za-z0-9_.\-]+`
-	cookieWord = `[^\s;,"'\\•]+`
-	cookieEq   = `[ \t]*=[ \t]*[^\s;,"'\\•]*`
+	cookieWord = `[^\s;,"'\\•]+(?:,[^\s;,"'\\•]+)*`
+	cookieEq   = `[ \t]*=[ \t]*(?:[^\s;,"'\\•]+(?:,[^\s;,"'\\•]+)*)?`
 	// cookieExpires 는 값 안에 「, 」가 든 날짜 속성(「; Expires=Wed, 21 Oct 2015 07:28:00 GMT」)이다. 「,」에서 멈추면
 	// 합친 Set-Cookie 의 그 뒤 쌍이 드러나므로 다음 「;」 · 따옴표 · 줄 끝까지 한 값으로 먹는다.
 	cookieExpires = `[ \t]*;[ \t]*(?i:expires)[ \t]*=[^;"'\\\r\n•]*`
