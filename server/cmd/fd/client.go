@@ -545,6 +545,12 @@ type WriteResult struct {
 // 그림 · 영상 · 파일 줄을 바꾸고(attachPrepare), 바꾼 바이트로 멱등 키 · POST · 아웃박스 적재를 한다. MCP 넷 · CLI · 닫기 훅이 모두
 // 이 함수를 지난다.
 func (c *Client) Write(ctx context.Context, cmd, path string, body any) (WriteResult, error) {
+	return c.WriteScoped(ctx, cmd, path, body, "")
+}
+
+// WriteScoped 는 Write 에 멱등 범위 scope 를 더한 것이다: 고정 키 명령(IdempotencyStable)은 같은 본문이라도 scope 가 다르면 다른 키다 -
+// 같은 본문을 다른 일(회차)이 다시 보내면 서버가 앞 일의 응답을 재생하지 않고 새로 판정한다. 빈 scope 는 Write 와 같은 키다.
+func (c *Client) WriteScoped(ctx context.Context, cmd, path string, body any, scope string) (WriteResult, error) {
 	if c.observe != nil {
 		c.observe(ctx, cmd, path, body)
 	}
@@ -556,7 +562,7 @@ func (c *Client) Write(ctx context.Context, cmd, path string, body any) (WriteRe
 	}
 	// 카드 칸이 있는 쓰기는 전용 경로로만 간다(cardwire.go) - 칸을 모르는 옛 서버에서 404 = 쓰기 0 이다.
 	route := cardRoute(path, body)
-	res, err := c.post(ctx, cmd, route, body, pw)
+	res, err := c.post(ctx, cmd, route, body, pw, scope)
 	if err != nil && route != path {
 		err = c.cardRouteFailure(ctx, err)
 	}
@@ -568,7 +574,7 @@ func (c *Client) Write(ctx context.Context, cmd, path string, body any) (WriteRe
 	return res, err
 }
 
-func (c *Client) post(ctx context.Context, cmd, path string, body any, pw *preparedWrite) (WriteResult, error) {
+func (c *Client) post(ctx context.Context, cmd, path string, body any, pw *preparedWrite, scope string) (WriteResult, error) {
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return WriteResult{}, fmt.Errorf("요청 직렬화 실패: %w", err)
@@ -577,7 +583,7 @@ func (c *Client) post(ctx context.Context, cmd, path string, body any, pw *prepa
 	if pw != nil && pw.raw != nil {
 		buf, key = pw.raw, pw.idem // 같은 논리 쓰기의 첫 바꾸기 결과를 그대로(설계 B4)
 	} else {
-		key = c.KeyFor(cmd, path, buf)
+		key = c.keyFor(cmd, path, buf, scope)
 	}
 	if pw != nil {
 		if buf, key, err = pw.commit(buf, key); err != nil {
@@ -646,13 +652,20 @@ func (c *Client) post(ctx context.Context, cmd, path string, body any, pw *prepa
 //
 // 정책은 IdempotencyStable 이 정한다 — 본문에서 판정하면 시험이 그 표의 사본을
 // 단정하게 되고, 그러면 alloc 이 고정되는 회귀가 조용히 샌다.
-func (c *Client) KeyFor(cmd, path string, body []byte) string {
+func (c *Client) KeyFor(cmd, path string, body []byte) string { return c.keyFor(cmd, path, body, "") }
+
+// keyFor 는 멱등 범위 scope 를 섞은 키다(빈 scope 는 KeyFor 와 같은 바이트 - 옛 키 그대로).
+func (c *Client) keyFor(cmd, path string, body []byte, scope string) string {
 	stable, reason := IdempotencyStable(cmd)
 	if !stable {
 		c.Log.Debug("멱등 키를 새로 만든다", "mode", clip(cmd, 40), "reason", reason)
 		return FreshKey(c.Session)
 	}
-	return IdempotencyKey(c.Session, append([]byte(path+"\n"), body...))
+	in := append([]byte(path+"\n"), body...)
+	if scope != "" {
+		in = append(append(in, "\n\x00scope\x00"...), scope...)
+	}
+	return IdempotencyKey(c.Session, in)
 }
 
 // Flush 는 쌓인 판단을 재생한다. **모든 명령의 앞에서 불린다** —

@@ -33,8 +33,10 @@ import (
 //	<상태>/turns/<서버 이름>/<cc>/s-<seq>.json       Stop 이 자식에게 넘긴 일(연 결정 · 응답 글 - 자식이 끝에 지운다)
 //	<상태>/turns/<서버 이름>/<cc>/<seq>.s4           그 접수의 사람 턴에서 S4 로 이미 한 번 막았다(O_EXCL)
 //	<상태>/turns/<서버 이름>/<cc>/ask.json           질문 표지(계측 - 덮어씀, 다음 사람 출처 프롬프트가 지운다)
-//	<상태>/turns/<서버 이름>/<cc>/confirm.json       아직 확정 안 된 확인 줄(그 줄을 낸 창의 다음 사람 출처 프롬프트가 거둔다 - 서버 상태와 무관하게)
+//	<상태>/turns/<서버 이름>/<cc>/confirm-<창>.json  아직 확정 안 된 확인 줄(창마다 하나 - 그 창의 다음 사람 출처 프롬프트가 거둔다, 서버
+//	                                                 상태와 무관하게. 창을 모르면 · 옛 판은 confirm.json)
 //	<상태>/turns/<서버 이름>/<cc>/n-<seq>.json       정산이 대화에 알릴 한 줄(엇갈림 - 다음 UPS 가 한 번 싣고 지운다)
+//	<상태>/turns/<서버 이름>/<cc>/nc-<seq>.json      미룬 답이 후보로 정산된 확인 줄(그 창의 다음 사람 출처 UPS 가 확인 줄로 내놓고 지운다)
 //	<상태>/turns/<서버 이름>/<cc>/u-<seq>.json       「연결할 카드 미확인」 표지(보강 없는 답 · 7일 넘은 미정산 - settle_bare.go)
 //	<상태>/turns/<서버 이름>/<cc>/<id>.emit          보드 답 출력 시도(delivery.go)
 //	<상태>/turns/<서버 이름>/<cc>/chat.off · deliveries.off  서버가 403 으로 거절해 그 대화에서 끈 기능(turnOffTTL 동안 - 지나면 다시 잰다)
@@ -353,13 +355,45 @@ func writePresented(d *privDir, p turnPresented) error {
 	return writeTurnJSON(d, "p-"+p.Seq+".json", p)
 }
 
-// readConfirm 은 창 win 에 내놓아 있는 확인 줄이다(없거나 못 읽거나 다른 창의 줄이면 빈 값 - 그 창의 사람이 본 줄이 아니다).
-func readConfirm(d *privDir, win string) turnConfirm {
-	var c turnConfirm
-	if err := readTurnJSON(d, "confirm.json", &c); err != nil || c.Window != win {
-		return turnConfirm{}
+// confirmLegacyName 은 창을 모르는 확인 줄 · 옛 판이 쓴 확인 줄(대화당 하나)의 자리다.
+const confirmLegacyName = "confirm.json"
+
+// confirmName 은 창 win 의 확인 줄 파일이다(창마다 하나 - 같은 cc 를 재개한 다른 창의 새 후보가 이 창에 내놓은 줄을 덮지 않는다). 창을
+// 모르면(빈 글) 옛 자리다. 창 식별자는 이 기기가 지은 꼴(ccShape)일 때만 이름에 쓴다 - 아니면 빈 글(확인 줄을 안 적는다).
+func confirmName(win string) string {
+	switch {
+	case win == "":
+		return confirmLegacyName
+	case ccShape.MatchString(win):
+		return "confirm-" + win + ".json"
 	}
-	return c
+	return ""
+}
+
+// isConfirmName 은 확인 줄 파일 이름인가다(가지치기).
+func isConfirmName(n string) bool {
+	return n == confirmLegacyName || strings.HasPrefix(n, "confirm-") && strings.HasSuffix(n, ".json")
+}
+
+// readConfirm 은 창 win 에 내놓아 있는 확인 줄과 그 파일 이름이다(없거나 못 읽거나 다른 창의 줄이면 빈 값 - 그 창의 사람이 본 줄이
+// 아니다). 창 자리에 없으면 옛 판이 쓴 대화당 하나 자리에서 그 창의 줄을 읽는다(섞인 판).
+func readConfirm(d *privDir, win string) (turnConfirm, string) {
+	for _, name := range []string{confirmName(win), confirmLegacyName} {
+		var c turnConfirm
+		if name != "" && readTurnJSON(d, name, &c) == nil && c.Window == win {
+			return c, name
+		}
+	}
+	return turnConfirm{}, ""
+}
+
+// writeConfirm 은 확인 줄 c 를 그 창(c.Window)의 자리에 쓴다(창 식별자가 이름에 못 쓰는 꼴이면 쓰지 않는다 - 「예」 승격 0, 안전 쪽).
+func writeConfirm(d *privDir, c turnConfirm) error {
+	name := confirmName(c.Window)
+	if name == "" {
+		return errors.New("확인 줄 자리를 못 지었다")
+	}
+	return writeTurnJSON(d, name, c)
 }
 
 // turnWindowOf 는 이 훅을 띄운 대화 창의 식별자다: 조상 사슬로 검증한 하네스 pid(CLAUDE_PID - 사람 손 판정과 같은 관측)와 그 프로세스의

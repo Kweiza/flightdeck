@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -102,13 +101,14 @@ func (a *App) intakePrompt(p HookPayload) *chatTurn {
 			c.indexed = true
 		}
 	}
-	c.confirm = readConfirm(d, c.rec.Window)
+	var confirmFile string
+	c.confirm, confirmFile = readConfirm(d, c.rec.Window)
 	// 질문 표지 · 확인 줄은 다음 사람 출처 프롬프트가 내용 · 서버 상태와 무관하게 거둔다(기상 턴 · 모르는 출처는 안 거둔다 - stop_turn.go).
 	// 확인 줄은 그 줄을 받은 창의 프롬프트만 거둔다(같은 cc 를 재개한 다른 창의 사람은 그 줄을 못 봤다).
 	if origin == judge.OriginHuman {
 		_ = d.remove(askMarkFile)
-		if c.confirm.Seq != "" {
-			_ = d.remove("confirm.json")
+		if confirmFile != "" {
+			_ = d.remove(confirmFile)
 		}
 	}
 	pruneConv(d, now)
@@ -234,7 +234,8 @@ func (c *chatTurn) plan(a *App, session string, asks *service.NoticeAsks) chatPl
 			en.Wait = pick.seq
 		} else {
 			en.Match = judge.MatchChatAnswer(c.rec.chatPrompt(c.confirm.Cands), service.ChatAsksOf(asks), pick.pr)
-			pl.lines = append(pl.lines, c.confirmStep(a, en.Match)...)
+			own := c.confirmStep(a, en.Match)
+			pl.lines = append(append(pl.lines, own...), c.adoptDeferredConfirm(a, len(own) > 0)...)
 		}
 	}
 	if c.deliveryOn() {
@@ -277,24 +278,58 @@ func (c *chatTurn) confirmStep(a *App, m judge.ChatMatch) []string {
 		return nil
 	}
 	next := turnConfirm{V: turnRecordV, Seq: c.rec.Seq, Window: c.rec.Window, Cands: []judge.PendingCandidate{{Token: m.Token, Targets: m.Targets}},
-		Lines: []string{confirmLine(m)}}
-	if err := writeTurnJSON(c.d, "confirm.json", next); err != nil {
+		Lines: []string{judge.ConfirmLine(m.Token, m.Targets)}}
+	if err := writeConfirm(c.d, next); err != nil {
 		a.log.Warn("확인 줄을 적지 못했다", "reason", "confirm_write")
 	}
 	return next.Lines
 }
 
-// confirmLine 은 후보의 확인 줄이다(토큰 표지 #c… 를 싣는다 - 모델이 보인 응답에 그 표지가 있어야 「예」가 승격한다).
-func confirmLine(m judge.ChatMatch) string {
-	if len(m.Targets) == 1 {
-		t := m.Targets[0]
-		return fmt.Sprintf("[fd 확인 #%s] %s 를 '%s' 로 적을까요? 그대로면 「예」, 아니면 보기 이름", m.Token, clip(t.Item, 80), clip(t.Choice, 120))
+// deferredConfirmPrefix 는 미룬 답이 후보로 정산된 뒤 그 확인 줄을 다음 사람 프롬프트에 넘기는 표지의 머리다(nc-<접수 번호>.json - 정산
+// 자식이 쓴다, settle.go noteDeferredConfirm).
+const deferredConfirmPrefix = "nc-"
+
+// adoptDeferredConfirm 은 사람 출처 프롬프트에서 이 창에 남은 미룬 답의 확인 줄(nc-)을 내놓는다: 이번 판정이 제 확인 줄을 냈으면(own)
+// 남은 것은 버리고(새 답이 앞 후보를 덮는다), 아니면 가장 늦은 것 하나를 이 창의 확인 줄 자리에 이번 접수 번호로 적어(다음 사람 프롬프트가
+// 거두고 Stop 이 보였나 잰다) 주입 줄로 싣는다. 이 창의 표지는 다 지운다. 다른 창의 표지는 그 창의 몫이라 그대로 둔다.
+func (c *chatTurn) adoptDeferredConfirm(a *App, own bool) []string {
+	if c.rec.Origin != judge.OriginHuman {
+		return nil
 	}
-	pairs := make([]string, len(m.Targets))
-	for i, t := range m.Targets {
-		pairs[i] = clip(t.Item, 80) + "=" + clip(t.Choice, 60)
+	names, err := c.d.names()
+	if err != nil {
+		return nil
 	}
-	return fmt.Sprintf("[fd 확인 #%s] %d장을 이렇게 적을까요? %s - 그대로면 「예」, 아니면 카드별로", m.Token, len(m.Targets), strings.Join(pairs, ", "))
+	var last turnConfirm
+	var mine []string
+	for _, n := range names { // 이름 순 = 접수 번호 순
+		seq, ok := strings.CutPrefix(n, deferredConfirmPrefix)
+		if seq, ok = strings.CutSuffix(seq, ".json"); !ok || !turnSeqShape(seq) {
+			continue
+		}
+		var cf turnConfirm
+		if readTurnJSON(c.d, n, &cf) != nil || cf.Seq != seq || cf.Window != c.rec.Window {
+			continue
+		}
+		mine = append(mine, n)
+		if len(cf.Cands) == 1 && len(cf.Lines) == 1 {
+			last = cf
+		}
+	}
+	defer func() {
+		for _, n := range mine {
+			_ = c.d.remove(n)
+		}
+	}()
+	if own || last.Seq == "" {
+		return nil
+	}
+	last.Seq = c.rec.Seq
+	if err := writeConfirm(c.d, last); err != nil {
+		a.log.Warn("미룬 답의 확인 줄을 적지 못했다", "reason", "confirm_write")
+		return nil
+	}
+	return last.Lines
 }
 
 // readSettleNotes 는 정산이 남긴 알림 줄과 그 파일 이름이다(지우기는 출력할 때 - commitEmits).

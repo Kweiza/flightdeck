@@ -509,31 +509,81 @@ func TestGateG2ConcurrentResumedPrompts(t *testing.T) {
 }
 
 // G2: 후보 A 를 확인 줄로 내놓은 뒤 카드의 지금 후보가 B 로 덮였으면 A 의 「예」는 확정하지 않는다 - 스냅숏이 B 를 말하면 승격 0, 스냅숏이
-// 아직 A 인데 서버가 candidate_stale 로 거절하면 낡음으로 닫는다.
+// 아직 A 인데 서버가 candidate_stale 로 거절하면 낡음으로 닫는다. 「예」가 Stop 자식의 카드 연결 **전에** 와도(미룬 판정 - 연결 뒤 정산)
+// 같다.
 func TestGateG2OverwrittenCandidateIsNotPromoted(t *testing.T) {
-	for _, snapshotSaysB := range []bool{true, false} {
+	for _, c := range []struct{ snapshotSaysB, beforeLink bool }{{true, false}, {false, false}, {true, true}, {false, true}} {
 		g := newGateRig(t)
 		out := g.ups(chatCC, "A안으로 해")
 		tokA, lineA := tokenIn(t, out), confirmLineIn(t, out)
 		g.quiet()
 		cur := tokA
-		if snapshotSaysB {
+		if c.snapshotSaysB {
 			cur = "c0000beef"
 		} else {
 			g.actQueue, g.actCode = []int{http.StatusConflict}, "candidate_stale"
 		}
 		g.setOpen(`[` + withCandidate(askCardJSON("q1"), cur) + `]`)
+		if c.beforeLink {
+			g.hold("GET /healthz") // Stop 자식이 연결 전에 선다 - 그 사이 「예」
+		}
 		g.stopHook(chatCC, lineA+"\n적어 두겠다.")
-		g.quiet() // 응답이 카드 id 를 담아 Stop 자식이 제시 기록을 채운다 - 그 뒤의 「예」다
-		g.ups(chatCC, "예")
+		if c.beforeLink {
+			g.waitHit("GET /healthz")
+			g.ups(chatCC, "예")
+			g.mustWait()
+			g.release("GET /healthz")
+		} else {
+			g.quiet() // 응답이 카드 id 를 담아 Stop 자식이 제시 기록을 채운다 - 그 뒤의 「예」다
+			g.ups(chatCC, "예")
+		}
 		g.quiet()
 		chosen := g.acts("choose")
 		switch {
-		case snapshotSaysB && len(chosen) != 0:
-			t.Fatalf("덮인 후보의 「예」가 고르기를 보냈다: %v", chosen)
-		case !snapshotSaysB && (len(chosen) != 1 || chosen[0]["candidate"] != tokA || g.lastSettled().Result != settledStale):
-			t.Fatalf("낡은 후보 고르기 %v · 정산 %+v - 한 번 보내고 stale 로 닫아야 한다", chosen, g.lastSettled())
+		case c.snapshotSaysB && len(chosen) != 0:
+			t.Fatalf("%+v: 덮인 후보의 「예」가 고르기를 보냈다: %v", c, chosen)
+		case !c.snapshotSaysB && (len(chosen) != 1 || chosen[0]["candidate"] != tokA || g.lastSettled().Result != settledStale):
+			t.Fatalf("%+v: 낡은 후보 고르기 %v · 정산 %+v - 한 번 보내고 stale 로 닫아야 한다", c, chosen, g.lastSettled())
 		}
+	}
+}
+
+// mustWait 는 이 대화의 마지막 접수가 카드 연결을 기다리는 미룬 판정(보강 Wait)인지 단정한다 - 관문이 기다림 갈래를 실제로 지나는지.
+func (g *gateRig) mustWait() {
+	g.t.Helper()
+	seqs, _ := turnSeqsIn(g.ccDir())
+	var en turnEnrich
+	if len(seqs) > 0 {
+		b, _ := os.ReadFile(filepath.Join(g.ccDir(), seqs[len(seqs)-1]+".asks.json"))
+		_ = json.Unmarshal(b, &en)
+	}
+	if en.Wait == "" {
+		g.t.Fatalf("마지막 접수가 미룬 판정이 아니다: %+v", en)
+	}
+}
+
+// 막음 7 관문: Stop 이 결정 꼴 카드를 열 일을 자식에게 넘기고, 그 자식이 카드를 열기 **전에** 사람이 「추천대로」를 치면 그 답은 미정산으로
+// 기다렸다가 카드가 열려 제시 기록에 이어진 뒤 그 카드에 적힌다(written) - 실제 훅 바이너리 · 분리 자식으로.
+func TestGateAnswerBeforeTheCardOpensIsWrittenAfterTheLink(t *testing.T) {
+	g := newGateRig(t)
+	g.setOpen(`[]`)
+	g.ups(chatCC, "골라 줘")
+	g.quiet()
+	askID := chatAskID(chatCC, stopAskGround)
+	g.setOpen(`[` + askCardOf(askID, decisionOf(t, stopDecisionText)) + `]`)
+	g.hold("GET /healthz")
+	g.stopHook(chatCC, stopDecisionText)
+	g.waitHit("GET /healthz")
+	g.ups(chatCC, "추천대로")
+	g.mustWait()
+	if n := g.count("POST", "/items/card"); n != 0 {
+		t.Fatalf("「추천대로」 전에 카드가 열렸다(%d) - 연결 전 답이 아니다", n)
+	}
+	g.release("GET /healthz")
+	g.quiet()
+	acts := g.acts("")
+	if len(acts) != 1 || acts[0]["action"] != "choose" || acts[0]["_path"] != "/api/v1/items/"+askID+"/act" || g.lastSettled().Result != settledWritten {
+		t.Fatalf("연결 뒤 /act %v · 정산 %+v - 연 카드에 고르기 한 번 · written 이어야 한다", acts, g.lastSettled())
 	}
 }
 
@@ -936,6 +986,40 @@ func TestSweepExpiresOldRecordsWithAnUnlinkedMark(t *testing.T) {
 	defer root.close()
 	if ix := readOpenIndex(root); len(ix) != 0 {
 		t.Fatalf("만료 뒤 색인 %v", ix)
+	}
+}
+
+// 7일 넘은 미정산을 대화 폴더 가지치기가 닫을 때도 앞 보강(근거)을 먼저 걷지 않는다: 같은 가지치기에서 둘 다 7일을 넘었어도(만료 판정이
+// 정산된 기록 걷기보다 먼저), 앞 보강만 먼저 7일을 넘은 앞 가지치기에서도(미정산 기록의 근거는 그 기록이 닫힐 때까지 남는다) 표지가 선다.
+func TestPruneKeepsThePriorOfAnOpenRecordUntilItExpires(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		r := newChatRig(t)
+		now := time.Now()
+		prior := now.Add(-turnKeepAge - 2*time.Hour)
+		r.writePrior(prior, prior, askCardJSON("q1"))
+		age := turnKeepAge + time.Hour
+		if staged {
+			age = turnKeepAge - time.Hour
+		}
+		seq := r.bareRecord("A안으로 해", age)
+		d, err := turnDir(r.state, agentTestServer, chatCC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pruneConv(d, now)
+		if staged {
+			pruneConv(d, now.Add(2*time.Hour))
+		}
+		d.close()
+		marks := filesWithPrefix(r, unlinkedPrefix)
+		var m unlinkedMark
+		if len(marks) == 1 {
+			b, _ := os.ReadFile(filepath.Join(r.ccDir(), marks[0]))
+			_ = json.Unmarshal(b, &m)
+		}
+		if _, err := os.Stat(filepath.Join(r.ccDir(), seq+".in.json")); err == nil || m.Why != unlinkedExpired || m.Seq != seq {
+			t.Fatalf("나눠 넘음 %v: 기록 남음 %v · 표지 %v (%+v) - 표지 뒤 지워야 한다", staged, err == nil, marks, m)
+		}
 	}
 }
 

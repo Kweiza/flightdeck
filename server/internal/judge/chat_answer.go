@@ -71,7 +71,7 @@ type PresentedCard struct {
 }
 
 // Presented 는 직전 응답의 제시 기록이다. Known 이 거짓이면 기록이 없다(직전 Stop 이 안 돎). Cards 는 그 Stop 이 연 카드와 응답 글에 글자
-// 그대로 나온 카드, Tokens 는 응답 글에 글자 그대로 나온 확인 줄 토큰, OtherAsk 는 결정 덩이 밖 응답의 묻기 꼴(AskShape)이다. OtherList 는
+// 그대로 나온 카드, Tokens 는 응답 글에 보인 확인 줄의 토큰(ConfirmShown - 표지 · (카드, 보기) · 「적을까요?」까지의 핵심 부분), OtherAsk 는 결정 덩이 밖 응답의 묻기 꼴(AskShape)이다. OtherList 는
 // 결정 덩이 밖 응답에 번호 머리 목록(보고 · 할 일 - board.ChatAsk.OtherList)이 있었다는 것이다 - 그러면 맨 번호 지시어(「1번」 · 「2」)는 어느
 // 목록의 번호인지 몰라 후보까지만이다. 칸이 없는 옛 기록은 거짓(지금 판정 그대로)이다.
 type Presented struct {
@@ -653,7 +653,7 @@ func (m matcher) batch(count int, sub string) ChatMatch {
 	return ChatMatch{Kind: MatchExact, Interp: InterpBatch, Targets: targets}
 }
 
-// promote 는 「예」 승격이다 - 전부 맞아야: (1) 직전 응답에 그 확인 줄 토큰이 글자 그대로 있다 (2) 그 응답에 다른 질문이 없다 (3) 프롬프트
+// promote 는 「예」 승격이다 - 전부 맞아야: (1) 직전 응답에 그 확인 줄이 보였다(Tokens - ConfirmShown) (2) 그 응답에 다른 질문이 없다 (3) 프롬프트
 // 전체가 「예」 류(부른 쪽이 잼) (4) 서버의 지금 후보 토큰 · 물은 차례 · 세대 · 보기 지문이 같다. 그리고 exact 조건 1 · 5 · 6(exactBlock 과
 // 같은 promptBlock · stateBlock).
 func (m matcher) promote() (ChatMatch, bool) {

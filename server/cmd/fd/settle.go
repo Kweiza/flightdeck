@@ -40,7 +40,9 @@ import (
 //   덮지 않는다 - 그 순서는 서버가 순번으로 가른다(같은 대화의 늦은 순번 corrected · 앞선 순번 outran). 덮기는 (프로젝트, 카드, 차례)
 //   대상마다다 - 묶음 답(「둘 다 추천대로」)의 한 카드만 뒤 답이 덮으면 나머지 카드는 그대로 적는다.
 // ★ 직전 응답의 카드 연결을 기다리며 판정을 미룬 기록(turnEnrich.Wait)은 연결이 끝난 뒤(또는 presentWaitMax 뒤 카드 0 으로) 지금 물음을
-//   다시 읽어 판정한다(resolveWait). 그 전에는 정산하지 않는다.
+//   다시 읽어 판정한다(resolveWait). 그 전에는 정산하지 않는다. 연결을 끝낸 Stop 자식이 그 기록을 다른 정산자가 쥐어 건너뛰었으면 잠깐 뒤
+//   한 번 더 보고(stopBusyWait), 그래도 남으면 가지치기가 그 기록이 기다리는 제시 기록을 남겨 다음 정산자가 같은 판정을 한다(pruneConv).
+//   물음을 못 읽은 결과 모름도 시도 수(settleTriesMax)에 든다. 후보로 정산되면 그 확인 줄을 다음 사람 프롬프트에 넘긴다(noteDeferredConfirm).
 // ★ 보강 없는 기록(접수 뒤 훅이 죽었거나 notices 를 못 읽음)은 접수 뒤 sweepAge 가 지나야 귀속한다(settle_bare.go): 원문이 카드 id 를
 //   지목하고 그 차례가 접수 전에 열려 있었으면(접수 시각 전에 받은 물음 · 채운 제시 기록에 같은 차례로 있었다) 그 카드로, 아니면 새로 열린 카드에 맞추지 않고
 //   「연결할 카드 미확인」으로 닫는다.
@@ -195,11 +197,23 @@ func (s *settler) deliveryOn(d *privDir) bool {
 // 보강이 없는 기록은 접수 뒤 sweepAge 가 지난 뒤에만 귀속한다(settleBare - 카드 id 지목이면 늦은 보강을 지어 같은 정산으로, 아니면
 // 「연결할 카드 미확인」). 그 전에는 UPS 가 아직 보강하는 중일 수 있다.
 func (s *settler) settleRecord(ctx context.Context, d *privDir, seq string) string {
+	r, _ := s.settleTurn(ctx, d, seq)
+	return r
+}
+
+// settleTurn 은 settleRecord 에 「기록 잠금을 남이 쥐어 건너뛰었다」(busy)를 더한 것이다 - Stop 자식이 잠깐 뒤 한 번 더 볼 기록을 가른다.
+func (s *settler) settleTurn(ctx context.Context, d *privDir, seq string) (result string, busy bool) {
 	release, ok := lockTurn(d, seq, s.now())
 	if !ok {
-		return ""
+		_, err := d.stat(seq + ".lock")
+		return "", err == nil
 	}
 	defer release()
+	return s.settleLocked(ctx, d, seq), false
+}
+
+// settleLocked 는 잠금 안에서 기록 seq 하나를 정산한다(settleRecord).
+func (s *settler) settleLocked(ctx context.Context, d *privDir, seq string) string {
 	if _, err := d.stat(seq + ".settled.json"); err == nil {
 		return ""
 	}
@@ -231,6 +245,7 @@ func (s *settler) settleRecord(ctx context.Context, d *privDir, seq string) stri
 		s.a.log.Debug("settle: 정산 색인에서 못 뺐다(다음 훑기가 결과 파일을 보고 뺀다)", "reason", "index_write")
 	}
 	s.noteConflicts(d, seq, out)
+	s.noteDeferredConfirm(d, rec, out)
 	s.a.log.Info("settle: 채팅 답 정산", "event", "chat.answer", "result", out.Result, "why", out.Why, "targets", len(out.Targets))
 	return out.Result
 }
@@ -271,9 +286,12 @@ func actsOf(m judge.ChatMatch) []chatAct {
 // decide 는 기록 하나의 정산이다(잠금 안).
 func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en turnEnrich) turnSettled {
 	if en.Wait != "" && en.Chat {
-		var ok bool
-		if en, ok = s.resolveWait(ctx, d, rec, en); !ok {
-			return turnSettled{} // 카드 연결 전 · 물음을 못 읽음 - 다음 정산자
+		var st waitState
+		switch en, st = s.resolveWait(ctx, d, rec, en); st {
+		case waitPending:
+			return turnSettled{} // 카드 연결 전 - 다음 정산자
+		case waitUnknown:
+			return s.countTry(d, rec.Seq) // 물음을 못 읽음 · 보강을 못 씀 - 시도 수에 넣고 다음 정산자(상한이면 unknown)
 		}
 	}
 	acts := actsOf(en.Match)
@@ -289,19 +307,12 @@ func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en tur
 	if acts, gone = dropSuperseded(acts, supersededTargets(d, rec.Seq)); len(acts) == 0 {
 		return turnSettled{Result: settledSuperseded, Targets: gone}
 	}
-	var try turnTry
-	if err := readTurnJSON(d, rec.Seq+".try", &try); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return turnSettled{Result: settledUnknown, Why: "try_unreadable"} // 보낸 본문을 모르면 같은 바이트로 못 보낸다 - 다시 안 보낸다
+	try, stop, ok := s.nextTry(d, rec.Seq)
+	if !ok {
+		return stop
 	}
-	if try.N >= settleTriesMax || (try.N > 0 && s.now().Sub(turnSeqTime(rec.Seq)) > settleRetryAge) {
-		return turnSettled{Result: settledUnknown, Why: "tries"}
-	}
-	try.V, try.N = turnRecordV, try.N+1
 	if try.Bodies == nil {
 		try.Bodies = map[string]actReq{}
-	}
-	if err := writeTurnJSON(d, rec.Seq+".try", try); err != nil {
-		return turnSettled{} // 시도를 못 세면 보내지 않는다(상한 · 403 을 가를 근거가 없다)
 	}
 	out := turnSettled{Result: settledWritten, Targets: gone}
 	for _, act := range acts {
@@ -396,20 +407,72 @@ func dropSuperseded(acts []chatAct, gone map[string]bool) ([]chatAct, []settledT
 	return keep, dropped
 }
 
+// nextTry 는 기록 seq 의 시도 하나를 센다(<seq>.try 의 N 을 올려 적는다): 보낸 본문을 못 읽으면 unknown(try_unreadable), 시도 상한
+// settleTriesMax · 나이 상한 settleRetryAge 를 넘었으면 unknown(tries) 을 결과로, 세기를 못 적으면 빈 결과(다음 정산자)를 돌려준다 - 셋 다
+// 거짓이다. /act 를 보내기 전과 미룬 판정의 결과 모름(물음을 못 읽음)이 이 한 셈을 쓴다.
+func (s *settler) nextTry(d *privDir, seq string) (turnTry, turnSettled, bool) {
+	var try turnTry
+	if err := readTurnJSON(d, seq+".try", &try); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return try, turnSettled{Result: settledUnknown, Why: "try_unreadable"}, false // 보낸 본문을 모르면 같은 바이트로 못 보낸다 - 다시 안 보낸다
+	}
+	if try.N >= settleTriesMax || (try.N > 0 && s.now().Sub(turnSeqTime(seq)) > settleRetryAge) {
+		return try, turnSettled{Result: settledUnknown, Why: "tries"}, false
+	}
+	try.V, try.N = turnRecordV, try.N+1
+	if err := writeTurnJSON(d, seq+".try", try); err != nil {
+		return try, turnSettled{}, false // 시도를 못 세면 보내지 않는다(상한 · 403 을 가를 근거가 없다)
+	}
+	return try, turnSettled{}, true
+}
+
+// countTry 는 보내지 않고 시도 하나만 센다(상한이면 그 결과, 아니면 빈 결과 - 다음 정산자).
+func (s *settler) countTry(d *privDir, seq string) turnSettled {
+	_, stop, _ := s.nextTry(d, seq)
+	return stop
+}
+
+// noteDeferredConfirm 은 미룬 판정이 후보로 정산됐을 때(후보 표지를 서버에 적음) 그 확인 줄을 다음 사람 프롬프트에 실을 표지로 남긴다
+// (nc-<seq>.json - 그 기록의 창에 묶은 확인 줄). 미룬 답의 UPS 는 확인 줄을 싣지 않았다 - 이 표지가 없으면 「예」로 승격할 길이 없다.
+// 같은 창의 다음 사람 출처 UPS 가 이번 판정에 제 후보가 없을 때 이것을 확인 줄로 내놓는다(chat_turn.go adoptDeferredConfirm).
+func (s *settler) noteDeferredConfirm(d *privDir, rec turnIntake, out turnSettled) {
+	if out.Result != settledWritten {
+		return
+	}
+	var en turnEnrich
+	if readTurnJSON(d, rec.Seq+".asks.json", &en) != nil || en.Seq != rec.Seq || en.Late != enrichLateWait ||
+		en.Match.Kind != judge.MatchCandidate || en.Match.Token == "" {
+		return
+	}
+	line := judge.ConfirmLine(en.Match.Token, en.Match.Targets)
+	cf := turnConfirm{V: turnRecordV, Seq: rec.Seq, Window: rec.Window,
+		Cands: []judge.PendingCandidate{{Token: en.Match.Token, Targets: en.Match.Targets}}, Lines: []string{line}}
+	if err := writeTurnJSON(d, deferredConfirmPrefix+rec.Seq+".json", cf); err != nil {
+		s.a.log.Warn("settle: 미룬 답의 확인 줄을 못 남겼다", "reason", "deferred_confirm_write")
+	}
+}
+
 // enrichLateWait 는 카드 연결을 기다린 기록에 정산자가 다시 지은 보강의 표지다(turnEnrich.Late).
 const enrichLateWait = "presented_wait"
 
-// resolveWait 는 판정을 미룬 기록을 판정한다(잠금 안): 기다린 제시 기록이 아직 연결 전이고 presentWaitMax 안이면 거짓(다음 정산자). 연결된
-// 카드가 있으면 지금 이 대화 몫 물음을 다시 읽어(asksFor - 그 카드는 접수 뒤에 열렸을 수 있어 보강 스냅숏에 없다) 그 제시 기록과 함께
-// 판정한다 - 물은 차례 · 세대 · 보기 지문이 제시 때와 다르면 판정이 낡음으로 거른다(judge). 카드가 0 장이면(연결 끝에 찾은 카드 없음 ·
-// 상한 넘음 · 제시 기록이 지워짐) 보강 스냅숏과 카드 0 으로 판정한다(none · candidate - 안전 쪽). 다시 지은 보강을 적고 돌려준다.
-func (s *settler) resolveWait(ctx context.Context, d *privDir, rec turnIntake, en turnEnrich) (turnEnrich, bool) {
+// waitState 는 미룬 판정의 결과다.
+type waitState int
+
+const (
+	waitResolved waitState = iota // 판정했다(보강을 다시 적음)
+	waitPending                   // 기다린 제시 기록이 아직 연결 전이고 presentWaitMax 안이다
+	waitUnknown                   // 물음을 못 읽었거나 보강을 못 적었다(결과 모름 - 시도 수에 든다)
+)
+
+// resolveWait 는 판정을 미룬 기록을 판정한다(잠금 안): 기다린 제시 기록이 아직 연결 전이고 presentWaitMax 안이면 waitPending. 연결된
+// 카드가 있으면 그 카드 몫 물음을 지금 원장에서 다시 읽어(asksFor) 판정한다 - 못 읽으면 waitUnknown. 제시 기록이 없으면(가지치기는 미정산
+// 기록이 기다리는 제시 기록을 남긴다 - 그래도 없으면 손으로 지운 것이다) 「기록 없음」(일반 지시어 확정 0 - 안전 쪽)으로 판정한다.
+func (s *settler) resolveWait(ctx context.Context, d *privDir, rec turnIntake, en turnEnrich) (turnEnrich, waitState) {
 	var p turnPresented
 	pr := judge.Presented{} // 제시 기록이 지워졌으면 「기록 없음」(일반 지시어 확정 0)
 	if readTurnJSON(d, "p-"+en.Wait+".json", &p) == nil && p.Seq == en.Wait && p.Known {
 		var wait bool
 		if pr, wait = p.view(s.now()); wait {
-			return en, false
+			return en, waitPending
 		}
 	}
 	asks := en.Asks
@@ -417,7 +480,7 @@ func (s *settler) resolveWait(ctx context.Context, d *privDir, rec turnIntake, e
 		cur := s.asksFor(ctx, en.Session, rec.CC, pr.Cards[0].Project)
 		switch {
 		case cur == nil:
-			return en, false // 결과 모름 - 다음 정산자
+			return en, waitUnknown // 결과 모름 - 다음 정산자
 		case cur.ForCC != service.AsksForCCOK:
 			pr.Cards = nil // 그 대화의 증명이 지금 안 선다 - 카드 0 으로
 		default:
@@ -428,9 +491,9 @@ func (s *settler) resolveWait(ctx context.Context, d *privDir, rec turnIntake, e
 	out.Asks, out.Wait, out.Late, out.ReadAt = asks, "", enrichLateWait, s.now().UTC()
 	out.Match = judge.MatchChatAnswer(rec.chatPrompt(en.Pending), service.ChatAsksOf(asks), pr)
 	if err := writeTurnJSON(d, rec.Seq+".asks.json", out); err != nil {
-		return en, false
+		return en, waitUnknown
 	}
-	return out, true
+	return out, waitResolved
 }
 
 // actReq 는 사람 동작 요청의 본문이다(api 의 actRequest 와 같은 칸 이름 - 채팅 답 몫만).

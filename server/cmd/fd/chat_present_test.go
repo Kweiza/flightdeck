@@ -3,9 +3,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -124,7 +127,7 @@ func TestConfirmTokenMovedToAnotherChoiceIsNotPromoted(t *testing.T) {
 		r := newChatRig(t)
 		r.prompt("A안으로 해")
 		var cf turnConfirm
-		b, _ := os.ReadFile(filepath.Join(r.ccDir(), "confirm.json"))
+		b, _ := os.ReadFile(filepath.Join(r.ccDir(), confirmName(testTurnWindow)))
 		if json.Unmarshal(b, &cf) != nil || len(cf.Cands) != 1 || len(cf.Lines) != 1 {
 			t.Fatalf("확인 줄 = %s", b)
 		}
@@ -172,6 +175,182 @@ func TestAnswerBeforeTheCardOpensSettlesAfterTheLink(t *testing.T) {
 	acts := r.actsTo(askID)
 	if len(acts) != 1 || acts[0]["action"] != "choose" || acts[0]["interp"] != "exact" || settledFor(r, seq).Result != settledWritten {
 		t.Fatalf("연결 뒤 /act %v · 정산 %+v - 그 카드에 고르기 한 번이어야 한다", acts, settledFor(r, seq))
+	}
+}
+
+// holdTurnLock 은 기록 seq 의 잠금을 산 프로세스(이 시험)가 쥔 꼴로 둔다(다른 정산자가 쥐고 있는 순간). 푸는 함수를 돌려준다.
+func (r *chatRig) holdTurnLock(seq string) func() {
+	r.t.Helper()
+	lock := filepath.Join(r.ccDir(), seq+".lock")
+	if err := os.WriteFile(lock, []byte(fmt.Sprintf("deadbeefdeadbeef %d %s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339Nano))), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	return func() { _ = os.Remove(lock) }
+}
+
+// stubStopBusyWait 는 Stop 자식의 「잠깐 뒤 한 번 더」 기다림을 f 로 바꾼다(시험 끝에 되돌린다).
+func stubStopBusyWait(t *testing.T, f func(context.Context) bool) {
+	prev := stopBusyWait
+	stopBusyWait = f
+	t.Cleanup(func() { stopBusyWait = prev })
+}
+
+// 중요: 미룬 답이 기다리던 제시 기록은 그 답이 정산될 때까지 가지치기가 남긴다. Stop 자식이 연결을 끝낸 순간 그 기록을 다른 정산자가 쥐고
+// 있어(잠깐 뒤 한 번 더도 놓침) 정산을 못 했고, 그 뒤 같은 창에 새 제시 기록이 서고 다음 프롬프트가 가지치기를 해도, 늦게 도는 정산자는
+// 기다리던 제시 기록으로 판정해 그 카드에 적는다(none 이 아니다).
+func TestWaitingAnswerKeepsItsPresentationThroughPrune(t *testing.T) {
+	stubStopBusyWait(t, func(context.Context) bool { return true }) // 다시 봐도 여전히 잠겨 있다
+	r := newChatRig(t)
+	r.setOpen(`[]`)
+	r.prompt("골라 줘")
+	r.stop(stopDecisionText, stopTurnNormal)
+	child := r.lastStopChild()
+	r.prompt("추천대로")
+	seq := r.lastSeq()
+	upsChild := r.spawned[len(r.spawned)-1]
+	unlock := r.holdTurnLock(seq)
+	askID := chatAskID(chatCC, stopAskGround)
+	r.setOpen(`[` + askCardOf(askID, decisionOf(t, stopDecisionText)) + `]`)
+	r.runChild(child) // 연결 끝 - 이 기록은 잠겨 있어 못 정산
+	unlock()
+	if _, err := os.Stat(filepath.Join(r.ccDir(), seq+".settled.json")); err == nil {
+		t.Fatalf("잠긴 기록이 정산됐다: %+v", settledFor(r, seq))
+	}
+	r.stop("알겠다. 추천대로 진행한다.", stopTurnNormal)
+	r.prompt("고마워") // 가지치기
+	r.runChild(upsChild)
+	if acts := r.actsTo(askID); len(acts) != 1 || acts[0]["action"] != "choose" || settledFor(r, seq).Result != settledWritten {
+		t.Fatalf("미룬 「추천대로」: /act %v · 정산 %+v · 제시 기록 %v - 기다리던 카드에 고르기 한 번이어야 한다", acts, settledFor(r, seq),
+			filesWithPrefix(r, "p-"))
+	}
+}
+
+// 중요: Stop 자식이 남은 기록을 정산할 때 잠금으로 건너뛴 기록은 잠깐 뒤 한 번 더 본다 - 그 사이 쥔 쪽이 놓았으면 이 자식이 정산한다(다음
+// 훑기 · 다음 Stop 까지 밀리지 않는다).
+func TestStopChildRetriesARecordItSkippedOnTheLock(t *testing.T) {
+	var unlock func()
+	waited := 0
+	stubStopBusyWait(t, func(context.Context) bool { waited++; unlock(); return true }) // 기다리는 동안 쥔 쪽이 놓는다
+	r := newChatRig(t)
+	r.setOpen(`[]`)
+	r.prompt("골라 줘")
+	r.stop(stopDecisionText, stopTurnNormal)
+	child := r.lastStopChild()
+	r.prompt("추천대로")
+	seq := r.lastSeq()
+	unlock = r.holdTurnLock(seq)
+	askID := chatAskID(chatCC, stopAskGround)
+	r.setOpen(`[` + askCardOf(askID, decisionOf(t, stopDecisionText)) + `]`)
+	r.runChild(child)
+	if acts := r.actsTo(askID); waited != 1 || len(acts) != 1 || settledFor(r, seq).Result != settledWritten {
+		t.Fatalf("기다림 %d 번 · /act %v · 정산 %+v - 한 번 기다린 뒤 그 카드에 적어야 한다", waited, acts, settledFor(r, seq))
+	}
+}
+
+// 작음: 미룬 답의 판정이 물음을 못 읽어(결과 모름) 되풀이돼도 시도 상한을 탄다 - settleTriesMax 번 센 뒤 unknown(tries)으로 닫는다(끝없이
+// 미정산으로 남지 않는다).
+func TestWaitingAnswerUnreadableAsksCountsTries(t *testing.T) {
+	stubStopBusyWait(t, func(context.Context) bool { return true })
+	r := newChatRig(t)
+	r.setOpen(`[]`)
+	r.prompt("골라 줘")
+	r.stop(stopDecisionText, stopTurnNormal)
+	child := r.lastStopChild()
+	r.prompt("추천대로")
+	seq := r.lastSeq()
+	upsChild := r.spawned[len(r.spawned)-1]
+	unlock := r.holdTurnLock(seq)
+	r.setOpen(`[` + askCardOf(chatAskID(chatCC, stopAskGround), decisionOf(t, stopDecisionText)) + `]`)
+	r.runChild(child) // 연결 끝(이 기록은 잠겨 못 정산)
+	unlock()
+	r.mu.Lock()
+	r.notices = "" // 이제 물음을 못 읽는다(503)
+	r.mu.Unlock()
+	for range settleTriesMax {
+		r.runChild(upsChild)
+	}
+	if _, err := os.Stat(filepath.Join(r.ccDir(), seq+".settled.json")); err == nil {
+		t.Fatalf("상한 전에 닫혔다: %+v", settledFor(r, seq))
+	}
+	r.runChild(upsChild)
+	if got := settledFor(r, seq); got.Result != settledUnknown || got.Why != "tries" || r.count("POST", "/act") != 0 {
+		t.Fatalf("시도 상한 뒤 정산 %+v · /act %d 번 - unknown(tries), 쓰기 0 이어야 한다", got, r.count("POST", "/act"))
+	}
+}
+
+// 작음: 미룬 답이 후보로 정산되면(「응」 - 제시 카드 하나의 추천) 그 확인 줄이 같은 창의 다음 사람 프롬프트에 실리고, 응답이 그 줄을
+// 보이면 「예」가 승격한다. 미룬 답의 UPS 는 확인 줄을 안 실었다 - 이 길이 없으면 후보는 보드에서만 확정된다.
+func TestDeferredCandidateConfirmLineReachesTheNextPrompt(t *testing.T) {
+	r := newChatRig(t)
+	r.setOpen(`[]`)
+	r.prompt("골라 줘")
+	r.stop(stopDecisionText, stopTurnNormal)
+	child := r.lastStopChild()
+	if out := r.prompt("응"); strings.Contains(out, "[fd 확인 #") {
+		t.Fatalf("미룬 답의 UPS 가 확인 줄을 실었다: %q", out)
+	}
+	askID := chatAskID(chatCC, stopAskGround)
+	card := askCardOf(askID, decisionOf(t, stopDecisionText))
+	r.setOpen(`[` + card + `]`)
+	r.runChild(child) // 연결 → 미룬 「응」을 후보로 정산
+	acts := r.actsTo(askID)
+	if len(acts) != 1 || acts[0]["action"] != "candidate" {
+		t.Fatalf("미룬 「응」 /act %v - 후보 한 번이어야 한다", acts)
+	}
+	tok, _ := acts[0]["candidate"].(string)
+	r.stop("알겠다.", stopTurnNormal)
+	out := r.prompt("로그 좀 보여 줘")
+	line := confirmLineIn(t, out)
+	if !strings.Contains(line, "#"+tok+"]") {
+		t.Fatalf("다음 프롬프트의 확인 줄 %q - 후보 %s 의 줄이어야 한다", line, tok)
+	}
+	if left := filesWithPrefix(r, deferredConfirmPrefix); len(left) != 0 {
+		t.Fatalf("내놓은 미룬 확인 줄 표지가 남았다: %v", left)
+	}
+	r.setOpen(`[` + withCandidate(card, tok) + `]`)
+	r.stop(line, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	r.prompt("예")
+	r.settleLast()
+	var chosen []map[string]any
+	for _, a := range r.actsTo(askID) {
+		if a["action"] == "choose" {
+			chosen = append(chosen, a)
+		}
+	}
+	if len(chosen) != 1 || chosen[0]["candidate"] != tok {
+		t.Fatalf("확인 줄을 보인 뒤 「예」의 고르기 %v - 후보 %s 로 한 번이어야 한다", chosen, tok)
+	}
+}
+
+// 작음: 확인 줄은 창마다 하나다 - 같은 cc 를 재개한 다른 창의 새 후보가 이 창에 내놓은 줄을 덮지 않아, 이 창의 응답이 그 줄을 보인 뒤의
+// 「예」가 승격한다.
+func TestConfirmLinesAreKeptPerWindow(t *testing.T) {
+	prev := testTurnWindow
+	t.Cleanup(func() { testTurnWindow = prev })
+	r := newChatRig(t)
+	testTurnWindow = "w-test-1"
+	line1 := confirmLineIn(t, r.prompt("A안으로 해"))
+	testTurnWindow = "w-test-2"
+	line2 := confirmLineIn(t, r.prompt("B안으로 해"))
+	if line1 == line2 {
+		t.Fatalf("두 창의 확인 줄이 같다: %q", line1)
+	}
+	testTurnWindow = "w-test-1"
+	tok := tokenIn(t, line1)
+	r.setOpen(`[` + withCandidate(askCardJSON("q1"), tok) + `]`)
+	r.stop(line1, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	r.prompt("예")
+	r.settleLast()
+	var chosen []map[string]any
+	for _, a := range r.actsTo("q1") {
+		if a["action"] == "choose" {
+			chosen = append(chosen, a)
+		}
+	}
+	if len(chosen) != 1 || chosen[0]["candidate"] != tok || chosen[0]["choice"] != chatOptions[0] {
+		t.Fatalf("창 1 의 「예」 고르기 %v - 창 1 후보 %s(A안)로 한 번이어야 한다", chosen, tok)
 	}
 }
 
@@ -371,9 +550,40 @@ func TestReplayedCardOfAnEarlierRoundIsNotPresented(t *testing.T) {
 	}
 }
 
-// 같은 Stop 일의 재시도(앞 자식이 보내고 응답을 잃음 - 일 파일 Tried 에 그 id)가 받은 재생은 내가 연 카드다: 그새 닫혔으면 다시 묻지 않는다
-// (새 카드 0).
+// 같은 Stop 일의 재시도(앞 자식이 보내고 응답을 잃어 일 파일이 남음)가 받은 재생은 내가 연 카드다(멱등 범위가 이 Stop 의 번호): 그새
+// 닫혔으면 다시 묻지 않는다(새 카드 0).
 func TestReplayOfThisJobsOwnCardIsNotReasked(t *testing.T) {
+	r := newChatRig(t)
+	r.setOpen(`[]`)
+	r.prompt("골라 줘")
+	r.stop(stopDecisionText, stopTurnNormal)
+	child := r.lastStopChild()
+	jobs := filesWithPrefix(r, stopJobPrefix)
+	if len(jobs) != 1 {
+		t.Fatalf("일 파일 = %v", jobs)
+	}
+	raw, err := os.ReadFile(filepath.Join(r.ccDir(), jobs[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.runChild(child) // 첫 자식: 카드를 연다(이 시험에서는 응답을 잃은 것으로 친다 - 일 파일을 되살린다)
+	askID := chatAskID(chatCC, stopAskGround)
+	r.mu.Lock()
+	r.cardClosed[askID] = true
+	r.mu.Unlock()
+	if err := os.WriteFile(filepath.Join(r.ccDir(), jobs[0]), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.runChild(child)
+	if ids, n := r.cardIDs(), r.count("POST", "/items/card"); len(ids) != 1 || n != 2 {
+		t.Fatalf("재시도: 카드 %v · 열기 %d 번 - 재생 한 번뿐 새 카드 0 이어야 한다", ids, n)
+	}
+}
+
+// 중요: 앞 회차의 닫힌 같은 질문을 새 회차가 다시 물었는데 첫 자식이 409 뒤 카드 읽기에서 순간 장애(503)로 결과 모름이 되면, 다음 자식은 그
+// id 를 「내가 연 카드」로 읽지 않는다 - 멱등 범위가 회차마다 달라 앞 회차 성공이 재생되지 않고, 다음 자식도 409 대조로 닫힌 것을 보고 새
+// 카드를 연다.
+func TestEarlierRoundCardAfterTransientShowStillOpensTheNewQuestion(t *testing.T) {
 	r := newChatRig(t)
 	r.setOpen(`[]`)
 	r.prompt("골라 줘")
@@ -383,19 +593,24 @@ func TestReplayOfThisJobsOwnCardIsNotReasked(t *testing.T) {
 	r.mu.Lock()
 	r.cardClosed[askID] = true
 	r.mu.Unlock()
-	d, err := turnDir(r.state, agentTestServer, chatCC)
-	if err != nil {
-		t.Fatal(err)
+	dec := decisionOf(t, stopDecisionText)
+	next := chatAskIDNext(askID, judge.OptsHash(board.DecisionChoices(dec)), 1)
+	r.setOpen(`[` + askCardOf(next, dec) + `]`)
+	r.prompt("다시 물어봐")
+	r.stop(stopDecisionText, stopTurnNormal)
+	child := r.lastStopChild()
+	r.mu.Lock()
+	r.viewStatus = http.StatusServiceUnavailable
+	r.mu.Unlock()
+	r.runChild(child) // 첫 자식: 카드 읽기 503 - 결과 모름
+	if ids := r.cardIDs(); slices.Contains(ids, next) || len(filesWithPrefix(r, stopJobPrefix)) != 1 {
+		t.Fatalf("첫 자식 뒤 카드 %v · 일 파일 %v - 새 카드 없이 일이 남아야 한다", ids, filesWithPrefix(r, stopJobPrefix))
 	}
-	defer d.close()
-	seq, _ := newTurnSeq(time.Now())
-	job := stopJob{V: turnRecordV, Seq: seq, Project: "testproj", Tried: []string{askID},
-		Decisions: []stopDecision{stopDecisionOf(chatCC, seq, board.ChatAskOf(stopDecisionText).Decisions[0], nil)}}
-	if err := writeTurnJSON(d, stopJobPrefix+seq+".json", job); err != nil {
-		t.Fatal(err)
-	}
-	r.runChild([]string{"hook", "settle", "--background", "--server", agentTestServer, "--cc", chatCC, "--stop", seq, "--harness", "claude"})
-	if ids, n := r.cardIDs(), r.count("POST", "/items/card"); len(ids) != 1 || n != 2 {
-		t.Fatalf("재시도: 카드 %v · 열기 %d 번 - 재생 한 번뿐 새 카드 0 이어야 한다", ids, n)
+	r.mu.Lock()
+	r.viewStatus = 0
+	r.mu.Unlock()
+	r.runChild(child)
+	if ids, items := r.cardIDs(), presentedItems(r.presented()); !slices.Contains(ids, next) || !slices.Equal(items, []string{next}) {
+		t.Fatalf("다음 자식 뒤 카드 %v · 제시 %v - 새 질문 카드 %s 를 열어 제시해야 한다", ids, items, next)
 	}
 }

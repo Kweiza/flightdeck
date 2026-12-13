@@ -234,7 +234,7 @@ func TestStopPresentedRecord(t *testing.T) {
 	r := newChatRig(t)
 	r.prompt("A안으로 해") // 후보 → 확인 줄
 	var cf turnConfirm
-	b, _ := os.ReadFile(filepath.Join(r.ccDir(), "confirm.json"))
+	b, _ := os.ReadFile(filepath.Join(r.ccDir(), confirmName(testTurnWindow)))
 	if json.Unmarshal(b, &cf) != nil || len(cf.Cands) != 1 {
 		t.Fatalf("확인 줄 = %s", b)
 	}
@@ -789,8 +789,8 @@ func TestFdLinesKeepTheModelsOwnQuestion(t *testing.T) {
 	one := judge.ChatMatch{Token: "c0000beef", Targets: []judge.ChatTarget{{Item: "q1", Choice: "B안"}}}
 	two := judge.ChatMatch{Token: "c0000beef", Targets: []judge.ChatTarget{{Item: "q1", Choice: "B안"}, {Item: "q2", Choice: "가"}}}
 	lines := map[string]string{
-		"확인 줄":    confirmLine(one),
-		"묶음 확인 줄": confirmLine(two),
+		"확인 줄":    judge.ConfirmLine(one.Token, one.Targets),
+		"묶음 확인 줄": judge.ConfirmLine(two.Token, two.Targets),
 		"보드 답":    deliveryLine(service.AskDelivery{ID: "0123456789ab", Item: "q9", Title: "배포할까요?", Choice: "지금", ChosenAt: now.Add(-3 * time.Minute), Closes: true}, now),
 		"보드 답 처리": deliveryLine(service.AskDelivery{ID: "0123456789ab", Item: "q9", Title: "배포할까요?", Choice: "지금", ChosenAt: now.Add(-3 * time.Minute)}, now),
 		"엇갈림":     conflictLine("q9"),
@@ -803,5 +803,54 @@ func TestFdLinesKeepTheModelsOwnQuestion(t *testing.T) {
 		if got := judge.AskShape(line + " 이제 푸시할까요?"); got != judge.ShapeYesNo {
 			t.Errorf("%s 뒤 모델의 질문: 묻기 꼴 %q, want yesno: %q", name, got, line)
 		}
+	}
+}
+
+// 중요: 「예」 승격은 확인 줄의 핵심 부분(표지 + (카드, 보기) + 「적을까요?」)이 보였는지로 잰다 - 모델이 꼬리 안내를 빼거나, 따옴표를
+// 둥근 꼴로 바꾸거나, 표지를 굵게 옮겨 적어도 사람이 본 (카드, 보기)는 같다. (토큰을 다른 보기로 옮긴 줄의 승격 0 은
+// TestConfirmTokenMovedToAnotherChoiceIsNotPromoted 가 잰다.)
+func TestConfirmLineReformattedStillPromotes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		f    func(string) string
+	}{
+		{"꼬리 뺌", func(l string) string { return strings.TrimSuffix(l, ", 아니면 보기 이름") }},
+		{"꼬리 다 뺌", func(l string) string { return l[:strings.Index(l, "적을까요?")+len("적을까요?")] }},
+		{"표지 굵게", func(l string) string {
+			i := strings.Index(l, "]")
+			return "**" + l[:i+1] + "**" + l[i+1:]
+		}},
+		{"둥근 따옴표", func(l string) string {
+			return strings.Replace(strings.Replace(l, "'", "‘", 1), "'", "’", 1)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newChatRig(t)
+			r.prompt("A안으로 해")
+			var cf turnConfirm
+			b, _ := os.ReadFile(filepath.Join(r.ccDir(), confirmName(testTurnWindow)))
+			if json.Unmarshal(b, &cf) != nil || len(cf.Lines) != 1 {
+				t.Fatalf("확인 줄 = %s", b)
+			}
+			tok := cf.Cands[0].Token
+			line := c.f(cf.Lines[0])
+			r.setOpen(`[` + withCandidate(askCardJSON("q1"), tok) + `]`)
+			r.stop(line, stopTurnNormal)
+			r.runChild(r.lastStopChild())
+			if p := r.presented(); !slices.Equal(p.Tokens, []string{tok}) || p.OtherAsk != judge.ShapeNone {
+				t.Fatalf("응답 %q: 제시 토큰 %v · 다른 질문 %q - 토큰 하나 · 다른 질문 없음이어야 한다", line, p.Tokens, p.OtherAsk)
+			}
+			r.prompt("예")
+			r.settleLast()
+			var chosen int
+			for _, a := range r.actsTo("q1") {
+				if a["action"] == "choose" {
+					chosen++
+				}
+			}
+			if chosen != 1 {
+				t.Fatalf("응답 %q 뒤 「예」의 고르기 %d 번 - 한 번이어야 한다", line, chosen)
+			}
+		})
 	}
 }

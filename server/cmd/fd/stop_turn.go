@@ -54,17 +54,15 @@ type stopDecision struct {
 	Opts  string              `json:"-"`
 }
 
-// stopJob 은 Stop 이 자식에게 넘기는 일이다(<상태>/turns/<서버>/<cc>/s-<번호>.json). Seq 는 제시 기록 번호, Project 는 카드를 열 프로젝트,
-// Refs 는 가린 응답의 카드 id 꼴 낱말(제시 기록에 채울 카드를 찾는 재료), Decisions 는 열 카드다. Tried 는 이 일에서 열기를 보낸 카드
-// id 다(보내기 **전에** 적는다) - 서버가 멱등 재생으로 답하면 이 일의 재시도(내가 연 카드)인지 앞 회차의 같은 질문(같은 본문 · 같은 키)인지를
-// 이것으로 가른다(openCard). 자식이 끝내면 지운다.
+// stopJob 은 Stop 이 자식에게 넘기는 일이다(<상태>/turns/<서버>/<cc>/s-<번호>.json). Seq 는 제시 기록 번호(이 Stop 의 고유 번호 - 카드
+// 열기의 멱등 범위다, openCard), Project 는 카드를 열 프로젝트, Refs 는 가린 응답의 카드 id 꼴 낱말(제시 기록에 채울 카드를 찾는 재료),
+// Decisions 는 열 카드다. 자식이 끝내면 지운다. (옛 판이 적은 tried 칸은 읽지 않는다 - 재생은 멱등 범위로 가른다.)
 type stopJob struct {
 	V         int            `json:"v"`
 	Seq       string         `json:"seq"`
 	Project   string         `json:"project"`
 	Refs      []string       `json:"refs,omitempty"`
 	Decisions []stopDecision `json:"decisions,omitempty"`
-	Tried     []string       `json:"tried,omitempty"`
 }
 
 // empty 는 자식이 이 일로 할 것(열 카드 · 찾을 카드)이 없나다.
@@ -191,40 +189,21 @@ func idLike(w string) bool {
 	return strings.Contains(w, "-") && strings.ContainsFunc(w, func(r rune) bool { return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' })
 }
 
-// presentedOf 는 응답 글의 제시 기록 몫 가운데 로컬에서 정해지는 것이다: 사람에게 실제로 보인 확인 줄의 토큰(confirmShown - 이 창에 내놓은
-// 확인 줄의 것만), 결정 밖의 묻기 꼴(결정으로 읽혔는데 못 쓴 덩이가 있으면 산문 - 사람이 본 다른 질문이다), 결정 밖 번호 목록. 카드는
-// 자식이 채운다. 순수 함수다.
+// presentedOf 는 응답 글의 제시 기록 몫 가운데 로컬에서 정해지는 것이다: 사람에게 실제로 보인 확인 줄의 토큰(judge.ConfirmShown - 이 창에
+// 내놓은 확인 줄의 핵심 부분 「#토큰] (카드, 보기) … 적을까요?」가 응답 한 줄에 있다), 결정 밖의 묻기 꼴(결정으로 읽혔는데 못 쓴 덩이가
+// 있으면 산문 - 사람이 본 다른 질문이다), 결정 밖 번호 목록. 카드는 자식이 채운다. 순수 함수다.
 func presentedOf(text string, ask board.ChatAsk, confirm turnConfirm) judge.Presented {
 	pr := judge.Presented{Known: true, OtherAsk: ask.Other, OtherList: ask.OtherList}
 	if pr.OtherAsk == judge.ShapeNone && len(ask.Problems) > 0 {
 		pr.OtherAsk = judge.ShapeProse
 	}
 	for i, c := range confirm.Cands {
-		if c.Token != "" && i < len(confirm.Lines) && confirmShown(text, c.Token, confirm.Lines[i]) {
+		if i < len(confirm.Lines) && confirm.Lines[i] != "" && judge.ConfirmShown(text, c.Token, c.Targets) {
 			pr.Tokens = append(pr.Tokens, c.Token)
 		}
 	}
 	return pr
 }
-
-// confirmShown 은 응답 text 가 확인 줄 line(토큰 tok 의 표지를 싣고 낸 글 그대로)을 사람에게 보였나다: 토큰 표지가 있는 줄 하나가 그 확인 줄
-// 전체를 품는다(NFC · 공백 접기 뒤). 토큰만 옮겨 적고 카드 · 보기를 다르게 쓴 줄(「[fd 확인 #c…] q1 을 A안 으로」 - 실제 후보는 B)은 보인
-// 것이 아니다 - 사람은 그 줄의 (카드, 보기)를 보고 「예」를 친다. 순수 함수다.
-func confirmShown(text, tok, line string) bool {
-	want := foldSpace(line)
-	if tok == "" || want == "" || !strings.Contains(want, "#"+tok) {
-		return false
-	}
-	for _, l := range strings.Split(text, "\n") {
-		if markerIn(l, "#"+tok) && strings.Contains(foldSpace(l), want) {
-			return true
-		}
-	}
-	return false
-}
-
-// foldSpace 는 NFC 뒤 공백을 하나로 접은 글이다.
-func foldSpace(s string) string { return strings.Join(strings.Fields(norm.NFC.String(s)), " ") }
 
 // askHead 는 질문 표지에 실을 한 줄이다: 응답의 마지막 빈 아닌 줄을 가린 뒤 60자.
 func askHead(text string) string {
@@ -310,8 +289,9 @@ func (a *App) stopTurn(p HookPayload) string {
 		// 제시 기록은 지금 쓴다(카드는 자식이 채운다). 자식에게 카드 일을 넘기면(Await) 그 연결이 끝나기 전의 답은 미정산으로 기다린다
 		// (presentWaitMax 까지 - 넘으면 카드 0). 응답을 보여 준 창(Window)에 묶는다 - 같은 cc 를 재개한 다른 창의 답은 이 기록을 안 읽는다.
 		win := turnWindowOf(a)
+		confirm, _ := readConfirm(d, win)
 		if err := writePresented(d, turnPresented{Seq: seq, Window: win, Await: !job.empty(),
-			Presented: presentedOf(text, ask, readConfirm(d, win))}); err != nil {
+			Presented: presentedOf(text, ask, confirm)}); err != nil {
 			a.log.Warn("stop: 제시 기록을 못 적었다", "reason", "presented_write")
 		}
 		switch shape {
@@ -407,9 +387,10 @@ func (a *App) spawnStopSettle(server, cc, seq, dir string) {
 
 // settleStop 은 Stop 자식의 몫이다(runSettle --stop): 결정 꼴 카드를 열고 제시 기록에 카드를 채운 **뒤에**(사람의 다음 답이 기다리는 몫이
 // 기한 settleChildDeadline 을 정산 재시도보다 먼저 쓴다), 이 대화의 남은 기록(보강 있음 · 미정산)을 접수 순서대로 정산하고(같은 카드 · 차례는
-// 마지막만 - settleRecord), 보드 답 출력 시도 · 수령을 보고한다.
+// 마지막만 - settleRecord, 잠금으로 건너뛴 기록은 잠깐 뒤 한 번 더), 보드 답 출력 시도 · 수령을 보고한다.
 func (s *settler) settleStop(ctx context.Context, d *privDir, cc, seq string) {
 	s.runStopJobs(ctx, d, cc, seq)
+	var busy []string
 	if seqs, err := turnSeqs(d); err == nil {
 		for _, rs := range seqs {
 			if ctx.Err() != nil {
@@ -418,11 +399,39 @@ func (s *settler) settleStop(ctx context.Context, d *privDir, cc, seq string) {
 			if _, err := d.stat(rs + ".settled.json"); err == nil {
 				continue
 			}
+			if _, held := s.settleTurn(ctx, d, rs); held {
+				busy = append(busy, rs)
+			}
+		}
+	}
+	// 잠금으로 건너뛴 기록은 잠깐 뒤 한 번 더 본다: 연결이 끝나는 순간 그 기록을 쥔 다른 정산자(UPS 자식)는 연결 전이라 기다림으로 놓고
+	// 나갔을 수 있다 - 여기서도 놓치면 다음 훑기 · 다음 Stop 까지 밀린다.
+	if len(busy) > 0 && stopBusyWait(ctx) {
+		for _, rs := range busy {
+			if ctx.Err() != nil {
+				return
+			}
 			s.settleRecord(ctx, d, rs)
 		}
 	}
 	if s.deliveryOn(d) {
 		s.reportDeliveries(ctx, d)
+	}
+}
+
+// stopBusyRetry 는 Stop 자식이 잠금으로 건너뛴 기록을 다시 보기 전의 기다림이다(정산자 하나가 기록 하나를 쥐는 시간을 넉넉히 넘고, 자식 기한
+// settleChildDeadline 안에 든다).
+const stopBusyRetry = 1500 * time.Millisecond
+
+// stopBusyWait 는 그 기다림이다(기한이 먼저 오면 거짓). 시험이 바꿔 끼운다(기다리는 동안 잠금을 푸는 끼움 - 시간으로 맞추지 않는다).
+var stopBusyWait = func(ctx context.Context) bool {
+	t := time.NewTimer(stopBusyRetry)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -460,7 +469,7 @@ func (s *settler) runStopJobs(ctx context.Context, d *privDir, cc, seq string) {
 			}
 			continue
 		}
-		opened, done := s.openCards(ctx, d, session, &job, before)
+		opened, done := s.openCards(ctx, session, job, before)
 		if js == seq && ctx.Err() == nil {
 			s.fillPresented(ctx, d, cc, seq, job.Refs, opened, done)
 		}
@@ -525,8 +534,8 @@ func reuseCard(dec stopDecision, asks *service.NoticeAsks) string {
 func cardTitle(question string) string { return clip(firstLine(question, ""), 120) }
 
 // openCards 는 일 job 의 결정 꼴 카드를 연다(또는 기존 카드로 본다 - reuseCard). 제시할 카드 id 와 그 카드에 기대하는 보기 지문, 그리고 다
-// 끝냈나(거짓이면 결과 모름이 있어 다음 자식이 다시 한다)를 돌려준다. 열기를 보낸 id 는 보내기 전에 일 파일(job.Tried)에 적는다.
-func (s *settler) openCards(ctx context.Context, d *privDir, session string, job *stopJob, asks *service.NoticeAsks) (map[string]string, bool) {
+// 끝냈나(거짓이면 결과 모름이 있어 다음 자식이 다시 한다)를 돌려준다.
+func (s *settler) openCards(ctx context.Context, session string, job stopJob, asks *service.NoticeAsks) (map[string]string, bool) {
 	opened, done := map[string]string{}, true
 	for _, dec := range job.Decisions {
 		if ctx.Err() != nil {
@@ -541,7 +550,7 @@ func (s *settler) openCards(ctx context.Context, d *privDir, session string, job
 			s.a.log.Info("settle: 결정 꼴을 기존 카드로 봤다", "event", "chat.ask.reuse")
 			continue
 		}
-		switch id, out := s.openCard(ctx, d, session, job, dec); out {
+		switch id, out := s.openCard(ctx, session, job, dec); out {
 		case cardOpened:
 			opened[id] = dec.Opts
 		case cardRetry:
@@ -560,32 +569,26 @@ const (
 
 // openCard 는 결정 하나의 카드를 연다(POST /items/card, 꼬리표 src:chat-ask - 사람 차례는 서버가 들인다). 같은 id 가 이미 있으면(409
 // duplicate) 그 카드를 읽어 맞댄다: 열려 있고 보기 지문이 같으면 같은 질문의 되풀이(그 카드), 닫혔거나 보기가 다르면(같은 근거의 다른
-// 결정) 다음 id(chatAskIDNext)로 다시 연다. 맞대기 전에는 제시하지 않는다 - 옛 카드의 추천이 이 결정의 답으로 확정되지 않게.
+// 결정 · 앞 회차의 닫힌 같은 질문) 다음 id(chatAskIDNext)로 다시 연다. 맞대기 전에는 제시하지 않는다 - 옛 카드의 추천이 이 결정의 답으로
+// 확정되지 않게.
 //
-// ★ 카드 열기의 멱등 키는 본문 해시다(같은 세션 · 같은 본문 = 같은 키). 그래서 서버의 재생 응답(Replayed)은 둘 중 하나다: 이 일의 재시도
+// ★ 카드 열기의 멱등 키는 본문 해시에 **이 Stop 의 번호(job.Seq)를 범위로** 섞는다(WriteScoped). 그래서 서버의 재생 응답(Replayed)은 늘
 //
-//	(앞 자식이 보내고 응답을 잃음 - 그 id 가 job.Tried 에 있다)이거나, **앞 회차**에 같은 질문을 같은 본문으로 연 것(닫혔을 수 있다).
-//	재생도 지금 카드를 읽어 맞댄다: 열려 있고 보기가 같으면 제시, 아니면 이 일의 재시도는 놓고(내가 연 카드가 그새 답해져 닫혔다 - 다시
-//	묻지 않는다) 앞 회차의 것은 다음 id 로 새로 연다(닫힌 옛 카드를 새 질문의 카드로 내놓지 않는다).
-func (s *settler) openCard(ctx context.Context, d *privDir, session string, job *stopJob, dec stopDecision) (string, int) {
+//	이 일의 재시도다(앞 자식이 보내고 응답을 잃음 - 일 파일은 Stop 마다 새 번호다). 앞 회차가 같은 본문으로 연 같은 질문은 키가 달라
+//	재생이 아니라 409 duplicate 로 온다 - 위의 대조가 가른다. 재생도 지금 카드를 읽어 맞댄다: 열려 있고 보기가 같으면 제시, 아니면(내가
+//	연 카드가 그새 답해져 닫혔다) 다시 묻지 않고 놓는다.
+func (s *settler) openCard(ctx context.Context, session string, job stopJob, dec stopDecision) (string, int) {
 	in := dec.Input
 	for n := range chatAskTries {
 		id := chatAskIDNext(dec.ID, dec.Opts, n)
-		own := slices.Contains(job.Tried, id)
-		if !own {
-			job.Tried = append(job.Tried, id)
-			if err := writeTurnJSON(d, stopJobPrefix+job.Seq+".json", job); err != nil {
-				return "", cardRetry // 보낸 것을 못 적으면 재생을 못 가른다 - 보내지 않는다
-			}
-		}
-		res, err := s.a.cli.Write(ctx, "add", "/api/v1/items", addReq{Project: job.Project, SessionID: session, ID: id,
-			Title: cardTitle(in.Question), Labels: []string{board.SrcChatAsk}, Decision: &in})
+		res, err := s.a.cli.WriteScoped(ctx, "add", "/api/v1/items", addReq{Project: job.Project, SessionID: session, ID: id,
+			Title: cardTitle(in.Question), Labels: []string{board.SrcChatAsk}, Decision: &in}, stopJobPrefix+job.Seq)
 		var ae *APIError
 		switch {
 		case err == nil && res.Sent && !res.Replayed:
 			s.a.log.Info("settle: 결정 꼴 카드를 열었다", "event", "chat.ask.card", "shape", "chat")
 			return id, cardOpened
-		case err == nil && res.Sent: // 재생 - 아래에서 지금 카드를 맞댄다
+		case err == nil && res.Sent: // 재생 - 이 일의 재시도다. 아래에서 지금 카드를 맞댄다
 		case err == nil, !errors.As(err, &ae), ae.Status >= 500:
 			s.a.log.Warn("settle: 결정 꼴 카드 열기 결과를 모른다", "reason", diagCode(apiCode(err)))
 			return "", cardRetry
@@ -599,7 +602,7 @@ func (s *settler) openCard(ctx context.Context, d *privDir, session string, job 
 			return "", cardRetry
 		case st == http.StatusOK && !it.State.Closed() && judge.OptsHash(board.ChoicesOf(it.Body)) == dec.Opts:
 			return id, cardOpened
-		case err == nil && own:
+		case err == nil:
 			s.a.log.Info("settle: 이 일이 연 결정 꼴 카드가 그새 닫혔다 - 다시 묻지 않는다", "event", "chat.ask.card", "shape", "replay_closed")
 			return "", cardDropped
 		}

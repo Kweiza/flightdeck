@@ -169,9 +169,10 @@ func turnSeqTime(seq string) time.Time { return time.Unix(0, turnSeqNum(seq)) }
 // (다시 정산될 꼴)이 남지 않는다. 남은 꼬리는 다음 가지치기가 짝 없는 것으로 걷는다.
 var recordSuffixes = []string{".in.json", ".asks.json", ".settled.json", ".try", ".s4"}
 
-// pruneConv 는 대화 폴더 d 를 가지치기한다: 정산된 기록은 최근 turnKeepSettled 개 · turnKeepAge 안만, 미정산이 turnKeepAge 를 넘으면
-// 표지 뒤 지우고(expireRecord), 짝 잃은 꼬리 · 마지막 것 밖의 제시 기록 · 묵은 일 파일 · 표지 · 잠금 무덤 · 임시 파일을 걷는다. 한 번에
-// pruneRemoveMax 개.
+// pruneConv 는 대화 폴더 d 를 가지치기한다: 미정산이 turnKeepAge 를 넘으면 표지 뒤 지우고(expireRecord - 정산된 기록을 걷기 **전에**: 그
+// 판정이 앞 보강 · 제시 기록을 근거로 읽는다), 정산된 기록은 최근 turnKeepSettled 개 · turnKeepAge 안만 남기고, 짝 잃은 꼬리 · 읽힐 일
+// 없는 제시 기록 · 묵은 일 파일 · 표지 · 잠금 무덤 · 임시 파일을 걷는다. 미정산 기록이 판정에 읽을 근거(바로 앞 접수들 · 창마다 그 앞
+// 마지막 제시 기록 - 미룬 판정이 기다리는 제시 기록이 이것이다)는 그 기록이 닫힐 때까지 남긴다. 한 번에 pruneRemoveMax 개.
 // 남은 기록 파일 수를 돌려준다(0 이면 폴더를 걷어도 된다).
 func pruneConv(d *privDir, now time.Time) int {
 	names, err := d.names()
@@ -188,18 +189,35 @@ func pruneConv(d *privDir, now time.Time) int {
 	for _, n := range names {
 		have[n] = true
 	}
-	var seqs, settled, presented []string
+	var seqs, presented []string
 	for _, n := range names {
 		if seq, ok := strings.CutSuffix(n, ".in.json"); ok && turnSeqShape(seq) {
 			seqs = append(seqs, seq)
-			if have[seq+".settled.json"] {
-				settled = append(settled, seq)
-			}
 		}
 		if s, ok := strings.CutPrefix(n, "p-"); ok {
 			if s, ok = strings.CutSuffix(s, ".json"); ok && turnSeqShape(s) {
 				presented = append(presented, s)
 			}
+		}
+	}
+	sort.Strings(seqs)
+	sort.Strings(presented)
+	for _, seq := range seqs {
+		if budget > 0 && !have[seq+".settled.json"] && now.Sub(turnSeqTime(seq)) >= turnKeepAge && expireRecord(d, seq, now) {
+			budget -= len(recordSuffixes)
+		}
+	}
+	// 지금 남은 기록: 정산된 것 · 미정산(근거를 지킬 것).
+	var live, settled, open []string
+	for _, seq := range seqs {
+		if _, err := d.stat(seq + ".in.json"); err != nil {
+			continue
+		}
+		live = append(live, seq)
+		if _, err := d.stat(seq + ".settled.json"); err == nil {
+			settled = append(settled, seq)
+		} else {
+			open = append(open, seq)
 		}
 	}
 	keep := map[string]bool{}
@@ -208,41 +226,63 @@ func pruneConv(d *privDir, now time.Time) int {
 			keep[seq] = true
 		}
 	}
-	for _, seq := range seqs {
-		switch {
-		case budget <= 0:
-		case have[seq+".settled.json"] && !keep[seq]:
-			if fi, err := d.stat(seq + ".lock"); err == nil && now.Sub(fi.ModTime()) < turnLockStale {
-				continue // 누가 쥐고 있다 - 다음에
-			}
-			for _, suf := range recordSuffixes {
-				rm(seq + suf)
-			}
-		case !have[seq+".settled.json"] && now.Sub(turnSeqTime(seq)) >= turnKeepAge:
-			if expireRecord(d, seq, now) {
-				budget -= len(recordSuffixes)
-			}
+	if len(open) > 0 { // 가장 오래된 미정산의 바로 앞 접수들(eachPriorEnrich · presentedFor 가 읽는 범위)
+		i := sort.SearchStrings(live, open[0])
+		for j := max(0, i-turnKeepSettled); j < i; j++ {
+			keep[live[j]] = true
 		}
 	}
-	live := map[string]bool{}
-	for _, seq := range seqs {
+	for _, seq := range settled {
+		if budget <= 0 || keep[seq] {
+			continue
+		}
+		if fi, err := d.stat(seq + ".lock"); err == nil && now.Sub(fi.ModTime()) < turnLockStale {
+			continue // 누가 쥐고 있다 - 다음에
+		}
+		for _, suf := range recordSuffixes {
+			rm(seq + suf)
+		}
+	}
+	liveSet := map[string]bool{}
+	for _, seq := range live {
 		if _, err := d.stat(seq + ".in.json"); err == nil {
-			live[seq] = true
+			liveSet[seq] = true
 		}
 	}
-	// 제시 기록은 창마다 마지막 하나만 읽힌다(presentedFor - 같은 cc 를 재개한 창마다 제 것). 그 밖은 걷는다 - 판정을 미룬 기록이 기다리던
-	// 제시 기록이 걷혔으면 정산은 「기록 없음」으로 판정한다(resolveWait - 안전 쪽).
+	// 제시 기록은 창마다 마지막 하나가 다음 접수의 판정에 읽힌다(presentedFor). 미정산 기록마다 창마다 그 앞 마지막 하나도 남긴다 - 그 기록의
+	// 판정(미룬 판정이 기다리는 제시 기록 · 보강 없는 기록의 근거)이 읽는다. 그 밖은 걷는다.
+	winOf := map[string]string{}
+	for _, seq := range presented {
+		var p turnPresented
+		if readTurnJSON(d, "p-"+seq+".json", &p) == nil {
+			winOf[seq] = p.Window
+		}
+	}
+	keepP := map[string]bool{}
 	lastOf := map[string]string{}
 	for _, seq := range presented {
-		var p turnPresented
-		if readTurnJSON(d, "p-"+seq+".json", &p) == nil && seq > lastOf[p.Window] {
-			lastOf[p.Window] = seq
+		if w, ok := winOf[seq]; ok {
+			lastOf[w] = seq // 번호 순이라 마지막이 이긴다
+		}
+	}
+	for _, seq := range lastOf {
+		if now.Sub(turnSeqTime(seq)) < turnKeepAge {
+			keepP[seq] = true
+		}
+	}
+	for _, u := range open {
+		before := map[string]string{}
+		for _, seq := range presented {
+			if w, ok := winOf[seq]; ok && seq < u {
+				before[w] = seq
+			}
+		}
+		for _, seq := range before {
+			keepP[seq] = true
 		}
 	}
 	for _, seq := range presented {
-		var p turnPresented
-		_ = readTurnJSON(d, "p-"+seq+".json", &p)
-		if lastOf[p.Window] != seq || now.Sub(turnSeqTime(seq)) >= turnKeepAge {
+		if !keepP[seq] {
 			rm("p-" + seq + ".json")
 		}
 	}
@@ -251,7 +291,7 @@ func pruneConv(d *privDir, now time.Time) int {
 			break
 		}
 		if seq, ok := recordSeqOf(n); ok {
-			if !live[seq] && turnSeqShape(seq) && !strings.HasSuffix(n, ".in.json") {
+			if !liveSet[seq] && turnSeqShape(seq) && !strings.HasSuffix(n, ".in.json") {
 				rm(n) // 짝 잃은 꼬리(접수를 먼저 지운 뒤 죽은 자리)
 			}
 			continue
@@ -266,8 +306,8 @@ func pruneConv(d *privDir, now time.Time) int {
 			if age >= turnScrapAge {
 				rm(n)
 			}
-		case strings.HasPrefix(n, "n-") || strings.HasPrefix(n, unlinkedPrefix) || strings.HasSuffix(n, ".emit") ||
-			strings.HasSuffix(n, ".off") || n == askMarkFile || n == "confirm.json":
+		case strings.HasPrefix(n, "n-") || strings.HasPrefix(n, deferredConfirmPrefix) || strings.HasPrefix(n, unlinkedPrefix) || strings.HasSuffix(n, ".emit") ||
+			strings.HasSuffix(n, ".off") || n == askMarkFile || isConfirmName(n):
 			if age >= turnKeepAge {
 				rm(n)
 			}

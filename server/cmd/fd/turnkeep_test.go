@@ -246,7 +246,7 @@ func TestHumanPromptDropsTheConfirmLineOffline(t *testing.T) {
 	}
 	r.srv.Close()
 	r.prompt("고마워")
-	if _, err := os.Stat(filepath.Join(r.ccDir(), "confirm.json")); err == nil {
+	if _, err := os.Stat(filepath.Join(r.ccDir(), confirmName(testTurnWindow))); err == nil {
 		t.Fatal("끊긴 서버에서 사람 프롬프트가 확인 줄을 안 거뒀다")
 	}
 }

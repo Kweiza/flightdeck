@@ -170,7 +170,7 @@ func askParagraphs(text string) [][]string {
 		case t == "" || strings.HasPrefix(t, "#"):
 			flush()
 		case strings.HasPrefix(t, ">"):
-		case strings.HasPrefix(t, "[fd "):
+		case isFdLine(t):
 			if rest := fdLineRest(t); rest != "" {
 				cur = append(cur, rest)
 			}
@@ -192,15 +192,22 @@ type fdLine struct {
 }
 
 var fdLines = []fdLine{
-	{"[fd 확인 #", regexp.MustCompile(`적을까요\?(?:.*?그대로면 「예」(?:, 아니면 (?:보기 이름|카드별로))?)?`), true},
+	{confirmHead, confirmEnd, true}, // 확인 줄의 정형은 confirm_line.go 한 자리다
 	{"[fd 보드 답 #", regexp.MustCompile(`\(보드, [^)]*전\)(?: - 처리: fd pick \S+)?`), false},
 	{"[fd 답 엇갈림]", regexp.MustCompile(`바꾸려면 보드 「정정」`), false},
 	{"[fd 질문 꼴]", regexp.MustCompile(`그대로 끝내도 된다\(다시 막지 않는다\)\.`), false},
 }
 
-// fdLineRest 는 fd 가 넣은 줄 t(「[fd 」 머리)에서 모델이 제 글로 이어 쓴 몫이다 - fd 줄마다 정형 몫(fdLines 의 end 까지)만 걷는다. 정형
+// isFdLine 은 응답 줄 t 가 fd 가 넣은 줄인가다(강조 표지로 감싸 옮겨 적은 꼴 포함 - FdLineText).
+func isFdLine(t string) bool {
+	_, ok := FdLineText(t)
+	return ok
+}
+
+// fdLineRest 는 fd 가 넣은 줄 t(「[fd 」 머리 - 강조 표지는 걷는다)에서 모델이 제 글로 이어 쓴 몫이다 - fd 줄마다 정형 몫(fdLines 의 end 까지)만 걷는다. 정형
 // 끝을 못 찾은 줄과 모르는 fd 줄은 통째로 fd 의 것이다(빈 글) - 단 확인 줄은 표지 뒤 글 전부가 모델의 것이다. 순수 함수다.
 func fdLineRest(t string) string {
+	t, _ = FdLineText(t)
 	for _, k := range fdLines {
 		if !strings.HasPrefix(t, k.head) {
 			continue
