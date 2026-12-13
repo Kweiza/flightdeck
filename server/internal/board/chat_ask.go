@@ -22,12 +22,14 @@ import (
 //   앞 물음이 예/아니오 · 확인 요청(단계 · 변경 목록이다).
 
 // ChatDecision 은 모델 응답 글에 쓴 결정 하나다. Input 은 결정 카드 쓰기(/items/card 의 decision 칸) 그대로의 칸, Head 는 질문의 요약 한
-// 줄(카드 멱등 키 · amend 대조의 재료), Around 는 그 결정 덩이의 줄과 바로 위의 빈 아닌 줄 한 줄(적힌 순서)이다 - 덩이 안 · 바로 위에 적힌
-// 기존 카드 id 를 찾는 재료다(「카드 X 에 대해:」 뒤에 옮겨 적은 결정은 그 카드다).
+// 줄, Around 는 그 결정 덩이의 줄과 바로 위의 빈 아닌 줄 한 줄(적힌 순서)이다 - 덩이 안 · 바로 위에 적힌 기존 카드 id 를 찾는 재료다
+// (「카드 X 에 대해:」 뒤에 옮겨 적은 결정은 그 카드다). Ground 는 「같은 질문」 근거(askGround - 카드 id 의 재료)이고, 빈 글이면 근거가
+// 없다(일반 물음 줄뿐 - 어느 카드와도 같은 질문이 아니다).
 type ChatDecision struct {
 	Input  DecisionInput
 	Head   string
 	Around string
+	Ground string
 }
 
 // ChatAsk 는 응답 글 하나의 묻기 판정이다.
@@ -60,25 +62,26 @@ func ChatAskOf(text string) ChatAsk {
 	bl := scanLines(text)
 	var a ChatAsk
 	drawn := map[int]bool{}
-	accept := func(in DecisionInput, head string, lines []int) {
+	accept := func(in DecisionInput, head, ground string, lines []int) {
 		if probs := CheckDecision(in); len(probs) > 0 {
 			a.Problems = append(a.Problems, probs...)
 			return
 		}
-		a.Decisions = append(a.Decisions, ChatDecision{Input: in, Head: head, Around: aroundText(bl, lines)})
+		a.Decisions = append(a.Decisions, ChatDecision{Input: in, Head: head, Around: aroundText(bl, lines), Ground: ground})
 		for _, li := range lines {
 			drawn[li] = true
 		}
 	}
 	for _, g := range questionGroups(sectionsOf(bl)) {
 		if d, at, head := buildDecision(g.q, g.opts, g.bg, g.rec, nil); d != nil {
-			accept(decisionInput(d), head, at)
+			in := decisionInput(d)
+			accept(in, head, askGround(in, in.Background), at)
 		}
 	}
 	lr := newListReader(bl, drawn)
 	for li := range bl.spans {
 		if ld, ok := lr.decisionAt(li); ok {
-			accept(ld.in, ld.in.Question, ld.lines)
+			accept(ld.in, ld.in.Question, ld.ground, ld.lines)
 		}
 	}
 	var rest []string
@@ -327,8 +330,9 @@ func optionOf(l listLine) listOption {
 
 // listDecision 은 목록에서 읽은 결정 덩이와 그것이 가져간 줄이다.
 type listDecision struct {
-	in    DecisionInput
-	lines []int
+	in     DecisionInput
+	ground string
+	lines  []int
 }
 
 // decisionAt 은 줄 li 에서 시작하는 표지 붙은 보기 목록이 결정이면 그 덩이다.
@@ -388,8 +392,23 @@ func (lr *listReader) decisionAt(li int) (listDecision, bool) {
 	if recs > 1 { // 추천 표지 둘 이상 - 어느 것이 추천인지 모른다
 		return listDecision{}, false
 	}
+	ground := askGround(in, lr.topicAbove(ctx, l.indent), background)
 	lines = append(append(lines, ctx...), lr.trailingAsk(end, question, opts)...)
-	return listDecision{in: in, lines: lines}, true
+	return listDecision{in: in, ground: ground, lines: lines}, true
+}
+
+// topicAbove 는 들여 쓰지 않은 목록의 물음 문단(ctx - 목록 위 줄들) 바로 위 문단, 곧 빈 줄 하나 위까지의 주제 문단 글이다(「배포 시점을
+// 정해야 합니다.」 · 「## 백업 시점」). 물음 줄이 「어느 쪽으로 할까요?」뿐이면 무엇을 묻는지는 이 문단에 있다. 들여 쓴 목록(위 항목이
+// 물음)은 그 항목이 둘레다(빈 글).
+func (lr *listReader) topicAbove(ctx []int, ind int) string {
+	if ind > 0 || len(ctx) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, k := range lr.paragraphBefore(slices.Min(ctx)) {
+		parts = append(parts, strings.TrimLeft(strip(lr.bl.text(k)), "# "))
+	}
+	return strings.Join(parts, "\n")
 }
 
 // askContext 는 목록(첫 항목 줄 li, 들여쓰기 ind) 바로 위의 묻는 말이다: 들여 쓴 목록이면 위 항목(「보기:」 줄은 건너뜀), 아니면 바로 앞
@@ -508,21 +527,50 @@ func (lr *listReader) trailingAsk(end int, question string, opts []listOption) [
 }
 
 // reaskWords 는 되묻는 문장에서 내용으로 세지 않는 낱말이다(이음 · 지시 대명 꼴 · 고르기를 청하는 동사 - 「그럼 둘 중 어느 쪽이
-// 좋을까요?」 · 「둘 중 하나를 골라 주세요」).
+// 좋을까요?」 · 「둘 중 어떤 게 더 나을까요?」 · 「둘 중 하나를 골라 주세요」). 목록 뒤 되물음 흡수(reasks)와 「같은 질문」 근거에서 빼는
+// 일반 물음(genericAsk)이 이 한 표를 쓴다.
 var reaskWords = []string{"그럼", "그러면", "그래서", "자", "이제", "결국", "둘", "셋", "넷", "중", "중에", "중에서", "어느", "어떤", "어떻게",
-	"무엇", "뭐", "뭘", "쪽", "것", "걸", "거", "위", "위의", "이", "보기", "안", "하나", "옵션", "방향", "방식", "선택지", "골라", "정해",
-	"선택해", "결정해", "알려"}
+	"무엇", "뭐", "뭘", "쪽", "것", "걸", "거", "게", "더", "위", "위의", "이", "보기", "안", "하나", "옵션", "방향", "방식", "선택지", "골라",
+	"정해", "선택해", "결정해", "알려"}
 
 // reaskParticles 는 낱말 끝에서 걷는 조사다(긴 것 먼저).
 var reaskParticles = []string{"으로", "에서", "와", "과", "은", "는", "이", "가", "을", "를", "로", "에", "의", "도", "만"}
 
-// reasks 는 목록 뒤 문장 sent 가 결정(질문 question · 보기 opts)을 되묻는가다: 마지막 낱말(서술어)을 뺀 낱말마다 조사를 걷은 줄기가 지시
-// 대명 꼴(reaskWords)이거나 질문 · 보기 이름에 그대로 나온다 - 새 거리(「로그 보존」 · 「7일」)를 들이는 낱말이 하나라도 있으면 다른
-// 질문이다. 순수 함수다.
+// reaskChoiceStems 는 「~할지」 고르기 서술(「어느 쪽으로 진행할지 알려 주세요」)의 앞 줄기다 - 고르는 뜻만 있고 새 거리가 아니다.
+var reaskChoiceStems = []string{"", "진행", "선택", "결정", "적용", "채택"}
+
+// reasks 는 목록 뒤 문장 sent 가 결정(질문 question · 보기 opts)을 되묻는가다: 지시 대명 꼴 · 질문 · 보기 이름 · 보기 수 안의 순번
+// 낱말뿐이다(reaskOnly). 새 거리(「로그 보존」 · 「7일」)를 들이는 낱말이 하나라도 있으면 다른 질문이다. 순수 함수다.
 func reasks(sent, question string, opts []listOption) bool {
-	hay := []string{strings.ReplaceAll(question, " ", "")}
+	names := make([]string, 0, len(opts)+1)
+	names = append(names, question)
 	for _, o := range opts {
-		hay = append(hay, strings.ReplaceAll(o.name, " ", ""))
+		names = append(names, o.name)
+	}
+	return reaskOnly(sent, names, len(opts))
+}
+
+// genericAsk 는 결정 in 의 묻는 문장 sent 가 일반 물음(「어느 쪽으로 할까요?」 · 「빠른 길과 느린 길 중 어떤 게 나을까요?」)인가다: 지시
+// 대명 꼴 · 보기 이름 · 보기 수 안의 순번 낱말뿐이라 무엇을 묻는지 말하지 않는다. 보기가 같은 두 질문이 이 줄로 같은 질문이 되면 안 된다.
+// 순수 함수다.
+func genericAsk(sent string, in DecisionInput) bool {
+	if judge.AskScore(sent) <= 0 {
+		return false
+	}
+	names := make([]string, 0, len(in.Options))
+	for _, o := range in.Options {
+		names = append(names, o.Name)
+	}
+	return reaskOnly(sent, names, len(in.Options))
+}
+
+// reaskOnly 는 문장 sent 가 마지막 낱말(서술어)을 빼면 낱말마다 조사를 걷은 줄기가 지시 대명 꼴(reaskWords) · 「~할지」 고르기 서술 ·
+// 보기 n 개 안의 번호 · 글자 순번(「1번」 · 「2안」 · 「A안」 - judge.OrdinalWithin)이거나 hay 의 어느 글에 그대로 나오는 낱말뿐인가다.
+// 순수 함수다.
+func reaskOnly(sent string, hay []string, n int) bool {
+	flat := make([]string, len(hay))
+	for i, h := range hay {
+		flat[i] = strings.ReplaceAll(h, " ", "")
 	}
 	words := strings.Fields(strings.TrimRight(strings.ReplaceAll(sent, "**", ""), "?？ "))
 	if len(words) == 0 {
@@ -536,14 +584,35 @@ func reasks(sent, question string, opts []listOption) bool {
 				break
 			}
 		}
-		if st == "" || slices.Contains(reaskWords, st) {
+		if st == "" || slices.Contains(reaskWords, st) || judge.OrdinalWithin(st, n) {
 			continue
 		}
-		if !slices.ContainsFunc(hay, func(h string) bool { return strings.Contains(h, st) }) {
+		if v, ok := strings.CutSuffix(st, "할지"); ok && slices.Contains(reaskChoiceStems, v) {
+			continue
+		}
+		if !slices.ContainsFunc(flat, func(h string) bool { return strings.Contains(h, st) }) {
 			return false
 		}
 	}
 	return true
+}
+
+// askGround 는 결정 in 의 「같은 질문」 근거다: 둘레 글 around(목록 위 주제 문단 · 물음 문단 · 배경 절)와 질문의 문장 가운데 일반 물음
+// (genericAsk)을 뺀 것을 적힌 순서로 겹침 없이 이은 한 줄(굵게 · 제목 표지 걷음). 「배포 시점을 정해야 합니다. / 어느 쪽으로 할까요?」의
+// 근거는 「배포 시점을 정해야 합니다.」다 - 같은 「어느 쪽으로 할까요?」 줄의 백업 시점 질문과 갈린다. 일반 물음 줄뿐이면 빈 글(근거 없음)이다.
+// 순수 함수다.
+func askGround(in DecisionInput, around ...string) string {
+	var out []string
+	for _, text := range append(slices.Clone(around), in.Question) {
+		for _, line := range strings.Split(strings.ReplaceAll(text, "**", ""), "\n") {
+			for _, sent := range judge.Sentences(strings.TrimLeft(strip(line), "# ")) {
+				if sent = strip(sent); sent != "" && !slices.Contains(out, sent) && !genericAsk(sent, in) {
+					out = append(out, sent)
+				}
+			}
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // cleanAsk 는 질문 · 배경 글에서 굵게 표지를 걷는다.

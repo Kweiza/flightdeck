@@ -295,9 +295,13 @@ screens choose on the same card at once exactly one wins.
   this turn's action → human state → whether it is the human turn. A 409 carries the current marks in `error.current`; the screen redraws
   the detail from it and asks the person again.
 - **Choosing on a turn that already has a choice is a 200, not a 409.** With the same generation and a choice already in this turn (even
-  on a closed card - this is decided before the closed check) the response's `outcome` says which: `same` means the same option, nothing
-  written; `conflict` means another option was settled first, it stays, and only a mismatch record (`item.answer_conflict`) is added. In
-  both, `view.chosen` is the settled value and `chosen_via` (`board` · `chat`) its source. The board shows `conflict` as a warning
+  on a closed card - this is decided before the closed check) the response's `outcome` says which: `same` means the same option - the
+  settled value and the action record stay, and only when a chat answer has a later sequence number than the last answer (choice ·
+  reaffirmation) that conversation left on this turn is one reaffirmation record (`item.answer_reaffirm`) added to move that
+  conversation's sequence forward; `outran` means a later-numbered answer from the same conversation is already recorded, so this answer
+  (even in correction form) is the earlier word and nothing is written (the later word wins); `conflict` means another option was settled
+  first, it stays, and only a mismatch record (`item.answer_conflict`) is added. In all three, `view.chosen` is the settled value and
+  `chosen_via` (`board` · `chat`) its source. The board shows `conflict` as a warning
   (「already settled as 'A' (chat) - only the mismatch was recorded」), never as success. To change it, use correct (`correct`). 「했어」
   on a chosen turn is still 409 `already_chosen`.
 

@@ -166,7 +166,7 @@ func TestAnswerBeforeTheCardOpensSettlesAfterTheLink(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.ccDir(), seq+".settled.json")); err == nil {
 		t.Fatalf("카드 연결 전에 정산됐다: %+v", settledFor(r, seq))
 	}
-	askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
+	askID := chatAskID(chatCC, stopAskGround)
 	r.setOpen(`[` + askCardOf(askID, decisionOf(t, stopDecisionText)) + `]`)
 	r.runChild(child) // 카드를 열고 제시 기록에 잇고, 이 대화의 남은 기록을 정산한다
 	acts := r.actsTo(askID)
@@ -201,7 +201,7 @@ func TestWaitingAnswerSettlesWithNoCardsAfterTheBound(t *testing.T) {
 	if err := writeTurnJSON(d, seq+".asks.json", en); err != nil {
 		t.Fatal(err)
 	}
-	askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
+	askID := chatAskID(chatCC, stopAskGround)
 	r.setOpen(`[` + askCardOf(askID, decisionOf(t, stopDecisionText)) + `]`) // 그 사이 카드는 열렸다
 	r.settleLast()
 	if s := settledFor(r, seq); s.Result != settledNone || len(r.actsTo(askID)) != 0 {
@@ -354,7 +354,7 @@ func TestReplayedCardOfAnEarlierRoundIsNotPresented(t *testing.T) {
 	r.prompt("골라 줘")
 	r.stop(stopDecisionText, stopTurnNormal)
 	r.runChild(r.lastStopChild())
-	askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
+	askID := chatAskID(chatCC, stopAskGround)
 	r.mu.Lock()
 	r.cardClosed[askID] = true // 사람이 보드에서 답해 닫혔다
 	r.mu.Unlock()
@@ -379,7 +379,7 @@ func TestReplayOfThisJobsOwnCardIsNotReasked(t *testing.T) {
 	r.prompt("골라 줘")
 	r.stop(stopDecisionText, stopTurnNormal)
 	r.runChild(r.lastStopChild())
-	askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
+	askID := chatAskID(chatCC, stopAskGround)
 	r.mu.Lock()
 	r.cardClosed[askID] = true
 	r.mu.Unlock()
@@ -390,7 +390,7 @@ func TestReplayOfThisJobsOwnCardIsNotReasked(t *testing.T) {
 	defer d.close()
 	seq, _ := newTurnSeq(time.Now())
 	job := stopJob{V: turnRecordV, Seq: seq, Project: "testproj", Tried: []string{askID},
-		Decisions: []stopDecision{stopDecisionOf(chatCC, board.ChatAskOf(stopDecisionText).Decisions[0], nil)}}
+		Decisions: []stopDecision{stopDecisionOf(chatCC, seq, board.ChatAskOf(stopDecisionText).Decisions[0], nil)}}
 	if err := writeTurnJSON(d, stopJobPrefix+seq+".json", job); err != nil {
 		t.Fatal(err)
 	}

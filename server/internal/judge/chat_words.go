@@ -66,10 +66,13 @@ var (
 	// 다루기만 하는 동사는 넣지 않는다 - 「A로 가정해」가 「A로 해」와 같은 확정이 되면 안 된다.
 	choiceVerbStems = []string{"", "진행", "선택", "결정", "확정", "계속", "채택", "적용", "정", "택"}
 	// choiceVerbHaTails 는 「하다」 꼴 줄기 뒤 어미다.
-	choiceVerbHaTails = []string{"해", "해요", "하자", "할게", "할게요", "할래", "합시다", "하죠", "해줘", "해 줘", "해주세요", "해 주세요"}
-	// choiceVerbForms 는 「하다」 꼴이 아닌 고르는 동사의 꼴이다(가다 · 고르다 · 만들다 · 짓다 · 쓰다 · 적다).
-	choiceVerbForms = []string{"가", "가요", "가자", "갈게", "갑시다", "골라", "골라줘", "골라 줘", "골라요", "고를게", "만들어", "만들어줘",
-		"만들어 줘", "만들자", "지어", "지어줘", "지어 줘", "짓자", "써", "써줘", "써 줘", "쓰자", "적어", "적어줘", "적어 줘", "적자"}
+	choiceVerbHaTails = []string{"해", "해요", "하자", "할게", "할게요", "할께", "할께요", "할래", "합시다", "하죠", "하겠습니다", "해줘", "해 줘",
+		"해줘요", "해 줘요", "해주세요", "해 주세요"}
+	// choiceVerbForms 는 「하다」 꼴이 아닌 고르는 동사의 꼴이다(가다 · 고르다 · 만들다 · 짓다 · 쓰다 · 적다 · 부탁하다)와, 동사 없이 끝낸
+	// 고르는 명사(「A로 결정」 · 「A로 확정」).
+	choiceVerbForms = []string{"가", "가요", "가자", "가죠", "갈게", "갑시다", "골라", "골라줘", "골라 줘", "골라요", "고를게", "만들어", "만들어줘",
+		"만들어 줘", "만들자", "지어", "지어줘", "지어 줘", "짓자", "써", "써줘", "써 줘", "쓰자", "적어", "적어줘", "적어 줘", "적자", "부탁해",
+		"부탁해요", "부탁합니다", "부탁드려요", "부탁드립니다", "결정", "확정", "선택", "채택"}
 )
 
 // choiceVerb 는 v 가 고르는 뜻이 분명한 동사 한 덩이인가다(허용 목록 - choiceVerbStems × choiceVerbHaTails, choiceVerbForms).
@@ -213,6 +216,21 @@ func ordinalOf(s string) (ordinal, bool) {
 		return ordinal{idx: -1, head: string(rs[0]), ko: true}, true
 	}
 	return ordinal{}, false
+}
+
+// OrdinalWithin 은 낱말 s 가 보기 n 개 안을 가리키는 번호 · 글자 순번(「1번」 · 「2안」 · 「A」 · 「A안」 · 「①」 · 「첫째」 · 「가안」)인가다.
+// 한 글자 한글은 「안」이 붙은 꼴만 센다 - 맨 「가」 · 「나」는 일상어다. 순수 함수다.
+func OrdinalWithin(s string, n int) bool {
+	o, ok := ordinalOf(s)
+	switch {
+	case !ok:
+		return false
+	case o.ko:
+		rs := []rune(s)
+		i := strings.IndexRune("가나다라마바사아자차카타파하", rs[0]) / utf8.RuneLen(rs[0])
+		return len(rs) == 2 && i < n
+	}
+	return o.idx < n
 }
 
 // koOrdinalStem 은 줄기 st 가 한 글자 한글 순번으로 읽혀도 되나다: 그 글자만 쳤거나(「나」) 조사 로 · 으로 · 대로가 붙었을 때(「나로 해」)만.

@@ -25,8 +25,10 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Mode 는 인증 단계다(FD_AUTH).
@@ -146,8 +148,16 @@ func RedactTokens(s string) string {
 // SecretMask 는 RedactSecrets 가 비밀 자리에 두는 글이다.
 const SecretMask = "•••"
 
-// secretKeyPattern 은 비밀 낱말 이름이다(secretWordRE · secretJSONRE 가 함께 쓴다): 비밀 낱말 한 마디와 그 뒤 `_` · `-` 로 이은 마디.
-const secretKeyPattern = `(?:password|passwd|pwd|secret|token|api[_-]?key|key|authorization)(?:[_-][A-Za-z0-9]+)*`
+// secretWords 는 비밀 낱말이다(소문자 - secretWordRE 의 낱말과 JSON 키 판정 secretJSONKey 가 이 한 표를 쓴다). 「api_key」 · 「api-key」는
+// 마디 「key」로 걸린다.
+var secretWords = []string{"password", "passwd", "pwd", "secret", "token", "apikey", "key", "authorization"}
+
+// secretKeyPattern 은 비밀 낱말 이름이다: 비밀 낱말 한 마디와 그 뒤 `_` · `-` 로 이은 마디.
+var secretKeyPattern = `(?:` + strings.Join(secretWords, "|") + `)(?:[_-][A-Za-z0-9]+)*`
+
+// secretKeyKeptTails 는 JSON 키의 마지막 마디가 이것이면 비밀 키가 아닌 꼬리다(「token_count」 · 「token_type」 · 「key_id」 - 값이 비밀이
+// 아니라 그 비밀의 수 · 종류 · 이름표다).
+var secretKeyKeptTails = []string{"count", "type", "id"}
 
 var (
 	// secretHeadRE 는 널리 쓰는 서비스 토큰의 머리(sk- · ghp_ 등 · xox?-) 뒤 본문이다. 머리는 남기고 본문을 가린다. 앞 글자가 영숫자면
@@ -160,11 +170,9 @@ var (
 	// 방식(Bearer · Basic · token)은 남기고 그 뒤를 가린다.
 	secretWordRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(` + secretKeyPattern +
 		`)([ \t]*[:=][ \t]*|[ \t]+)((?:bearer|basic|token)[ \t]+)?[^\s•]+`)
-	// secretJSONRE 는 따옴표로 감싼 비밀 키 + `:` + 값이다(붙여 넣은 JSON · 사전 꼴 - {"password":"…"} · {'secret': '…'}). 키는 앞에 `_` · `-`
-	// 로 이은 마디가 있어도 된다("db_password"). 키와 따옴표는 남기고
-	// 값만 가린다: 따옴표 값은 닫는 따옴표까지(공백 · 이스케이프한 따옴표 포함, 줄은 넘지 않는다), 맨 값은 `,` · `}` · `]` · 공백 앞까지.
-	secretJSONRE = regexp.MustCompile(`(?i)(["'](?:[A-Za-z0-9]+[_-])*(?:` + secretKeyPattern + `)["'][ \t]*:[ \t]*)` +
-		`(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|[^\s,}\]•"']+)`)
+	// jsonKeyRE 는 따옴표로 감싼 JSON · 사전 키 + `:` 다(붙여 넣은 JSON - {"password":"…"} · {'secret': '…'} · 문자열 안 JSON 의
+	// {\"password\":\"…\"}). 비밀 키인지는 secretJSONKey 가, 값의 끝은 jsonValueEnd 가 가른다.
+	jsonKeyRE = regexp.MustCompile(`(\\?["'])([A-Za-z0-9_\-]{1,64})\\?["'][ \t]*:[ \t]*`)
 	// bearerRE 는 비밀 낱말 없이 쓴 인증 머리 값(「Bearer <값>」)이다.
 	bearerRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(bearer|basic)[ \t]+[^\s•]+`)
 	// urlUserinfoRE 는 주소의 사용자 정보 비밀번호(scheme://사용자:비밀번호@호스트)다. 사용자 이름 · 호스트는 남긴다.
@@ -193,7 +201,7 @@ func RedactSecrets(s string) string {
 	s = RedactTokens(s)
 	s = secretHeadRE.ReplaceAllString(s, "${1}${2}"+SecretMask)
 	s = urlUserinfoRE.ReplaceAllString(s, "${1}:"+SecretMask+"@")
-	s = secretJSONRE.ReplaceAllStringFunc(s, redactJSONValue)
+	s = redactJSONSecrets(s)
 	s = secretWordRE.ReplaceAllString(s, "${1}${2}${3}${4}"+SecretMask)
 	s = bearerRE.ReplaceAllString(s, "${1}${2} "+SecretMask)
 	s = secretWordKoRE.ReplaceAllString(s, "${1}${2}${3}"+SecretMask)
@@ -206,17 +214,93 @@ func RedactSecrets(s string) string {
 	})
 }
 
-// redactJSONValue 는 secretJSONRE 한 맞음의 값을 가린다(키 · 따옴표 꼴은 남긴다).
-func redactJSONValue(m string) string {
-	sub := secretJSONRE.FindStringSubmatchIndex(m)
-	head := m[:sub[3]]
-	switch rest := m[sub[3]:]; {
-	case strings.HasPrefix(rest, `"`):
-		return head + `"` + SecretMask + `"`
-	case strings.HasPrefix(rest, "'"):
-		return head + "'" + SecretMask + "'"
+// redactJSONSecrets 는 따옴표로 감싼 비밀 키(secretJSONKey)의 JSON · 사전 값을 가린다. 키 · 따옴표 꼴은 남기고 값만 SecretMask 로 둔다:
+// 따옴표 값은 닫는 따옴표까지(공백 · 이스케이프한 따옴표 포함, 줄은 넘지 않고 안 닫혔으면 줄 끝까지), 문자열 안 JSON 의 \" 값은 다음 \"
+// 까지, 맨 값은 `,` · `}` · `]` · 공백 앞까지. 값이 객체 · 배열(「{」 · 「[」)이면 가리지 않고 그 안의 키를 이어서 본다. 비밀 키가 아닌 키의
+// 값도 건너뛰지 않는다 - 「"body":"{\"password\":\"…\"}"」처럼 문자열 값 안에 비밀 키가 있다. 순수 함수다.
+func redactJSONSecrets(s string) string {
+	var b strings.Builder
+	at := 0
+	for at < len(s) {
+		m := jsonKeyRE.FindStringSubmatchIndex(s[at:])
+		if m == nil {
+			break
+		}
+		head := at + m[1]
+		b.WriteString(s[at:head])
+		at = head
+		if !secretJSONKey(s[at-m[1]+m[4] : at-m[1]+m[5]]) {
+			continue
+		}
+		if open, closed, end, ok := jsonValueEnd(s[at:]); ok {
+			b.WriteString(open + SecretMask + closed)
+			at += end
+		}
 	}
-	return head + SecretMask
+	b.WriteString(s[at:])
+	return b.String()
+}
+
+// jsonValueEnd 는 키 뒤 글 v 의 값 덩이다: 여는 따옴표 · 닫는 따옴표(맨 값 · 안 닫힌 값은 빈 글)와 값이 끝나는 자리. 객체 · 배열 · 빈
+// 값이면 거짓이다.
+func jsonValueEnd(v string) (string, string, int, bool) {
+	q := ""
+	switch {
+	case strings.HasPrefix(v, `\"`):
+		q = `\"`
+	case strings.HasPrefix(v, `"`), strings.HasPrefix(v, "'"):
+		q = v[:1]
+	case v == "" || strings.ContainsAny(v[:1], "{[ \t\r\n,}]•"):
+		return "", "", 0, false
+	}
+	if q == "" {
+		end := strings.IndexFunc(v, func(r rune) bool { return strings.ContainsRune(" \t\r\n,}]•\"'", r) })
+		if end < 0 {
+			end = len(v)
+		}
+		return "", "", end, true
+	}
+	for i := len(q); i < len(v); i++ {
+		switch {
+		case v[i] == '\n':
+			return q, "", i, true // 안 닫힌 값 - 줄 끝까지(모자라게보다 넘치게)
+		case strings.HasPrefix(v[i:], q):
+			return q, q, i + len(q), true
+		case v[i] == '\\':
+			i++ // 이스케이프한 글자 하나를 건너뛴다
+		}
+	}
+	return q, "", len(v), true
+}
+
+// secretJSONKey 는 JSON 키 이름 key 가 비밀 키인가다: `_` · `-` · 카멜 꼴 경계로 가른 마디 가운데 비밀 낱말(secretWords)이 있고, 마지막
+// 마디가 꼬리(secretKeyKeptTails)가 아니다(「db_password」 · 「accessToken」 · 「clientSecret」 · 「API_KEY」는 비밀, 「token_count」 ·
+// 「keyId」 · 「monkey」는 아니다). 순수 함수다.
+func secretJSONKey(key string) bool {
+	var parts []string
+	word := []rune{}
+	flush := func() {
+		if len(word) > 0 {
+			parts = append(parts, strings.ToLower(string(word)))
+			word = word[:0]
+		}
+	}
+	rs := []rune(key)
+	for i, r := range rs {
+		switch {
+		case r == '_' || r == '-':
+			flush()
+			continue
+		case i > 0 && unicode.IsUpper(r) && (unicode.IsLower(rs[i-1]) || unicode.IsDigit(rs[i-1])):
+			flush()
+		}
+		word = append(word, r)
+	}
+	flush()
+	if len(parts) == 0 || slices.Contains(secretKeyKeptTails, parts[len(parts)-1]) {
+		return false
+	}
+	return slices.ContainsFunc(parts, func(p string) bool { return slices.Contains(secretWords, p) })
 }
 
 // blobSecret 은 base64 · hex 글자 덩어리 run 이 비밀 꼴인가다: hex 글자만이면 숫자와 글자를 함께, 아니면 대문자 · 소문자 · 숫자를 함께 품는다.

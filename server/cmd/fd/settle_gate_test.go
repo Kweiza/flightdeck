@@ -352,7 +352,7 @@ const gateOtherCC = "cc-gate-other"
 // 채운다. 그 카드 id 를 낸다.
 func (g *gateRig) presentDecision() string {
 	g.t.Helper()
-	askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
+	askID := chatAskID(chatCC, stopAskGround)
 	g.setOpen(`[` + askCardOf(askID, decisionOf(g.t, stopDecisionText)) + `]`)
 	g.ups(chatCC, "골라 줘")
 	g.stopHook(chatCC, stopDecisionText)

@@ -133,7 +133,6 @@ const (
 	ReasonOther     = "other"     // 응답에 다른 질문이 있었다 - 그 질문의 답이다
 	ReasonOrigin    = "origin"    // 사람 출처가 아니다
 	ReasonNoMatch   = "nomatch"   // 지시 꼴이 아니거나 가리킨 것이 없다
-	ReasonSame      = "same"      // 이미 같은 보기로 고른 카드다
 	ReasonAsk       = "ask"       // 프롬프트가 물음표로 끝난다 - 되물음이다
 	ReasonBare      = "bare"      // 맨 한 글자 한글(「가」 · 「나」)이다 - 일상어와 겹쳐 확정하지 않는다
 	ReasonList      = "list"      // 응답에 결정 밖 번호 목록이 있는데 맨 번호 지시어(「1번」)로 가리켰다 - 어느 목록의 번호인지 모른다
@@ -338,6 +337,19 @@ func (m matcher) generalWide(general []int) bool {
 	return len(general) > 1 || m.pr.Known && len(m.pr.Cards) > 1
 }
 
+// presentedGone 은 사람이 본 제시 기록의 카드 가운데 지금 스냅숏에 없는 것이 있나다 - 그 카드의 보기 이름은 맞댈 수 없다.
+func (m matcher) presentedGone() bool {
+	if !m.pr.Known {
+		return false
+	}
+	for _, pc := range m.pr.Cards {
+		if !slices.ContainsFunc(m.refs, func(r cardRef) bool { return r.c.Project == pc.Project && r.c.Item == pc.Item }) {
+			return true
+		}
+	}
+	return false
+}
+
 // resolve 는 지시 꼴 글 s 의 줄기마다 가리킨 것을 모은다. 카드마다 보기가 둘 이상으로 갈리면 그 카드는 동률이다.
 func (m matcher) resolve(s string, withRecent bool) []hit {
 	general := m.generalRefs(withRecent)
@@ -358,7 +370,8 @@ func (m matcher) resolve(s string, withRecent bool) []hit {
 var idSeps = []string{" ", ":", "=", ",", "은 ", "는 ", "의 "}
 
 // resolveStem 은 줄기 하나가 가리킨 것이다: 카드 id + 보기(그 id 의 카드가 프로젝트까지 하나뿐이면 자기 식별), 서술형 보기 이름(이 대화
-// 물음 안에서 하나뿐이고 selfName 이면 자기 식별), 일반 지시어(general 카드에서).
+// 물음 안에서 하나뿐이고 selfName 이면 자기 식별), 일반 지시어(general 카드에서). 이름의 단일성도 generalWide 처럼 사람이 본 카드로 잰다 -
+// 제시 기록의 카드가 스냅숏에서 빠졌으면(presentedGone) 그 카드에도 같은 이름이 있었을 수 있어 자기 식별이 아니다.
 func (m matcher) resolveStem(stem string, general []int) []hit {
 	if ids := m.idHits(stem); len(ids) > 0 {
 		return ids
@@ -375,7 +388,8 @@ func (m matcher) resolveStem(stem string, general []int) []hit {
 			named = append(named, hit{ref: i, opt: opt})
 		}
 	}
-	if len(named) == 1 && named[0].opt >= 0 && !generalToken(stem) && selfName(m.refs[named[0].ref].c.Options[named[0].opt].Name) {
+	if len(named) == 1 && named[0].opt >= 0 && !generalToken(stem) && selfName(m.refs[named[0].ref].c.Options[named[0].opt].Name) &&
+		!m.presentedGone() {
 		named[0].self = true
 		return named
 	}
@@ -590,15 +604,12 @@ func (m matcher) single(hits []hit, leftover, correct bool) ChatMatch {
 	if r.list != listRecent {
 		return ChatMatch{Kind: MatchExact, Interp: InterpExact, Targets: targets}
 	}
-	switch {
-	case correct || r.prior.Via == "chat" && r.prior.ViaCC == m.p.CC:
-		// 명시 정정 · 같은 대화 채팅의 나중 말. 이미 그 보기여도(재확인) 정정으로 보낸다 - 서버가 same 으로 받고 이 말의 순번만 적어, 늦게
-		// 닿은 앞선 말(「B로 바꿔」)이 나중 말(「아니 A로 바꿔」)을 뒤집지 않는다(나중 말이 이긴다).
+	if correct || r.prior.Chosen == t.Choice || r.prior.Via == "chat" && r.prior.ViaCC == m.p.CC {
+		// 명시 정정 · 이미 고른 그 보기(재확인 - 고른 출처 무관) · 같은 대화 채팅의 나중 말. 같은 값이면 서버가 same 으로 받고 이 말의 순번만
+		// 적어, 늦게 닿은 앞선 말(「B로 바꿔」)이 나중 말(「A안」 · 「아니 A로 바꿔」)을 뒤집지 않는다(나중 말이 이긴다).
 		return ChatMatch{Kind: MatchCorrect, Interp: InterpExact, Targets: targets}
-	case r.prior.Chosen == t.Choice:
-		return ChatMatch{Kind: MatchNone, Reason: ReasonSame}
 	}
-	return ChatMatch{Kind: MatchExact, Interp: InterpExact, Targets: targets} // 보드 · 다른 대화가 고른 카드 - 서버가 엇갈림을 적는다
+	return ChatMatch{Kind: MatchExact, Interp: InterpExact, Targets: targets} // 보드 · 다른 대화가 다른 보기로 고른 카드 - 서버가 엇갈림을 적는다
 }
 
 // batch 는 묶음 꼴(「넷 다 추천대로」)이다. count 0 은 「전부 · 다」(제시 카드 전부). 대상에 최근 고른 카드가 끼면 묶음 exact 가 아니다

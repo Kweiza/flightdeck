@@ -13,7 +13,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/judge"
 )
 
-// TestChatAskOfGolden 은 ChatAskOf 를 금 표 testdata/chat_asks.json 과 맞댄다: 읽힌 결정(질문 · 보기 이름 · 추천)의 수와 칸, 쓰기 판정
+// TestChatAskOfGolden 은 ChatAskOf 를 금 표 testdata/chat_asks.json 과 맞댄다: 읽힌 결정(질문 · 보기 이름 · 추천 · 적었으면 근거)의 수와 칸, 쓰기 판정
 // 걸림, 결정 밖 글의 묻기 꼴, 그 응답 뒤 프롬프트의 채팅 답 판정(chatAnswerOf). 사례 수는 원문에서 "name" 키를 따로 세어 맞댄다.
 func TestChatAskOfGolden(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "chat_asks.json"))
@@ -29,6 +29,7 @@ func TestChatAskOfGolden(t *testing.T) {
 				Question  string   `json:"question"`
 				Options   []string `json:"options"`
 				Recommend string   `json:"recommend"`
+				Ground    *string  `json:"ground"`
 			} `json:"decisions"`
 			Problems bool    `json:"problems"`
 			Other    *string `json:"other"`
@@ -64,6 +65,9 @@ func TestChatAskOfGolden(t *testing.T) {
 			if in.Question != w.Question || !slices.Equal(names, w.Options) || in.Recommend.Name != w.Recommend || a.Decisions[i].Head == "" {
 				t.Errorf("%s: 결정 %d = 질문 %q 보기 %q 추천 %q, 금 표 %q %q %q", c.Name, i, in.Question, names, in.Recommend.Name,
 					w.Question, w.Options, w.Recommend)
+			}
+			if w.Ground != nil && a.Decisions[i].Ground != *w.Ground {
+				t.Errorf("%s: 결정 %d 의 「같은 질문」 근거 %q, 금 표 %q", c.Name, i, a.Decisions[i].Ground, *w.Ground)
 			}
 		}
 		if c.Other != nil && string(a.Other) != *c.Other {

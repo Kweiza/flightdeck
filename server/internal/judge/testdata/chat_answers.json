@@ -3835,7 +3835,7 @@
    }
   },
   {
-   "name": "same_choice_board_prior_stays_none",
+   "name": "same_choice_board_prior_reaffirms",
    "prompt": {
     "text": "A안"
    },
@@ -3859,9 +3859,52 @@
     ]
    },
    "want": {
-    "kind": "none",
-    "reason": "same",
-    "targets": []
+    "kind": "correct",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "A안 (추천)",
+      "prior": "A안 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "same_choice_other_conversation_chat_prior_reaffirms",
+   "prompt": {
+    "text": "A안"
+   },
+   "asks": {
+    "recent_chosen": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ],
+      "chosen": "A안 (추천)",
+      "via": "chat",
+      "via_cc": "cc-other"
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "correct",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "A안 (추천)",
+      "prior": "A안 (추천)"
+     }
+    ]
    }
   },
   {
@@ -3972,6 +4015,490 @@
      {
       "item": "q1",
       "choice": "B안"
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_choice_narrow_side_1",
+   "prompt": {
+    "text": "A안으로 해줘요"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "A안 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_choice_narrow_side_2",
+   "prompt": {
+    "text": "A안으로 해 줘요"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "A안 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_choice_narrow_side_3",
+   "prompt": {
+    "text": "A안으로 할께"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "A안 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_choice_narrow_side_4",
+   "prompt": {
+    "text": "A안으로 하겠습니다"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "A안 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_choice_narrow_side_5",
+   "prompt": {
+    "text": "A안으로 가죠"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "A안 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_choice_narrow_side_6",
+   "prompt": {
+    "text": "A안으로 결정"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "A안 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_choice_narrow_side_7",
+   "prompt": {
+    "text": "A안으로 확정"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "A안 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_choice_narrow_side_8",
+   "prompt": {
+    "text": "A안으로 부탁해"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "A안 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_choice_narrow_side_9",
+   "prompt": {
+    "text": "A안으로 부탁드려요"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "A안 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "verb_not_choice_stays_none_1",
+   "prompt": {
+    "text": "A안으로 가정하자"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch",
+    "targets": []
+   }
+  },
+  {
+   "name": "verb_not_choice_stays_none_2",
+   "prompt": {
+    "text": "A안으로 검토해 줘요"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch",
+    "targets": []
+   }
+  },
+  {
+   "name": "verb_not_choice_stays_none_3",
+   "prompt": {
+    "text": "A안으로 해봐"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch",
+    "targets": []
+   }
+  },
+  {
+   "name": "verb_not_choice_stays_none_4",
+   "prompt": {
+    "text": "A안으로 정리해"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "A안 (추천)",
+       "B안"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1"
+    ]
+   },
+   "want": {
+    "kind": "none",
+    "reason": "nomatch",
+    "targets": []
+   }
+  },
+  {
+   "name": "self_name_with_presented_card_gone_is_multi",
+   "prompt": {
+    "text": "대상 지정 선물로 해"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "대상 지정 선물 (추천)",
+       "운영자 직접 지급"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1",
+     "q2"
+    ]
+   },
+   "want": {
+    "kind": "candidate",
+    "reason": "multi",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "대상 지정 선물 (추천)"
+     }
+    ]
+   }
+  },
+  {
+   "name": "self_name_with_presented_cards_all_there_is_exact",
+   "prompt": {
+    "text": "대상 지정 선물로 해"
+   },
+   "asks": {
+    "open": [
+     {
+      "item": "q1",
+      "options": [
+       "대상 지정 선물 (추천)",
+       "운영자 직접 지급"
+      ]
+     },
+     {
+      "item": "q2",
+      "options": [
+       "지금",
+       "나중에"
+      ]
+     }
+    ]
+   },
+   "presented": {
+    "known": true,
+    "cards": [
+     "q1",
+     "q2"
+    ]
+   },
+   "want": {
+    "kind": "exact",
+    "interp": "exact",
+    "targets": [
+     {
+      "item": "q1",
+      "choice": "대상 지정 선물 (추천)"
      }
     ]
    }

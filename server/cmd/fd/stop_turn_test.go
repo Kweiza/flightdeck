@@ -23,7 +23,8 @@ import (
 
 // 응답 꼴 셋: 읽히는 결정(추천 있음) · 결정으로 읽혔는데 추천이 없어 못 쓰는 산문 고르는 질문 · 예/아니오 질문.
 const (
-	stopDecisionText = "어느 쪽으로 할까요?\n\n1. 빠른 길 (추천): 오늘 끝난다\n2. 느린 길: 다음 주에 끝난다"
+	stopDecisionText = "배포는 어느 쪽으로 할까요?\n\n1. 빠른 길 (추천): 오늘 끝난다\n2. 느린 길: 다음 주에 끝난다"
+	stopAskGround    = "배포는 어느 쪽으로 할까요?" // stopDecisionText 의 「같은 질문」 근거(카드 id 재료)
 	stopOtherQText   = "어떤 길로 갈까요?\n\n1. 빠른 길 (추천): 오늘 끝난다\n2. 느린 길: 다음 주에 끝난다"
 	stopProseText    = "어느 쪽으로 할까요?\n\n1. 빠른 길: 오늘 끝난다\n2. 느린 길: 다음 주에 끝난다"
 	stopYesNoText    = "고쳤다. 지금 배포할까요?"
@@ -188,8 +189,8 @@ func TestStopDecisionOpensOneCardPerQuestion(t *testing.T) {
 	if ids := r.cardIDs(); len(ids) != 2 {
 		t.Fatalf("보기만 같은 두 질문의 카드 = %v - 둘이어야 한다", ids)
 	}
-	if chatAskID(chatCC, "어느 쪽으로  할까요?") != chatAskID(chatCC, "어느 쪽으로 할까요?\n덧붙임") {
-		t.Fatal("질문 첫 줄 정규화가 공백 · 둘째 줄에 흔들린다")
+	if chatAskID(chatCC, " 배포는 어느 쪽으로  할까요? ") != chatAskID(chatCC, stopAskGround) {
+		t.Fatal("근거 정규화가 공백에 흔들린다")
 	}
 }
 
@@ -238,9 +239,10 @@ func TestStopPresentedRecord(t *testing.T) {
 		t.Fatalf("확인 줄 = %s", b)
 	}
 	tok := cf.Cands[0].Token
-	askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
+	text := "q1 은 " + cf.Lines[0] + " 그리고 q2x 는 따로 본다.\n\n" + stopDecisionText // 확인 줄은 낸 글 그대로 보인다
+	askID := chatAskID(chatCC, board.ChatAskOf(text).Decisions[0].Ground)
 	r.setOpen(`[` + askCardJSON("q1") + `,` + askCardJSON("q2") + `,` + askCardOf(askID, decisionOf(t, stopDecisionText)) + `]`)
-	r.stop("q1 은 "+cf.Lines[0]+" 그리고 q2x 는 따로 본다.\n\n"+stopDecisionText, stopTurnNormal) // 확인 줄은 낸 글 그대로 보인다
+	r.stop(text, stopTurnNormal)
 	r.runChild(r.lastStopChild())
 	ps := r.files(".json")
 	var p turnPresented
@@ -315,7 +317,7 @@ func TestStopReportsReceiptFromTheTranscript(t *testing.T) {
 func TestStopPresentedCardLetsTheNextAnswerSettle(t *testing.T) {
 	for _, withStop := range []bool{true, false} {
 		r := newChatRig(t)
-		askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
+		askID := chatAskID(chatCC, stopAskGround)
 		r.setOpen(`[` + askCardOf(askID, decisionOf(t, stopDecisionText)) + `]`)
 		r.prompt("골라 줘")
 		if withStop {
@@ -380,12 +382,12 @@ func presentedItems(p turnPresented) []string {
 // 확정되지 않는다(목록 꼴 질문 첫 줄은 「어느 쪽으로 할까요?」처럼 흔하다).
 func TestStopSameHeadOtherDecisionGetsItsOwnCard(t *testing.T) {
 	r := newChatRig(t)
-	oldID := chatAskID(chatCC, "어느 쪽으로 할까요?")
-	x := decisionOf(t, "어느 쪽으로 할까요?\n\n1. A안 (추천): 빠르다\n2. B안: 느리다")
+	oldID := chatAskID(chatCC, stopAskGround)
+	x := decisionOf(t, "배포는 어느 쪽으로 할까요?\n\n1. A안 (추천): 빠르다\n2. B안: 느리다")
 	r.setCard(oldID, x, false)
 	r.setOpen(`[` + askCardOf(oldID, x) + `]`)
 	r.prompt("다음 거 물어봐")
-	r.stop("어느 쪽으로 할까요?\n\n1. 빨간 버튼 (추천): 눈에 띈다\n2. 파란 버튼: 차분하다", stopTurnNormal)
+	r.stop("배포는 어느 쪽으로 할까요?\n\n1. 빨간 버튼 (추천): 눈에 띈다\n2. 파란 버튼: 차분하다", stopTurnNormal)
 	r.runChild(r.lastStopChild())
 	ids := r.cardIDs()
 	slices.Sort(ids)
@@ -418,7 +420,7 @@ func TestStopSameHeadOtherDecisionGetsItsOwnCard(t *testing.T) {
 // 읽으면(결과 모름) 제시하지 않고 일 파일을 남긴다(다음 자식이 잇는다). 열기 전 물음 스냅숏은 못 읽은 판이다(기존 카드 찾기를 건너뛴다).
 func TestStopDuplicateCardIsJudgedBeforeItIsPresented(t *testing.T) {
 	dec := decisionOf(t, stopDecisionText)
-	id0 := chatAskID(chatCC, "어느 쪽으로 할까요?")
+	id0 := chatAskID(chatCC, stopAskGround)
 	id1 := chatAskIDNext(id0, judge.OptsHash(board.DecisionChoices(dec)), 1)
 	cases := []struct {
 		name      string
@@ -457,7 +459,7 @@ func TestStopDuplicateCardIsJudgedBeforeItIsPresented(t *testing.T) {
 // 이 Stop 이 새로 연 카드라도 지금 물음의 보기 지문이 결정과 다르면(그 사이 고쳐짐) 제시하지 않는다.
 func TestStopPresentsAnOpenedCardOnlyWithItsOptions(t *testing.T) {
 	r := newChatRig(t)
-	askID := chatAskID(chatCC, "어느 쪽으로 할까요?")
+	askID := chatAskID(chatCC, stopAskGround)
 	r.prompt("골라 줘")
 	r.mu.Lock()
 	r.noticesQ = []string{noticesJSON(``, ``), noticesJSON(askCardJSON(askID), ``)} // 연 뒤의 스냅숏은 다른 보기(chatOptions)
@@ -474,18 +476,20 @@ func askCardTitled(item, title string, in board.DecisionInput) string {
 	return strings.Replace(askCardOf(item, in), `"title":"고를 것"`, `"title":`+strconv.Quote(title), 1)
 }
 
-// 기존 카드: 이 대화의 열린 물음 가운데 같은 질문(질문 첫 줄 정규화 같음 + 보기 지문 같음)의 카드와, 결정 덩이 바로 위에 적힌 대기열 인수
-// 후보 카드(옮겨 적은 결정 - 그 id 의 카드가 하나뿐일 때)는 새로 열지 않고 그 카드를 제시한다. 보기 지문만 같은 다른 질문의 카드는 합치지
+// 기존 카드: 같은 근거의 열린 카드(같은 카드 id - 열기의 409 대조가 가른다)와, 결정 덩이 바로 위에 적힌 대기열 인수 후보 카드(옮겨 적은
+// 결정 - 그 id 의 카드가 하나뿐일 때 · 새로 열지 않는다)는 그 카드를 제시한다. 제목만 같은 카드 · 보기 지문만 같은 다른 질문의 카드는 합치지
 // 않는다(새 카드를 연다). 지문이 다르면 적혀 있어도 그 카드로 보지 않는다.
 func TestStopDecisionReusesTheExistingCard(t *testing.T) {
 	dec := decisionOf(t, stopDecisionText)
 	other := decisionOf(t, "어느 쪽으로 할까요?\n\n1. A안 (추천): 빠르다\n2. B안: 느리다")
+	sameID := chatAskID(chatCC, stopAskGround)
 	cases := []struct {
 		name, open, queue, text string
 		wantPosts               int
 		want                    string
 	}{
-		{"같은 질문의 열린 카드", askCardTitled("chat-ask-earlier00", " 어느 쪽으로  할까요? ", dec), ``, stopDecisionText, 0, "chat-ask-earlier00"},
+		{"같은 근거의 열린 카드", askCardOf(sameID, dec), ``, stopDecisionText, 1, sameID},
+		{"제목만 같은 다른 id 카드", askCardTitled("chat-ask-earlier00", stopAskGround, dec), ``, stopDecisionText, 1, ""},
 		{"첫 줄이 다른 같은 보기 카드", askCardTitled("chat-ask-earlier00", "어느 쪽으로 할까요?", dec), ``, stopOtherQText, 1, ""},
 		{"옮겨 적은 대기열 카드", ``, askCardOf("fd-card-x", dec), "fd-card-x 의 결정을 옮겨 적는다.\n\n" + stopDecisionText, 0, "fd-card-x"},
 		{"두 프로젝트에 같은 id", ``, askCardOf("fd-card-x", dec) + `,` + strings.Replace(askCardOf("fd-card-x", dec), `"testproj"`, `"otherproj"`, 1),
@@ -494,6 +498,7 @@ func TestStopDecisionReusesTheExistingCard(t *testing.T) {
 	}
 	for _, c := range cases {
 		r := newChatRig(t)
+		r.setCard(sameID, dec, false)
 		r.setOpen(c.open)
 		r.prompt("골라 줘")
 		r.mu.Lock()
@@ -505,7 +510,7 @@ func TestStopDecisionReusesTheExistingCard(t *testing.T) {
 		if n := r.count("POST", "/items/card"); n != c.wantPosts || (c.want != "" && !slices.Equal(items, []string{c.want})) {
 			t.Fatalf("%s: 카드 쓰기 %d 번 · 제시 %v - %d 번 · %q 여야 한다", c.name, n, items, c.wantPosts, c.want)
 		}
-		if c.want == "" && slices.Contains(items, "chat-ask-earlier00") { // 응답에 적힌 카드 id 는 따로 제시된다(fillPresented)
+		if slices.Contains(items, "chat-ask-earlier00") { // 응답에 적힌 카드 id 는 따로 제시된다(fillPresented)
 			t.Fatalf("%s: 제시 %v - 질문이 다른 기존 카드를 제시했다", c.name, items)
 		}
 	}
@@ -537,6 +542,67 @@ func TestStopSameOptionsOtherQuestionIsNotMerged(t *testing.T) {
 		_ = json.Unmarshal(q.body, &body)
 		if strings.HasSuffix(q.path, "/items/chat-ask-deploy00/act") && body["action"] != "candidate" {
 			t.Fatalf("배포 카드에 후보 아닌 쓰기: %s", q.body)
+		}
+	}
+}
+
+// 목록 꼴의 질문 줄은 대개 「어느 쪽으로 할까요?」 한 줄이고 무엇을 묻는지는 빈 줄 위 주제 문단에 있다. 보기가 같은 배포 시점 X 와 백업 시점
+// Y 가 그 한 줄을 같이 써도 Y 는 제 카드를 연다 - 제목이 같은 열린 카드로도, 같은 질문 줄로 지은 카드 id 의 409 대조로도 X 로 합치지 않는다.
+// Y 를 보고 친 「추천대로」가 X 를 확정하지 않는다.
+func TestStopGenericQuestionLineIsNotTheSameQuestion(t *testing.T) {
+	const opts = "\n\n어느 쪽으로 할까요?\n\n1. 지금 (추천): 오늘 낸다\n2. 나중에: 다음 주에 낸다"
+	x := decisionOf(t, "배포 시점을 정해야 합니다."+opts)
+	for _, xid := range []string{"chat-ask-deploy00", chatAskID(chatCC, "어느 쪽으로 할까요?")} {
+		r := newChatRig(t)
+		r.setCard(xid, x, false)
+		open := askCardTitled(xid, cardTitle(x.Question), x)
+		r.setOpen(`[` + open + `]`)
+		r.mu.Lock()
+		r.notices = noticesJSON(open, ``)
+		r.mu.Unlock()
+		r.prompt("다음 거 물어봐")
+		r.stop("이번엔 백업 시점입니다."+opts, stopTurnNormal)
+		r.runChild(r.lastStopChild())
+		if ids, items := r.cardIDs(), presentedItems(r.presented()); len(ids) != 2 || slices.Contains(items, xid) {
+			t.Fatalf("%s: 카드 %v · 제시 %v - 백업 질문은 제 카드를 열고 배포 카드를 제시하지 않아야 한다", xid, ids, items)
+		}
+		r.prompt("추천대로")
+		r.settleLast()
+		r.mu.Lock()
+		for _, q := range r.reqs {
+			var body map[string]any
+			_ = json.Unmarshal(q.body, &body)
+			if strings.HasSuffix(q.path, "/items/"+xid+"/act") && body["action"] != "candidate" {
+				r.mu.Unlock()
+				t.Fatalf("%s: 배포 카드에 후보 아닌 쓰기: %s", xid, q.body)
+			}
+		}
+		r.mu.Unlock()
+	}
+}
+
+// 근거가 일반 물음 줄뿐인 결정(주제 문단 없음)은 어느 카드와도 같은 질문이 아니다 - 같은 글을 되풀이해도 응답마다 새 카드다(안전 쪽).
+// 주제 문단이 같으면 질문 줄을 조금 바꾼 되물음(「어느 쪽으로 할까요?」 → 「어떤 게 나을까요?」)도 같은 카드다.
+func TestStopAskGround(t *testing.T) {
+	const list = "\n\n1. 지금 (추천): 오늘 낸다\n2. 나중에: 다음 주에 낸다"
+	cases := []struct {
+		name        string
+		first, next string
+		wantCards   int
+	}{
+		{"일반 물음 줄뿐", "어느 쪽으로 할까요?" + list, "어느 쪽으로 할까요?" + list, 2},
+		{"주제 같은 되물음", "배포 시점을 정해야 합니다.\n\n어느 쪽으로 할까요?" + list, "배포 시점을 정해야 합니다.\n\n어떤 게 나을까요?" + list, 1},
+		{"주제 다른 같은 물음 줄", "배포 시점을 정해야 합니다.\n\n어느 쪽으로 할까요?" + list, "백업 시점을 정해야 합니다.\n\n어느 쪽으로 할까요?" + list, 2},
+	}
+	for _, c := range cases {
+		r := newChatRig(t)
+		r.prompt("골라 줘")
+		r.stop(c.first, stopTurnNormal)
+		r.runChild(r.lastStopChild())
+		r.stop(c.next, stopTurnNormal)
+		r.runChild(r.lastStopChild())
+		if ids := r.cardIDs(); len(ids) != c.wantCards {
+			t.Fatalf("%s: 카드 %v - %d 장이어야 한다", c.name, ids, c.wantCards)
 		}
 	}
 }

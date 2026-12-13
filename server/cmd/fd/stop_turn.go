@@ -44,7 +44,7 @@ const (
 	stopJobPrefix = "s-"       // Stop 이 자식에게 넘기는 일 파일 머리(s-<번호>.json)
 )
 
-// stopDecision 은 Stop 이 응답에서 읽은 결정 하나다. ID 는 첫 카드 id(chatAskID - 대화 · 질문 첫 줄), Input 은 칸마다 가린 카드 쓰기 칸,
+// stopDecision 은 Stop 이 응답에서 읽은 결정 하나다. ID 는 첫 카드 id(chatAskID - 대화 · 「같은 질문」 근거), Input 은 칸마다 가린 카드 쓰기 칸,
 // Refs 는 결정 덩이 안 · 바로 위의 카드 id 꼴 낱말이다. Opts 는 자식이 Input 으로 짓는 카드의 보기 지문(추천 표지 포함 - 파일에 안 싣는다:
 // 칸에서 늘 다시 지어 옛 판이 쓴 일 파일도 같은 값을 본다).
 type stopDecision struct {
@@ -98,17 +98,26 @@ func stopKind(p HookPayload) string {
 	return stopTurnNormal
 }
 
-// chatAskID 는 결정 꼴 카드의 첫 id 다: chat-ask-<hash(cc, 정규화한 질문 첫 줄) 앞 12자>. 같은 대화의 같은 질문 첫 줄은 같은 id 다 - 서버가
-// 같은 id 를 409 duplicate 로 거절하면 자식이 그 카드의 보기 지문 · 상태를 맞대 같은 질문인지 가른다(openCard). 순수 함수다.
-func chatAskID(cc, question string) string {
-	first, _, _ := strings.Cut(strings.TrimSpace(question), "\n")
-	key := strings.ToLower(strings.Join(strings.Fields(norm.NFC.String(first)), " "))
+// chatAskID 는 결정 꼴 카드의 첫 id 다: chat-ask-<hash(cc, 정규화한 근거 ground) 앞 12자>. ground 는 「같은 질문」 근거(board.ChatDecision.Ground
+// - 둘레 글과 질문에서 일반 물음 줄을 뺀 것)다. 같은 대화의 같은 근거는 같은 id 이고, 「같은 질문」 판정은 이 id 하나뿐이다: 서버가 같은 id 를
+// 409 duplicate 로 거절하면 자식이 그 카드의 보기 지문 · 상태를 맞대 되풀이인지 가른다(openCard). 순수 함수다.
+func chatAskID(cc, ground string) string {
+	key := strings.ToLower(strings.Join(strings.Fields(norm.NFC.String(ground)), " "))
 	sum := sha256.Sum256([]byte(cc + "\x00" + key))
 	return "chat-ask-" + hex.EncodeToString(sum[:])[:chatAskIDHex]
 }
 
+// askGroundKey 는 결정 dec 의 카드 id 재료다: 근거(Ground)가 있으면 그것, 없으면(일반 물음 줄뿐) 이 응답의 제시 기록 번호 seq 를 묶은 글 -
+// 근거 없는 결정은 어느 카드와도 같은 질문이 아니라 응답마다 새 카드다(같은 일의 재시도는 일 파일의 id 를 그대로 쓴다). 순수 함수다.
+func askGroundKey(seq string, dec board.ChatDecision) string {
+	if dec.Ground != "" {
+		return dec.Ground
+	}
+	return "\x00seq\x00" + seq + "\x00" + dec.Head
+}
+
 // chatAskIDNext 는 첫 id base 가 이미 다른 결정 · 닫힌 카드의 것일 때 맞대 볼 n 번째 id 다(n 이 0 이면 base): chat-ask-<hash(base, 보기 지문,
-// n) 앞 12자>. 같은 첫 줄의 다른 결정(보기가 다름)은 다른 id 로, 닫힌 같은 질문의 되물음은 다음 id 로 간다. 순수 함수다.
+// n) 앞 12자>. 같은 근거의 다른 결정(보기가 다름)은 다른 id 로, 닫힌 같은 질문의 되물음은 다음 id 로 간다. 순수 함수다.
 func chatAskIDNext(base, opts string, n int) string {
 	if n == 0 {
 		return base
@@ -132,8 +141,8 @@ func redactDecision(in board.DecisionInput) board.DecisionInput {
 }
 
 // stopDecisionOf 는 응답의 결정 하나를 일 파일 칸으로 옮긴다(가린 칸 · 덩이 둘레의 카드 id 꼴 낱말).
-func stopDecisionOf(cc string, dec board.ChatDecision, known map[string]bool) stopDecision {
-	return stopDecision{ID: chatAskID(cc, dec.Head), Input: redactDecision(dec.Input), Refs: refsIn(auth.RedactSecrets(dec.Around), known)}
+func stopDecisionOf(cc, seq string, dec board.ChatDecision, known map[string]bool) stopDecision {
+	return stopDecision{ID: chatAskID(cc, askGroundKey(seq, dec)), Input: redactDecision(dec.Input), Refs: refsIn(auth.RedactSecrets(dec.Around), known)}
 }
 
 // isRefByte 는 카드 id 낱말을 이루는 바이트다(「.」은 id 글자이면서 문장 끝일 수 있어 refsIn 이 조각으로도 본다).
@@ -295,7 +304,7 @@ func (a *App) stopTurn(p HookPayload) string {
 		// 카드는 사람 손이 「예」인 세션만 연다 - 모름 · 아니오 세션의 결정 꼴은 사람이 볼 물음인지 모른다.
 		if shape == judge.ShapeChoose && a.human().Verdict.Verdict == judge.HumanYes {
 			for _, dec := range ask.Decisions {
-				job.Decisions = append(job.Decisions, stopDecisionOf(cc, dec, known))
+				job.Decisions = append(job.Decisions, stopDecisionOf(cc, seq, dec, known))
 			}
 		}
 		// 제시 기록은 지금 쓴다(카드는 자식이 채운다). 자식에게 카드 일을 넘기면(Await) 그 연결이 끝나기 전의 답은 미정산으로 기다린다
@@ -488,14 +497,11 @@ func (s *settler) askSnapshot(ctx context.Context, cc string) *service.NoticeAsk
 	return notes.Asks
 }
 
-// reuseCard 는 결정 dec 를 새로 열지 않고 제시할 기존 카드다(asks 는 카드를 열기 전의 이 대화 몫 물음 - nil 이면 판정 없이 연다). 보기
-// 지문(보기 원문 · 순서 · 추천 표지)이 이 결정과 같아야 하고, 그것만으로는 합치지 않는다 - 보기가 「지금(추천) / 나중에」로 같은 두 질문을
-// 합치면 새 질문을 보고 친 「추천대로」가 옛 카드를 확정한다. 지문은 바뀐 결정을 거르는 데만 쓰고, 재사용 근거는 둘 가운데 하나다:
-//   - 결정 덩이 안 · 바로 위에 적힌 카드 id(옮겨 적은 기존 카드의 결정) - 이 대화 몫 열린 물음 · 대기열 인수 후보 가운데 그 id 의 카드가
-//     프로젝트까지 하나뿐일 때.
-//   - 같은 질문 - 이 대화의 열린 물음 가운데 제목(카드를 연 결정의 질문 첫 줄)이 이 결정의 질문 첫 줄과 정규화해 같은 카드.
-//
-// 카드 본문은 고치지 않는다. 없으면 빈 글(연다).
+// reuseCard 는 결정 dec 를 새로 열지 않고 제시할 기존 카드다(asks 는 카드를 열기 전의 이 대화 몫 물음 - nil 이면 판정 없이 연다). 근거는
+// 결정 덩이 안 · 바로 위에 적힌 카드 id(옮겨 적은 기존 카드의 결정)뿐이다 - 이 대화 몫 열린 물음 · 대기열 인수 후보 가운데 그 id 의 카드가
+// 프로젝트까지 하나뿐이고 보기 지문(보기 원문 · 순서 · 추천 표지)이 이 결정과 같을 때. 보기 지문만으로는 합치지 않는다 - 보기가 「지금(추천)
+// / 나중에」로 같은 두 질문을 합치면 새 질문을 보고 친 「추천대로」가 옛 카드를 확정한다. 같은 질문의 되풀이는 여기서 가르지 않는다: 같은
+// 근거는 같은 카드 id(chatAskID)라 카드 열기의 409 대조(openCard)가 한 자리에서 가른다. 카드 본문은 고치지 않는다. 없으면 빈 글(연다).
 func reuseCard(dec stopDecision, asks *service.NoticeAsks) string {
 	if asks == nil {
 		return ""
@@ -512,22 +518,11 @@ func reuseCard(dec stopDecision, asks *service.NoticeAsks) string {
 	if len(named) == 1 && named[0].OptsHash == dec.Opts {
 		return named[0].Item
 	}
-	q := questionKey(dec.Input.Question)
-	for _, c := range asks.Open {
-		if c.OptsHash == dec.Opts && questionKey(c.Title) == q {
-			return c.Item
-		}
-	}
 	return ""
 }
 
-// cardTitle 은 결정 꼴 카드의 제목이다(질문 첫 줄 - 카드 열기와 같은 질문 대조가 이 하나를 쓴다).
+// cardTitle 은 결정 꼴 카드의 제목이다(질문 첫 줄).
 func cardTitle(question string) string { return clip(firstLine(question, ""), 120) }
-
-// questionKey 는 질문 대조 열쇠다: 카드 제목 꼴(cardTitle)로 옮긴 뒤 NFC · 공백 접기 · 소문자. 카드 제목과 결정의 질문을 같은 꼴로 맞댄다.
-func questionKey(q string) string {
-	return strings.ToLower(strings.Join(strings.Fields(norm.NFC.String(cardTitle(q))), " "))
-}
 
 // openCards 는 일 job 의 결정 꼴 카드를 연다(또는 기존 카드로 본다 - reuseCard). 제시할 카드 id 와 그 카드에 기대하는 보기 지문, 그리고 다
 // 끝냈나(거짓이면 결과 모름이 있어 다음 자식이 다시 한다)를 돌려준다. 열기를 보낸 id 는 보내기 전에 일 파일(job.Tried)에 적는다.
@@ -564,7 +559,7 @@ const (
 )
 
 // openCard 는 결정 하나의 카드를 연다(POST /items/card, 꼬리표 src:chat-ask - 사람 차례는 서버가 들인다). 같은 id 가 이미 있으면(409
-// duplicate) 그 카드를 읽어 맞댄다: 열려 있고 보기 지문이 같으면 같은 질문의 되풀이(그 카드), 닫혔거나 보기가 다르면(같은 질문 첫 줄의 다른
+// duplicate) 그 카드를 읽어 맞댄다: 열려 있고 보기 지문이 같으면 같은 질문의 되풀이(그 카드), 닫혔거나 보기가 다르면(같은 근거의 다른
 // 결정) 다음 id(chatAskIDNext)로 다시 연다. 맞대기 전에는 제시하지 않는다 - 옛 카드의 추천이 이 결정의 답으로 확정되지 않게.
 //
 // ★ 카드 열기의 멱등 키는 본문 해시다(같은 세션 · 같은 본문 = 같은 키). 그래서 서버의 재생 응답(Replayed)은 둘 중 하나다: 이 일의 재시도

@@ -1003,6 +1003,360 @@
      "choice": "나눠서"
     }
    ]
+  },
+  {
+   "name": "ground_generic_line_takes_topic_paragraph",
+   "text": "배포 시점을 정해야 합니다.\n\n어느 쪽으로 할까요?\n\n1. **지금 (추천):** 오늘 낸다.\n2. **나중에:** 다음 주에 낸다.\n",
+   "decisions": [
+    {
+     "question": "어느 쪽으로 할까요?",
+     "options": [
+      "지금",
+      "나중에"
+     ],
+     "recommend": "지금",
+     "ground": "배포 시점을 정해야 합니다."
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "ground_generic_line_same_paragraph",
+   "text": "백업 시점도 정해야 합니다. 어느 쪽으로 할까요?\n\n1. **지금 (추천):** 오늘 낸다.\n2. **나중에:** 다음 주에 낸다.\n",
+   "decisions": [
+    {
+     "question": "어느 쪽으로 할까요?",
+     "options": [
+      "지금",
+      "나중에"
+     ],
+     "recommend": "지금",
+     "ground": "백업 시점도 정해야 합니다."
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "ground_heading_topic",
+   "text": "## 백업 시점\n\n어떤 게 나을까요?\n\n1. **지금 (추천):** 오늘 낸다.\n2. **나중에:** 다음 주에 낸다.\n",
+   "decisions": [
+    {
+     "question": "어떤 게 나을까요?",
+     "options": [
+      "지금",
+      "나중에"
+     ],
+     "recommend": "지금",
+     "ground": "백업 시점"
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "ground_generic_line_alone_is_empty",
+   "text": "어느 쪽으로 할까요?\n\n1. **지금 (추천):** 오늘 낸다.\n2. **나중에:** 다음 주에 낸다.\n",
+   "decisions": [
+    {
+     "question": "어느 쪽으로 할까요?",
+     "options": [
+      "지금",
+      "나중에"
+     ],
+     "recommend": "지금",
+     "ground": ""
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "ground_option_names_only_is_generic",
+   "text": "지금과 나중에 중 어느 쪽으로 할까요?\n\n1. **지금 (추천):** 오늘 낸다.\n2. **나중에:** 다음 주에 낸다.\n",
+   "decisions": [
+    {
+     "question": "지금과 나중에 중 어느 쪽으로 할까요?",
+     "options": [
+      "지금",
+      "나중에"
+     ],
+     "recommend": "지금",
+     "ground": ""
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "ground_question_with_content",
+   "text": "작업을 마쳤습니다.\n\n백업은 언제 할까요?\n\n1. **지금 (추천):** 오늘 낸다.\n2. **나중에:** 다음 주에 낸다.\n",
+   "decisions": [
+    {
+     "question": "백업은 언제 할까요?",
+     "options": [
+      "지금",
+      "나중에"
+     ],
+     "recommend": "지금",
+     "ground": "작업을 마쳤습니다. 백업은 언제 할까요?"
+    }
+   ],
+   "problems": false,
+   "other": ""
+  },
+  {
+   "name": "trailing_reask_which_one_better_absorbed",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n둘 중 어떤 게 나을까요?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "exact",
+     "choice": "한 번에 (추천)"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "exact",
+     "choice": "한 번에 (추천)"
+    }
+   ]
+  },
+  {
+   "name": "trailing_reask_numbers_between_absorbed",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n1번과 2번 중 어느 쪽이 좋을까요?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "exact",
+     "choice": "한 번에 (추천)"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "exact",
+     "choice": "한 번에 (추천)"
+    }
+   ]
+  },
+  {
+   "name": "trailing_reask_which_side_more_absorbed",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n어떤 쪽이 더 나을까요?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "exact",
+     "choice": "한 번에 (추천)"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "exact",
+     "choice": "한 번에 (추천)"
+    }
+   ]
+  },
+  {
+   "name": "trailing_reask_which_thing_polite_absorbed",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n어느 게 좋으세요?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "exact",
+     "choice": "한 번에 (추천)"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "exact",
+     "choice": "한 번에 (추천)"
+    }
+   ]
+  },
+  {
+   "name": "trailing_reask_tell_which_to_go_absorbed",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n어느 쪽으로 진행할지 알려 주세요?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "exact",
+     "choice": "한 번에 (추천)"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "exact",
+     "choice": "한 번에 (추천)"
+    }
+   ]
+  },
+  {
+   "name": "trailing_reask_latin_ordinals_between_absorbed",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\nA안과 B안 중 어느 쪽?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "exact",
+     "choice": "한 번에 (추천)"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "exact",
+     "choice": "한 번에 (추천)"
+    }
+   ]
+  },
+  {
+   "name": "trailing_other_staging_too_stays_other",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n그럼 스테이징도 한 번에와 나눠서 중 어느 쪽?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "prose",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none",
+     "reason": "other"
+    }
+   ]
+  },
+  {
+   "name": "trailing_other_ops_which_stays_other",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n운영은 어느 쪽?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "prose",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none",
+     "reason": "other"
+    }
+   ]
+  },
+  {
+   "name": "trailing_other_third_ordinal_stays_other",
+   "text": "배포 방식은 어떻게 할까요?\n1. **한 번에 (추천):** 빠르다.\n2. **나눠서:** 안전하다.\n\n3번과 4번 중 어느 쪽이 좋을까요?\n",
+   "decisions": [
+    {
+     "question": "배포 방식은 어떻게 할까요?",
+     "options": [
+      "한 번에",
+      "나눠서"
+     ],
+     "recommend": "한 번에"
+    }
+   ],
+   "problems": false,
+   "other": "prose",
+   "answers": [
+    {
+     "prompt": "1번",
+     "kind": "none",
+     "reason": "other"
+    },
+    {
+     "prompt": "추천대로",
+     "kind": "none",
+     "reason": "other"
+    }
+   ]
   }
  ]
 }
