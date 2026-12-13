@@ -1034,6 +1034,10 @@ var diagKnownCodes = func() map[string]bool {
 		service.CodeParentMismatch: true, store.CodeParentForbidden: true, store.CodeSessionScope: true,
 		service.CodeIdempotencyConflict: true, "refused": true, "session_not_yours": true, "not_found": true,
 		api.CodeObsShadowForbidden: true, "invalid_query": true, "invalid_days": true, "invalid_until": true, // fd doctor --observations
+		// 사람 동작(/act)의 낡음 · 거절 갈래 - 채팅 답 정산 결과(로컬 기록 · 로그)가 까닭을 싣는다.
+		service.CodeItemClosed: true, service.CodeRevMismatch: true, service.CodeColumnMismatch: true, service.CodeTurnChanged: true,
+		service.CodeAlreadyChosen: true, service.CodeNotHumanTurn: true, service.CodeHumanStateChanged: true,
+		service.CodeMarkChanged: true, service.CodeOptsChanged: true, service.CodeCandidateStale: true, service.CodeAskerOnly: true,
 	}
 	for _, c := range judge.ParentCodes() {
 		m[c] = true

@@ -148,7 +148,8 @@ func AskShape(text string) AskShapeKind {
 }
 
 // askParagraphs 는 응답을 문단(빈 줄 · 머리 줄로 나눔)으로 자른다. 코드 덩이 · 인용(>) 줄 · fd 가 넣은 줄([fd …] - 확인 줄을 모델이
-// 그대로 옮긴 것)은 묻기가 아니라 뺀다.
+// 그대로 옮긴 것)은 묻기가 아니라 뺀다. 단 확인 줄 표지 뒤에 모델이 제 글을 이어 쓴 몫은 남긴다(fdConfirmRest - 「[fd 확인 #…] 대로
+// 적어 두겠다. 푸시할까요?」의 질문이 표지에 가려지면 「응」이 그 질문 대신 확인 줄을 승격한다).
 func askParagraphs(text string) [][]string {
 	var out [][]string
 	var cur []string
@@ -168,13 +169,44 @@ func askParagraphs(text string) [][]string {
 		case fenced:
 		case t == "" || strings.HasPrefix(t, "#"):
 			flush()
-		case strings.HasPrefix(t, ">") || strings.HasPrefix(t, "[fd "):
+		case strings.HasPrefix(t, ">"):
+		case strings.HasPrefix(t, "[fd "):
+			if rest := fdConfirmRest(t); rest != "" {
+				cur = append(cur, rest)
+			}
 		default:
 			cur = append(cur, t)
 		}
 	}
 	flush()
 	return out
+}
+
+// fdConfirmTails 는 확인 줄(cmd/fd confirmLine)의 정형 꼬리다 - 묻는 문장 「… 적을까요?」 뒤 「그대로면 「예」, 아니면 …」.
+var fdConfirmTails = []string{"그대로면 「예」, 아니면 보기 이름", "그대로면 「예」, 아니면 카드별로", "그대로면 「예」"}
+
+// fdConfirmRest 는 fd 가 넣은 줄 t 에서 모델이 제 글로 이어 쓴 몫이다. 확인 줄 표지(「[fd 확인 #…]」)가 아닌 fd 줄은 통째로 fd 의 것이다(빈
+// 글). 확인 줄은 표지 뒤 정형 문장(「… 적을까요?」와 그 꼬리)까지가 fd 의 몫이고, 정형 문장이 없으면 표지 뒤 글 전부가 모델의 글이다. 순수
+// 함수다.
+func fdConfirmRest(t string) string {
+	if !strings.HasPrefix(t, "[fd 확인 #") {
+		return ""
+	}
+	_, rest, ok := strings.Cut(t, "]")
+	if !ok {
+		return ""
+	}
+	_, after, asked := strings.Cut(rest, "적을까요?")
+	if !asked {
+		return strings.TrimSpace(rest)
+	}
+	for _, tail := range fdConfirmTails {
+		if i := strings.Index(after, tail); i >= 0 {
+			after = after[i+len(tail):]
+			break
+		}
+	}
+	return strings.TrimSpace(after)
 }
 
 // askParagraph 는 문단 하나의 점수와 꼴이다. 마지막 묻는 문장을 본다:

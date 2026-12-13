@@ -232,14 +232,7 @@ func knownAskIDs(d *privDir) map[string]bool {
 		if readTurnJSON(d, seqs[i]+".asks.json", &en) != nil {
 			continue
 		}
-		if en.Asks != nil {
-			for _, list := range [][]service.AskCard{en.Asks.Open, en.Asks.QueueTakeable} {
-				for _, c := range list {
-					out[c.Item] = true
-				}
-			}
-		}
-		return out
+		return askIDs(en.Asks)
 	}
 	return out
 }

@@ -50,15 +50,17 @@ type chatRig struct {
 	spawned    [][]string
 	attended   string
 	deliveries string
-	cards      map[string]bool   // 있는 카드 id(같은 id 는 409 duplicate)
-	cardBody   map[string]string // 카드 본문(결정 칸으로 지은 것 - 카드 읽기가 낸다)
-	cardClosed map[string]bool   // 닫힌 카드
-	noticesQ   []string          // 있으면 /notices 가 앞에서부터 하나씩 이 본문으로 답한다(빈 글은 503, 다 쓰면 notices)
-	transcript string            // 있으면 UPS · Stop 페이로드의 transcript_path
-	actQueue   []int             // 있으면 /act 가 앞에서부터 하나씩 이 상태로 답한다(다 쓰면 actStatus)
-	actCode    string            // /act 거절 본문의 코드(비면 human_act_forbidden)
-	viewStatus int               // 0 이 아니면 카드 읽기(GET /items/{id})가 이 상태로 거절한다
-	viewRev    int               // 카드 읽기가 내는 개정(0 이면 4)
+	cards      map[string]bool          // 있는 카드 id(같은 id 는 409 duplicate)
+	cardBody   map[string]string        // 카드 본문(결정 칸으로 지은 것 - 카드 읽기가 낸다)
+	cardClosed map[string]bool          // 닫힌 카드
+	noticesQ   []string                 // 있으면 /notices 가 앞에서부터 하나씩 이 본문으로 답한다(빈 글은 503, 다 쓰면 notices)
+	transcript string                   // 있으면 UPS · Stop 페이로드의 transcript_path
+	actQueue   []int                    // 있으면 /act 가 앞에서부터 하나씩 이 상태로 답한다(다 쓰면 actStatus)
+	actCode    string                   // /act 거절 본문의 코드(비면 human_act_forbidden)
+	viewStatus int                      // 0 이 아니면 카드 읽기(GET /items/{id})가 이 상태로 거절한다
+	viewRev    int                      // 카드 읽기가 내는 개정(0 이면 4)
+	gates      map[string]chan struct{} // "메서드 경로꼬리" → 그 요청이 닫힐 때까지 선다(기록은 먼저 - 출시 관문 시험의 중단 끼움)
+	gateHit    chan string              // 선 요청의 "메서드 경로꼬리"
 }
 
 func newChatRig(t *testing.T) *chatRig {
@@ -129,7 +131,21 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		st, r.actQueue = r.actQueue[0], r.actQueue[1:]
 	}
 	code, vst, vrev := r.actCode, r.viewStatus, r.viewRev
+	var hold chan struct{}
+	holdKey := ""
+	for k, g := range r.gates {
+		if m, suf, _ := strings.Cut(k, " "); m == q.Method && strings.HasSuffix(q.URL.Path, suf) {
+			hold, holdKey = g, k
+		}
+	}
 	r.mu.Unlock()
+	if hold != nil {
+		select {
+		case r.gateHit <- holdKey:
+		default:
+		}
+		<-hold
+	}
 	if code == "" {
 		code = "human_act_forbidden"
 	}

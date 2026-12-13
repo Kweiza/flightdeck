@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/kweiza/flightdeck/internal/judge"
 )
 
 // 채팅 답 로컬 기록의 수명 - 정산 색인(훑기가 읽는 단 하나의 목록)과 가지치기(정산된 기록 최근 n개 · 미정산 7일).
@@ -14,8 +16,9 @@ import (
 //   - UPS 접수(intakePrompt): 그 대화 폴더 하나만 가지치기한다(pruneConv - 폴더 읽기 한 번 + 지우기 pruneRemoveMax 개).
 //   - 정산 자식의 훑기(sweep): 색인(open.json)에서 정산할 기록을 고르고(sweepMax 개 · sweepBudget), 그다음 오래 잠잠한 대화 폴더(폴더
 //     시각이 turnKeepAge 넘음)를 pruneIdleMax 개까지 가지치기한다(서버 폴더 읽기 한 번 + 대화 폴더마다 stat 한 번). 다 지운 폴더는 걷는다.
-// ★ 미정산이 turnKeepAge 를 넘으면 「표지(settled expired) → 지우기」 순서로 닫는다. 설계의 「연결할 카드 미확인」 표지(원장 쪽)는 C10 이
-//   그 사이(expireRecord 의 표지 뒤 · 지우기 앞)에 끼운다 - 지금은 로컬 표지만 남기고 지운다.
+// ★ 미정산이 turnKeepAge 를 넘으면 「연결할 카드 미확인 표지(사람 출처만) → 정산 표지(settled expired) → 지우기」 순서로 닫는다
+//   (expireRecord). 정산 색인(사람 출처 접수가 올림)에 있는 것은 훑기가, 없는 것은 대화 폴더 가지치기가 닫는다. 둘 다 로컬이다(UPS 의
+//   가지치기도 네트워크를 안 쓴다).
 
 const (
 	// turnKeepSettled 는 대화마다 남기는 정산된 기록 수다. 판정이 다시 읽는 것은 바로 앞 접수(presentedFor · lastIntake)와 미정산 기록뿐이라
@@ -74,7 +77,7 @@ func convWork(d *privDir) bool {
 
 // ── 정산 색인 ──
 
-// openRef 는 정산 색인 한 줄이다(보강 · 동작 있음 · 미정산 기록).
+// openRef 는 정산 색인 한 줄이다(사람 출처 미정산 기록 - 보강이 아직 없는 것 포함).
 type openRef struct {
 	CC  string `json:"cc"`
 	Seq string `json:"seq"`
@@ -253,8 +256,8 @@ func pruneConv(d *privDir, now time.Time) int {
 			if age >= turnScrapAge {
 				rm(n)
 			}
-		case strings.HasPrefix(n, "n-") || strings.HasSuffix(n, ".emit") || strings.HasSuffix(n, ".off") ||
-			n == askMarkFile || n == "confirm.json":
+		case strings.HasPrefix(n, "n-") || strings.HasPrefix(n, unlinkedPrefix) || strings.HasSuffix(n, ".emit") ||
+			strings.HasSuffix(n, ".off") || n == askMarkFile || n == "confirm.json":
 			if age >= turnKeepAge {
 				rm(n)
 			}
@@ -280,8 +283,8 @@ func recordSeqOf(name string) (string, bool) {
 	return "", false
 }
 
-// expireRecord 는 turnKeepAge 를 넘은 미정산 기록을 닫는다: 잠금 아래 표지(settled expired)를 먼저 쓰고 → (C10: 「연결할 카드 미확인」
-// 표지를 원장에 남기는 자리) → 기록 파일을 지운다. 표지를 못 쓰면 지우지 않는다(다음에 다시). 지웠으면 참이다.
+// expireRecord 는 turnKeepAge 를 넘은 미정산 기록을 닫는다: 잠금 아래 사람 출처 원문이면 「연결할 카드 미확인」 표지(writeUnlinked)를 쓰고 →
+// 정산 표지(settled expired) → 기록 파일을 지운다. 표지를 못 쓰면 지우지 않는다(다음에 다시 - 표지는 덮어써 하나다). 지웠으면 참이다.
 func expireRecord(d *privDir, seq string, now time.Time) bool {
 	release, ok := lockTurn(d, seq, now)
 	if !ok {
@@ -289,6 +292,11 @@ func expireRecord(d *privDir, seq string, now time.Time) bool {
 	}
 	defer release()
 	if _, err := d.stat(seq + ".settled.json"); errors.Is(err, os.ErrNotExist) {
+		var rec turnIntake
+		if readTurnJSON(d, seq+".in.json", &rec) == nil && rec.Seq == seq && !rec.NoText && rec.Origin == judge.OriginHuman &&
+			writeUnlinked(d, rec, unlinkedExpired, now) != nil {
+			return false
+		}
 		if writeSettled(d, seq, turnSettled{Result: settledExpired}, now) != nil {
 			return false
 		}

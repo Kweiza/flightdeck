@@ -52,6 +52,21 @@
    "want": ""
   },
   {
+   "name": "fd_confirm_marker_then_own_question",
+   "text": "[fd 확인 #c0000beef] 대로 적어 두겠다. 푸시할까요?",
+   "want": "yesno"
+  },
+  {
+   "name": "fd_confirm_full_line_then_question",
+   "text": "[fd 확인 #c0000beef] q1 를 'B' 로 적을까요? 그대로면 「예」, 아니면 보기 이름 그리고 지금 푸시할까요?",
+   "want": "yesno"
+  },
+  {
+   "name": "fd_confirm_full_line_only",
+   "text": "[fd 확인 #c0000beef] q1 를 'B' 로 적을까요? 그대로면 「예」, 아니면 보기 이름",
+   "want": ""
+  },
+  {
    "name": "english_yesno",
    "text": "Done.\n\nShall I push?",
    "want": "yesno"

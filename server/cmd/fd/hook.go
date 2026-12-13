@@ -314,6 +314,8 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	a.bindHookCWD(p)
 	turn := a.receiverTurn(p) // 받는 곳 차례는 네트워크 전에 받는다(agent_files.go 의 regTakeTick)
 	defer turn.close()
+	// 이 기기의 밀린 채팅 답 기록(대화 가리지 않음)은 분리 자식이 정산한다 - 본체는 띄우기만 하고 기다리지 않는다(settle.go startSweep).
+	a.startSweep(p.CWD)
 	// fd agent 서비스의 판 넘김 후보와 꺼짐 꼬리도 네트워크 전이다 - 느린 서버의 훅 기한에 잘리지 않게(로컬 파일 · 잠금뿐).
 	advanceAgentService(a.env, homeDir(a.env), a.log)
 	agentTail := ""

@@ -23,6 +23,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv("FDT_RUN_AS_FD") == "1" {
 		// 경로 표 자리는 이 손잡이로만 준다 - 없으면 빈 자리(못 읽음 = 모름)다. 시험 기계의 진짜 /proc 를 읽지 않는다.
 		procNetRoute, procNetIPv6Route = os.Getenv("FDT_PROC_NET_ROUTE"), os.Getenv("FDT_PROC_NET_IPV6_ROUTE")
+		gateChildSetup() // 출시 관문 시험(settle_gate_test.go)의 손잡이 - 그 환경이 없으면 아무것도 안 한다
 		os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdin, os.Stdout, os.Stderr))
 	}
 	// 시험 프로세스 안에서 도는 훅은 정산 자식을 띄우지 않는다 - 이 시험 바이너리가 FDT_RUN_AS_FD 없이 다시 떠 시험 전체를 돈다. 자식을

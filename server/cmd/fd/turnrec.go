@@ -33,10 +33,12 @@ import (
 //	<상태>/turns/<서버 이름>/<cc>/ask.json           질문 표지(계측 - 덮어씀, 다음 사람 출처 프롬프트가 지운다)
 //	<상태>/turns/<서버 이름>/<cc>/confirm.json       아직 확정 안 된 확인 줄(다음 사람 출처 프롬프트가 거둔다 - 서버 상태와 무관하게)
 //	<상태>/turns/<서버 이름>/<cc>/n-<seq>.json       정산이 대화에 알릴 한 줄(엇갈림 - 다음 UPS 가 한 번 싣고 지운다)
+//	<상태>/turns/<서버 이름>/<cc>/u-<seq>.json       「연결할 카드 미확인」 표지(보강 없는 답 · 7일 넘은 미정산 - settle_bare.go)
 //	<상태>/turns/<서버 이름>/<cc>/<id>.emit          보드 답 출력 시도(delivery.go)
 //	<상태>/turns/<서버 이름>/<cc>/chat.off · deliveries.off  서버가 403 으로 거절해 그 대화에서 끈 기능(turnOffTTL 동안 - 지나면 다시 잰다)
 //	<상태>/turns/<서버 이름>/caps.json               서버 능력 표지 캐시(chatCaps)
-//	<상태>/turns/<서버 이름>/open.json               정산할 기록 색인(훑기는 이것만 읽는다 - turnkeep.go)
+//	<상태>/turns/<서버 이름>/open.json               정산할 기록 색인(사람 출처 접수 때 올리고 정산하면 뺀다 - 훑기는 이것만 읽는다,
+//	                                                 turnkeep.go)
 //
 // ★ 폴더는 0700 · 파일은 0600, 마디마다 심볼릭을 안 따라간다(privDir - 받는 곳 파일과 같은 한 벌). 쓰기는 임시 파일 → fsync → rename(접수는
 //   link - 같은 이름이 있으면 서지 않는다).
@@ -83,7 +85,8 @@ type turnIntake struct {
 
 // turnEnrich 는 보강 기록이다. Session · SessionCC 는 정산이 쓰기에 실을 대화(세션 행 id 와 그 행을 연 cc), Asks 는 notices 가 준 이 대화 몫
 // 물음 그대로(사람이 답한 대상 - 차례 · 세대 · 보기 지문은 이 값), Presented 는 판정에 쓴 제시 기록 번호(없으면 빈 글), Pending 은 그때
-// 내놓아 있던 확인 줄, Match 는 판정, Chat 은 채팅 답 정산이 켜졌었나, Emits 는 그 UPS 가 낸 보드 답 표지다.
+// 내놓아 있던 확인 줄, Match 는 판정, Chat 은 채팅 답 정산이 켜졌었나, Emits 는 그 UPS 가 낸 보드 답 표지다. Late 는 UPS 가 아니라 정산자가
+// 보강 없는 기록에 늦게 지은 보강의 표지다(settle_bare.go - 접수 뒤에 읽은 물음이라 다음 기록의 「접수 전」 근거가 아니다).
 type turnEnrich struct {
 	V         int                      `json:"v"`
 	Seq       string                   `json:"seq"`
@@ -95,6 +98,7 @@ type turnEnrich struct {
 	Match     judge.ChatMatch          `json:"match"`
 	Chat      bool                     `json:"chat"`
 	Emits     []string                 `json:"emits,omitempty"`
+	Late      string                   `json:"late,omitempty"`
 }
 
 // turnPresented 는 제시 기록이다(직전 응답이 사람에게 내놓은 것 - C9 의 Stop 이 쓴다).
@@ -306,7 +310,9 @@ func setTurnOff(d *privDir, feature, why string, at time.Time) error {
 }
 
 // lockTurn 은 접수 seq 의 정산 잠금을 O_EXCL 로 쥔다(내용은 이 쥠의 무작위 토큰 - link 로 놓아 내용째 원자로 선다). 남이 쥐었으면 거짓이다.
-// 오래된 잠금(turnLockStale)은 죽은 정산자의 것이라 한 번 걷고 다시 잰다. 놓기는 돌려준 함수다 - 잠금이 아직 내 토큰일 때만 지운다.
+// 오래된 잠금(turnLockStale)과 쥔 프로세스가 없어진 잠금(내용의 pid 가 이 기기에 없음 - SIGKILL 로 죽은 정산자)은 한 번 걷고 다시 잰다
+// (pid 가 다른 프로세스로 다시 쓰였으면 살아 있는 쪽으로 읽혀 turnLockStale 을 기다린다 - 안전 쪽). 놓기는 돌려준 함수다 - 잠금이 아직 내
+// 토큰일 때만 지운다.
 //
 // ★ 걷기 · 놓기는 「이름을 무작위 자리로 옮기고 → 옮긴 것의 내용을 잰다 → 아니면 되돌린다」다(takeLock). 「재고 → 지우기」는 그 사이 남이
 // 새로 쥔 잠금을 지운다(두 정산자가 같은 낡은 잠금을 걷으면 늦은 쪽이 앞 쪽의 새 잠금을 지웠다).
@@ -326,15 +332,28 @@ func lockTurn(d *privDir, seq string, now time.Time) (func(), bool) {
 			return nil, false
 		}
 		fi, serr := d.stat(name)
-		if serr != nil || now.Sub(fi.ModTime()) < turnLockStale {
+		if serr != nil {
 			return nil, false
 		}
 		old, rerr := d.read(name, 256)
-		if rerr != nil || !takeLock(d, name, old) {
+		if rerr != nil || (now.Sub(fi.ModTime()) < turnLockStale && !lockHolderGone(old)) || !takeLock(d, name, old) {
 			return nil, false
 		}
 	}
 	return nil, false
+}
+
+// lockHolderGone 은 잠금 내용(lockTurn 이 쓴 「토큰 pid 시각」)의 pid 가 이 기기에 없나다. 이 프로세스 자신 · 못 읽는 내용은 거짓이다.
+func lockHolderGone(content []byte) bool {
+	f := strings.Fields(string(content))
+	if len(f) < 2 {
+		return false
+	}
+	pid, err := strconv.Atoi(f[1])
+	if err != nil || pid <= 0 || pid == os.Getpid() {
+		return false
+	}
+	return processGone(pid)
 }
 
 // takeLock 은 잠금 name 의 내용이 want 일 때만 지운다: 무작위 자리로 옮겨(rename - 한 쪽만 선다) 옮긴 것을 재고, 다르면(그 사이 남이 새로

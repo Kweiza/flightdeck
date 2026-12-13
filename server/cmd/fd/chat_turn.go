@@ -35,6 +35,7 @@ type chatTurn struct {
 	cached  bool // 능력 표지를 접수 전에 캐시에서 읽었다(꺼짐이면 접수가 이미 원문 없이 썼다)
 	confirm turnConfirm
 	now     time.Time // 접수 시각(꺼짐 표지의 수명을 잰다)
+	indexed bool      // 접수가 이 기록을 정산 색인에 올렸다(로컬로 정산하면 뺀다)
 }
 
 // turnScope 는 채팅 답 로컬 기록(접수 · 제시 · 질문 표지)을 남길 훅인가와 그 대화 · 서버다: 유닉스 · claude 하네스 · 대화 id 꼴 · 이름
@@ -91,6 +92,14 @@ func (a *App) intakePrompt(p HookPayload) *chatTurn {
 	}
 	if chatKnownOff {
 		settleLocal(d, c.rec.Seq, settledOff, now)
+	} else if origin == judge.OriginHuman {
+		// 사람 출처 원문은 접수와 함께 정산 색인에 올린다 - 이 훅이 보강 전에 죽어도(강제 종료 · 서버 끊김) 다른 대화의 훑기 · 다음
+		// SessionStart 가 이 기록을 찾는다(보강 없는 기록의 귀속, settle_bare.go). 로컬로 정산하면(none · off) 뺀다(settleHere).
+		if err := openIndexAdd(state, server, cc, c.rec.Seq); err != nil {
+			a.log.Warn("정산 색인에 못 올렸다", "reason", "index_write")
+		} else {
+			c.indexed = true
+		}
 	}
 	c.confirm = readConfirm(d)
 	// 질문 표지 · 확인 줄은 다음 사람 출처 프롬프트가 내용 · 서버 상태와 무관하게 거둔다(기상 턴 · 모르는 출처는 안 거둔다 - stop_turn.go).
@@ -146,7 +155,25 @@ func (c *chatTurn) stripIfOff(a *App) {
 		a.log.Warn("꺼진 대화의 원문을 지우지 못했다", "reason", "intake_strip")
 		return
 	}
-	writeSettled(c.d, c.rec.Seq, turnSettled{Result: settledOff}, a.now())
+	if writeSettled(c.d, c.rec.Seq, turnSettled{Result: settledOff}, a.now()) == nil {
+		c.indexDrop(a)
+	}
+}
+
+// settleHere 는 네트워크 없이 정해진 정산(쓸 것 없음 · 꺼짐)을 적고 정산 색인에서 뺀다.
+func (c *chatTurn) settleHere(a *App, result string) {
+	settleLocal(c.d, c.rec.Seq, result, a.now())
+	c.indexDrop(a)
+}
+
+// indexDrop 은 접수가 올린 정산 색인 줄을 뺀다(못 빼도 훑기가 결과 파일을 보고 뺀다).
+func (c *chatTurn) indexDrop(a *App) {
+	if !c.indexed {
+		return
+	}
+	if err := openIndexDrop(agentRoot(a.env, homeDir(a.env)), c.rec.Server, c.rec.CC, c.rec.Seq); err == nil {
+		c.indexed = false
+	}
 }
 
 // chatOn · deliveryOn 은 이 대화에서 채팅 답 정산 · 보드 답 전달을 켜는가다.
@@ -182,8 +209,9 @@ type chatPlan struct {
 	enriched bool
 }
 
-// plan 은 보강 · 판정 · 주입 줄을 짓는다. asks 가 없으면(캐시 응답 · 옛 서버 · 대화를 안 물음) 아무것도 안 한다. 판정이 원장에 쓸 것이
-// 없으면 그 자리에서 none 으로 닫고(자식 없음), 있으면 정산 색인에 올린다(훑기가 이것만 읽는다).
+// plan 은 보강 · 판정 · 주입 줄을 짓는다. asks 가 없으면(캐시 응답 · 옛 서버 · 대화를 안 물음) 아무것도 안 한다 - 그 기록은 보강 없는
+// 기록으로 남아 정산자가 귀속한다. 판정이 원장에 쓸 것이 없으면 그 자리에서 none 으로 닫고 색인에서 빼며(자식 없음), 있으면 색인에 둔다
+// (훑기가 이것만 읽는다).
 func (c *chatTurn) plan(a *App, session string, asks *service.NoticeAsks) chatPlan {
 	pl := chatPlan{c: c}
 	if c == nil || asks == nil {
@@ -214,10 +242,10 @@ func (c *chatTurn) plan(a *App, session string, asks *service.NoticeAsks) chatPl
 		pl.enriched = true
 		switch {
 		case !en.Chat:
-			settleLocal(c.d, c.rec.Seq, settledOff, a.now())
+			c.settleHere(a, settledOff)
 		case len(actsOf(en.Match)) == 0:
-			settleLocal(c.d, c.rec.Seq, settledNone, a.now())
-		default:
+			c.settleHere(a, settledNone)
+		case !c.indexed: // 접수 때 못 올렸다(사람 출처의 동작은 접수가 올린다)
 			if err := openIndexAdd(agentRoot(a.env, homeDir(a.env)), c.rec.Server, c.rec.CC, c.rec.Seq); err != nil {
 				a.log.Warn("정산 색인에 못 올렸다", "reason", "index_write")
 			}

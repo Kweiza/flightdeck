@@ -16,3 +16,6 @@ func spawnObserveChild([]string) error {
 func spawnDetached([]string, string) error {
 	return errors.New("이 플랫폼은 분리 자식을 띄우지 않는다")
 }
+
+// processGone 은 이 플랫폼에서 늘 거짓이다(잠금은 turnLockStale 로만 걷는다).
+func processGone(int) bool { return false }

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"syscall"
@@ -43,3 +44,6 @@ func spawnDetached(args []string, dir string) error {
 	}
 	return cmd.Process.Release()
 }
+
+// processGone 은 pid 가 이 기기에 없나다(signal 0 의 ESRCH 만 - EPERM 은 남의 프로세스로 살아 있다). 정산 잠금이 죽은 정산자의 것인지 가른다.
+func processGone(pid int) bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }
