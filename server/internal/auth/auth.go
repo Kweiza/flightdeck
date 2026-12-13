@@ -167,6 +167,9 @@ const (
 	cookieName = `[A-Za-z0-9_.\-]+`
 	cookieWord = `[^\s;,"'\\•]+`
 	cookieEq   = `[ \t]*=[ \t]*[^\s;,"'\\•]*`
+	// cookieExpires 는 값 안에 「, 」가 든 날짜 속성(「; Expires=Wed, 21 Oct 2015 07:28:00 GMT」)이다. 「,」에서 멈추면
+	// 합친 Set-Cookie 의 그 뒤 쌍이 드러나므로 다음 「;」 · 따옴표 · 줄 끝까지 한 값으로 먹는다.
+	cookieExpires = `[ \t]*;[ \t]*(?i:expires)[ \t]*=[^;"'\\\r\n•]*`
 )
 
 // secretKeyPattern 은 비밀 낱말 이름이다: 비밀 낱말 한 마디와 그 뒤 `_` · `-` 로 이은 마디.
@@ -209,7 +212,7 @@ var (
 	// 「SESSION_COOKIE_SECURE=true 로 바꾼다」의 「로」)에서 멈추고, 따옴표 · 백슬래시(감싼 문자열의 닫는 \")도 넘지 않는다. 여는
 	// 따옴표는 남긴다.
 	cookieFieldRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(` + secretFieldCookie +
-		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)(["']?)(` + cookieWord + `(?:` + cookieEq + `)?(?:[ \t]*;[ \t]*` + cookieName +
+		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)(["']?)(` + cookieWord + `(?:` + cookieEq + `)?(?:` + cookieExpires + `|[ \t]*;[ \t]*` + cookieName +
 		`(?:` + cookieEq + `)?|[ \t]*,[ \t]*` + cookieName + cookieEq + `)*)`)
 	// jsonKeyRE 는 따옴표로 감싼 JSON · 사전 키 + `:` 다(붙여 넣은 JSON - {"password":"…"} · {'secret': '…'} · 문자열 안 JSON 의
 	// {\"password\":\"…\"} · 두 겹 이상 이스케이프한 {\\\"password\\\":…}). 따옴표 앞 백슬래시는 몇 개든 받고(값의 겹수는 jsonValueEnd 가
