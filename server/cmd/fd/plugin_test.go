@@ -1334,12 +1334,13 @@ func TestDesignHookTableMatchesHooksJSON(t *testing.T) {
 	rows := map[string]int{}
 	limits := map[string][]string{} // 줄 머리 → 그 줄이 말한 「하네스 제한 N초」의 N
 	limitRe := regexp.MustCompile(`하네스 제한 (\d+)초`)
+	cellSep := regexp.MustCompile(`\s\|\s`)
 	for _, line := range strings.Split(string(body), "\n") {
 		if !strings.HasPrefix(line, "| `") {
 			continue
 		}
 		// 줄 머리 = 이벤트 칸 · matcher 칸(「\|」 는 칸 안의 글자다).
-		cells := regexp.MustCompile(`\s\|\s`).Split(strings.TrimPrefix(line, "| "), 3)
+		cells := cellSep.Split(strings.TrimPrefix(line, "| "), 3)
 		if len(cells) < 3 {
 			t.Fatalf("DESIGN 훅 표의 줄 꼴이 틀렸다: %q", line)
 		}

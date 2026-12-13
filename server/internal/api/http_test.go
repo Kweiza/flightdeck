@@ -483,6 +483,21 @@ func TestSearchJudgmentsTakesManyTerms(t *testing.T) {
 	}
 }
 
+// 대화 표지 색인 몫의 상한(store.SessionCCMaxBytes)을 넘는 cc_session_id 로 세션을 열면 400 key_too_long 이다 - 세션 행을 쓰지 않는다.
+func TestOpenSessionWithAnOverCapCCIs400(t *testing.T) {
+	e := newEnv(t, nil)
+	w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
+		"project": testProject, "project_path": e.repo, "machine_id": "m1", "hostname": "host1",
+		"worktree": e.repo, "cc_session_id": strings.Repeat("c", store.SessionCCMaxBytes+1), "label": "시험 세션",
+	})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("상한을 넘는 cc 로 연 세션이 %d 로 나갔다(400 을 기대): %s", w.Code, w.Body.String())
+	}
+	if ce := errorOf(t, w); ce["code"] != "key_too_long" {
+		t.Fatalf("오류 절이 다르다: %v", ce)
+	}
+}
+
 // TestSearchJudgmentsTooLongIs400 은 원문 바이트 상한을 넘는 검색어가 질의 전에 400 으로 거절되고, 상한과 같은
 // 이벤트 인덱스의 키 상한을 넘는 project 로 세션을 열면 400 이다(store.KeyTooLongError) - 프로젝트를 등록하지도, 감사 원장에 그
 // 값을 남기지도 않는다. ClassifyError 에 갈래가 없으면 같은 거절이 조용히 500 이 된다. 상한까지는 받는다.

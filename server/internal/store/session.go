@@ -60,6 +60,9 @@ func (t *Tx) OpenSessionAs(project, machineID, worktree, ccSessionID, label, har
 			"세션 3중키와 프로젝트는 전부 필요하다(project=%q machine=%q worktree=%q cc_session=%q)",
 			clip(project, 64), clip(machineID, 64), clip(worktree, 200), clip(ccSessionID, 64))
 	}
+	if err := sessionCCRefusal(ccSessionID); err != nil {
+		return model.Session{}, false, err
+	}
 
 	existing, err := sessionByTriple(t.ctx, t.tx, machineID, worktree, ccSessionID)
 	switch {
@@ -449,6 +452,9 @@ func (t *Tx) Rekey(id, ccSessionID string) (model.Session, error) {
 	cc := strings.TrimSpace(ccSessionID)
 	if cc == "" {
 		return model.Session{}, fmt.Errorf("cc_session_id 가 비었다 — 정체 없는 카드를 만들 수 없다")
+	}
+	if err := sessionCCRefusal(cc); err != nil {
+		return model.Session{}, err
 	}
 	res, err := t.tx.ExecContext(t.ctx,
 		`UPDATE session SET cc_session_id = ? WHERE id = ?`, cc, id)

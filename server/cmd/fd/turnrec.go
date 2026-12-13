@@ -31,7 +31,7 @@ import (
 //	<상태>/turns/<서버 이름>/<cc>/<seq>.try          보낸 시도 수와 동작마다 처음 보낸 /act 본문(같은 키 재시도는 같은 바이트 - settle.go)
 //	<상태>/turns/<서버 이름>/<cc>/p-<seq>.json       제시 기록(Stop 이 쓰고 그 자식이 카드를 채운다 - stop_turn.go, 응답을 보여 준 창에 묶임)
 //	<상태>/turns/<서버 이름>/<cc>/s-<seq>.json       Stop 이 자식에게 넘긴 일(연 결정 · 응답 글 - 자식이 끝에 지운다)
-//	<상태>/turns/<서버 이름>/<cc>/<seq>.s4           그 접수의 사람 턴에서 S4 로 이미 한 번 막았다(O_EXCL)
+//	<상태>/turns/<서버 이름>/<cc>/<seq>.s4           그 접수의 사람 턴에서 「[fd 질문 꼴]」로 이미 한 번 막았다(O_EXCL)
 //	<상태>/turns/<서버 이름>/<cc>/ask.json           질문 표지(계측 - 덮어씀, 다음 사람 출처 프롬프트가 지운다)
 //	<상태>/turns/<서버 이름>/<cc>/confirm-<창>.json  아직 확정 안 된 확인 줄(창마다 하나 - 그 창의 다음 사람 출처 프롬프트가 거둔다, 서버
 //	                                                 상태와 무관하게. 창을 모르면 · 옛 판은 confirm.json)
@@ -65,11 +65,12 @@ const (
 	// 토큰을 바꿨거나 권한을 고쳤으면 그때 켜진다). 공용 토큰 배포는 한 시간에 /act 403 한 번을 더 받는다 - 원장 변화 0 이다.
 	turnOffTTL  = time.Hour
 	turnRecordV = 1
-	// presentWaitMax 는 Stop 이 카드를 열 일을 자식에게 넘긴 제시 기록이 카드 연결을 기다리는 상한이다(제시 기록 번호 = Stop 시각부터). 그
-	// 안의 답은 미정산으로 두고 연결된 뒤 정산한다. 넘으면 연결 안 된 제시 기록은 카드 0 으로 읽는다(자식이 죽었거나 카드 열기가 거절됨 -
-	// 일반 지시어는 확정하지 않는다). 자식 기한 settleChildDeadline 을 넘는다.
-	presentWaitMax = settleChildDeadline + 10*time.Second
 )
+
+// presentWaitMax 는 Stop 이 카드를 열 일을 자식에게 넘긴 제시 기록이 카드 연결을 기다리는 상한이다(제시 기록 번호 = Stop 시각부터). 그
+// 안의 답은 미정산으로 두고 연결된 뒤 정산한다. 넘으면 연결 안 된 제시 기록은 카드 0 으로 읽는다(자식이 죽었거나 카드 열기가 거절됨 -
+// 일반 지시어는 확정하지 않는다). 자식 기한 settleChildDeadline 을 넘는다(시작 때의 값 - 시험이 자식 기한을 줄여도 그대로다).
+var presentWaitMax = settleChildDeadline + 10*time.Second
 
 // turnRand 는 접수 번호의 무작위 몫이다(시험이 겹치는 값을 넣어 O_EXCL 을 잰다).
 var turnRand io.Reader = rand.Reader

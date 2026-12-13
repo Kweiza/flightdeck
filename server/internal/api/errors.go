@@ -145,14 +145,15 @@ func ClassifyError(err error) Classified {
 		return c
 	}
 
-	// project · kind 가 이벤트 인덱스의 키 상한보다 길다. 쓰기 전에 거절한 입력 오류라 400 이다(store.eventKeyRefusal).
+	// project · kind 가 이벤트 인덱스의 키 상한보다, 세션의 cc_session_id 가 대화 표지 색인 몫의 상한보다 길다. 쓰기 전에 거절한 입력 오류라
+	// 400 이다(store.eventKeyRefusal · sessionCCRefusal).
 	var longKey *store.KeyTooLongError
 	if errors.As(err, &longKey) {
 		return Classified{
 			Status:   http.StatusBadRequest,
 			Code:     "key_too_long",
 			Message:  longKey.Error(),
-			Guidance: "그 값을 줄여 다시 보내라(project 는 저장소 디렉토리 이름이다).",
+			Guidance: "그 값을 줄여 다시 보내라(project 는 저장소 디렉토리 이름, cc_session_id 는 하네스의 대화 id 다).",
 		}
 	}
 

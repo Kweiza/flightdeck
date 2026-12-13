@@ -982,10 +982,11 @@ the fd hooks open that question as a decision card and record on it the answer t
 「[fd 보드 답 #d…]」, and the ask card closes when that line reaches the conversation - if it does not, the card gets a 「전달 미확인」
 (delivery unconfirmed) chip. When the board and chat give different answers the one settled first stays and the mismatch is recorded
 (the board's [정정] changes it). The session row of the progress screen shows the question that conversation is waiting on, chat answers
-whose card could not be decided, and the person's latest instructions (60 characters after masking).
+whose card could not be decided, and 「최근 소유자 지시」 (the start of prompts the person typed, 60 characters after masking).
 
-- It runs only in sessions a person types into (the human-driven verdict in 「Session doorbell」 above). `-p` · SDK workers are not taken in.
-  Unix only.
+- Sessions whose human-driven verdict (「Session doorbell」 above) is 「no」 (`-p` · SDK workers) are not taken in. A session whose verdict
+  is unknown is taken in too, but opening cards and auto-settling plain-word answers happen only in 「yes」 sessions (the rest become
+  candidates, settled through the confirm line). Unix only.
 - The prompt's original text stays, masked, only in that device's local record; the ledger gets only a 60-character quote cut after masking
   secrets.
 - It turns on only against a server that advertises the capability flags (`/healthz` `asks` · `act_binding` · `chat_answers` · `act_ask_hash` ·

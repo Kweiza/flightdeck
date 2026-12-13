@@ -936,6 +936,14 @@ func (t *Tx) CloseItem(ref model.ItemRef, state model.ItemState, closeReason str
 		return nil, fmt.Errorf("종료 시 선점 반납 실패(project=%q id=%q): %w",
 			clip(project, 64), clip(itemID, 64), err)
 	}
+	// ★ 폐기(dropped)는 그 카드의 열린 보드 답 전달 줄을 이 Tx 로 덮는다(superseded - 받을 대화와 무관하게 전부). 닫는 길(보드 [폐기] ·
+	//   finish(dropped) · 다시 물어 대체하는 닫기)이 모두 여기를 지나므로 한 자리다 - 버린 카드의 답이 물은 대화의 프롬프트에 계속 실리지
+	//   않게. done 은 덮지 않는다: 닫힌 묻기 카드의 줄도 받으면 closed 로 끝난다(judge.DeliveryReceiveStep).
+	if state == model.ItemDropped {
+		if err := t.supersedeOpenDeliveries(project, itemID, 0, closedAt); err != nil {
+			return nil, err
+		}
+	}
 	// 닫기는 처리 흔적이다 - 묶인 세션의 계정 몫은 확인, 나머지는 처리됨(묶인 계정이 없으면 열린 대상 전부). 닫힌 카드의 몫을 먼저 치고
 	// 부모의 닫을 차례 알림(closeTurn)을 그 뒤에 쓴다. by.HeldTurn(finish 의 관문 판정)이 있으면 그 차례의 답은 처리됨으로만 친다 - 이
 	// UPDATE 뒤라 카드가 닫혀 지금 차례를 다시 읽을 수 없어 관문이 잰 값을 받는다.

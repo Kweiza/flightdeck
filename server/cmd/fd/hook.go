@@ -805,7 +805,7 @@ func (a *App) hookStop(ctx context.Context, p HookPayload, perr error, out io.Wr
 		return
 	}
 	// ★ 채팅 답 몫(제시 기록 · 묻기 꼴 · 정산 자식)은 재진입 · 대기 가드 **앞**이다 - 그 턴의 응답도 사람이 보는 글이다. 이 몫은 출력도
-	//   네트워크도 없다(쓰기는 분리 자식). 막음(S4)의 까닭만 돌려주고, 그것은 아래 보통 갈래만 낸다.
+	//   네트워크도 없다(쓰기는 분리 자식). 「[fd 질문 꼴]」 막음의 까닭만 돌려주고, 그것은 아래 보통 갈래만 낸다.
 	a.bindHookCWD(p)
 	s4 := a.stopTurn(p)
 	if p.StopHookActive {
@@ -844,7 +844,7 @@ func (a *App) hookStop(ctx context.Context, p HookPayload, perr error, out io.Wr
 	}
 	// 관측 찌르기는 재진입 · 대기 가드를 지난 이 갈래에서만 - 그 갈래는 위에서 이미 돌아갔다.
 	defer a.pokeObserve("hook:stop")
-	// 처방을 못 받아도(서버 끊김) S4 막음은 낸다 - 그 접수의 막음 표지를 이미 쥐었으므로 안 내면 그 질문은 표지도 막음도 없이 사라진다.
+	// 처방을 못 받아도(서버 끊김) 「[fd 질문 꼴]」 막음은 낸다 - 그 접수의 막음 표지를 이미 쥐었으므로 안 내면 그 질문은 표지도 막음도 없이 사라진다.
 	text, lifecycle := a.stopPrescriptions(ctx, p)
 	var reasons []string
 	if lifecycle != "" {

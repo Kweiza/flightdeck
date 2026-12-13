@@ -179,6 +179,19 @@ func (st *askqState) missSweep() bool {
 // 할 일로 남기면 매 Stop 이 자식을 띄운다.
 const askqSweepTries = 2
 
+// askqAnswerReserve 는 답이 기다리는 질문이 있을 때 대체 뒤에 남기는 답 쓰기 몫이다(자식 기한 settleChildDeadline 안). 대체는 답 **앞**이라
+// (runAskq 의 순서) 대체가 기한을 다 먹으면 답을 못 적는다 - 대체는 best-effort 이고 답은 사람이 고른 것이다.
+const askqAnswerReserve = 8 * time.Second
+
+// askqSweepContext 는 앞 카드 대체의 기한이다: 답이 기다리면(answers) 자식 기한에서 답 몫(askqAnswerReserve)을 뺀 하위 기한, 아니면 자식 기한
+// 그대로다. 하위 기한이 이미 지났으면 곧바로 끝난 ctx 다 - 대체는 스냅숏을 못 읽어 못 한 시도로 세고 답으로 넘어간다.
+func askqSweepContext(ctx context.Context, answers bool) (context.Context, context.CancelFunc) {
+	if dl, ok := ctx.Deadline(); answers && ok {
+		return context.WithDeadline(ctx, dl.Add(-askqAnswerReserve))
+	}
+	return context.WithCancel(ctx)
+}
+
 // 질문 하나의 끝 까닭(askqItemState.Result).
 const (
 	askqYesNo     = "yesno"     // 예/아니오 꼴 - 카드 아님(표지)
@@ -641,8 +654,18 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 		}
 	}
 	if st.sweepDue() && ctx.Err() == nil {
-		if !s.askqSupersede(ctx, d, cc, session, rec, st) {
-			st.missSweep() // 스냅숏을 못 읽었다 - 할 일로 남아(askqWork) 다음 자식이 한 번 더 한다
+		// 답이 기다리는 질문이 있으면 대체는 하위 기한 안에서만 한다(askqAnswerReserve) - 넘으면 못 한 시도로 세고 답으로 넘어간다.
+		answers := false
+		for i, it := range rec.Questions {
+			if is := st.Items[i]; !is.Done && is.Card != "" && it.Answer != nil {
+				answers = true
+			}
+		}
+		sctx, cancel := askqSweepContext(ctx, answers)
+		swept := s.askqSupersede(sctx, d, cc, session, rec, st)
+		cancel()
+		if !swept {
+			st.missSweep() // 스냅숏을 못 읽었다(하위 기한을 넘김 포함) - 할 일로 남아(askqWork) 다음 자식이 한 번 더 한다
 		} else {
 			st.Swept = true
 		}

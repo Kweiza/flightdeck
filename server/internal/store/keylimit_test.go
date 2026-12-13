@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store/pg"
@@ -156,4 +157,59 @@ func TestEventKeysOverTheCapAreRefused(t *testing.T) {
 			t.Fatalf("거절했는데 프로젝트가 %d 개다: %v", projects, err)
 		}
 	})
+}
+
+// 세션 행의 대화 id(cc)는 대화 표지 사건 넷의 payload 를 거쳐 증분 045 의 색인 키가 된다: 상한(SessionCCMaxBytes)까지 채운 cc 는 세션 열기 ·
+// 네 종류의 쓰기를 모두 지나고, 넘는 cc 는 세션 열기 · rekey 가 쓰기 전에 거절한다(KeyTooLongError cc_session_id - API 400). 상한 없이
+// 받아 둔 긴 cc 는 그 색인이 실제로 못 받는다 - 그 거절이 표지 쓰기 · prompt 신호를 막던 것이다.
+func TestSessionCCCapFitsTheMarkIndex(t *testing.T) {
+	ctx := context.Background()
+	s := newPGStore(t, lockTimeout)
+	seed(t, s, "p")
+	cc := incompressible(11, SessionCCMaxBytes)
+	if len(cc) != SessionCCMaxBytes {
+		t.Fatalf("시험 값의 길이가 %d 다", len(cc))
+	}
+	sess, _, err := s.OpenSession(ctx, "p", "m1", "/w/A", cc, "", time.Time{})
+	if err != nil {
+		t.Fatalf("상한까지 채운 cc 로 세션을 못 열었다: %v", err)
+	}
+	now := time.Now()
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		for _, m := range []SessionMark{
+			{Kind: EventSessionAskMark, CC: cc, Seq: 1, Shape: "yesno", Head: "배포할까?"},
+			{Kind: EventSessionUnlinked, CC: cc, Seq: 2, Head: "A로 해", Why: "bare_named"},
+			{Kind: EventSessionHuman, CC: cc, Verdict: "yes", Via: "wrapper"},
+		} {
+			if err := tx.RecordSessionMark("p", sess.ID, m, now); err != nil {
+				return err
+			}
+		}
+		return tx.RecordPromptHead("p", sess.ID, cc, 3, "다음은 B", now)
+	}); err != nil {
+		t.Fatalf("상한까지 채운 cc 의 대화 표지 쓰기가 실패했다: %v", err)
+	}
+
+	over := incompressible(12, SessionCCMaxBytes+1)
+	_, _, err = s.OpenSession(ctx, "p", "m1", "/w/B", over, "", time.Time{})
+	var long *KeyTooLongError
+	if !errors.As(err, &long) || long.Column != "cc_session_id" {
+		t.Fatalf("상한을 넘는 cc 로 세션을 열었다: %v(KeyTooLongError cc_session_id 를 기대)", err)
+	}
+	if _, err := s.Rekey(ctx, sess.ID, over); !errors.As(err, &long) || long.Column != "cc_session_id" {
+		t.Fatalf("상한을 넘는 cc 로 rekey 했다: %v(KeyTooLongError cc_session_id 를 기대)", err)
+	}
+	var sessions int
+	var kept string
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*), max(cc_session_id) FROM session`).Scan(&sessions, &kept); err != nil ||
+		sessions != 1 || kept != cc {
+		t.Fatalf("거절 뒤 세션 %d 개 · cc 바뀜 %v: %v", sessions, kept != cc, err)
+	}
+
+	err = s.Tx(ctx, func(tx *Tx) error {
+		return tx.RecordPromptHead("p", sess.ID, incompressible(13, 2800), 4, "x", now)
+	})
+	if err == nil || !strings.Contains(err.Error(), "index row") {
+		t.Fatalf("상한 없는 긴 cc 를 대화 표지 색인이 받았다(이 상한이 재는 위험이 없다): %v", err)
+	}
 }

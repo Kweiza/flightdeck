@@ -14,13 +14,14 @@ import (
 // 보드 답의 전달 상태(증분 043 의 answer_delivery) - 쓰는 자리와 읽는 자리. 판정(받을 대화 · 상태 옮김)은 judge 의 delivery.go 가 하고,
 // 이 파일은 같은 Tx 에서 줄을 읽고 쓴다.
 //
-// ★ 쓰는 자리는 다섯이다: 고르기 기록과 같은 Tx 의 EnqueueAnswerDelivery, 넘기기(HandAsker)와 같은 Tx 의 reassignDeliveries, 차례 진입
-//   (EnterHumanTurn · 이동의 잇기 carryHumanTurn)과 같은 Tx 의 supersedeOffTurn, 받을 대화의 출력 시도(SetDeliveryEmitted) · 수령
-//   (SetDeliveryReceived - 부르는 쪽이 같은 Tx 에서 카드 닫기까지). 계정 알림의 확인(AckNotification · 흔적 확인)은 이 표를 안 건드린다 - 둘은
-//   독립이다(judge 의 delivery.go 머리).
+// ★ 쓰는 자리는 여섯이다: 고르기 기록과 같은 Tx 의 EnqueueAnswerDelivery, 넘기기(HandAsker)와 같은 Tx 의 reassignDeliveries, 차례 진입
+//   (EnterHumanTurn · 이동의 잇기 carryHumanTurn)과 같은 Tx 의 supersedeOffTurn, 폐기 닫기(CloseItem 의 dropped - 그 카드의 열린 줄 전부),
+//   받을 대화의 출력 시도(SetDeliveryEmitted) · 수령(SetDeliveryReceived - 부르는 쪽이 같은 Tx 에서 카드 닫기까지). 계정 알림의
+//   확인(AckNotification · 흔적 확인)은 이 표를 안 건드린다 - 둘은 독립이다(judge 의 delivery.go 머리).
 // ★ 열린 줄을 덮는(superseded) 자리는 supersedeOpenDeliveries 하나다 - 고르기(새 답이 옛 답을 대신한다 - 받을 대화와 무관하게 전부),
-//   차례 진입(지금 차례가 아닌 줄), 넘기기(넘긴 차례가 아닌 줄)가 남길 차례만 달리 넘겨 같은 것을 부른다. 줄은 한 차례의 한 답에만 묶인다:
-//   다시 묻기 · 정정이 연 새 차례에 옛 답이 배달되거나, 옛 답의 수령이 새 물음 카드를 닫지 않게.
+//   차례 진입(지금 차례가 아닌 줄), 넘기기(넘긴 차례가 아닌 줄), 폐기 닫기(전부 - 버린 카드의 답은 건네지 않는다)가 남길 차례만 달리
+//   넘겨 같은 것을 부른다. 줄은 한 차례의 한 답에만 묶인다: 다시 묻기 · 정정이 연 새 차례에 옛 답이 배달되거나, 옛 답의 수령이 새
+//   물음 카드를 닫지 않게.
 // ★ 상태 옮김 UPDATE 는 문장에 지금 상태 조건을 다시 건다(열린 줄만) - 바뀐 행이 하나가 아니면 Tx 를 되감는다.
 
 // deliveryCols 는 answer_delivery 를 읽는 칸 순서다(scanDelivery 와 짝).

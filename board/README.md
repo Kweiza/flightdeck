@@ -356,9 +356,10 @@ When a session asks a person to choose something in the conversation, the fd hoo
 answer the person types in the conversation on that card (design: DESIGN 「채팅 답」). What the session has to keep is **the shape of the
 question**.
 
-1. **Use the question tool first** (`AskUserQuestion`, 2-4 options). The hook opens a decision card per question (`src:ask-tool`, the
-   recommendation reads 「추천 없음(질문 도구)」 - no recommendation) and records and closes it with the option the person picked. A question
-   whose two options are just yes · no leaves a question mark, not a card.
+1. **Use the question tool first** (`AskUserQuestion`, 2-4 options - the tool's limit; the hook opens questions of 2-9 options as cards).
+   The hook opens a decision card per question (`src:ask-tool`, the recommendation reads 「추천 없음(질문 도구)」 - no recommendation) and
+   records and closes it with the option the person picked. A question whose two options are just yes · no leaves a question mark, not a
+   card.
 2. **If you cannot, ask in chat in decision form.** One line with the choosing question, then two or more numbered options, and 「(추천)」 at
    the end of exactly one recommended option name:
 
@@ -378,7 +379,8 @@ does not `add` that card or copy the chosen answer with `finish`.
 
 **How the person's answer reaches the card.** An answer typed in the conversation (「1」 · 「A로 해」 · 「추천대로」 · 「둘 다 추천대로」) is
 recorded as is only when the previous response showed that question to the person. When it is not certain, the hook puts a confirm line on
-the next prompt:
+**the same prompt** that carried the answer (only an answer deferred while waiting for the previous response's card link, which later
+becomes a candidate, has its line put on the next prompt the person types):
 
     [fd 확인 #c…] q1 를 'A안' 로 적을까요? 그대로면 「예」, 아니면 보기 이름
 
@@ -401,8 +403,10 @@ question mark, not a card (「질문 대기」 on the session row of the progres
 shows 「연결할 카드 미확인 N건」 (chat answers whose card could not be decided) · 「최근 소유자 지시」 (the start of prompts the person typed,
 60 characters after masking) · the human-driven verdict.
 
-**Closing ask cards.** An ask card with an answer does not close by dropping (`finish` dropped) (409 `already_chosen` - below). When the same
-conversation asks the very same question word for word again, the hook closes the unanswered earlier card as 「superseded by <new card>」.
+**Closing ask cards.** An ask card with an answer does not close by a session's drop (`finish` dropped) (409 `already_chosen` - below). A
+person's [폐기] on the board is the person's call and goes through, and it supersedes that card's board-answer delivery line that has not
+arrived yet - 「[fd 보드 답]」 is no longer put on that conversation's next prompt. When the same conversation asks the very same question
+word for word again, the hook closes the unanswered earlier card as 「superseded by <new card>」.
 A question reworded and asked again leaves the earlier card open, so drop a question you abandon with `finish` dropped while it has no answer.
 
 **The original text stays on that device.** The prompt the person typed is kept, masked, only in that device's local record; the ledger

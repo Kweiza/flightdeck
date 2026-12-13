@@ -1333,7 +1333,8 @@ func refuseSpentTurnNote(t *store.Tx, j model.Judgment) error {
 // 굳힐 답이다 - 같은 질문을 다시 물어 앞 카드를 대체하는 닫기(cmd/fd 의 supersedeAsks)가 그 사이 사람이 보드에서 고른 카드나 채팅 답이
 // 후보로 닿은 카드를 「폐기」로 덮지 않게. 물은 차례 조건(expect_turn)은 고르기 · 후보로 바뀌지 않아 이 경합을 못 가른다. 후보는 지금 차례
 // (사람 차례 진입 id - 정정 · 다시 묻기로 바뀐다)의 것만 센다 - 지난 차례의 후보는 승격도 못 하는 낡은 기록이다. 작업 카드 · done 마무리는
-// 그대로다. 순수하지 않다(잠금 안 읽기).
+// 그대로다. 이 거절은 세션의 finish 만이다 - 사람의 보드 [폐기](DropItem)는 사람 판단이라 지나고, 닫기(store.CloseItem 의 dropped)가 그
+// 카드의 열린 전달 줄을 같은 Tx 로 덮는다. 순수하지 않다(잠금 안 읽기).
 func refuseDroppingAnsweredAsk(t *store.Tx, in FinishInput) error {
 	if in.Outcome != model.ItemDropped {
 		return nil

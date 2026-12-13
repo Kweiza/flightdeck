@@ -647,6 +647,37 @@ func TestAskToolSupersedesBeforeTheAnswerClosesTheNewCard(t *testing.T) {
 	}
 }
 
+// 작음(대체가 기한을 먹음): 대체는 답 앞이라, 답이 기다리는 질문이 있으면 대체는 자식 기한에서 답 몫(askqAnswerReserve)을 뺀 하위 기한 안에서만
+// 한다. 대체 몫이 모자라면(여기서는 0) 못 한 시도로 세고(다음 자식이 다시 한다) 답은 그대로 적는다 - 사람이 고른 답이 best-effort 인 대체
+// 뒤에서 기한을 잃지 않는다.
+func TestAskToolAnswersWhenTheSupersedeEatsTheDeadline(t *testing.T) {
+	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
+	r := newAskqRig(t)
+	r.pickCloses = true
+	r.askq("toolu_first", qs, nil) // Esc 취소 - Post 없음
+	r.runChild(r.askqChildren()[0])
+	second := askToolID(chatCC, "toolu_second", 0)
+	r.askq("toolu_second", qs, map[string]string{"배포 방식을 고르세요": "느린 길"}) // Pre 자식은 못 돌았다 - Post 자식이 열고 답한다
+	// 대체의 닫기(앞 카드 finish)가 선다 - 대체가 하위 기한 없이 돌면 그 요청이 자식 기한을 다 먹고 답을 못 적는다. 자식 기한은 답 몫
+	// (askqAnswerReserve)보다 짧게 둔다 - 대체 몫이 없으니 고친 길은 대체를 보내지도 않는다.
+	hold := make(chan struct{})
+	r.mu.Lock()
+	r.gates = map[string]chan struct{}{"POST /finish": hold}
+	r.mu.Unlock()
+	t.Cleanup(func() { close(hold) })
+	old := settleChildDeadline
+	settleChildDeadline = 3 * time.Second
+	t.Cleanup(func() { settleChildDeadline = old })
+	kids := r.askqChildren()
+	r.runChild(kids[len(kids)-1])
+	if len(r.actsTo(second)) != 1 || !r.cardClosed[second] {
+		t.Fatalf("대체가 기한을 먹은 뒤 새 카드 /act %d · 닫힘 %v - 답을 적어야 한다", len(r.actsTo(second)), r.cardClosed[second])
+	}
+	if st := r.askqState("toolu_second"); st.Swept || st.SweepMiss != 1 || len(r.finishes) != 0 {
+		t.Fatalf("하위 기한을 넘긴 대체 뒤 상태 %+v · 닫음 %v - 못 한 시도 하나여야 한다", st, r.finishes)
+	}
+}
+
 // 작음(빈 자식): 대체가 남은 일인데 자식이 대체까지 못 가면(서버가 꺼짐 · 세션 좌표를 못 얻음 · 이 대화의 채팅 답이 꺼짐) 그것도 못 한 시도로
 // 센다 - askqSweepTries 에 닿으면 남은 일이 아니어서 매 Stop 이 할 일 없는 자식을 띄우지 않는다.
 func TestAskToolCountsAChildThatCannotReachTheSupersede(t *testing.T) {

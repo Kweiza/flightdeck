@@ -43,7 +43,7 @@ type DeliveryResult struct {
 const (
 	CodeDeliveryForbidden  = "delivery_forbidden"  // 403 - 대화 증명이 안 선다(기기 토큰 아님 · 남의 세션 행 · 지난 cc)
 	CodeDeliveryNotFound   = "not_found"           // 404 - 없는 줄 · 남의 대화 몫 줄
-	CodeDeliverySuperseded = "delivery_superseded" // 409 - 받을 대화가 바뀐 · 새 답이 덮은 · 지난 차례 줄의 수령
+	CodeDeliverySuperseded = "delivery_superseded" // 409 - 받을 대화가 바뀐 · 새 답이 덮은 · 폐기한 카드 · 지난 차례 줄의 수령
 	CodeDeliveryBadInput   = "bad_delivery"        // 400 - 보고하는 대화 칸이 없다 · 수령 근거 꼴이 아니다
 )
 
@@ -149,7 +149,7 @@ func (s *Service) deliveryReceiveTx(t *store.Tx, p auth.Principal, in DeliveryIn
 	step := judge.DeliveryReceiveStep(d.State, d.Turn == open.Turn, board.ClosesOnChatAnswer(it.Labels), it.State.Closed(), held)
 	if step.Superseded {
 		return &DeliveryRefusedError{Status: http.StatusConflict, Code: CodeDeliverySuperseded,
-			Reason:   "받을 대화가 바뀌었거나 같은 카드의 새 답 · 새 차례가 덮은 줄이다",
+			Reason:   "받을 대화가 바뀌었거나 같은 카드의 새 답 · 새 차례 · 폐기가 덮은 줄이다",
 			Guidance: "이 줄의 출력을 멈춰라 - 지금 받을 몫은 notices 의 asks.deliveries 에 있다."}
 	}
 	out.Unchanged = step.Unchanged

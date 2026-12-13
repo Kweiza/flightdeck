@@ -50,12 +50,15 @@ import (
 //   「연결할 카드 미확인」으로 닫는다.
 
 const (
-	settleChildDeadline = 20 * time.Second // 분리 자식 한 번의 기한(프로세스 시작부터)
-	sweepMax            = 8                // 훑기 한 번에 정산하는 기록 수 · 보내는 전달 보고 줄 수(따로 센다)
-	sweepBudget         = 5 * time.Second  // 훑기 한 번의 상한
-	settleTriesMax      = 6                // 한 기록의 /act 시도 상한(결과 모름이 되풀이되면 unknown 으로 닫는다)
-	settleRetryAge      = 24 * time.Hour   // 결과 모름 재시도를 이어 가는 접수 뒤 나이(그 뒤의 물음은 대개 다른 차례다)
+	sweepMax       = 8               // 훑기 한 번에 정산하는 기록 수 · 보내는 전달 보고 줄 수(따로 센다)
+	sweepBudget    = 5 * time.Second // 훑기 한 번의 상한
+	settleTriesMax = 6               // 한 기록의 /act 시도 상한(결과 모름이 되풀이되면 unknown 으로 닫는다)
+	settleRetryAge = 24 * time.Hour  // 결과 모름 재시도를 이어 가는 접수 뒤 나이(그 뒤의 물음은 대개 다른 차례다)
 )
+
+// settleChildDeadline 은 분리 자식 한 번의 기한이다(프로세스 시작부터). 변수인 것은 시험이 기한이 모자란 갈래(질문 도구의 대체가 답 몫을
+// 먹는 길 - askqAnswerReserve)를 20초를 기다리지 않고 재게 하려는 것뿐이다 - 제품 코드는 바꾸지 않는다.
+var settleChildDeadline = 20 * time.Second
 
 // sweepAge 는 훑기가 집는 미정산 기록 · 보강 없는 기록을 귀속하는 접수 뒤 나이다(진행 중인 대화의 몫을 안 빼앗는다 - UPS 예산
 // userPromptBudget 을 넉넉히 넘는다). 변수인 것은 실제 바이너리로 도는 출시 관문 시험(settle_gate_test.go)이 30초를 기다리지 않게 하려는

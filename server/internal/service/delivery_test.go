@@ -655,3 +655,61 @@ func TestDeliveryReportIdempotentInTheTx(t *testing.T) {
 		t.Fatalf("같은 키의 수령 재시도 %+v %v - 첫 응답(unchanged 아님) 재생이어야 한다", re, err)
 	}
 }
+
+// 카드가 dropped 로 닫히는 길은 그 카드의 열린 전달 줄을 같은 Tx 로 덮는다: 보드에서 고른 답이 전달을 기다리는 묻기 카드를 사람이 보드
+// [폐기]로 닫으면(세션의 finish(dropped) 거절과 달리 통과한다 - 사람 판단) 그 줄은 superseded 이고, 물은 대화의 asks.deliveries 에서 빠져
+// 다음 프롬프트에 「[fd 보드 답]」이 안 실린다. 늦은 수령은 409 delivery_superseded, 출력 시도는 쓰기 0 이다. 세션의 finish(dropped)로
+// 닫는 작업 카드도 같다. done 으로 닫은 카드의 줄은 그대로 열려 있다(받으면 closed - 지금 규칙).
+func TestDroppingACardSupersedesItsOpenDelivery(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCardLabeled(t, "ask", proj, board.SrcChatAsk)
+	f.askCard(t, "p", "work", proj)
+	f.askCard(t, "p", "kept", proj)
+	f.beat(t, proj)
+	for _, id := range []string{"ask", "work", "kept"} {
+		f.chooseOn(t, "p", id, "가")
+	}
+	ask, work, kept := oneDelivery(t, f.st, "ask"), oneDelivery(t, f.st, "work"), oneDelivery(t, f.st, "kept")
+	if a := f.s.NoticeAsks(ownerDevice(), proj, "cc-p"); len(a.Deliveries) != 3 {
+		t.Fatalf("전제: 세 카드의 답이 물은 대화에 실려야 한다 %v", deliveryIDs(a))
+	}
+
+	if _, err := f.s.DropItem(ctx(), DropInput{Project: "p", ItemID: "ask", Reason: "필요 없어졌다", ExpectedState: "open"}); err != nil {
+		t.Fatalf("보드 [폐기]: %v", err)
+	}
+	if it := f.itemOf(t, "ask"); it.State != model.ItemDropped {
+		t.Fatalf("보드 [폐기] 뒤 묻기 카드 %s, want dropped", it.State)
+	}
+	if got := oneDelivery(t, f.st, "ask"); got.id != ask.id || got.state != judge.DeliverySuperseded {
+		t.Fatalf("보드 [폐기] 뒤 전달 줄 %+v, want %s superseded", got, ask.id)
+	}
+	if a := f.s.NoticeAsks(ownerDevice(), proj, "cc-p"); slices.Contains(deliveryIDs(a), ask.id) {
+		t.Fatalf("폐기한 카드의 답이 아직 물은 대화에 실린다 %v", deliveryIDs(a))
+	}
+	_, err := deliveryReceived(f.s, ownerDevice(), deliveryIn(ask.id, proj, "cc-p"))
+	asDeliveryRefusal(t, "폐기한 카드 줄의 늦은 수령", err, CodeDeliverySuperseded)
+	if out, err := deliveryEmitted(f.s, ownerDevice(), deliveryIn(ask.id, proj, "cc-p")); err != nil || !out.Unchanged ||
+		out.Delivery.State != judge.DeliverySuperseded {
+		t.Fatalf("폐기한 카드 줄의 출력 시도 %+v %v, want unchanged superseded", out, err)
+	}
+
+	if _, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: proj, ItemID: "work", Outcome: model.ItemDropped, Title: "t",
+		Body: "버린다", CloseReason: "뜻을 잃었다"}); err != nil {
+		t.Fatalf("작업 카드의 finish(dropped): %v", err)
+	}
+	if got := oneDelivery(t, f.st, "work"); got.id != work.id || got.state != judge.DeliverySuperseded {
+		t.Fatalf("finish(dropped) 뒤 전달 줄 %+v, want %s superseded", got, work.id)
+	}
+
+	if _, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: proj, ItemID: "kept", Outcome: model.ItemDone, Title: "t",
+		Body: "끝냈다"}); err != nil {
+		t.Fatalf("작업 카드의 finish(done): %v", err)
+	}
+	if got := oneDelivery(t, f.st, "kept"); got != kept {
+		t.Fatalf("done 마무리가 전달 줄을 바꿨다 %+v → %+v", kept, got)
+	}
+	if a := f.s.NoticeAsks(ownerDevice(), proj, "cc-p"); !slices.Equal(deliveryIDs(a), []string{kept.id}) {
+		t.Fatalf("마무리 뒤 물은 대화의 deliveries %v, want [%s]", deliveryIDs(a), kept.id)
+	}
+}

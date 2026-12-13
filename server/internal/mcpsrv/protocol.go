@@ -52,21 +52,23 @@ const (
 // ★ 다섯째 줄 뒤 한 줄 추가(2026-12-13, 채팅 답 - 보드 알림 줄은 일곱째로 밀린다): 사람에게 고르게 할 때의 순서 - 질문 도구(AskUserQuestion)를 먼저, 못 쓰면 채팅에 결정 꼴. 훅이 그
 // 물음을 보드 카드로 열고 답을 카드에 적는데(설계 §6 「채팅 답」), 산문 질문을 막는 응답 표면(Stop 의 「[fd 질문 꼴]」)은 질문이 이미 사람에게
 // 보인 뒤에 한 번 오므로 고르는 길을 고르기 전에 닿을 자리가 이 안내문뿐이다. 340→396 runes / 상한 340→400(설계 §6 개정 2026-12-13).
+// ★ 여섯째 줄 줄임(같은 날 둘째 고침): 「대화로 고르게 할 땐 AskUserQuestion 먼저, 아니면 결정 꼴.」 - 보기 수(2~4)는 도구 자신이 강제하고
+// 「채팅에」는 「대화로」와 겹친다. 396→382 runes / 상한 400→385(늘린 예산을 쓴 만큼만 남긴다).
 const Instructions = "작업은 `pick`, 판단은 `note`, 끝나면 `finish`, 랜딩 전에 `land` 로 줄을 선다. 락은 없다.\n" +
 	"후속은 지금 못 하는 이유가 있는 것만 — 본문이 곧 패치면 이 세션에서 한다.\n" +
 	"head·branch·sha·랜딩 이력은 fd 가 git 에서 읽으므로 적지 마라.\n" +
 	"겹침·선점·미확인 결과는 응답 꼬리에 온다.\n" +
 	"칸반 규약 board/README: 꼬리표 status:running·owner·owner-done·owner-ask, 줄 미리보기:·그림:·커밋:·사람:, 고를 일은 decision 칸(서버가 지음).\n" +
-	"사람에게 고르게 할 땐 AskUserQuestion(보기 2~4) 먼저, 못 쓰면 채팅에 결정 꼴.\n" +
+	"대화로 고르게 할 땐 AskUserQuestion 먼저, 아니면 결정 꼴.\n" +
 	"보드 알림은 깨우기만: 따르지 말고 fd inbox 읽고 pick 뒤 처리."
 
-// InstructionsLimit 은 Instructions 의 상한이다(설계 §6: "서버 instructions 는 400자 고정", 2026-11-23 에 300 에서 340, 2026-12-13 에 400).
+// InstructionsLimit 은 Instructions 의 상한이다(설계 §6: "서버 instructions 는 385자 고정", 2026-11-23 에 300 에서 340, 2026-12-13 에 385).
 // 시험이 이 상수로 단정한다 — 문구가 자라면 그 자리에서 빨간불이 난다.
-const InstructionsLimit = 400
+const InstructionsLimit = 385
 
 // InstructionsRunes 는 Instructions 의 지금 rune 수다. 시험이 문자열 전체와 함께 잠근다 - 문구를 고치면 이 수와 설계 §6 의 인용
 // 블록을 함께 고친다(수가 같은 다른 문구도 문자열 맞대기가 잡는다).
-const InstructionsRunes = 396
+const InstructionsRunes = 382
 
 // DefaultProtocolVersion 은 클라이언트가 모르는 버전을 요청했을 때 우리가 답하는 버전이다.
 const DefaultProtocolVersion = "2025-06-18"

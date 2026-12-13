@@ -12,7 +12,7 @@ const (
 	DeliveryEmitted    = "emitted"    // 받을 대화의 훅이 출력을 시도했다(수령은 모름)
 	DeliveryReceived   = "received"   // 받을 대화가 받았다
 	DeliveryClosed     = "closed"     // 받았고 묻기 카드가 닫혔다(받기와 같은 Tx)
-	DeliverySuperseded = "superseded" // 받을 대화가 바뀌었거나(넘기기) 같은 카드의 새 답 · 새 차례(다시 묻기 · 정정)가 덮었다
+	DeliverySuperseded = "superseded" // 받을 대화가 바뀌었거나(넘기기) 같은 카드의 새 답 · 새 차례(다시 묻기 · 정정)가 덮었거나 카드를 폐기했다
 )
 
 // 수령 근거(answer_delivery.receipt)다.
