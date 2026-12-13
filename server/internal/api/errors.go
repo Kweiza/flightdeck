@@ -267,6 +267,12 @@ func ClassifyError(err error) Classified {
 	}
 
 	// 보드 답 전달 보고(service.DeliveryEmitted · DeliveryReceived)의 거절. 모두 아무것도 쓰기 전이다. 상태 · 코드는 서비스가 정한 것 그대로다.
+	// 대화 표지 쓰기(service.RecordSessionMark)의 거절 - 꼴 400 · 대화 바뀜 409. 모두 아무것도 쓰기 전이다.
+	var markRefused *service.SessionMarkRefusedError
+	if errors.As(err, &markRefused) {
+		return Classified{Status: markRefused.Status, Code: markRefused.Code, Message: markRefused.Error(), Guidance: markRefused.Guidance}
+	}
+
 	var delivery *service.DeliveryRefusedError
 	if errors.As(err, &delivery) {
 		return Classified{Status: delivery.Status, Code: delivery.Code, Message: delivery.Error(), Guidance: delivery.Guidance}

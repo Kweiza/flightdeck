@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -70,25 +71,105 @@ func (t *Tx) RecordAnswerCandidate(project, itemID, session string, c AnswerCand
 
 // currentCandidateSQL 은 카드의 차례 진입 id 뒤 마지막 후보 기록이다(event_answer_candidate_by_item 의 범위 끝 한 행 - kind 는 글자 그대로,
 // 023 의 ★).
-const currentCandidateSQL = `SELECT payload FROM event
+const currentCandidateSQL = `SELECT payload, at FROM event
 	WHERE project = ? AND kind = 'item.answer_candidate' AND (payload::json ->> 'item') = ? AND id > ?
 	ORDER BY id DESC LIMIT 1`
 
 // CurrentCandidate 는 카드의 차례 turn(사람 차례 진입 id) 뒤의 마지막 후보 토큰이다. 없으면 빈 글이다. 기록의 토큰 칸을 못 읽으면 빈 글이다 -
 // 못 읽은 후보로 승격을 세우지 않는다(요청의 토큰과 맞지 않아 candidate_stale 로 접힌다). 읽기 오류는 오류다.
 func (t *Tx) CurrentCandidate(project, itemID string, turn int64) (string, error) {
-	var payload string
-	switch err := t.tx.QueryRowContext(t.ctx, currentCandidateSQL, project, itemID, turn).Scan(&payload); {
+	c, err := currentCandidateIn(t.ctx, t.tx, project, itemID, turn)
+	if err != nil || c == nil {
+		return "", err
+	}
+	return c.Token, nil
+}
+
+// CandidateFact 는 보드가 그리는 카드의 「지금 후보」다: 토큰(확인 줄 · [이대로 확정]이 싣는 이름표 - 비밀이 아니다), 후보 보기(고른 답의
+// 열쇠 - board.ChoiceKey), 가린 인용, 때. 어느 대화가 남겼는지(기계 · cc)는 싣지 않는다.
+type CandidateFact struct {
+	Token  string    `json:"token"`
+	Choice string    `json:"choice"`
+	Quote  string    `json:"quote"`
+	At     time.Time `json:"at"`
+}
+
+// currentCandidateIn 은 카드의 차례 turn 뒤 마지막 후보 기록이다(사람 동작의 대조 · 보드의 그림이 같은 문장 · 같은 판정). 없거나 토큰 칸을
+// 못 읽으면 nil 이다. 읽기 오류는 오류다.
+func currentCandidateIn(ctx context.Context, r Reader, project, itemID string, turn int64) (*CandidateFact, error) {
+	var payload, at string
+	switch err := r.QueryRowContext(ctx, currentCandidateSQL, project, itemID, turn).Scan(&payload, &at); {
 	case errors.Is(err, sql.ErrNoRows):
-		return "", nil
+		return nil, nil
 	case err != nil:
-		return "", fmt.Errorf("지금 후보 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+		return nil, fmt.Errorf("지금 후보 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}
 	tok, ok, err := payloadTopString(payload, "token")
 	if err != nil || !ok || !judge.CandidateTokenOK(tok) {
-		return "", nil
+		return nil, nil
 	}
-	return tok, nil
+	c := &CandidateFact{Token: tok}
+	c.Choice, _, _ = payloadTopString(payload, "choice")
+	c.Quote, _, _ = payloadTopString(payload, "quote")
+	c.At, _ = parseStamp(at)
+	return c, nil
+}
+
+// ConflictFact 는 보드가 그리는 카드의 「답 엇갈림」이다: 이미 확정된 값과 그 출처, 늦게 온 다른 답과 그 출처, 가린 인용, 때. 대화 좌표(기계 ·
+// cc)는 싣지 않는다.
+type ConflictFact struct {
+	Kept    string    `json:"kept"`
+	KeptVia string    `json:"kept_via"`
+	Late    string    `json:"late"`
+	LateVia string    `json:"late_via"`
+	Quote   string    `json:"quote"`
+	At      time.Time `json:"at"`
+}
+
+// answerConflictSQL 은 카드의 차례 진입 id 뒤 마지막 엇갈림 기록이다(증분 045 의 event_answer_conflict_by_item 범위 끝 한 행 - kind 는 글자
+// 그대로). 정정(새 차례 진입)이 들어가면 앞 차례의 엇갈림은 범위 밖이 된다.
+const answerConflictSQL = `SELECT at, payload FROM event
+	WHERE project = ? AND kind = 'item.answer_conflict' AND (payload::json ->> 'item') = ? AND id > ?
+	ORDER BY id DESC LIMIT 1`
+
+// AnswerFacts 는 카드 상세의 채팅 답 칸이다(지금 차례의 후보 · 엇갈림 - 없으면 null).
+type AnswerFacts struct {
+	Candidate *CandidateFact `json:"candidate"`
+	Conflict  *ConflictFact  `json:"conflict"`
+}
+
+// AnswerFactsOf 는 카드의 차례 turn(사람 차례 진입 id - 상세 표지의 view.turn) 뒤의 후보 · 엇갈림이다. turn 이 0 이면(차례 없음) 둘 다 없다.
+// 읽기 오류는 오류다(화면은 「못 읽음」 - 「없음」이 아니다).
+func (s *Store) AnswerFactsOf(ctx context.Context, project, itemID string, turn int64) (AnswerFacts, error) {
+	var out AnswerFacts
+	if turn <= 0 {
+		return out, nil
+	}
+	c, err := currentCandidateIn(ctx, s.db, project, itemID, turn)
+	if err != nil {
+		return AnswerFacts{}, err
+	}
+	out.Candidate = c
+	var at, payload string
+	switch err := s.db.QueryRowContext(ctx, answerConflictSQL, project, itemID, turn).Scan(&at, &payload); {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return AnswerFacts{}, fmt.Errorf("답 엇갈림 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	default:
+		var p struct {
+			Kept    string `json:"kept"`
+			KeptVia string `json:"kept_via"`
+			Late    string `json:"late"`
+			LateVia string `json:"late_via"`
+			Quote   string `json:"quote"`
+		}
+		if json.Unmarshal([]byte(payload), &p) == nil && p.Late != "" {
+			f := &ConflictFact{Kept: p.Kept, KeptVia: p.KeptVia, Late: p.Late, LateVia: p.LateVia, Quote: p.Quote}
+			f.At, _ = parseStamp(at)
+			out.Conflict = f
+		}
+	}
+	return out, nil
 }
 
 // EventSessionPromptHead 는 사람이 친 프롬프트 앞부분 한 줄이다(보드 세션 카드의 「최근 소유자 지시」). 세션 신호(session.beat - 같은 종류의

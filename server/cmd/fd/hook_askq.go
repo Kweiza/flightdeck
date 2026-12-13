@@ -282,7 +282,13 @@ func (a *App) hookAskTool(raw []byte, p HookPayload) {
 		caps, capsOK = readCaps(root, now)
 		root.close()
 	}
+	spawn := func() { a.spawnSettleArgs([]string{"--server", server, "--cc", cc, "--askq", in.ToolUseID}, p.CWD) }
+	// 카드가 없어도 방금 적은 질문 표지는 서버로 올라가야 한다 - 같은 자식이 기록 없이 표지만 올린다(session_marks.go).
+	marks := marksPending(d, caps, capsOK, rec.Endpoint)
 	if capsOK && !caps.askTool() || turnOff(d, "chat", now) {
+		if marks {
+			spawn()
+		}
 		return // 아는 서버가 질문 도구 꼴을 모른다 · 이 대화의 채팅 답이 꺼졌다 - 카드도 기록도 없다(표지는 위에서 이미)
 	}
 	rec.Cards = rec.Human == judge.HumanYes && slices.ContainsFunc(rec.Questions, func(it askqItem) bool {
@@ -290,16 +296,19 @@ func (a *App) hookAskTool(raw []byte, p HookPayload) {
 		return why == ""
 	})
 	if !rec.Cards {
+		if marks {
+			spawn()
+		}
 		return
 	}
 	if err := writeTurnJSON(d, name, rec); err != nil {
 		a.log.Warn("질문 도구 훅: 질문 기록을 못 적었다", "reason", "askq_write")
 		return
 	}
-	a.spawnSettleArgs([]string{"--server", server, "--cc", cc, "--askq", in.ToolUseID}, p.CWD)
+	spawn()
 }
 
-// askqMark 는 Pre 의 예/아니오 질문 표지다(R3 의 질문 표지 ask.json - 대화당 하나, 덮어씀). 번호 자리에 이 호출의 tool_use_id 를 적는다 -
+// askqMark 는 Pre 의 예/아니오 질문 표지다(채팅 질문 표지와 같은 ask.json - 대화당 하나, 덮어씀, 정산 자식이 보드 세션 줄로 올린다). 번호 자리에 이 호출의 tool_use_id 를 적는다 -
 // Post 가 제 표지만 지운다(카드 없는 호출은 질문 기록을 안 남기므로 기록의 번호로 맞대지 않는다).
 func (a *App) askqMark(d *privDir, rec askqRecord, now time.Time) {
 	for _, it := range rec.Questions {

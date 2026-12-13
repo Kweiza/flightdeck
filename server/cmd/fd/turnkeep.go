@@ -429,7 +429,7 @@ func pruneConv(d *privDir, now time.Time) int {
 				rm(n)
 			}
 		case strings.HasPrefix(n, "n-") || strings.HasPrefix(n, deferredConfirmPrefix) || strings.HasPrefix(n, unlinkedPrefix) || strings.HasSuffix(n, ".emit") ||
-			strings.HasSuffix(n, ".off") || n == askMarkFile || isConfirmName(n):
+			strings.HasSuffix(n, ".off") || n == askMarkFile || n == marksSentFile || isConfirmName(n):
 			if age >= turnKeepAge {
 				rm(n)
 			}

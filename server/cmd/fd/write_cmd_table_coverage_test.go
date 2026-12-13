@@ -523,6 +523,8 @@ var knownCliDoWrites = map[string]cliDoException{
 		"안 쓴다: 다시 보내기는 로컬 접수 기록(settled 없음 · 훑기)이 맡고, 큐로 재생하면 그 사이 바뀐 카드에 낡은 기대값을 민다."},
 	"postDelivery": {"보드 답 전달 보고(emitted · received)다. postAct 와 같은 까닭이다 - 키가 (전달 id · 접수 순번)에서 낸 고정 값이고, " +
 		"다시 보내기는 로컬 출력 기록(.emit)이 맡는다."},
+	"postMark": {"대화 표지 올리기(질문 · 미확인 · 사람 손)다. postAct 와 같은 까닭이다 - 키가 (세션 · 대화 · 종류 · 표지 이름)에서 낸 고정 " +
+		"값이고, 다시 보내기는 로컬 올린 상태(marks-sent.json)가 맡는다."},
 }
 
 // TestCliDoWriteCallsAreKnownAndJustified 는 I-4 를 잰다: a.cli.do 로 직접 나가는 서버

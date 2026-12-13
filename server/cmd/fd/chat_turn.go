@@ -84,7 +84,7 @@ func (a *App) intakePrompt(p HookPayload) *chatTurn {
 	human := a.human().Verdict.Verdict
 	origin := judge.PromptOrigin(p.Prompt, judge.OriginHint{Received: true, Human: human})
 	c.rec = newIntake(p.Prompt, cc, server, now, origin, human, p.TranscriptPath)
-	c.rec.Window, c.rec.Endpoint = turnWindowOf(a), endpointPrint(a.cli.Endpoint)
+	c.rec.Window, c.rec.Endpoint, c.rec.HumanVia = turnWindowOf(a), endpointPrint(a.cli.Endpoint), a.human().Verdict.Via
 	if chatKnownOff {
 		c.rec.Text, c.rec.Truncated, c.rec.NoText = "", false, true
 	}
@@ -404,7 +404,8 @@ func (pl chatPlan) spawn(a *App, cwd string) {
 	if pl.c == nil || !pl.enriched {
 		return
 	}
-	if !convWork(pl.c.d) && !openIndexDue(agentRoot(a.env, homeDir(a.env)), pl.c.rec.Server, a.now()) {
+	if !convWork(pl.c.d) && !openIndexDue(agentRoot(a.env, homeDir(a.env)), pl.c.rec.Server, a.now()) &&
+		!marksPending(pl.c.d, pl.c.caps, pl.c.capsOK, pl.c.rec.Endpoint) {
 		return
 	}
 	a.spawnSettle(pl.c.rec.Server, pl.c.rec.CC, pl.c.rec.Seq, cwd)

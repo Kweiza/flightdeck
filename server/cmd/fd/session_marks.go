@@ -1,0 +1,243 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/service"
+)
+
+// 대화 표지 올리기 - 훅이 대화 폴더에 남긴 로컬 표지 셋을 보드 세션 줄로 올리는 **길 하나**다(서버: POST /sessions/{id}/signals 의 표지
+// kind, service.RecordSessionMark).
+//   - 질문 표지(ask.json - Stop 의 예/아니오 · 산문 질문, 질문 도구 Pre 의 예/아니오 질문). 대화마다 하나라 다른 표지로 덮이면 새것을 올리고,
+//     파일이 없어지면(다음 사람 출처 프롬프트가 지움 · Post 가 제 표지를 지움) 지움(cleared)을 올린다.
+//   - 연결할 카드 미확인(u-<번호>.json - 정산 · 만료가 남긴 것). 번호마다 한 번.
+//   - 사람 손 판정(마지막 접수의 human · human_via). 바뀔 때만.
+//
+// ★ 새 훅 경로를 두지 않는다: 표지를 쓰는 자리(markAsk · writeUnlinked · intakePrompt)는 로컬 파일만 쓰고, 올리기는 그 대화의 정산 자식
+//   (UPS · Stop · 질문 도구 - runSettle)이 끝에 이 함수 하나로 한다. 훅은 올릴 것이 있을 때 자식을 띄울지만 잰다(marksPending).
+// ★ 올린 상태는 marks-sent.json 하나다(표지 잠금 아래 읽고-보내고-쓰기). 보낸 뒤 상태를 못 쓰면 다음 자식이 다시 보낸다 - 같은 표지의 사건이
+//   둘이어도 화면은 마지막 것 · 접수 번호로 겹침 없이 세므로 무해하다. 요청은 표지마다 고정 멱등 키라 결과 모름 뒤 재시도는 첫 응답을 받는다.
+// ★ 같은 지문(endpointPrint)의 실행만 올린다 - FD_URL · FD_TOKEN 을 덮은 셸의 자식이 남의 표지를 다른 서버로 보내지 않게. 지문이 없는 옛 판
+//   표지는 올리지 않는다.
+// ★ 대기 턴 · 재진입 Stop 의 질문 표지는 올리지 않는다(markShown - 정밀도 · 재현 합격선 전, 계측만). 그런 표지가 덮어쓴 동안은 서버의 앞
+//   표지를 그대로 둔다(지우지도 않는다).
+// ★ 자기 대화만 올린다(세션은 그 대화로 연다 - settler.openSession). 다른 대화의 표지(훑기가 남긴 만료 표지)는 그 대화의 다음 자식이 올린다.
+
+// marksSentFile 은 올린 상태 파일이다(대화 폴더 - turnKeepAge 뒤 가지치기).
+const marksSentFile = "marks-sent.json"
+
+// marksLock 은 표지 올리기 잠금 이름이다(<이름>.lock).
+const marksLock = "marks"
+
+// marksUnlinkedMax 는 한 번에 올리는 미확인 표지 수다(나머지는 다음 자식).
+const marksUnlinkedMax = 8
+
+// marksSent 는 올린 상태다. Ask 는 올린 질문 표지의 번호(빈 글 = 올린 표지 없음 · 지움을 올렸다), Unlinked 는 올린 미확인 표지 번호,
+// Human 은 올린 사람 손 판정(verdict/via)이다.
+type marksSent struct {
+	V        int      `json:"v"`
+	Ask      string   `json:"ask,omitempty"`
+	Unlinked []string `json:"unlinked,omitempty"`
+	Human    string   `json:"human,omitempty"`
+}
+
+// markWork 는 이번에 올릴 것이다.
+type markWork struct {
+	ask      *askMark
+	clear    bool
+	unlinked []unlinkedMark
+	human    string // verdict/via
+}
+
+func (w markWork) empty() bool {
+	return w.ask == nil && !w.clear && len(w.unlinked) == 0 && w.human == ""
+}
+
+// markShown 은 질문 표지를 보드에 올리는가다: 보통 턴 Stop 과 질문 도구의 표지만(대기 턴 · 재진입은 계측만).
+func markShown(m askMark) bool { return m.Turn == stopTurnNormal || m.Turn == askqTurn }
+
+// humanKey 는 사람 손 판정의 올린 상태 열쇠다.
+func humanKey(v judge.HumanVerdict, via string) string { return string(v) + "/" + via }
+
+// readMarksSent 는 올린 상태다. 없으면 빈 상태, 못 읽으면(망가짐) 빈 상태다 - 다시 올린다(중복은 무해하다).
+func readMarksSent(d *privDir) marksSent {
+	var st marksSent
+	if err := readTurnJSON(d, marksSentFile, &st); err != nil {
+		return marksSent{}
+	}
+	return st
+}
+
+// planMarks 는 대화 폴더 d 의 로컬 표지와 올린 상태 st 를 맞대 올릴 것을 짓는다(지문 endpoint 의 표지만). 로컬 파일만 읽는다.
+func planMarks(d *privDir, st marksSent, endpoint string) markWork {
+	var w markWork
+	var m askMark
+	switch err := readTurnJSON(d, askMarkFile, &m); {
+	case errors.Is(err, os.ErrNotExist):
+		w.clear = st.Ask != ""
+	case err == nil && m.Endpoint == endpoint && markShown(m) && m.Seq != "" && m.Seq != st.Ask:
+		w.ask = &m
+	}
+	if names, err := d.names(); err == nil {
+		for _, n := range names {
+			seq, ok := strings.CutPrefix(n, unlinkedPrefix)
+			if seq, ok = strings.CutSuffix(seq, ".json"); !ok || !turnSeqShape(seq) || slices.Contains(st.Unlinked, seq) {
+				continue
+			}
+			var u unlinkedMark
+			if readTurnJSON(d, n, &u) == nil && u.Seq == seq && u.Endpoint == endpoint && len(w.unlinked) < marksUnlinkedMax {
+				w.unlinked = append(w.unlinked, u)
+			}
+		}
+	}
+	if rec, ok := lastIntake(d); ok && rec.Endpoint == endpoint && rec.HumanVia != "" && rec.Human != "" {
+		if k := humanKey(rec.Human, rec.HumanVia); k != st.Human {
+			w.human = k
+		}
+	}
+	return w
+}
+
+// marksPending 는 훅이 자식을 띄울 까닭이 되는 올릴 표지가 있나다(아는 서버 표지가 session_marks 일 때만 - 옛 서버면 자식을 늘리지 않는다).
+func marksPending(d *privDir, caps chatCaps, capsOK bool, endpoint string) bool {
+	return capsOK && caps.SessionMarks && !planMarks(d, readMarksSent(d), endpoint).empty()
+}
+
+// markBody 는 표지 요청의 몸이다(api 의 signalRequest · markRequest 와 같은 칸 이름 - 이음매 시험이 잠근다).
+type markBody struct {
+	Kind string    `json:"kind"`
+	Mark markField `json:"mark"`
+}
+
+type markField struct {
+	CC      string `json:"cc"`
+	Seq     int64  `json:"seq,omitempty"`
+	Shape   string `json:"shape,omitempty"`
+	Head    string `json:"text,omitempty"`
+	Why     string `json:"why,omitempty"`
+	Verdict string `json:"verdict,omitempty"`
+	Via     string `json:"basis,omitempty"`
+}
+
+// 표지 요청의 결과 갈래다.
+const (
+	markSent  = iota // 적혔다(또는 이미 적힌 것의 재생)
+	markDrop         // 다시 보내도 안 적힌다(꼴 거절 · 그 대화가 세션 행을 떠남) - 올린 것으로 친다
+	markRetry        // 결과 모름 · 서버 실패 - 다음 자식이 다시
+	markStop         // 서버에 표지 경로가 없다(옛 판으로 내림) - 이번 실행은 그만
+)
+
+// reportMarks 는 대화 폴더 d(대화 cc - 이 자식의 대화)의 로컬 표지를 올린다. 서버 표지가 없거나, 잠금을 남이 쥐었거나, 올릴 것이 없으면
+// 아무것도 안 한다.
+func (s *settler) reportMarks(ctx context.Context, d *privDir, cc string) {
+	if !s.caps.SessionMarks || ctx.Err() != nil {
+		return
+	}
+	l, ok := takeTurnLock(d, marksLock, s.now())
+	if !ok {
+		return
+	}
+	defer l.release()
+	st := readMarksSent(d)
+	w := planMarks(d, st, s.endpoint)
+	if w.empty() {
+		return
+	}
+	session, ok := s.openSession(ctx, cc)
+	if !ok {
+		return
+	}
+	save := func() bool {
+		st.V = turnRecordV
+		return l.held() && writeTurnJSON(d, marksSentFile, st) == nil
+	}
+	send := func(kind, ident string, f markField) bool {
+		f.CC = cc
+		switch s.postMark(ctx, session, kind, ident, f) {
+		case markSent, markDrop:
+			return true
+		}
+		return false
+	}
+	switch {
+	case w.ask != nil:
+		if !send(service.MarkKindAsk, "ask-"+w.ask.Seq, markField{Seq: turnSeqNum(w.ask.Seq), Shape: string(w.ask.Shape), Head: w.ask.Head}) {
+			return
+		}
+		st.Ask = w.ask.Seq
+		if !save() {
+			return
+		}
+	case w.clear:
+		if !send(service.MarkKindAsk, "clear-"+st.Ask, markField{Shape: board.AskCleared}) {
+			return
+		}
+		st.Ask = ""
+		if !save() {
+			return
+		}
+	}
+	for _, u := range w.unlinked {
+		if !send(service.MarkKindUnlinked, "unlinked-"+u.Seq, markField{Seq: turnSeqNum(u.Seq), Head: u.Head, Why: u.Why}) {
+			return
+		}
+		st.Unlinked = append(keepUnlinked(d, st.Unlinked), u.Seq)
+		if !save() {
+			return
+		}
+	}
+	if w.human != "" {
+		verdict, via, _ := strings.Cut(w.human, "/")
+		if !send(service.MarkKindHuman, "human-"+w.human, markField{Verdict: verdict, Via: via}) {
+			return
+		}
+		st.Human = w.human
+		_ = save()
+	}
+}
+
+// keepUnlinked 는 올린 미확인 번호 가운데 표지 파일이 아직 있는 것이다(가지치기로 걷힌 번호를 상태에서 뺀다 - 상태가 끝없이 크지 않게).
+func keepUnlinked(d *privDir, seqs []string) []string {
+	out := seqs[:0:0]
+	for _, seq := range seqs {
+		if _, err := d.stat(unlinkedPrefix + seq + ".json"); err == nil {
+			out = append(out, seq)
+		}
+	}
+	return out
+}
+
+// postMark 는 표지 하나를 보낸다. 멱등 키는 (세션, 대화, 종류, 표지 이름)에서 짓는다 - 같은 표지의 재시도는 같은 키다.
+func (s *settler) postMark(ctx context.Context, session, kind, ident string, f markField) int {
+	sum := sha256.Sum256([]byte(strconv.Itoa(len(session)) + ":" + session + "\x00" + f.CC + "\x00" + kind + "\x00" + ident))
+	_, _, err := s.a.cli.do(ctx, http.MethodPost, "/api/v1/sessions/"+urlPath(session)+"/signals", markBody{Kind: kind, Mark: f},
+		"fd-mark-"+hex.EncodeToString(sum[:])[:24])
+	if err == nil {
+		return markSent
+	}
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		return markRetry
+	}
+	switch {
+	case ae.Status == http.StatusBadRequest && ae.Code == service.CodeBadMark,
+		ae.Status == http.StatusConflict && ae.Code == service.CodeCCChanged:
+		s.a.log.Info("settle: 대화 표지를 버렸다", "event", "session.mark", "shape", ae.Code)
+		return markDrop
+	case ae.Status == http.StatusNotFound && (ae.Code == judge.NoRouteCode || ae.Code == ""),
+		ae.Status == http.StatusBadRequest && ae.Code == "refused":
+		s.caps.SessionMarks = false // 표지를 모르는 서버(옛 판으로 내림) - 이번 실행은 더 안 보낸다
+		return markStop
+	}
+	return markRetry
+}

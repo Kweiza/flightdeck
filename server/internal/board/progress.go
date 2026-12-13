@@ -56,6 +56,9 @@ type ProgressSessionFacts struct {
 	Window  *bool                `json:"in_span"`
 	Derive  *ProgressDerive      `json:"derive"`
 	Note    *ProgressNote        `json:"note"`
+	// Conversation 은 창 안 세션의 지금 대화 표지다(ConversationOf - 질문 대기 · 연결할 카드 미확인 · 최근 소유자 지시 · 사람 손). 창 밖 ·
+	// 표지 없음 · 못 읽음(실패 한 줄 conversation)은 null 이다.
+	Conversation *ProgressConversation `json:"conversation"`
 }
 
 // ProgressCardFacts 는 열린 · 선점 카드 하나다. Holder 는 살아 있는 선점의 세션(없으면 빈 글), DispatchedBy 는 그 카드를 띄운 세션이다.

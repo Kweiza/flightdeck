@@ -29,7 +29,7 @@ import (
 // ★ 이 몫은 hookStop 의 재진입(stop_hook_active) · 대기(background_tasks · session_crons) 가드 **앞**에서 돈다: 대기 턴의 응답도 사람이 보는
 //   글이고, 그 턴의 산문 질문은 막음 없이 표지로 남아야 한다. 출력은 하지 않는다 - 그 갈래의 stdout 은 0바이트이고
 //   /prescriptions 도 안 부른다. 막음(S4)은 보통 턴 갈래가 이 몫이 돌려준 까닭으로 낸다.
-// ★ 대기 턴 질문 표지는 계측만이다(보드에 안 그린다 - 정밀도 · 재현 합격선 전). 표지는 대화마다 하나(ask.json)라 되풀이되면 덮어쓰고,
+// ★ 대기 턴 질문 표지는 계측만이다(보드에 올리지 않는다 - 정밀도 · 재현 합격선 전, markShown). 표지는 대화마다 하나(ask.json)라 되풀이되면 덮어쓰고,
 //   다음 사람 출처 프롬프트가 지운다(chat_turn.go intakePrompt). 하네스 출처 프롬프트(기상 턴)는 안 지운다.
 // ★ S4 는 사람 출처 · 사람 손 「예」 접수 하나당 많아야 한 번이다(<접수 번호>.s4 를 O_EXCL 로 쥔 판만 막는다).
 // ★ 자식에게 넘기는 일 파일(s-<번호>.json)에는 응답 원문이 없다: Stop 이 결정을 미리 읽어 칸마다 가린 값(카드 쓰기 칸)과, 가린 응답에서 뽑은
@@ -70,7 +70,7 @@ type stopJob struct {
 // empty 는 자식이 이 일로 할 것(열 카드 · 찾을 카드)이 없나다.
 func (j stopJob) empty() bool { return len(j.Refs) == 0 && len(j.Decisions) == 0 }
 
-// askMark 는 질문 표지다(계측 - 보드에 안 그린다). Turn 은 어느 갈래의 Stop 이 남겼나(normal · wait · reentry), Head 는 가린 뒤 60자.
+// askMark 는 질문 표지다(대화당 하나 - 정산 자식이 보드 세션 줄로 올린다, session_marks.go). Turn 은 어느 갈래의 Stop 이 남겼나(normal · wait · reentry), Head 는 가린 뒤 60자.
 type askMark struct {
 	V     int                `json:"v"`
 	Seq   string             `json:"seq"`
@@ -78,6 +78,9 @@ type askMark struct {
 	Turn  string             `json:"turn"`
 	Head  string             `json:"head"`
 	At    time.Time          `json:"at"`
+	// Endpoint 는 표지를 남긴 실행의 서버 · 토큰 지문이다(endpointPrint). 올리기(reportMarks)는 같은 지문의 실행만 한다. 옛 판의 표지에는
+	// 없다(올리지 않는다).
+	Endpoint string `json:"endpoint,omitempty"`
 }
 
 // Stop 갈래 이름(표지 · 로그).
@@ -310,8 +313,9 @@ func (a *App) stopTurn(p HookPayload) string {
 		}
 	}
 	// 자식은 할 일이 있을 때만 띄운다(Stop 마다 프로세스를 늘리지 않는다): 이번 일(열 카드 · 찾을 카드), 남은 일 파일(앞 자식이 못 끝냄),
-	// 남은 기록 · 출력 시도, 남은 질문 도구 일.
-	if job.empty() && len(stopJobSeqs(d, now)) == 0 && !convWork(d) && len(askqPending(d, now)) == 0 {
+	// 남은 기록 · 출력 시도, 남은 질문 도구 일, 올릴 대화 표지.
+	if job.empty() && len(stopJobSeqs(d, now)) == 0 && !convWork(d) && len(askqPending(d, now)) == 0 &&
+		!marksPending(d, caps, capsOK, endpointPrint(a.cli.Endpoint)) {
 		return block
 	}
 	if job.Seq == "" {
@@ -376,8 +380,9 @@ func s4Line(why string) string {
 		"예/아니오 질문이거나 고를 것이 없으면 그대로 끝내도 된다(다시 막지 않는다)."
 }
 
-// markAsk 는 질문 표지를 덮어쓴다(대화당 하나 - 계측).
+// markAsk 는 질문 표지를 덮어쓴다(대화당 하나). 보드 세션 줄로는 정산 자식이 올린다(reportMarks - 이 실행의 지문을 싣는다).
 func (a *App) markAsk(d *privDir, m askMark) {
+	m.Endpoint = endpointPrint(a.cli.Endpoint)
 	if err := writeTurnJSON(d, askMarkFile, m); err != nil {
 		a.log.Warn("stop: 질문 표지를 못 적었다", "reason", "mark_write")
 		return

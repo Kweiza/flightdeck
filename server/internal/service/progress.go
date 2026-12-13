@@ -168,7 +168,7 @@ func (s *Service) Progress(ctx context.Context, project string) (ProgressView, e
 	if err != nil {
 		return ProgressView{}, err
 	}
-	list, facts, cards, footless := progressFacts(bv, snap, rows)
+	list, facts, cards, footless := progressFacts(bv, snap, rows, s.progressConversations(ctx, bv, now, d))
 	view.Footless = footless
 	view.People = board.ProgressTree(list, cards, accounts)
 	view.Claims = s.progressClaims(ctx, project, snap, facts)
@@ -193,6 +193,23 @@ func (s *Service) Progress(ctx context.Context, project string) (ProgressView, e
 	view.Derived = d.result(now)
 	view.Derived.Freshness = bv.Freshness // 세션 줄의 git 파생 관측 시각 - 화면의 「관측 N초 전」
 	return view, nil
+}
+
+// axisConversation 은 세션 줄 대화 표지의 파생 축이다(못 읽으면 표지를 모른다 - 「표지 없음」이 아니다).
+const axisConversation = "conversation"
+
+// progressConversations 는 창 안 세션마다 지금 대화(세션 행의 cc)의 표지다(store.SessionMarksOf). 못 읽으면 실패 한 줄(conversation)과 nil 이다.
+func (s *Service) progressConversations(ctx context.Context, bv BoardView, now time.Time, d *derive) map[string]*board.ProgressConversation {
+	convs := make([]store.SessionConv, 0, len(bv.Sessions))
+	for _, c := range bv.Sessions {
+		convs = append(convs, store.SessionConv{Session: c.View.Session.ID, CC: c.View.Session.CCSessionID})
+	}
+	out, err := s.st.SessionMarksOf(ctx, convs, now)
+	if err != nil {
+		d.fail(axisConversation, err)
+		return nil
+	}
+	return out
 }
 
 // progressRows 는 진행 줄에 필요한 세션 칸(기기 · 계정 · 신호 · 상태)이다: 스냅숏에 든 것(선점 · 띄운 세션)에 창 안 세션 · 조정 세션을
@@ -232,7 +249,7 @@ func (s *Service) addSessions(ctx context.Context, rows map[string]store.BoardSe
 
 // progressFacts 는 진행 묶음(board.ProgressTree)의 입력이다: 세션 줄(창 안 → 창 밖 선점 → 선점 · 띄운 세션 순으로 처음 본 것), 그 표,
 // 열린 · 선점 카드, 창 안인데 발자국이 없는 세션 id. 순수 함수다.
-func progressFacts(bv BoardView, snap store.BoardSnapshot, rows map[string]store.BoardSession) (
+func progressFacts(bv BoardView, snap store.BoardSnapshot, rows map[string]store.BoardSession, convs map[string]*board.ProgressConversation) (
 	[]board.ProgressSessionFacts, map[string]board.ProgressSessionFacts, []board.ProgressCardFacts, []string) {
 	facts := map[string]board.ProgressSessionFacts{}
 	order := []string{}
@@ -246,7 +263,7 @@ func progressFacts(bv BoardView, snap store.BoardSnapshot, rows map[string]store
 	for _, c := range bv.Sessions {
 		f := sessionFacts(rows[c.View.Session.ID], c.View.Session.ID, spanOf(true))
 		f.Label, f.State, f.BlockedWhy = c.View.Session.Label, string(c.View.Session.State), c.View.Session.BlockedWhy
-		f.Derive, f.Note = deriveOf(c), noteOf(c.View.LastNote)
+		f.Derive, f.Note, f.Conversation = deriveOf(c), noteOf(c.View.LastNote), convs[c.View.Session.ID]
 		put(f)
 		if !c.View.HasFootprint && !c.Observing {
 			footless = append(footless, c.View.Session.ID)

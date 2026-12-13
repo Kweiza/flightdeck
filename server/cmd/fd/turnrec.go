@@ -78,21 +78,23 @@ var turnRand io.Reader = rand.Reader
 // (Text 가 빔), SHA256 · Runes 는 전체 원문의 것이다. Origin · Human 은 접수 때의 출처 · 사람 손 판정, Transcript ·
 // TranscriptSize 는 그 대화 기록 자리와 접수 때의 크기(수령 표지는 그 뒤에서 찾는다)다.
 type turnIntake struct {
-	V              int                `json:"v"`
-	Seq            string             `json:"seq"`
-	CC             string             `json:"cc"`
-	Server         string             `json:"server"`
-	At             time.Time          `json:"at"`
-	Text           string             `json:"text"`
-	Truncated      bool               `json:"truncated"`
-	NoText         bool               `json:"no_text,omitempty"`
-	SHA256         string             `json:"sha256"`
-	Runes          int                `json:"runes"`
-	Origin         judge.Origin       `json:"origin"`
-	Human          judge.HumanVerdict `json:"human"`
-	Transcript     string             `json:"transcript,omitempty"`
-	TranscriptSize int64              `json:"transcript_size"`
-	Window         string             `json:"window,omitempty"` // 프롬프트를 받은 창(turnWindowOf - 못 가리면 빈 글)
+	V         int                `json:"v"`
+	Seq       string             `json:"seq"`
+	CC        string             `json:"cc"`
+	Server    string             `json:"server"`
+	At        time.Time          `json:"at"`
+	Text      string             `json:"text"`
+	Truncated bool               `json:"truncated"`
+	NoText    bool               `json:"no_text,omitempty"`
+	SHA256    string             `json:"sha256"`
+	Runes     int                `json:"runes"`
+	Origin    judge.Origin       `json:"origin"`
+	Human     judge.HumanVerdict `json:"human"`
+	// HumanVia 는 사람 손 판정의 근거 낱말이다(judge 의 HumanVia* - 보드 세션 줄의 사람 손 표지로 올린다). 옛 판의 기록에는 없다(올리지 않는다).
+	HumanVia       string `json:"human_via,omitempty"`
+	Transcript     string `json:"transcript,omitempty"`
+	TranscriptSize int64  `json:"transcript_size"`
+	Window         string `json:"window,omitempty"` // 프롬프트를 받은 창(turnWindowOf - 못 가리면 빈 글)
 	// Endpoint 는 접수한 실행의 서버 주소 · 토큰 지문이다(endpointPrint). 정산 · 보고는 같은 지문의 실행만 한다 - FD_URL · FD_TOKEN 을 덮은
 	// 셸의 훑기가 남의 기록을 엉뚱한 서버 · 주체로 정산하지 않게.
 	Endpoint string `json:"endpoint,omitempty"`
@@ -558,6 +560,8 @@ type chatCaps struct {
 	ChatAnswers bool      `json:"chat_answers"`
 	ActAskHash  bool      `json:"act_ask_hash"`
 	AskTool     bool      `json:"ask_tool"`
+	// SessionMarks 는 대화 표지 올리기(session_marks.go)의 표지다. 옛 판이 쓴 캐시에는 칸이 없다(거짓 - 올리지 않는다).
+	SessionMarks bool `json:"session_marks"`
 }
 
 // chat 은 채팅 답 정산을 켤 표지가 다 섰나다(물음 · 결박 · 서버 몫 · 물음 지문 대조).
@@ -572,7 +576,7 @@ func (c chatCaps) delivery() bool { return c.Asks && c.Deliveries }
 // capsOf 는 /healthz 응답의 능력 표지다.
 func capsOf(h healthzResponse, at time.Time) chatCaps {
 	return chatCaps{At: at.UTC(), Asks: h.Asks, ActBinding: h.ActBinding, Deliveries: h.Deliveries, ChatAnswers: h.ChatAnswers,
-		ActAskHash: h.ActAskHash, AskTool: h.AskTool}
+		ActAskHash: h.ActAskHash, AskTool: h.AskTool, SessionMarks: h.SessionMarks}
 }
 
 // readCaps 는 캐시된 능력 표지다(수명 안일 때만).

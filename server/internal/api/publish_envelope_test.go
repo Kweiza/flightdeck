@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -196,6 +197,19 @@ func envelopeCases() []envelopeCase {
 		fire: func(t *testing.T, e *env, project, sess string) string {
 			e.okBody(t, e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/signals",
 				map[string]any{"kind": "prompt"}), "신호")
+			return sess
+		},
+	}, {
+		name:    "session.signal (대화 표지)",
+		kind:    "session.signal",
+		prepare: noPrepare,
+		fire: func(t *testing.T, e *env, project, sess string) string {
+			got, err := e.st.GetSession(context.Background(), sess)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/signals",
+				map[string]any{"kind": "human", "mark": map[string]any{"cc": got.CCSessionID, "verdict": "yes", "basis": "env"}}), "대화 표지")
 			return sess
 		},
 	}, {

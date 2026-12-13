@@ -128,6 +128,10 @@ type HealthzBody struct {
 	// 절을 「추천 없음(질문 도구)」으로 짓는다, 꼬리표 src:ask-tool 을 단 새 카드만). 능력 표지라 늘 참이다. 옛 서버는 모르는 칸을 버리고
 	// 추천 없는 결정을 거절한다(400) - 훅은 이 표지가 있을 때만 질문 도구 카드를 연다.
 	AskTool bool `json:"ask_tool"`
+	// SessionMarks 는 이 서버가 세션 신호 길(POST /api/v1/sessions/{id}/signals)의 대화 표지 kind(ask_mark · unlinked · human - mark 몸,
+	// 세션 행의 지금 cc 와 대조)를 받아 보드 세션 줄에 그리는가다 - 능력 표지라 늘 참이다. 옛 서버는 모르는 신호 kind 를 400 으로 거절한다 -
+	// 훅의 표지 올리기는 이 표지가 있을 때만 켠다.
+	SessionMarks bool `json:"session_marks"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -272,6 +276,7 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		ChatAnswers:      true,
 		ActAskHash:       true,
 		AskTool:          true,
+		SessionMarks:     true,
 		DeviceStreamV:    streamVersion,
 		Observations:     true,
 	}

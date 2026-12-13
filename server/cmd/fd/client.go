@@ -842,6 +842,8 @@ type healthzResponse struct {
 	ActAskHash  bool `json:"act_ask_hash"`
 	// AskTool 은 질문 도구(AskUserQuestion) 결정 카드 꼴(origin: tool)의 능력 표지다 - 옛 서버는 거짓이다(훅이 질문 도구 카드를 안 연다).
 	AskTool bool `json:"ask_tool"`
+	// SessionMarks 는 세션 신호 길의 대화 표지 kind(ask_mark · unlinked · human)의 능력 표지다 - 옛 서버는 거짓이다(훅이 표지를 안 올린다).
+	SessionMarks bool `json:"session_marks"`
 	// SelfUpdate 는 서버의 자동 갱신 축이다(internal/api.SelfUpdateStatus 와 같은 모양).
 	// 이 축을 안 내는 옛 서버면 전부 제로값이다 — Watching=false·Reason="" 이 되고,
 	// 그 침묵은 "안 보고 있다"가 아니라 "이 축을 아직 모른다"다. 옛 서버 대조는

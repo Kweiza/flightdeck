@@ -99,8 +99,8 @@ type KanbanCard struct {
 	// kanbanThumbs). 칸반 한 장(board.json)만 싣는다. 없으면 null, 참조 대조를 못 읽었으면 null 이고 실패 한 줄(attachments)이다.
 	Thumbs []KanbanMedia `json:"thumbs"`
 	// Delivery 는 「전달 미확인」 표지다: 이 카드의 보드 답이 받을 대화에 출력 시도만 judge.DeliveryBadgeEmits 번 이상 되고 수령이 없다
-	// (store.UnconfirmedDeliveries - 놓침을 사람이 본다). 칸반 한 장(board.json)만 싣는다. 없으면 null, 못 읽었으면 null 이고 실패 한
-	// 줄(deliveries)이다.
+	// (store.UnconfirmedDeliveries - 놓침을 사람이 본다). 칸반 한 장(board.json)과 카드 상세(item.json)가 싣는다. 없으면 null, 못 읽었으면
+	// null 이고 실패 한 줄(deliveries)이다.
 	Delivery *KanbanDelivery `json:"delivery_unconfirmed"`
 }
 
@@ -321,8 +321,15 @@ type KanbanItemView struct {
 	// BodyRest 는 본문에서 규약 줄과 결정 묶음을 뺀 나머지다(board.BodyRest) - 상세의 「본문」 절이 이것만 그린다(규약 줄 · 결정 묶음은 제
 	// 자리에 따로 그려진다). 빈 글이면 본문 절이 없다.
 	BodyRest string `json:"body_rest"`
+	// Answers 는 지금 차례의 채팅 답 칸이다(store.AnswerFactsOf - 후보 · 답 엇갈림, 표지 view.turn 뒤의 것만). 표지가 없거나 못 읽었으면
+	// null 이고 못 읽음은 실패 한 줄(answers)이다. 화면의 [이대로 확정] 은 후보의 토큰을, [정정] 은 엇갈림의 뒤 답을 싣는다 - 판정은 서버가
+	// 고르기와 같은 관문(humanAnswerTx)에서 다시 한다.
+	Answers *store.AnswerFacts `json:"answers"`
 	Derived
 }
+
+// axisAnswers 는 카드 상세의 채팅 답 칸(후보 · 엇갈림)의 파생 축이다(못 읽으면 「후보 없음」이 아니다).
+const axisAnswers = "answers"
 
 // KanbanItem 은 카드 상세를 낸다. 관문 · 표지 · 판단 · 개정은 ShowItem 그대로이고, 사람 축만 따로 읽는다(store.ItemPeople - 표시 전용).
 func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (KanbanItemView, error) {
@@ -412,6 +419,16 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 	for _, r := range res.Revisions {
 		out.Revisions = append(out.Revisions, KanbanRevision{ItemRevision: r, Author: board.PersonOf(accounts, ppl.RevisionAuthors[r.Rev])})
 	}
+	if res.View != nil {
+		if facts, err := s.st.AnswerFactsOf(ctx, project, it.ID, res.View.Turn); err != nil {
+			d.fail(axisAnswers, err)
+		} else {
+			out.Answers = &facts
+		}
+	}
+	one := []KanbanCard{out.Card} // 상세도 칸반과 같은 「전달 미확인」 표지(같은 판정 한 자리)
+	s.kanbanDeliveries(ctx, project, one, d)
+	out.Card.Delivery = one[0].Delivery
 	out.Derived = d.result(now)
 	return out, nil
 }

@@ -795,7 +795,8 @@ test("쓰기 답의 표지: 개정이 같고 열려 있을 때만 표지를 갈�
 test("상세의 쓰기 자리: 다시 읽는 중이면 표지를 싣는 단추를 막고, 닫힌 카드는 댓글만", () => {
   const d = (state, view, stale) => ({ card: { state }, view, stale });
   const todo = { rev: 1, column: "owner", human_state: "todo", acted: false };
-  const w = (o) => ({ move: false, assignee: false, act: false, choose: false, comment: true, stale: false, drop: false, parent: false, handoff: false, ...o });
+  const w = (o) => ({ move: false, assignee: false, act: false, choose: false, comment: true, stale: false, drop: false, parent: false, handoff: false,
+                      candidate: false, correct: false, ...o });
   assert.deepEqual(J(P.slotsOf(d("open", todo, false))), w({ move: true, assignee: true, act: true, choose: true, drop: true, parent: true }));
   // 다시 읽는 중에는 폐기도 막는다 - 폐기는 그린 상세의 상태 · 점유자를 본 상태로 싣는다.
   assert.deepEqual(J(P.slotsOf(d("claimed", todo, true))), w({ assignee: true, stale: true }));
@@ -3865,6 +3866,93 @@ test("넘기기 결과: 성공 글은 넘긴 장 · 받는 대화 · 이미 그 
   assert.equal(P.handoffFresh(sent, { where: "queue", key: "p\ni", seq: 4 }), false);
   assert.equal(P.handoffFresh(sent, null), false);
   assert.equal(P.pendingLabel({ path: "ui/handoff", body: { to: { session: "s" }, cards: [{}, {}] } }), "넘기기 · 카드 2장");
+});
+
+test("plainText 는 C0 · DEL · C1 · 글 방향 제어 문자를 걷고 공백을 접는다(그리기는 텍스트 노드 - 이 함수는 읽히게 할 뿐)", () => {
+  assert.equal(P.plainText("a\u0000b\tc\nd\u001fe\u007ff\u0085g\u009fh"), "a b c d e f g h");
+  assert.equal(P.plainText("x‮y⁦z‏w"), "x y z w");
+  assert.equal(P.plainText("  <b>굵게</b>  &amp; "), "<b>굵게</b> &amp;"); // 꺾쇠 · 개체는 글 그대로(텍스트 노드가 막는다)
+  assert.equal(P.plainText(null), "");
+  assert.equal(P.plainText(undefined), "");
+  assert.equal(P.plainText("\u0001\u0002"), "");
+});
+
+test("convLines 는 대화 표지 줄이다: 질문 대기 · 미연결 N건 · 최근 소유자 지시 · 사람 손, 없으면 빈 목록", () => {
+  const now = "2026-01-01T00:10:00Z", at = "2026-01-01T00:00:00Z";
+  assert.deepEqual(J(P.convLines(null, now)), []);
+  assert.deepEqual(J(P.convLines({ ask_mark: null, unlinked: null, heads: [], human: null }, now)), []);
+  const l = J(P.convLines({
+    ask_mark: { shape: "yesno", head: "배포할까?\n", at },
+    unlinked: { count: 3, more: true, head: "A로\u0007 해", at },
+    heads: [{ head: "다음은 B", at }, { head: "\u0000", at }],
+    human: { verdict: "yes", via: "wrapper", at }
+  }, now));
+  assert.equal(l.length, 4); // 빈 지시는 줄을 안 낸다
+  assert.match(l[0].t, /^질문 대기\(예\/아니오\) · .+: 「배포할까\?」$/);
+  assert.equal(l[0].cls, "sub");
+  assert.match(l[1].t, /^연결할 카드 미확인 3건 넘게 · .+ · 마지막 「A로 해」$/);
+  assert.equal(l[1].cls, "bad-text");
+  assert.match(l[2].t, /^최근 소유자 지시 · .+: 「다음은 B」$/);
+  assert.equal(l[3].t, "사람 손 판정: 예 · via wrapper");
+  const p = J(P.convLines({ ask_mark: { shape: "prose", head: "", at }, unlinked: { count: 1, more: false, head: "", at }, human: { verdict: "odd", via: "env" } }, now));
+  assert.match(p[0].t, /^질문 대기\(산문\) · [^:]+$/); // 머리 없는 질문은 「」 없이
+  assert.match(p[1].t, /^연결할 카드 미확인 1건 · [^「]+$/);
+  assert.equal(p[2].t, "사람 손 판정: odd · via env");
+});
+
+test("전달 미확인 칩: 카드의 delivery_unconfirmed 가 있으면 칸반 칩, 받을 세션 없음 칩이 서면 그것만", () => {
+  assert.equal(P.deliveryChip({}), null);
+  assert.deepEqual(J(P.deliveryChip({ delivery_unconfirmed: { id: "d1", emit_count: 4 } })), { t: "전달 미확인 · 4회", cls: "bad" });
+  const C = (c) => J(P.cardChips({ id: "a", column: "owner", ...c }, null)).map((x) => x.t);
+  assert.deepEqual(C({ delivery_unconfirmed: { emit_count: 2 } }), ["전달 미확인 · 2회"]);
+  assert.deepEqual(C({ blocked: true, delivery_unconfirmed: { emit_count: 2 }, close_declared: [{}, {}] }).slice(0, 2)[1], "전달 미확인 · 2회");
+});
+
+test("채팅 답 줄 · 단추 자리: 후보는 [이대로 확정], 엇갈림은 [정정], 후보 · 엇갈림이 없으면 단추 0", () => {
+  const now = "2026-01-01T00:10:00Z", at = "2026-01-01T00:00:00Z";
+  const todo = { rev: 1, column: "owner", human_state: "todo", acted: false, turn: 7 };
+  const card = { state: "open", decision: { options: [{ name: "A안", choice: "A" }, { name: "B안", choice: "B" }] } };
+  const cand = { token: "c0123abcd", choice: "B", quote: "B로\n해", at };
+  const d = (view, answers, extra) => ({ card, view, stale: false, answers, at: now, ...extra });
+  assert.deepEqual(J(P.answerLines(d(todo, null))), []);
+  assert.deepEqual(J(P.answerLines(d(todo, { candidate: null, conflict: null }))), []);
+  const s0 = P.slotsOf(d(todo, null));
+  assert.equal(s0.candidate, false);
+  assert.equal(s0.correct, false);
+  // 후보
+  const l = J(P.answerLines(d(todo, { candidate: cand })));
+  assert.equal(l.length, 1);
+  assert.equal(l[0].slot, "candidate");
+  assert.match(l[0].t, /^채팅 후보: 「B」 · 원문 「B로 해」 · /);
+  assert.equal(P.slotsOf(d(todo, { candidate: cand })).candidate, true);
+  assert.deepEqual(J(P.candidateBody(d(todo, { candidate: cand }))), { choice: "B", candidate: "c0123abcd" }); // 토큰을 그대로 싣는다
+  assert.equal(P.candidateBody(d(todo, {})), null);
+  assert.equal(P.slotsOf(d(todo, { candidate: { ...cand, choice: "Z" } })).candidate, false); // 고를 수 없는 값
+  assert.equal(P.slotsOf(d(todo, { candidate: { ...cand, token: "" } })).candidate, false);
+  assert.equal(P.slotsOf(d({ ...todo, acted: true }, { candidate: cand })).candidate, false); // 이미 고른 차례
+  assert.equal(P.slotsOf(d(todo, { candidate: cand }, { stale: true })).candidate, false); // 다시 읽는 중
+  assert.equal(P.slotsOf({ ...d(todo, { candidate: cand }), card: { ...card, state: "done" } }).candidate, false); // 닫힌 카드
+  // 엇갈림
+  const chosen = { ...todo, human_state: "", acted: true, chosen: "A" };
+  const x = { kept: "A", kept_via: "board", late: "B", late_via: "chat", quote: "아니 B", at };
+  const lx = J(P.answerLines(d(chosen, { conflict: x })));
+  assert.equal(lx[0].slot, "correct");
+  assert.equal(lx[0].t, "답 엇갈림: 확정 「A」(보드에서 고름) · 늦은 답 「B」(채팅으로 고름) · 원문 「아니 B」");
+  assert.equal(P.slotsOf(d(chosen, { conflict: x })).correct, true);
+  assert.equal(P.slotsOf(d(chosen, { conflict: { ...x, late: "A" } })).correct, false); // 확정과 같은 값
+  assert.equal(P.slotsOf(d(chosen, { conflict: { ...x, late: "Q" } })).correct, false); // 고를 수 없는 값
+  assert.equal(P.slotsOf(d({ ...chosen, chosen: "" }, { conflict: x })).correct, false); // 고르지 않은 차례
+  // 전달 미확인
+  const ld = J(P.answerLines(d(todo, null, { card: { ...card, delivery_unconfirmed: { emit_count: 3, last_emit_at: at } } })));
+  assert.equal(ld.length, 1);
+  assert.equal(ld[0].slot, "");
+  assert.match(ld[0].t, /^전달 미확인: 보드 답을 받을 대화에 3번 출력했지만 받았다는 기록이 없다 · 마지막 /);
+});
+
+test("후보가 낡았으면(candidate_stale) 표지가 같아도 다시 읽고, 정정 응답은 정정 글", () => {
+  const seen = { rev: 3, column: "owner", turn: 1 };
+  assert.equal(P.nextView(seen, { rev: 3, column: "owner" }, "candidate_stale"), "reload");
+  assert.deepEqual(J(P.chooseSay({ outcome: "corrected", view: { chosen: "B" } }, "B", "ok")), { text: "「B」 로 정정했다 - 새 차례로 다시 확정됐다.", bad: false });
 });
 
 (async () => {

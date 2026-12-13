@@ -26,6 +26,7 @@
       "sessions": [
        {
         "account_id": "<admin-account>",
+        "conversation": null,
         "derive": null,
         "found": true,
         "hostname": "m-a",
@@ -60,6 +61,7 @@
       "sessions": [
        {
         "account_id": "<admin-account>",
+        "conversation": null,
         "derive": null,
         "found": true,
         "hostname": "m-a",

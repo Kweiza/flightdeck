@@ -23,8 +23,8 @@ import (
 // ★ 그 밖(id 없음 · 차례가 그 뒤 열림 · 대화 증명이 지금 안 섬)은 「연결할 카드 미확인」(u-<seq>.json + 정산 결과 unlinked)이다. 답 꼴이 아닌
 //   글(앞 스냅숏 · 제시 기록으로도 물음의 답이 될 수 없는 글 - 「고마워」)은 표지 없이 none 이다(서버가 끊긴 동안 친 모든 프롬프트가 표지가
 //   되지 않게).
-// ★ 「연결할 카드 미확인」은 이 판(R3)에서 로컬 표지 + 계측 로그(chat.answer unlinked)다. 원장 와이어(세션 신호 kind unlinked)는 같은 길의
-//   질문 표지(session.ask_mark)와 함께 보드 판(R4)이 낸다 - 표지 파일이 그 재료다.
+// ★ 「연결할 카드 미확인」은 로컬 표지(u-<번호>.json) + 계측 로그(chat.answer unlinked)이고, 그 대화의 정산 자식이 표지 파일을 그대로 보드
+//   세션 줄로 올린다(session_marks.go 의 reportMarks - 질문 표지와 같은 길).
 
 // unlinkedPrefix 는 「연결할 카드 미확인」 표지 파일 머리다(u-<접수 번호>.json - 대화 폴더, turnKeepAge 뒤 가지치기).
 const unlinkedPrefix = "u-"
@@ -47,12 +47,14 @@ type unlinkedMark struct {
 	Why  string    `json:"why"`
 	Head string    `json:"head"`
 	At   time.Time `json:"at"`
+	// Endpoint 는 그 접수의 서버 · 토큰 지문이다(turnIntake.Endpoint). 올리기(reportMarks)는 같은 지문의 실행만 한다.
+	Endpoint string `json:"endpoint,omitempty"`
 }
 
 // writeUnlinked 는 기록 rec 의 「연결할 카드 미확인」 표지를 쓴다(같은 번호는 덮어쓴다 - 몇 번 불러도 하나).
 func writeUnlinked(d *privDir, rec turnIntake, why string, now time.Time) error {
 	return writeTurnJSON(d, unlinkedPrefix+rec.Seq+".json", unlinkedMark{V: turnRecordV, Seq: rec.Seq, Why: why,
-		Head: judge.QuoteSnippet(rec.Text, judge.Span{}, judge.QuoteRunes), At: now.UTC()})
+		Head: judge.QuoteSnippet(rec.Text, judge.Span{}, judge.QuoteRunes), At: now.UTC(), Endpoint: rec.Endpoint})
 }
 
 // settleBare 는 보강 없는 기록 rec 의 정산이다(잠금 안, 접수 뒤 sweepAge 지남). 빈 결과면 이번에 정하지 않았다(결과 모름 - 다음 정산자).

@@ -1580,6 +1580,74 @@ test("영어 화면: 그린 화면마다 응답의 글을 빼면 한글이 남�
   assert.deepEqual(bad, []);
 });
 
+test("채팅 답: 후보 줄의 [이대로 확정]이 고르기 관문에 후보 토큰을 싣고, 원문은 텍스트 노드, 후보 · 엇갈림이 없으면 단추 0", async () => {
+  const b = detail();
+  assert.equal(b.$("detail-act").textContent.indexOf("채팅 답"), -1, "답 사실이 없으면 절이 없다");
+  assert.equal(b.$("detail").querySelectorAll('[data-write="candidate"]').length, 0);
+  assert.equal(b.$("detail").querySelectorAll('[data-write="correct"]').length, 0);
+  const g = stubIO(b);
+  const v = detailV();
+  v.answers = { candidate: { token: "c0123abcd", choice: "나", quote: "<img src=x onerror=alert(1)>\u0007나로 해", at: NOW }, conflict: null };
+  b.S.detail = v;
+  b.D("renderDetail")(v);
+  const box = one(b.$("detail-act"), '[data-write="candidate"]').parentNode;
+  assert.equal(box.firstChild.textContent, "채팅 후보: 「나」 · 원문 「<img src=x onerror=alert(1)> 나로 해」 · 0초 전");
+  assert.equal(b.$("detail").querySelectorAll("img").length, 0, "원문은 글이다 - 요소가 되지 않는다");
+  const ok = one(box, '[data-write="candidate"] button.wbtn');
+  assert.equal(ok.textContent, "이대로 확정");
+  ok.click();
+  assert.equal(g.__posts.length, 1);
+  const [path, body] = g.__posts[0];
+  assert.equal(path, "ui/act");
+  assert.equal(body.action, "choose");
+  assert.equal(body.choice, "나");
+  assert.equal(body.candidate, "c0123abcd");
+  assert.equal(body.expected_turn, "t1");
+  assert.equal(body.expected_human_state, "todo");
+});
+
+test("채팅 답: 엇갈림 줄의 [정정]은 correct 로 늦은 답을 싣고, 전달 미확인 줄은 단추가 없다", () => {
+  const b = detail();
+  const g = stubIO(b);
+  const v = detailV();
+  v.view = { ...v.view, human_state: "", acted: true, chosen: "가" };
+  v.answers = { candidate: null, conflict: { kept: "가", kept_via: "board", late: "나", late_via: "chat", quote: "아니 나", at: NOW } };
+  v.card = { ...v.card, delivery_unconfirmed: { id: "d1", emit_count: 3, last_emit_at: NOW } };
+  b.S.detail = v;
+  b.D("renderDetail")(v);
+  assert.equal(b.$("detail").querySelectorAll('[data-write="candidate"] button').length, 0);
+  const fix = one(b.$("detail-act"), '[data-write="correct"] button.wbtn');
+  assert.equal(fix.textContent, "「나」 로 정정");
+  assert.ok(texts(b.$("detail-act"), ".bad-text").some((t) => t.indexOf("전달 미확인: 보드 답을 받을 대화에 3번") === 0));
+  fix.click();
+  const [path, body] = g.__posts[0];
+  assert.equal(path, "ui/act");
+  assert.equal(body.action, "correct");
+  assert.equal(body.choice, "나");
+  assert.equal(body.expected_turn, "t1");
+  assert.equal(body.expected_human_state, "");
+  assert.equal(body.candidate, undefined);
+});
+
+test("세션 줄의 대화 표지: 질문 대기 · 미연결 · 소유자 지시 · 사람 손이 글로 붙고 원문 제어 문자는 걷힌다", () => {
+  const b = boot(LANG);
+  const f = { found: true, state: "active", session_id: "s1", machine_name: "m1", signals: {},
+    conversation: { ask_mark: { shape: "yesno", head: "배포<b>할까</b>?\n", at: NOW }, unlinked: { count: 2, more: false, head: "", at: NOW },
+      heads: [{ head: "B 로\u0000 가", at: NOW }], human: { verdict: "yes", via: "wrapper", at: NOW } } };
+  const out = b.D("sessLine")(f, NOW);
+  const ts = Array.from(out).slice(1).map((e) => String(e.textContent));
+  assert.deepEqual(ts.slice(-4).map((t) => t.replace(/ · [^:·]*전/, "")), [
+    "질문 대기(예/아니오): 「배포<b>할까</b>?」", "연결할 카드 미확인 2건", "최근 소유자 지시: 「B 로 가」", "사람 손 판정: 예 · via wrapper"]);
+  out.forEach((e) => assert.equal(e.querySelectorAll("b").length, 0));
+});
+
+test("칸반 카드의 전달 미확인 칩", () => {
+  const b = boot(LANG);
+  const e = b.D("cardEl")(card({ id: "k9", title: "답한 카드", column: "owner", owner_state: "todo", delivery_unconfirmed: { id: "d", emit_count: 5 } }),
+    { now: NOW, unk: false, viewer: null, sent: null });
+  assert.ok(texts(e, ".chip").indexOf("전달 미확인 · 5회") >= 0);
+});
+
 (async () => {
   for (const [name, f] of tests) {
     try {

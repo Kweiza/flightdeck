@@ -210,6 +210,20 @@ type signalRequest struct {
 	// Head · Seq 는 prompt 신호의 사람 프롬프트 앞부분과 그 대화의 접수 순번이다(service.PromptHead - 능력 표지 chat_answers). 비면 신호만이다.
 	Head string `json:"prompt_head" nul:"text"`
 	Seq  int64  `json:"seq"`
+	// Mark 는 대화 표지 kind(ask_mark · unlinked · human - service.IsMarkKind)의 몸이다. 표지 kind 면 반드시 싣고, 신호 kind 면 싣지 않는다.
+	Mark *markRequest `json:"mark"`
+}
+
+// markRequest 는 대화 표지 하나다(service.SessionMarkInput - 꼴 검사는 서비스의 checkSessionMark). 글은 text(질문 · 프롬프트 앞부분),
+// 사람 손 판정의 근거 낱말은 basis 다 - 관측 · 행위자 칸 이름(head · via)을 쓰기 본문에 두지 않는다(actor_field_audit_test).
+type markRequest struct {
+	CC      string `json:"cc"`
+	Seq     int64  `json:"seq"`
+	Shape   string `json:"shape"`
+	Text    string `json:"text" nul:"text"`
+	Why     string `json:"why"`
+	Verdict string `json:"verdict"`
+	Basis   string `json:"basis"`
 }
 
 // handleSignal 은 생존 신호 하나와(있으면) 미커밋 발자국을 기록한다.
@@ -220,6 +234,10 @@ func (s *server) handleSignal(w http.ResponseWriter, r *http.Request) {
 	infoFrom(r.Context()).setSession(id)
 	var req signalRequest
 	if !s.decode(w, r, &req) {
+		return
+	}
+	if service.IsMarkKind(req.Kind) || req.Mark != nil {
+		s.serveMark(w, r, id, req)
 		return
 	}
 	var head *service.PromptHead
@@ -244,6 +262,29 @@ func (s *server) handleSignal(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusAccepted, map[string]any{
 		"session_id": id, "kind": req.Kind, "count": len(req.Paths),
 	})
+}
+
+// serveMark 는 신호 길의 대화 표지 갈래다: 표지 kind 와 그 몸(mark)이 짝으로 와야 하고, 신호 칸(paths · prompt_head · seq)은 싣지 않는다.
+// 신호 시각은 안 건드린다(service.RecordSessionMark). 표지 사건은 원장 행이고 SSE 알림은 세션 신호와 같은 이름(session.signal)이다.
+func (s *server) serveMark(w http.ResponseWriter, r *http.Request, id string, req signalRequest) {
+	if !service.IsMarkKind(req.Kind) || req.Mark == nil || len(req.Paths) > 0 || req.Head != "" || req.Seq != 0 {
+		s.writeError(w, r, badRequest(service.CodeBadMark, "대화 표지는 표지 kind(ask_mark · unlinked · human)와 mark 를 짝으로 싣고 신호 칸은 싣지 않는다",
+			"표지면 kind 와 mark 만, 신호면 mark 없이 보내라."))
+		return
+	}
+	m := req.Mark
+	err := s.svc.RecordSessionMark(r.Context(), id, service.SessionMarkInput{Kind: req.Kind, CC: m.CC, Seq: m.Seq, Shape: m.Shape, Head: m.Text,
+		Why: m.Why, Verdict: m.Verdict, Via: m.Basis})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	project := ""
+	if sess, err := s.st.GetSession(r.Context(), id); err == nil {
+		project = sess.Project
+	}
+	s.publish(r, "session.signal", project, id, map[string]any{"kind": req.Kind, "count": 0})
+	s.writeJSON(w, r, http.StatusAccepted, map[string]any{"session_id": id, "kind": req.Kind})
 }
 
 type workspaceRequest struct {

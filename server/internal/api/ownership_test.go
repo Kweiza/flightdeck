@@ -61,6 +61,8 @@ func sessionWriteCases() []sessionWriteCase {
 	return []sessionWriteCase{
 		{"PATCH /api/v1/sessions/{id}", http.MethodPatch, onSess(""), plain(map[string]any{"state": "blocked", "why": "남이 막았다"})},
 		{"POST /api/v1/sessions/{id}/signals", http.MethodPost, onSess("/signals"), plain(map[string]any{"kind": "prompt"})},
+		{"POST /api/v1/sessions/{id}/signals", http.MethodPost, onSess("/signals"), // 대화 표지 몸
+			plain(map[string]any{"kind": "ask_mark", "mark": map[string]any{"cc": "cc-stolen", "shape": "yesno", "text": "남의 질문"}})},
 		{"POST /api/v1/sessions/{id}/workspaces", http.MethodPost, onSess("/workspaces"), plain(map[string]any{"project": testProject, "path": "/srv/other", "is_primary": false})},
 		{"POST /api/v1/sessions/{id}/rekey", http.MethodPost, onSess("/rekey"), plain(map[string]any{"cc_session_id": "cc-stolen"})},
 		{"POST /api/v1/sessions/{id}/prescriptions", http.MethodPost, onSess("/prescriptions"), plain(map[string]any{})},

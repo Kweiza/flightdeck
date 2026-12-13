@@ -999,13 +999,15 @@ var FDPure = (function () {
     return (p.unfilled || []).indexOf("assignee") >= 0 ? "담당 " + UNKNOWN : "담당 없음";
   }
   // CARD_CHIPS 는 칸반 카드 칩의 상한이다. cardChips 는 그 칩 {t, cls} 의 앞 CARD_CHIPS 개다 - 차례: 막힘(상태 칸이 이미 막힘이면 빼고 - 사람 차례
-  // 카드가 막혔을 때만 칩이 말한다) · 받을 세션 없음(receiverChip) · 종료 선언 N · 다시 볼 날(labelChip) · 보낸 알림(sentChip) · 물은 대화(살아 있음).
+  // 카드가 막혔을 때만 칩이 말한다) · 받을 세션 없음(receiverChip) · 전달 미확인(deliveryChip) · 종료 선언 N · 다시 볼 날(labelChip) · 보낸 알림(sentChip) · 물은 대화(살아 있음).
   // 버림은 끝남 카드가 따로 그린다(cardView 의 dropped).
   var CARD_CHIPS = 2;
   function cardChips(c, sent) {
-    var out = [], n = closeDeclCount(c.close_declared), s = sentChip(sent, c.id), b = blockedChip(c), r = receiverChip(c.receiver), q = receiverQueued(c.receiver);
+    var out = [], n = closeDeclCount(c.close_declared), s = sentChip(sent, c.id), b = blockedChip(c), r = receiverChip(c.receiver), q = receiverQueued(c.receiver),
+        dl = deliveryChip(c);
     if (b) out.push(b);
     if (q) out.push(r); // 받을 세션 없음 - 막힘 다음으로 앞에(원장 「전달 대기」가 같은 카드에 서면 이 칩만: 받을 세션이 없어 안 닿는 것이다)
+    if (dl && !q) out.push(dl); // 전달 미확인 - 보드 답이 출력만 되고 수령이 없다(받을 세션이 없으면 그 칩이 이미 말한다)
     if (n) out.push({ t: nOf("종료 선언 N", n), cls: "bad" });
     (c.labels || []).forEach(function (l) { var x = labelChip(l); if (x) out.push(x); });
     if (s && !(q && s === SENT_CHIPS.waiting)) out.push(s);
@@ -1439,10 +1441,15 @@ var FDPure = (function () {
   // 싣는다. 폐기도 표지(view)와 같은 스냅숏의 선점을 싣으므로 그 스냅숏을 못 읽었으면(view 없음) 달지 않는다. 부모 묶기 · 떼기는 닫힌 카드에도
   // 단다 - 서버(judge.PlanParent)가 상태로 관계를 막지 않는다(끝난 카드의 후속도 자식이다). 화면이 서버에 없는 규칙을 더 짓지 않는다. 넘기기는
   // 열린 물은 차례 카드(card.receiver 의 state)에만, 다시 읽는 중이 아닐 때 단다 - 기대값은 표지가 아니라 후보 읽기의 receiver 다.
+  // [이대로 확정](candidate)은 고르기와 같은 때(고를 수 있는 차례)에 지금 후보의 값이 고를 수 있는 보기일 때만, [정정](correct)은 이미 고른
+  // 차례(view.chosen)에 엇갈린 늦은 답이 고를 수 있는 다른 보기일 때만 단다 - 후보 · 엇갈림이 없는 카드에는 단추가 없다.
   function slotsOf(d) {
     var open = d.card.state !== "done" && d.card.state !== "dropped", live = open && !!d.view && !d.stale;
+    var a = d.answers || {}, picks = choicesOf(d.card), cand = a.candidate, late = a.conflict && a.conflict.late;
     return { move: live, assignee: open, act: live && canAct(d.view), choose: live && canAct(d.view), comment: true, stale: open && !!d.stale,
-             drop: live, parent: !!d.view && !d.stale, handoff: open && !d.stale && !!d.card.receiver && !!d.card.receiver.state };
+             drop: live, parent: !!d.view && !d.stale, handoff: open && !d.stale && !!d.card.receiver && !!d.card.receiver.state,
+             candidate: live && canAct(d.view) && !!cand && !!cand.token && picks.indexOf(cand.choice) >= 0,
+             correct: live && !!d.view.chosen && !!late && late !== d.view.chosen && picks.indexOf(late) >= 0 };
   }
 
   // choicesOf 는 고르기 단추를 달 보기 값이다. 결정 묶음이면 선택: 줄과 짝지은 보기(o.choice)만 - 짝 없는 보기의 이름은 서버가
@@ -1674,8 +1681,9 @@ var FDPure = (function () {
   // nextView 는 쓰기 답의 표지 got(성공의 view · 409 의 current)을 받은 뒤 할 일이다: "adopt" 면 표지만 갈아 끼워 다시 그리고, "reload" 면
   // 다시 읽는다(상세는 그동안 stale - slotsOf 가 상태를 바꾸는 단추를 막는다). 성공 · 409 모두 같은 규칙이다: 개정이 다르면(adoptCurrent)
   // 다시 읽고, 닫힘(code item_closed · 끝남 열)도 다시 읽는다 - 닫힌 카드는 표지만으로 못 그린다(상태 · 닫은 까닭이 바뀐다).
+  // 후보가 낡았으면(candidate_stale) 표지가 같아도 다시 읽는다 - 지금 후보 줄(answers)은 표지에 없다.
   function nextView(seen, got, code) {
-    return adoptCurrent(seen, got) && code !== "item_closed" && got.column !== "done" ? "adopt" : "reload";
+    return adoptCurrent(seen, got) && code !== "item_closed" && code !== "candidate_stale" && got.column !== "done" ? "adopt" : "reload";
   }
 
   // chooseSay 는 고르기 성공 응답(2xx 본문 body)의 알림 { text, bad } 다. 고른 차례에 이미 답이 있으면 서버는 409 가 아니라 200 과 outcome 을
@@ -1686,6 +1694,7 @@ var FDPure = (function () {
     var via = body && body.chosen_via === "chat" ? "채팅으로 고름" : "보드에서 고름"; // 문맥 있는 글 - 짧은 낱말은 옮김 표에서 다른 리터럴과 겹친다
     if (outcome === "conflict") return { text: "이미 「" + kept + "」(" + via + ")로 확정됨 - 엇갈림만 기록했다. 「" + choice + "」 는 적지 않았다.", bad: true };
     if (outcome === "same") return { text: "이미 「" + kept + "」(" + via + ")로 확정돼 있다 - 다시 적지 않았다.", bad: false };
+    if (outcome === "corrected") return { text: "「" + kept + "」 로 정정했다 - 새 차례로 다시 확정됐다.", bad: false };
     return { text: okText, bad: false };
   }
 
@@ -3745,7 +3754,72 @@ var FDPure = (function () {
     }));
   }
 
-  return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
+  // ---- 대화 표지 · 채팅 답 ----
+  // plainText 는 원장의 원문 조각(질문 · 지시 · 인용 머리)을 화면 한 줄 글로 접는다: C0(줄바꿈 · 탭 포함) · DEL · C1 제어 문자와 글 방향 제어
+  // 문자를 공백으로 걷고 공백을 접는다. 그리는 쪽은 늘 텍스트 노드다(add · el) - 이 함수는 글을 읽히게 할 뿐 HTML 막이가 아니다.
+  var CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+  function plainText(s) { return String(s == null ? "" : s).replace(CTRL_RE, " ").replace(/\s+/g, " ").trim(); }
+  // quoted 는 원문 조각을 「」 로 감싼 글이다(빈 조각이면 빈 글).
+  function quoted(s) { var t = plainText(s); return t ? "「" + t + "」" : ""; }
+  var ASK_SHAPES = { yesno: "질문 대기(예/아니오)", prose: "질문 대기(산문)" };
+  var HUMAN_LINES = { yes: "사람 손 판정: 예", no: "사람 손 판정: 아니오" };
+  // convLines 는 세션 줄 아래 대화 표지 줄들 [{t, cls}] 이다(진행 화면 sessLine - 서버 session.conversation): 질문 대기(마지막 사람 지시 뒤에 남은
+  // 질문만 - 서버가 가린다) · 연결할 카드 미확인 N건 · 최근 소유자 지시(최대 3) · 사람 손 판정(작게). 표지가 없으면 빈 목록이다.
+  function convLines(c, now) {
+    var out = [];
+    if (!c) return out;
+    var at = function (x) { var a = ago(x.at, now); return a ? " · " + a : ""; };
+    if (c.ask_mark) {
+      var q = quoted(c.ask_mark.head);
+      out.push({ t: (ASK_SHAPES[c.ask_mark.shape] || ASK_SHAPES.prose) + at(c.ask_mark) + (q ? ": " + q : ""), cls: "sub" });
+    }
+    if (c.unlinked && c.unlinked.count > 0) {
+      var u = quoted(c.unlinked.head);
+      out.push({ t: nOf(c.unlinked.more ? "연결할 카드 미확인 N건 넘게" : "연결할 카드 미확인 N건", c.unlinked.count) + at(c.unlinked) + (u ? " · 마지막 " + u : ""),
+                 cls: "bad-text" });
+    }
+    (c.heads || []).forEach(function (h) {
+      var t = quoted(h.head);
+      if (t) out.push({ t: "최근 소유자 지시" + at(h) + ": " + t, cls: "note" });
+    });
+    if (c.human) out.push({ t: (HUMAN_LINES[c.human.verdict] || "사람 손 판정: " + (plainText(c.human.verdict) || UNKNOWN)) + " · via " + plainText(c.human.via), cls: "note" });
+    return out;
+  }
+  // deliveryChip 은 카드의 「전달 미확인」 칩이다(서버 card.delivery_unconfirmed - 보드 답을 받을 대화에 출력만 하고 수령이 없다). 없으면 null.
+  function deliveryChip(c) {
+    var d = c && c.delivery_unconfirmed;
+    return d ? { t: nOf("전달 미확인 · N회", d.emit_count), cls: "bad" } : null;
+  }
+  var VIA_SAY = { chat: "채팅으로 고름", board: "보드에서 고름" }; // chooseSay 와 같은 글
+  function viaSay(v) { return VIA_SAY[v] || plainText(v) || UNKNOWN; }
+  // answerLines 는 상세의 「채팅 답」 줄들 [{t, cls, slot}] 이다(서버 v.answers · card.delivery_unconfirmed): 지금 후보(slot candidate - [이대로 확정]) ·
+  // 답 엇갈림(slot correct - [정정]) · 전달 미확인. 줄이 없으면 빈 목록이다(절을 안 그린다).
+  function answerLines(v) {
+    var a = v.answers || {}, out = [], c = a.candidate, x = a.conflict, d = v.card && v.card.delivery_unconfirmed, now = v.at;
+    if (c) {
+      var cq = quoted(c.quote);
+      out.push({ t: "채팅 후보: " + quoted(c.choice) + (cq ? " · 원문 " + cq : "") + (ago(c.at, now) ? " · " + ago(c.at, now) : ""), cls: "", slot: "candidate" });
+    }
+    if (x) {
+      var xq = quoted(x.quote);
+      out.push({ t: "답 엇갈림: 확정 " + quoted(x.kept) + "(" + viaSay(x.kept_via) + ") · 늦은 답 " + quoted(x.late) + "(" + viaSay(x.late_via) + ")" +
+                 (xq ? " · 원문 " + xq : ""), cls: "bad-text", slot: "correct" });
+    }
+    if (d) {
+      out.push({ t: nOf("전달 미확인: 보드 답을 받을 대화에 N번 출력했지만 받았다는 기록이 없다", d.emit_count) +
+                 (ago(d.last_emit_at, now) ? " · 마지막 " + ago(d.last_emit_at, now) : ""), cls: "bad-text", slot: "" });
+    }
+    return out;
+  }
+  // candidateBody 는 [이대로 확정]의 고르기 칸이다 - 보드 고르기와 같은 관문(/ui/act choose)에 후보 토큰을 싣는다(서버가 지금 후보와 맞대 낡았으면
+  // candidate_stale 로 거절한다). 후보가 없으면 null.
+  function candidateBody(v) {
+    var c = v.answers && v.answers.candidate;
+    return c ? { choice: c.choice, candidate: c.token } : null;
+  }
+
+  return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, plainText: plainText, convLines: convLines, deliveryChip: deliveryChip, answerLines: answerLines, candidateBody: candidateBody,
+           safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
            UNIT: UNIT, ago: ago, since: since, focusSig: focusSig, focusPick: focusPick, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, slotOf: slotOf, cardView: cardView, cardWhen: cardWhen,
            cardChips: cardChips, CARD_CHIPS: CARD_CHIPS, labelChip: labelChip, colOn: colOn, PHONE_MAX: PHONE_MAX, themeChoice: themeChoice, themeOf: themeOf, assigneeNote: assigneeNote, ownerFirst: ownerFirst, waitCell: waitCell, liveNow: liveNow, nextAction: nextAction,
            mineRows: mineRows, rowView: rowView, STRIP_KEYS: STRIP_KEYS, stripView: stripView, stripTarget: stripTarget, stripPress: stripPress, stripReset: stripReset, blockedAddress: blockedAddress,
@@ -4926,7 +5000,7 @@ var FDPure = (function () {
     if (!f.found) return chip("세션 없음", "bad");
     return f.state === "blocked" ? chip("막힘" + (f.blocked_why ? ": " + f.blocked_why : ""), "bad") : chip(f.state || P.UNKNOWN);
   }
-  // sessLine 은 세션 한 줄(상태 · 기기 · 신호 나이 · 관측 · 최근 판단)이다.
+  // sessLine 은 세션 한 줄(상태 · 기기 · 신호 나이 · 관측 · 최근 판단 · 대화 표지)이다.
   // signalEls 는 활동 한 조각(없으면 붉게)과 종류마다의 신호 나이 한 조각이다(P.signalText).
   function signalEls(f, now) {
     var g = P.signalText(f.signals, now);
@@ -4938,6 +5012,7 @@ var FDPure = (function () {
     P.observeText(f).forEach(function (o) { add(line, el("span", o.bad ? "bad-text" : "", o.t)); });
     var out = [line];
     if (f.note) out.push(el("div", "note", "최근 판단(" + P.kindText(f.note.kind) + " · " + P.ago(f.note.at, now) + "): " + f.note.title));
+    P.convLines(f.conversation, now).forEach(function (l) { out.push(el("div", l.cls, l.t)); }); // 대화 표지(질문 대기 · 미연결 · 소유자 지시 · 사람 손)
     return out;
   }
   // coordBox 는 조정 세션 줄 하나다: 받는 계정을 고른 줄과, 받는 계정마다 사다리 첫 칸의 글(P.coordLines - from 은 읽기 시작한 칸) · 그 칸의
@@ -5500,6 +5575,9 @@ var FDPure = (function () {
     if (wl) add(top, el("div", "work" + (wl.stale ? " bad-text" : wl.unk ? " unk" : ""), wl.t));
     add(top, slot("act")); // 고르기 · 했어는 열이 아니라 표지로 가린다(선점된 사람 차례 카드도 된다 - canAct)
     add(top, slot("receiver")); // 받는 대화(열린 물은 차례 카드만) - 받을 세션 없음이면 넘길 후보를 추천으로 채워 둔다
+    var al = P.answerLines(v); // 채팅 답: 지금 후보 [이대로 확정] · 답 엇갈림 [정정] · 전달 미확인
+    if (al.length) add(top, section("채팅 답", el("div", "", al.map(function (l) { return el("div", "", [el("div", l.cls, l.t), l.slot ? slot(l.slot) : null]); }))));
+    else if (failed(v, "answers")) add(top, section("채팅 답", el("div", "bad-text", "채팅 후보 · 엇갈림을 못 읽었다 - 없다는 뜻이 아니다.")));
     drawPreview(v);
 
     if (v.media && v.media.length) add(body, section("첨부 (" + v.media.length + ")", mediaList(v.media)));
@@ -6561,7 +6639,7 @@ var FDPure = (function () {
     if (!view && action !== "note") return;
     var key = P.cardKey(v.project, v.card.id), body = { project: v.project, id: v.card.id, action: action };
     if (action !== "note") { body.expected_rev = view.rev; body.expected_column = view.column; }
-    if (action === "choose" || action === "done") { body.expected_turn = view.turn; body.expected_human_state = view.human_state; }
+    if (action === "choose" || action === "done" || action === "correct") { body.expected_turn = view.turn; body.expected_human_state = view.human_state; }
     Object.keys(extra).forEach(function (k) { body[k] = extra[k]; });
     write("ui/act", body, function (r) {
       var d = S.detail, here = !!d && P.cardKey(d.project, d.card.id) === key;
@@ -6573,7 +6651,7 @@ var FDPure = (function () {
           if (P.nextView(d.view, r.body.view, "") === "adopt") { d.view = r.body.view; renderDetail(d); } // 응답의 표지가 곧 다음 기대값이다
           else staleDetail(d); // 그사이 본문이 고쳐졌다 - 새 본문을 읽을 때까지 상태 단추를 막는다
         }
-        var told = action === "choose" ? P.chooseSay(r.body, extra.choice, okText) : { text: okText, bad: false }; // 고른 차례의 200 엇갈림 · 같음
+        var told = action === "choose" || action === "correct" ? P.chooseSay(r.body, extra.choice, okText) : { text: okText, bad: false }; // 고른 차례의 200 엇갈림 · 같음 · 정정
         say(told.text, told.bad);
         R.reload(); // 판단 목록 · 칸반 자리는 한 번 다시 읽는다
         return;
@@ -6883,11 +6961,23 @@ var FDPure = (function () {
       if (name === "assignee" && w.assignee) add(s, assigneeEl(v));
       if (name === "act" && (w.act || w.comment)) add(s, actEl(v, w));
       if (name === "choose" && w.choose) add(s, chooseEl(v, s.getAttribute("data-choice")));
+      if (name === "candidate" && w.candidate) add(s, candidateEl(v));
+      if (name === "correct" && w.correct) add(s, correctEl(v));
       if (name === "comment" && w.comment) add(s, commentEl(v));
       if (name === "receiver") add(s, receiverEl(v, w));
       if (name === "parent" && w.parent) add(s, parentEl(v));
       if (name === "drop" && w.drop) add(s, [el("h3", "sec", "폐기"), recoverEl(P.dropTarget(v), "폐기", "이 카드를 버린다" + (v.claim ? " - 살아 있는 선점도 함께 닫는다" : ""))]);
     });
+  }
+  // candidateEl 은 채팅 후보 줄의 [이대로 확정]이다 - 보드 고르기와 같은 관문(act choose)에 후보 토큰을 싣는다(P.candidateBody).
+  function candidateEl(v) {
+    var b = P.candidateBody(v);
+    return el("div", "wbar", noRepeat(wbtn("이대로 확정", function () { act(v, "choose", b, "채팅 후보 「" + b.choice + "」 로 확정했다 - 조정자 차례로 돌아갔다."); }, "primary")));
+  }
+  // correctEl 은 답 엇갈림 줄의 [정정]이다 - 확정 값을 늦은 답으로 바꾼다(act correct - 새 차례 진입과 그 차례의 고르기).
+  function correctEl(v) {
+    var late = v.answers.conflict.late;
+    return el("div", "wbar", wbtn("「" + P.plainText(late) + "」 로 정정", function () { act(v, "correct", { choice: late }, "「" + late + "」 로 정정했다."); }));
   }
   // actEl 은 행동 묶음의 단추 줄이다: 했어 · 댓글 쓰기(아래 댓글 칸으로). 강조 단추는 하나 - 사람: 카드면 했어가 강조, 결정 · 선택 카드는 고르기가
   // 곧 끝이라 했어를 「고르지 않고 돌려보내기」 글 단추로 낮춘다.

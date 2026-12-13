@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -65,6 +66,7 @@ type chatRig struct {
 	actKeys     map[string]string        // /act 의 멱등 키 → 처음 받은 본문(같은 키 · 같은 바이트는 재생, 다른 바이트는 409 idempotency_conflict)
 	actWrites   int                      // 재생이 아닌 /act 처리 수(같은 키 재시도는 세지 않는다 - 서버가 「한 번 적힘」으로 보는 수)
 	forCC       string                   // notices asks 의 for_cc(비면 ok)
+	markQueue   []string                 // 있으면 대화 표지 요청(/signals 의 mark)이 앞에서부터 하나씩 「상태 코드」로 답한다(다 쓰면 202)
 	delStatus   int                      // 0 이 아니면 전달 보고가 이 상태로 거절한다(코드 delCode). 0 이면 본문의 session_id 가 그 session_cc 의 rigSession 이 아닐 때 403
 	delCode     string
 	autoOpen    bool                           // 참이면 notices 의 열린 물음에 카드 열기로 연 카드(닫히지 않은 것)를 연 순서로 더한다
@@ -186,6 +188,10 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	if strings.HasSuffix(q.URL.Path, "/act") && len(r.actQueue) > 0 {
 		st, r.actQueue = r.actQueue[0], r.actQueue[1:]
 	}
+	markAns := ""
+	if strings.HasSuffix(q.URL.Path, "/signals") && bytes.Contains(body, []byte(`"mark"`)) && len(r.markQueue) > 0 {
+		markAns, r.markQueue = r.markQueue[0], r.markQueue[1:]
+	}
 	code, vst, vrev := r.actCode, r.viewStatus, r.viewRev
 	var hold chan struct{}
 	holdKey := ""
@@ -228,6 +234,11 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 			in.CC = chatCC
 		}
 		fmt.Fprintf(w, `{"session":{"id":%q,"cc_session_id":%q},"created":false,"project":{"id":"testproj"}}`, rigSession(in.CC), in.CC)
+	case strings.HasSuffix(p, "/signals") && markAns != "":
+		mst, mcode, _ := strings.Cut(markAns, " ")
+		n, _ := strconv.Atoi(mst)
+		w.WriteHeader(n)
+		fmt.Fprintf(w, `{"error":{"code":%q,"message":"x"}}`, mcode)
 	case strings.HasSuffix(p, "/signals"):
 		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprint(w, `{}`)

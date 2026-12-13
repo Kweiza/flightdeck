@@ -157,6 +157,8 @@ func (a *App) runSettle(ctx context.Context, args []string) int {
 		return 0
 	}
 	defer d.close()
+	// 대화 표지 올리기(session_marks.go)는 이 대화 몫의 끝에 한 번 - 세 갈래가 같은 길이다.
+	defer s.reportMarks(ctx, d, *cc)
 	if *stop != "" {
 		s.settleStop(ctx, d, *cc, *stop) // Stop 의 몫은 이 대화만 - 기기 훑기는 UPS · SessionStart 의 몫이다
 		return 0
