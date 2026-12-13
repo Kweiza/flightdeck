@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -331,7 +332,7 @@ func TestAskToolRetriesThroughTheStopChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.close()
-	if got := askqPending(d, time.Now()); !slices.Equal(got, []string{askqID}) {
+	if got := askqPending(d, chatCC, r.endpoint(), time.Now()); !slices.Equal(got, []string{askqID}) {
 		t.Fatalf("남은 일이 %v 다", got)
 	}
 	r.stop("고르셨군요.", stopTurnNormal)
@@ -351,7 +352,7 @@ func TestAskToolRetriesThroughTheStopChild(t *testing.T) {
 	if keys[0] != keys[1] {
 		t.Fatal("재시도가 다른 멱등 키로 갔다")
 	}
-	if got := askqPending(d, time.Now()); len(got) != 0 {
+	if got := askqPending(d, chatCC, r.endpoint(), time.Now()); len(got) != 0 {
 		t.Fatalf("끝난 일이 남았다: %v", got)
 	}
 }
@@ -587,14 +588,14 @@ func TestAskToolRetriesTheMissedSupersedeOnce(t *testing.T) {
 	if st := r.askqState("toolu_second"); st.Items[0].Card == "" || st.Swept || st.SweepMiss != 1 || len(r.finishes) != 0 {
 		t.Fatalf("스냅숏 실패 뒤 상태 %+v · 닫음 %v", st, r.finishes)
 	}
-	if got := askqPending(d, time.Now()); !slices.Equal(got, []string{"toolu_second"}) {
+	if got := askqPending(d, chatCC, r.endpoint(), time.Now()); !slices.Equal(got, []string{"toolu_second"}) {
 		t.Fatalf("대체를 못 한 기록이 남은 일이 아니다: %v", got)
 	}
 	r.runChild(kid)
 	if !slices.Equal(r.finishes, []string{first}) || !r.askqState("toolu_second").Swept {
 		t.Fatalf("다시 한 대체가 닫은 카드 %v (기대 [%s])", r.finishes, first)
 	}
-	if got := askqPending(d, time.Now()); len(got) != 0 {
+	if got := askqPending(d, chatCC, r.endpoint(), time.Now()); len(got) != 0 {
 		t.Fatalf("대체를 마친 기록이 남은 일 %v 다", got)
 	}
 	// 두 번 다 못 읽으면 놓는다.
@@ -613,7 +614,7 @@ func TestAskToolRetriesTheMissedSupersedeOnce(t *testing.T) {
 	if st := r2.askqState("toolu_x"); st.Swept || st.SweepMiss != askqSweepTries {
 		t.Fatalf("두 번 못 읽은 상태 %+v", st)
 	}
-	if got := askqPending(d2, time.Now()); len(got) != 0 {
+	if got := askqPending(d2, chatCC, r2.endpoint(), time.Now()); len(got) != 0 {
 		t.Fatalf("두 번 못 읽은 기록이 아직 남은 일 %v 다", got)
 	}
 }
@@ -690,8 +691,9 @@ func TestAskToolAnswersWhenTheSupersedeEatsTheDeadline(t *testing.T) {
 	}
 }
 
-// 작음(빈 자식): 대체가 남은 일인데 자식이 대체까지 못 가면(서버가 꺼짐 · 세션 좌표를 못 얻음 · 이 대화의 채팅 답이 꺼짐) 그것도 못 한 시도로
-// 센다 - askqSweepTries 에 닿으면 남은 일이 아니어서 매 Stop 이 할 일 없는 자식을 띄우지 않는다.
+// 작음(빈 자식): 대체가 남은 일인데 자식이 대체까지 못 가면(서버가 꺼짐 · 세션 좌표를 못 얻음) 그것도 못 한 시도로 센다 - askqSweepTries 에
+// 닿으면 남은 일이 아니어서 매 Stop 이 할 일 없는 자식을 띄우지 않는다. 이 대화의 채팅 답이 꺼졌으면 그 기록은 꺼진 동안 이 실행의 일이 아니다
+// (askqOurs) - 셀 것 없이 곧바로 남은 일이 아니다.
 func TestAskToolCountsAChildThatCannotReachTheSupersede(t *testing.T) {
 	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
 	for _, c := range []struct {
@@ -703,11 +705,6 @@ func TestAskToolCountsAChildThatCannotReachTheSupersede(t *testing.T) {
 			r.mu.Lock()
 			r.sessStatus = http.StatusServiceUnavailable
 			r.mu.Unlock()
-		}},
-		{"채팅 답 꺼짐", func(r *chatRig, d *privDir) {
-			if err := setTurnOff(d, "chat", "test", time.Now()); err != nil {
-				t.Fatal(err)
-			}
 		}},
 	} {
 		r := newAskqRig(t)
@@ -729,7 +726,7 @@ func TestAskToolCountsAChildThatCannotReachTheSupersede(t *testing.T) {
 		if st := r.askqState(askqID); st.Swept || st.SweepMiss != askqSweepTries {
 			t.Fatalf("%s: 대체까지 못 간 자식 뒤 상태 %+v - 못 한 시도로 세야 한다", c.name, st)
 		}
-		if got := askqPending(d, time.Now()); len(got) != 0 {
+		if got := askqPending(d, chatCC, r.endpoint(), time.Now()); len(got) != 0 {
 			t.Fatalf("%s: 시도를 다 쓴 기록이 아직 남은 일 %v 다", c.name, got)
 		}
 		d.close()
@@ -746,11 +743,11 @@ func TestAskqPendingSkipsOpenedUnansweredCards(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.close()
-	if got := askqPending(d, time.Now()); !slices.Equal(got, []string{askqID}) {
+	if got := askqPending(d, chatCC, r.endpoint(), time.Now()); !slices.Equal(got, []string{askqID}) {
 		t.Fatalf("카드를 아직 안 연 기록의 남은 일이 %v 다", got)
 	}
 	r.runChild(r.askqChildren()[0])
-	if got := askqPending(d, time.Now()); len(got) != 0 {
+	if got := askqPending(d, chatCC, r.endpoint(), time.Now()); len(got) != 0 {
 		t.Fatalf("카드를 열고 답 없는 기록이 남은 일 %v 다", got)
 	}
 	stops := func() int {
@@ -1043,7 +1040,7 @@ func TestAskToolKeepsAnAnswerThroughALongOutage(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer d.close()
-		if got := askqPending(d, time.Now()); !slices.Equal(got, []string{askqID}) {
+		if got := askqPending(d, chatCC, r.endpoint(), time.Now()); !slices.Equal(got, []string{askqID}) {
 			t.Fatalf("한 시간 넘은 답 있는 기록이 남은 일 %v 이 아니다", got)
 		}
 		r.stop("고르셨군요.", stopTurnNormal)
@@ -1157,5 +1154,286 @@ func TestAskToolCountsASupersedeCutByTheDeadline(t *testing.T) {
 	}
 	if len(r.actsTo(second)) != 1 {
 		t.Fatal("대체가 잘린 뒤 답을 안 적었다")
+	}
+}
+
+// ── R4 Q7: 끝난 대화의 미확인 표지 · 이 실행의 일 판정 하나 · 엇갈림 모으기 · 카드 질문만 · 하루 지난 gone ──
+
+// marksAskqHZ 는 질문 도구와 대화 표지를 둘 다 아는 서버 표지다.
+var marksAskqHZ = strings.Replace(askqHZ, `"ask_tool":true`, `"ask_tool":true,"session_marks":true`, 1)
+
+// unlinkedPostsTo 는 받은 미확인 표지 요청 가운데 세션 행 session 의 신호 길로 간 것이다.
+func (r *chatRig) unlinkedPostsTo(session string) []markBody {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []markBody
+	for _, q := range r.reqs {
+		var b markBody
+		if q.method == http.MethodPost && q.path == "/api/v1/sessions/"+session+"/signals" && json.Unmarshal(q.body, &b) == nil &&
+			b.Kind == "unlinked" {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// readUnlinked 는 대화 폴더의 미확인 표지 seq 다.
+func (r *chatRig) readUnlinked(seq string) (unlinkedMark, error) {
+	var u unlinkedMark
+	raw, err := os.ReadFile(filepath.Join(r.ccDir(), unlinkedPrefix+seq+".json"))
+	if err == nil {
+		err = json.Unmarshal(raw, &u)
+	}
+	return u, err
+}
+
+// 중요(끝난 대화의 미확인 표지): 서버가 꺼진 동안 고른 질문 도구 답을 보존 기한까지 못 적고 대화가 끝났으면, 기한(7일)에 남긴 「연결할 카드
+// 미확인」 표지를 다른 대화의 기기 훑기가 그 기록의 세션 행으로 올린다 - 세션을 새로 열지 않는다. 표지에 세션 행이 없으면(자식이 얻지 못함)
+// 훑기는 못 올린다(받아들인 비용).
+func TestAskToolExpiredMarkReachesTheBoardFromAnotherSweep(t *testing.T) {
+	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
+	ans := map[string]string{"배포 방식을 고르세요": "느린 길"}
+	r := newAskqRig(t)
+	r.hz = marksAskqHZ
+	postWhileDown(t, r, qs, ans, turnKeepAge+time.Hour)
+	old := time.Now().Add(-turnKeepAge - time.Hour)
+	if err := os.Chtimes(r.ccDir(), old, old); err != nil { // 잠잠한 대화 폴더(끝난 대화)
+		t.Fatal(err)
+	}
+	sweep := []string{"hook", "settle", "--background", "--server", agentTestServer, "--sweep"}
+	r.runChild(sweep) // 가지치기가 기한을 넘은 기록을 표지 뒤 걷는다
+	r.runChild(sweep) // 폴더 다시 찾기가 남은 표지를 올린다
+	got := r.unlinkedPostsTo(rigSession(chatCC))
+	if len(got) != 1 || got[0].Mark.CC != chatCC || got[0].Mark.Head != "느린 길" || got[0].Mark.Why != unlinkedExpired {
+		t.Fatalf("끝난 대화의 미확인 표지가 그 세션 행으로 안 올라갔다: %+v (전체 %+v)", got, r.markPosts("unlinked"))
+	}
+	if n := r.count(http.MethodPost, "/sessions"); n != 1 {
+		t.Fatalf("세션 열기가 %d번이다 - 훑기는 세션을 새로 열지 않는다", n)
+	}
+	r.runChild(sweep)
+	if n := len(r.markPosts("unlinked")); n != 1 {
+		t.Fatalf("올린 표지를 다시 보냈다: %d", n)
+	}
+}
+
+// 채팅 답 기록도 같다: 7일 넘은 미정산 기록을 훑기가 닫으며 남긴 표지는 그 기록의 세션 행(앞 보강)으로 곧바로 올라간다. 세션 행을 모르는 옛
+// 표지(session 없음)는 훑기가 올리지 않는다.
+func TestChatExpiredMarkReachesTheBoardFromTheSweep(t *testing.T) {
+	r := newChatRig(t)
+	r.hz = marksHZ
+	prior := time.Now().Add(-turnKeepAge - 2*time.Hour)
+	r.writePrior(prior, prior, askCardJSON("q1"))
+	seq := r.bareRecord("A안으로 해", turnKeepAge+time.Hour)
+	writeUnlinkedForTest(t, r, "1767225600000000001-0000000a") // 옛 꼴 - 세션 행 없음
+	r.sweepHere()
+	u, err := r.readUnlinked(seq)
+	if err != nil || u.Session != "S1" {
+		t.Fatalf("만료 표지에 기록의 세션 행이 없다: %+v (%v)", u, err)
+	}
+	got := r.unlinkedPostsTo("S1")
+	if len(got) != 1 || got[0].Mark.Seq != turnSeqNum(seq) || got[0].Mark.Why != unlinkedExpired {
+		t.Fatalf("만료 표지가 그 세션 행으로 안 올라갔다: %+v", got)
+	}
+	if all := r.markPosts("unlinked"); len(all) != 1 {
+		t.Fatalf("세션 행이 없는 옛 표지까지 올렸다: %+v", all)
+	}
+	if n := r.count(http.MethodPost, "/sessions"); n != 0 {
+		t.Fatalf("훑기가 세션을 %d번 열었다", n)
+	}
+}
+
+// 작음(이 실행의 일): 다른 지문 · 다른 대화 · 채팅 답이 꺼진 대화의 질문 기록은 남은 일(askqPending · askqSweepRef)이 아니고 Stop 이 그 기록으로
+// 자식을 띄우지 않으며, 기기 훑기의 처리(sweepAskq)도 아무것도 안 하고 거짓이다.
+func TestAskqWorkIsOnlyThisRunsRecord(t *testing.T) {
+	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
+	r := newAskqRig(t)
+	id := postWhileDown(t, r, qs, map[string]string{"배포 방식을 고르세요": "느린 길"}, 2*time.Hour)
+	d, err := turnDir(r.state, agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	now := time.Now()
+	if got := askqPending(d, chatCC, r.endpoint(), now); !slices.Equal(got, []string{askqID}) {
+		t.Fatalf("대조: 이 실행의 남은 일 %v", got)
+	}
+	if got := askqSweepRef(d, chatCC, r.endpoint(), now); len(got) != 1 {
+		t.Fatalf("대조: 훑기 몫 %v", got)
+	}
+	for _, c := range []struct{ name, cc, endpoint string }{{"다른 지문", chatCC, "다른 지문"}, {"다른 대화", "other-cc", r.endpoint()}} {
+		if got := askqPending(d, c.cc, c.endpoint, now); len(got) != 0 {
+			t.Fatalf("%s: 남은 일 %v", c.name, got)
+		}
+		if got := askqSweepRef(d, c.cc, c.endpoint, now); len(got) != 0 {
+			t.Fatalf("%s: 훑기 몫 %v", c.name, got)
+		}
+	}
+	// 세션 행을 얻어 두지 않은 기록은 훑기 몫이 아니다(세션을 새로 열지 않는다).
+	stPath := filepath.Join(r.ccDir(), askqPrefix+askqID+askqStateSuffix)
+	saved, _ := os.ReadFile(stPath)
+	st := r.askqState(askqID)
+	st.Session = ""
+	raw, _ := json.Marshal(st)
+	if err := os.WriteFile(stPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := askqSweepRef(d, chatCC, r.endpoint(), now); len(got) != 0 {
+		t.Fatalf("세션 행 없는 기록의 훑기 몫 %v", got)
+	}
+	if err := os.WriteFile(stPath, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	foreign := &settler{endpoint: "다른 지문", now: time.Now}
+	if foreign.sweepAskq(context.Background(), d, chatCC, askqID) {
+		t.Fatal("다른 지문의 기록을 처리했다고 했다")
+	}
+	if err := setTurnOff(d, "chat", "test", now); err != nil {
+		t.Fatal(err)
+	}
+	if got := askqPending(d, chatCC, r.endpoint(), now); len(got) != 0 {
+		t.Fatalf("채팅 답이 꺼진 대화의 남은 일 %v", got)
+	}
+	if got := askqSweepRef(d, chatCC, r.endpoint(), now); len(got) != 0 {
+		t.Fatalf("채팅 답이 꺼진 대화의 훑기 몫 %v", got)
+	}
+	before := len(r.spawned)
+	r.stop("끝냈다.", stopTurnNormal)
+	if len(r.spawned) != before {
+		t.Fatalf("처리하지 않을 기록으로 Stop 이 자식을 띄웠다: %v", r.spawned[before:])
+	}
+	if acts := r.actsTo(id); len(acts) != 0 {
+		t.Fatalf("꺼진 대화의 답을 적었다: %+v", acts)
+	}
+}
+
+// chooseAllOnBoard 는 보드가 카드 ids 를 먼저 골라 닫은 꼴이다(chooseOnBoard 의 여럿 - 최근 고름에 다 실린다).
+func (r *chatRig) chooseAllOnBoard(ids ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var recent []string
+	for _, id := range ids {
+		r.cardClosed[id] = true
+		card := askCardComposed(id, r.openedTitle[id], r.openedFree[id], r.openedDec[id])
+		recent = append(recent, strings.TrimSuffix(card, "}")+fmt.Sprintf(`,"chosen_at":%q,"via":"board"}`, time.Now().UTC().Format(time.RFC3339Nano)))
+	}
+	r.notices = fmt.Sprintf(`{"notes":[],"asks":{"for_cc":"FORCC","open":[],"queue_takeable":[],"recent_chosen":[%s],"recent_chosen_truncated":false,`+
+		`"deliveries":DELIV}}`, strings.Join(recent, ","))
+}
+
+// conflictNotes 는 대화 폴더의 엇갈림 알림 줄 전부다.
+func (r *chatRig) conflictNotes() []string {
+	var out []string
+	files, _ := filepath.Glob(filepath.Join(r.ccDir(), "n-*.json"))
+	for _, f := range files {
+		var ls []string
+		raw, _ := os.ReadFile(f)
+		_ = json.Unmarshal(raw, &ls)
+		out = append(out, ls...)
+	}
+	return out
+}
+
+// 작음(엇갈림 모으기): 한 기록의 질문 둘이 모두 보드가 먼저 고른 카드면 엇갈림 줄도 둘이다 - 한 실행에서 적었든(모아 한 번), 자식 둘에 걸쳐
+// 적었든(같은 답 번호의 앞 줄을 덮지 않고 합친다).
+func TestAskToolConflictsOfOneRecordAreAllNoted(t *testing.T) {
+	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길"), askqQ("롤백 방식을 고르세요", false, "즉시", "수동")}
+	ans := map[string]string{"배포 방식을 고르세요": "느린 길", "롤백 방식을 고르세요": "수동"}
+	for _, split := range []bool{false, true} {
+		r := newAskqRig(t)
+		r.actOutcome = "conflict"
+		r.askq(askqID, qs, nil)
+		r.runChild(r.askqChildren()[0])
+		a, b := askToolID(chatCC, askqID, 0), askToolID(chatCC, askqID, 1)
+		r.chooseAllOnBoard(a, b)
+		if split {
+			r.actQueue = []int{http.StatusOK, http.StatusServiceUnavailable} // 둘째는 다음 자식이
+		}
+		r.askq(askqID, qs, ans)
+		kids := r.askqChildren()
+		r.runChild(kids[len(kids)-1])
+		if split {
+			if n := len(r.conflictNotes()); n != 1 {
+				t.Fatalf("나눔: 첫 자식 뒤 엇갈림 줄 %d", n)
+			}
+			r.runChild(kids[len(kids)-1])
+		}
+		notes := r.conflictNotes()
+		if len(notes) != 2 || !strings.Contains(strings.Join(notes, "\n"), a) || !strings.Contains(strings.Join(notes, "\n"), b) {
+			t.Fatalf("나눔 %v: 엇갈림 줄 %q - 두 카드 다 있어야 한다", split, notes)
+		}
+	}
+}
+
+// 작음(카드 질문만): 미확인 표지는 카드 질문의 답만 센다 - 예/아니오 질문(카드 없음)의 답이 앞에 있어도 머리글은 카드 질문의 답이다.
+func TestAskToolUnlinkedMarkCountsOnlyCardQuestions(t *testing.T) {
+	qs := []map[string]any{askqQ("지금 배포할까요?", false, "Yes", "No"), askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
+	r := newAskqRig(t)
+	r.hz = "down" // 처음부터 꺼져 있다 - 자식이 예/아니오 질문도 못 끝냈다
+	r.askq(askqID, qs, nil)
+	r.askq(askqID, qs, map[string]string{"지금 배포할까요?": "Yes", "배포 방식을 고르세요": "느린 길"})
+	r.runAll(0)
+	at := time.Now().Add(-turnKeepAge - time.Hour)
+	if err := os.Chtimes(filepath.Join(r.ccDir(), askqPrefix+askqID+".json"), at, at); err != nil {
+		t.Fatal(err)
+	}
+	d, err := turnDir(r.state, agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	var rec askqRecord
+	if err := readTurnJSON(d, askqPrefix+askqID+".json", &rec); err != nil {
+		t.Fatal(err)
+	}
+	pruneConv(d, time.Now())
+	if u, err := r.readUnlinked(rec.AnswerSeq); err != nil || u.Head != "느린 길" {
+		t.Fatalf("미확인 표지 %+v (%v) - 머리글은 카드 질문의 답이어야 한다", u, err)
+	}
+	// 카드 질문이 없으면(예/아니오 답만 못 끝냄) 표지가 없다.
+	if _, ok := askqUnlinkedAnswer(askqRecord{Questions: rec.Questions[:1]}, askqState{}, true); ok {
+		t.Fatal("예/아니오 질문의 답을 미확인으로 셌다")
+	}
+}
+
+// 작음(하루 지난 gone): 답을 적은 지 최근 고름 창(하루)이 지나 카드가 어디에도 안 보이면 닫힘인지 창 밖인지 모른다 - gone 으로 조용히 끝내지
+// 않고 써졌는지 모름으로 끝내며 그 즉시 「연결할 카드 미확인」 표지를 남기고 그 대화의 자식이 올린다. 창 안이면 gone(표지 없음)이다.
+func TestAskToolLateGoneIsUnknownWithAMark(t *testing.T) {
+	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
+	for _, late := range []bool{false, true} {
+		r := newAskqRig(t)
+		r.hz = marksAskqHZ
+		r.askq(askqID, qs, nil)
+		r.runChild(r.askqChildren()[0])
+		id := askToolID(chatCC, askqID, 0)
+		r.mu.Lock()
+		r.cardClosed[id] = true // 어디에도 안 보인다(최근 고름에도 없다)
+		r.mu.Unlock()
+		r.askq(askqID, qs, map[string]string{"배포 방식을 고르세요": "느린 길"})
+		path := filepath.Join(r.ccDir(), askqPrefix+askqID+".json")
+		var rec askqRecord
+		raw, _ := os.ReadFile(path)
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if late {
+			seq, _ := newTurnSeq(time.Now().Add(-judge.AskChosenWindow - time.Hour))
+			rec.AnswerSeq = seq
+			raw, _ = json.Marshal(rec)
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		kids := r.askqChildren()
+		r.runChild(kids[len(kids)-1])
+		st := r.askqState(askqID)
+		u, uerr := r.readUnlinked(rec.AnswerSeq)
+		switch {
+		case !late && (st.Items[0].Result != askqGone || uerr == nil):
+			t.Fatalf("창 안: 끝 %+v · 표지 %v", st.Items[0], uerr)
+		case late && (st.Items[0].Result != askqUnknown || uerr != nil || u.Why != unlinkedUnknown || u.Head != "느린 길" || u.Session != "S1"):
+			t.Fatalf("창 밖: 끝 %+v · 표지 %+v (%v)", st.Items[0], u, uerr)
+		case late && len(r.unlinkedPostsTo("S1")) != 1:
+			t.Fatalf("써졌는지 모름 표지를 그 대화의 자식이 안 올렸다: %+v", r.markPosts("unlinked"))
+		}
 	}
 }

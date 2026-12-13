@@ -34,7 +34,9 @@ import (
 //   올리지 않는다 - 카드와 같은 문턱이다(모름 · 아니오 대화의 질문은 사람이 볼 물음인지 모르고, 그 대화의 프롬프트는 출처를 못 가려 로컬
 //   표지를 거두지 못하며 서버의 뒤 지시도 남지 않는다 - 올리면 보드에 끝없이 남는다). 그런 표지가 덮어쓴 동안은 서버의 앞 표지를 그대로
 //   둔다(지우지도 않는다).
-// ★ 자기 대화만 올린다(세션은 그 대화로 연다 - settler.openSession). 다른 대화의 표지(훑기가 남긴 만료 표지)는 그 대화의 다음 자식이 올린다.
+// ★ 자식은 자기 대화를 올린다(세션은 그 대화로 연다 - settler.openSession). 끝난 대화에 남은 「연결할 카드 미확인」 표지(만료 · 써졌는지
+//   모름 - 다음 자식이 영영 안 올 수 있다)는 기기 훑기가 같은 함수(uploadMarks 의 late)로 그 표지에 적힌 기록의 세션 행으로 올린다(sweepMarks -
+//   세션을 새로 열지 않는다. 질문 표지 · 사람 손 판정은 그 대화의 지금 상태라 훑기가 올리지 않는다). 표지에 세션 행이 없으면 훑기는 못 올린다.
 
 // marksSentFile 은 올린 상태 파일이다(대화 폴더 - turnKeepAge 뒤 가지치기).
 const marksSentFile = "marks-sent.json"
@@ -98,11 +100,13 @@ func readMarksSent(d *privDir) marksSent {
 	return st
 }
 
-// planMarks 는 대화 폴더 d 의 로컬 표지와 올린 상태 st 를 맞대 올릴 것을 짓는다(지문 endpoint 의 표지만). 로컬 파일만 읽는다.
-func planMarks(d *privDir, st marksSent, endpoint string) markWork {
+// planMarks 는 대화 폴더 d 의 로컬 표지와 올린 상태 st 를 맞대 올릴 것을 짓는다(지문 endpoint 의 표지만). late 면 기기 훑기의 몫이다: 세션 행이
+// 적힌 미확인 표지만(질문 표지 · 사람 손 판정은 빼고). 로컬 파일만 읽는다.
+func planMarks(d *privDir, st marksSent, endpoint string, late bool) markWork {
 	var w markWork
 	var m askMark
 	switch err := readTurnJSON(d, askMarkFile, &m); {
+	case late:
 	case errors.Is(err, os.ErrNotExist):
 		w.clear = st.Ask != ""
 	case err == nil && m.Endpoint == endpoint && markShown(m) && m.Seq != "" && m.Seq != st.Ask:
@@ -115,10 +119,14 @@ func planMarks(d *privDir, st marksSent, endpoint string) markWork {
 				continue
 			}
 			var u unlinkedMark
-			if readTurnJSON(d, n, &u) == nil && u.Seq == seq && u.Endpoint == endpoint && len(w.unlinked) < marksUnlinkedMax {
+			if readTurnJSON(d, n, &u) == nil && u.Seq == seq && u.Endpoint == endpoint && (!late || u.Session != "") &&
+				len(w.unlinked) < marksUnlinkedMax {
 				w.unlinked = append(w.unlinked, u)
 			}
 		}
+	}
+	if late {
+		return w
 	}
 	if rec, ok := lastIntake(d); ok && rec.Endpoint == endpoint && rec.HumanVia != "" && rec.Human != "" {
 		if k := humanKey(rec.Human, rec.HumanVia); k != st.Human {
@@ -130,7 +138,12 @@ func planMarks(d *privDir, st marksSent, endpoint string) markWork {
 
 // marksPending 는 훅이 자식을 띄울 까닭이 되는 올릴 표지가 있나다(아는 서버 표지가 session_marks 일 때만 - 옛 서버면 자식을 늘리지 않는다).
 func marksPending(d *privDir, caps chatCaps, capsOK bool, endpoint string) bool {
-	return capsOK && caps.SessionMarks && !planMarks(d, readMarksSent(d), endpoint).empty()
+	return capsOK && caps.SessionMarks && !planMarks(d, readMarksSent(d), endpoint, false).empty()
+}
+
+// lateMarksPending 는 기기 훑기가 대화 폴더 d 에서 올릴 미확인 표지(세션 행이 적힌 것)가 있나다(지문 endpoint 의 것만 - 로컬 파일만 읽는다).
+func lateMarksPending(d *privDir, endpoint string) bool {
+	return !planMarks(d, readMarksSent(d), endpoint, true).empty()
 }
 
 // markBody 는 표지 요청의 몸이다(api 의 signalRequest · markRequest 와 같은 칸 이름 - 이음매 시험이 잠근다).
@@ -157,32 +170,50 @@ const (
 	markStop         // 서버에 표지 경로가 없다(옛 판으로 내림) - 이번 실행은 그만
 )
 
-// reportMarks 는 대화 폴더 d(대화 cc - 이 자식의 대화)의 로컬 표지를 올린다. 서버 표지가 없거나, 잠금을 남이 쥐었거나, 올릴 것이 없으면
-// 아무것도 안 한다.
+// reportMarks 는 대화 폴더 d(대화 cc - 이 자식의 대화)의 로컬 표지를 올린다(uploadMarks).
 func (s *settler) reportMarks(ctx context.Context, d *privDir, cc string) {
+	s.uploadMarks(ctx, d, cc, false)
+}
+
+// sweepMarks 는 기기 훑기의 몫이다: 대화 폴더 d(대화 cc - 이 자식의 대화가 아닌 것)에 남은 미확인 표지를 그 표지의 세션 행으로 올린다
+// (uploadMarks 의 late). 이 자식의 대화는 끝의 reportMarks 가 한다. 표지 요청을 하나라도 보냈으면 참이다(훑기 예산에 든다).
+func (s *settler) sweepMarks(ctx context.Context, d *privDir, cc string) bool {
+	if cc == s.own {
+		return false
+	}
+	return s.uploadMarks(ctx, d, cc, true)
+}
+
+// uploadMarks 는 대화 폴더 d(대화 cc)의 로컬 표지를 올리는 길 하나다(머리의 ★). late 가 아니면 이 자식의 대화다: 세션 행을 그 대화로 열고 표지
+// 셋을 다 올린다. late 면 기기 훑기다: 세션을 열지 않고 미확인 표지마다 그 표지에 적힌 세션 행으로 올린다(planMarks 의 late). 서버 표지가
+// 없거나, 잠금을 남이 쥐었거나, 올릴 것이 없으면 아무것도 안 한다. 표지 요청을 하나라도 보냈으면 참이다.
+func (s *settler) uploadMarks(ctx context.Context, d *privDir, cc string, late bool) bool {
 	if !s.caps.SessionMarks || ctx.Err() != nil {
-		return
+		return false
 	}
 	l, ok := takeTurnLock(d, marksLock, s.now())
 	if !ok {
-		return
+		return false
 	}
 	defer l.release()
 	st := readMarksSent(d)
-	w := planMarks(d, st, s.endpoint)
+	w := planMarks(d, st, s.endpoint, late)
 	if w.empty() {
-		return
+		return false
 	}
-	session, ok := s.openSession(ctx, cc)
-	if !ok {
-		return
+	session := ""
+	if !late {
+		if session, ok = s.openSession(ctx, cc); !ok {
+			return false
+		}
 	}
 	save := func() bool {
 		st.V = turnRecordV
 		return l.held() && writeTurnJSON(d, marksSentFile, st) == nil
 	}
-	send := func(kind, ident string, f markField) bool {
-		f.CC = cc
+	posted := false
+	send := func(session, kind, ident string, f markField) bool {
+		f.CC, posted = cc, true
 		switch s.postMark(ctx, session, kind, ident, f) {
 		case markSent, markDrop:
 			return true
@@ -191,39 +222,44 @@ func (s *settler) reportMarks(ctx context.Context, d *privDir, cc string) {
 	}
 	switch {
 	case w.ask != nil:
-		if !send(service.MarkKindAsk, "ask-"+w.ask.Seq, markField{Seq: markOrder(*w.ask), Shape: string(w.ask.Shape), Head: w.ask.Head}) {
-			return
+		if !send(session, service.MarkKindAsk, "ask-"+w.ask.Seq, markField{Seq: markOrder(*w.ask), Shape: string(w.ask.Shape), Head: w.ask.Head}) {
+			return posted
 		}
 		st.Ask = w.ask.Seq
 		if !save() {
-			return
+			return posted
 		}
 	case w.clear:
-		if !send(service.MarkKindAsk, "clear-"+st.Ask, markField{Shape: board.AskCleared}) {
-			return
+		if !send(session, service.MarkKindAsk, "clear-"+st.Ask, markField{Shape: board.AskCleared}) {
+			return posted
 		}
 		st.Ask = ""
 		if !save() {
-			return
+			return posted
 		}
 	}
 	for _, u := range w.unlinked {
-		if !send(service.MarkKindUnlinked, "unlinked-"+u.Seq, markField{Seq: turnSeqNum(u.Seq), Head: u.Head, Why: u.Why}) {
-			return
+		to := session
+		if late {
+			to = u.Session
+		}
+		if !send(to, service.MarkKindUnlinked, "unlinked-"+u.Seq, markField{Seq: turnSeqNum(u.Seq), Head: u.Head, Why: u.Why}) {
+			return posted
 		}
 		st.Unlinked = append(keepUnlinked(d, st.Unlinked), u.Seq)
 		if !save() {
-			return
+			return posted
 		}
 	}
 	if w.human != "" {
 		verdict, via, _ := strings.Cut(w.human, "/")
-		if !send(service.MarkKindHuman, "human-"+w.humanSeq+"-"+w.human, markField{Verdict: verdict, Via: via}) {
-			return
+		if !send(session, service.MarkKindHuman, "human-"+w.humanSeq+"-"+w.human, markField{Verdict: verdict, Via: via}) {
+			return posted
 		}
 		st.Human = w.human
 		_ = save()
 	}
+	return posted
 }
 
 // keepUnlinked 는 올린 미확인 번호 가운데 표지 파일이 아직 있는 것이다(가지치기로 걷힌 번호를 상태에서 뺀다 - 상태가 끝없이 크지 않게).

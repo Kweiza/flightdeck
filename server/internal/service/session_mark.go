@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/board"
@@ -69,8 +70,9 @@ type SessionMarkInput struct {
 // markWhy 는 미확인 까닭 코드의 꼴이다(cmd/fd 의 unlinked* 코드 - 서버는 꼴만 잰다).
 var markWhy = regexp.MustCompile(`^[a-z_]{1,32}$`)
 
-// markCC 는 대화 id 의 꼴이다(훅 payload 의 session_id - 글자 · 숫자 · 붙임표).
-var markCC = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
+// markCC 는 대화 id 의 꼴이다(훅 payload 의 session_id - 글자 · 숫자 · 붙임표). 길이 상한은 세션 행 cc 의 상한 store.SessionCCMaxBytes 하나다
+// (ASCII 라 글자 수가 곧 바이트 수다) - 표지는 그 세션 행의 지금 cc 와 맞대므로 행이 받는 cc 는 표지도 받는다.
+var markCC = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,` + strconv.Itoa(store.SessionCCMaxBytes-1) + `}$`)
 
 // humanVias 는 사람 손 판정 근거의 낱말이다(judge.HumanVia*).
 var humanVias = []string{judge.HumanViaEnv, judge.HumanViaPrint, judge.HumanViaArgvAmbig, judge.HumanViaUnobserved, judge.HumanViaWrapper,

@@ -167,8 +167,8 @@ type askqSeen struct {
 // best-effort, 닫기 실패는 다시 안 한다). SweepMiss 는 대체 스냅숏을 못 읽은 횟수다 - askqSweepTries 에 닿기 전까지는 카드를 다 열었어도 할 일
 // (askqWork)로 남아 다음 자식이 다시 한다.
 //
-// ★ 못 한 시도에는 대체까지 못 간 자식(서버에 못 닿음 - askqUnreached · 세션 좌표를 못 얻음 · 이 대화의 채팅 답이 꺼짐)도 센다 - 안 세면 서버가 꺼진 동안 매 Stop 이 할 일
-// 없는 자식을 띄운다.
+// ★ 못 한 시도에는 대체까지 못 간 자식(서버에 못 닿음 - askqUnreached · 세션 좌표를 못 얻음)도 센다 - 안 세면 서버가 꺼진 동안 매 Stop 이 할 일
+// 없는 자식을 띄운다. 이 대화의 채팅 답이 꺼진 동안은 셀 것도 없이 이 실행의 일이 아니다(askqOurs - 남은 일로 안 센다).
 type askqState struct {
 	V         int             `json:"v"`
 	Items     []askqItemState `json:"items"`
@@ -220,7 +220,7 @@ const (
 	askqGone      = "gone"      // 카드가 이 대화의 열린 물음 · 대기열 · 최근 고름 어디에도 없다(고름 없이 닫힘 · 정정 창 밖)
 	askqStale     = "stale"     // 서버가 낡은 답으로 거절했다(409)
 	askqForbidden = "forbidden" // 서버가 이 대화의 채팅 답을 거절했다(403 - 그 대화의 채팅 답을 끈다)
-	askqUnknown   = "unknown"   // 써졌는지 모른다(한 번 보낸 같은 키 재시도의 403 · 시도 상한)
+	askqUnknown   = "unknown"   // 써졌는지 모른다(한 번 보낸 같은 키 재시도의 403 · 시도 상한 · 최근 고름 창이 지난 뒤의 안 보임) - 곧바로 미확인 표지
 	askqEmpty     = "empty"     // 빈 답
 	askqNoCap     = "nocap"     // 서버가 질문 도구 꼴을 모른다(옛 서버로 내림) - 연 카드는 그대로 두고 끝
 	askqChanged   = "changed"   // 도구가 보여 준 물음 · 차례가 지금 카드와 다르다(그사이 고쳐짐 · 다시 물음) - 쓰기 0, 카드는 사람 차례
@@ -542,13 +542,14 @@ func (a *App) askqAnswers(d *privDir, rec *askqRecord, in askqPayload, now time.
 	}
 }
 
-// askqPending 는 이 대화에 남은 질문 도구 일의 tool_use_id 다(번호 순): 카드를 열 기록인데 할 일이 남은 것(askqWork) 가운데 기록이
+// askqPending 는 이 대화(cc)에 남은 이 실행(지문 endpoint)의 질문 도구 일의 tool_use_id 다(번호 순): 할 일이 남은 것(askqWork) 가운데 기록이
 // turnScrapAge 안인 것, 그리고 답이 있는데 아직 못 적은 것(askqLate)은 turnKeepAge 안까지다 - 서버가 한 시간 넘게 꺼져 있어도 사람이 고른
 // 답은 보존 기한 안에서 이어 적는다(대체는 그 창에 안 든다). Stop 자식이 잇는다(Pre · Post 자식이 결과 모름으로 놓은 일). 카드를 다 열었고 답이
-// 없는 기록(Esc 취소)은 대체를 마쳤으면(또는 그 대체를 askqSweepTries 번 못 했으면) 할 일이 아니다 - 매 Stop 이 자식을 띄우지 않는다.
-func askqPending(d *privDir, now time.Time) []string {
+// 없는 기록(Esc 취소)은 대체를 마쳤으면(또는 그 대체를 askqSweepTries 번 못 했으면) 할 일이 아니다 - 매 Stop 이 자식을 띄우지 않는다. 이
+// 실행의 일이 아닌 기록(askqOurs - 다른 지문 · 채팅 답이 꺼진 대화)도 할 일이 아니다 - 자식이 처리하지 않을 기록으로 빈 자식을 띄우지 않는다.
+func askqPending(d *privDir, cc, endpoint string, now time.Time) []string {
 	var out []string
-	askqEach(d, now, func(id string, rec askqRecord, st askqState, age time.Duration) {
+	askqEach(d, cc, endpoint, false, now, func(id string, rec askqRecord, st askqState, age time.Duration) {
 		if age < turnScrapAge && askqWork(rec, st) || age < turnKeepAge && askqLate(rec, st) {
 			out = append(out, id)
 		}
@@ -556,9 +557,18 @@ func askqPending(d *privDir, now time.Time) []string {
 	return out
 }
 
-// askqEach 는 대화 폴더 d 의 질문 기록마다(이름 순) f 를 부른다: 이름 · 기록 꼴이 맞고, 카드를 열 기록이고(Cards), 처리 상태를 읽었고(없음은 빈
-// 상태) 끝나지 않은 것만. age 는 기록 파일의 나이다(Post 가 답을 적으면 그때부터).
-func askqEach(d *privDir, now time.Time, f func(id string, rec askqRecord, st askqState, age time.Duration)) {
+// askqOurs 는 질문 기록 rec(파일 이름의 id · 처리 상태 st)이 대화 cc 에서 이 실행(지문 endpoint)이 처리할 일인가다: 기록 꼴(id · cc)이 맞고,
+// 같은 지문이고(정산과 같은 규칙 - FD_URL · FD_TOKEN 을 덮은 셸의 기록은 그 지문의 실행이), 카드를 열 기록이고(Cards), 그 대화의 채팅 답이
+// 꺼지지 않았다(꺼진 동안은 쓰지 않는다). late(기기 훑기 - 세션을 새로 열지 않는다)면 자식이 얻어 둔 세션 행도 있어야 한다. 남은 일
+// 판정(askqPending · askqSweepRef)과 처리(runAskq · askqUnreached)가 이 하나를 지난다 - 처리하지 않을 기록을 남은 일로 세면 매 Stop 이 빈
+// 자식을 띄운다.
+func askqOurs(d *privDir, id, cc, endpoint string, rec askqRecord, st askqState, late bool, now time.Time) bool {
+	return rec.ID == id && rec.CC == cc && rec.Endpoint == endpoint && rec.Cards && !turnOff(d, "chat", now) && (!late || st.Session != "")
+}
+
+// askqEach 는 대화 폴더 d(대화 cc)의 질문 기록마다(이름 순) f 를 부른다: 이름 꼴이 맞고, 처리 상태를 읽었고(없음은 빈 상태) 끝나지 않았고,
+// 이 실행의 일인 것(askqOurs - late 는 그 판정의 훑기 몫)만. age 는 기록 파일의 나이다(Post 가 답을 적으면 그때부터).
+func askqEach(d *privDir, cc, endpoint string, late bool, now time.Time, f func(id string, rec askqRecord, st askqState, age time.Duration)) {
 	names, err := d.names()
 	if err != nil {
 		return
@@ -581,16 +591,16 @@ func askqEach(d *privDir, now time.Time, f func(id string, rec askqRecord, st as
 			continue
 		}
 		var rec askqRecord
-		if readTurnJSON(d, n, &rec) != nil || rec.ID != id || !rec.Cards {
+		if readTurnJSON(d, n, &rec) != nil || !askqOurs(d, id, cc, endpoint, rec, st, late, now) {
 			continue
 		}
 		f(id, rec, st, now.Sub(fi.ModTime()))
 	}
 }
 
-// askqExpire 는 보존 기한을 넘은 질문 도구 파일 name 을 지워도 되나다: 질문 기록이고 사람이 고른 답을 끝내 못 적었으면(askqLate · 써졌는지
-// 모름) 지우기 전에 「연결할 카드 미확인」 표지(u-<답 번호>.json - 채팅 답의 expireRecord 와 같은 표지 · 같은 올리기)를 남긴다. 표지를 못
-// 쓰면 거짓(지우지 않는다 - 다음 가지치기가 다시 한다). 상태 · 잠금 파일과 표지가 필요 없는 기록은 참이다.
+// askqExpire 는 보존 기한을 넘은 질문 도구 파일 name 을 지워도 되나다: 질문 기록이고 사람이 고른 답을 끝내 못 적었으면(askqUnlinkedAnswer -
+// 못 끝냄 · 써졌는지 모름) 지우기 전에 「연결할 카드 미확인」 표지(u-<답 번호>.json - 채팅 답의 expireRecord 와 같은 표지 · 같은 올리기)를
+// 남긴다. 표지를 못 쓰면 거짓(지우지 않는다 - 다음 가지치기가 다시 한다). 상태 · 잠금 파일과 표지가 필요 없는 기록은 참이다.
 func askqExpire(d *privDir, name string, now time.Time) bool {
 	id, ok := strings.CutSuffix(strings.TrimPrefix(name, askqPrefix), ".json")
 	if !ok || strings.HasSuffix(name, askqStateSuffix) || !askqIDShape.MatchString(id) {
@@ -604,17 +614,40 @@ func askqExpire(d *privDir, name string, now time.Time) bool {
 	if err := readTurnJSON(d, askqPrefix+id+askqStateSuffix, &st); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return true // 상태를 못 읽으면 못 적었는지도 모른다 - 표지 없이 걷는다(상태 파일이 깨진 기록을 끝없이 남기지 않는다)
 	}
+	return askqWriteUnlinked(d, rec, st, unlinkedExpired, now) == nil
+}
+
+// askqUnlinkedAnswer 는 기록 rec(처리 상태 st)에서 「연결할 카드 미확인」으로 남길 답이다: 카드 질문(askqDecision 이 결정 칸을 짓는 것 - 예/아니오
+// 표지 · 꼴 아님은 카드가 없다)의 답 가운데 써졌는지 모르는 것(askqUnknown), expiring(보존 기한)이면 아직 못 끝낸 것까지 - 처음 것의 답 글이다.
+// 없으면 거짓. 순수 함수다.
+func askqUnlinkedAnswer(rec askqRecord, st askqState, expiring bool) (string, bool) {
 	for i, it := range rec.Questions {
+		if it.Answer == nil {
+			continue
+		}
+		if _, why := askqDecision(it); why != "" {
+			continue
+		}
 		var is askqItemState
 		if i < len(st.Items) {
 			is = st.Items[i]
 		}
-		if it.Answer == nil || is.Done && is.Result != askqUnknown {
-			continue
+		if is.Done && is.Result == askqUnknown || expiring && !is.Done {
+			return *it.Answer, true
 		}
-		return writeUnlinkedMark(d, rec.AnswerSeq, unlinkedExpired, *it.Answer, rec.Endpoint, now) == nil
 	}
-	return true
+	return "", false
+}
+
+// askqWriteUnlinked 는 기록 rec 의 「연결할 카드 미확인」 표지(답 번호 · 그 답 글 · 기록의 지문 · 자식이 얻어 둔 세션 행)를 남긴다(남길 답이
+// 없으면 nil - askqUnlinkedAnswer, expired 면 못 끝낸 것까지). 써졌는지 모름이 정해지는 즉시(runAskq)와 보존 기한(askqExpire)의 한 자리다 -
+// 같은 번호는 덮어써 하나이고, 끝난 대화의 표지는 기기 훑기가 그 세션 행으로 올린다(sweepMarks).
+func askqWriteUnlinked(d *privDir, rec askqRecord, st askqState, why string, now time.Time) error {
+	ans, ok := askqUnlinkedAnswer(rec, st, why == unlinkedExpired)
+	if !ok {
+		return nil
+	}
+	return writeUnlinkedMark(d, rec.AnswerSeq, why, ans, rec.Endpoint, st.Session, now)
 }
 
 // askqLate 는 기록 rec 에 답이 있는데 아직 끝내지 못한 질문이 있나다(상태 st) - 대체와 따로 보존 기한(turnKeepAge) 안에서 잇는 일이고,
@@ -648,7 +681,7 @@ func askqWork(rec askqRecord, st askqState) bool {
 
 // settleAskqs 는 Stop 자식의 몫이다: 이 대화의 남은 질문 도구 일을 잇는다(잠금을 남이 쥐었으면 그 일은 건너뛴다 - 쥔 쪽이 한다).
 func (s *settler) settleAskqs(ctx context.Context, d *privDir, cc string) {
-	for _, id := range askqPending(d, s.now()) {
+	for _, id := range askqPending(d, cc, s.endpoint, s.now()) {
 		if ctx.Err() != nil {
 			return
 		}
@@ -661,24 +694,23 @@ func (s *settler) settleAskqs(ctx context.Context, d *privDir, cc string) {
 
 // sweepAskq 는 기기 훑기(sweep)의 몫이다: 끝난 대화에 남은 질문 도구 답(askqSweepRef 가 고른 기록)을 잇는다. 세션을 새로 열지 않고 그 기록의
 // 자식이 얻어 둔 세션 행(askqState.Session)으로 잇고, 앞 카드 대체는 하지 않는다(답만 - 대화의 자식 몫이다). 잠금을 남이 쥐었으면 건너뛴다.
-// 처리했으면 참이다.
+// 실제로 처리했으면(runAskq 가 이 실행의 일로 보고 서버 쪽 일을 했으면) 참이다 - 훑기 예산에 든다.
 func (s *settler) sweepAskq(ctx context.Context, d *privDir, cc, id string) bool {
 	l, ok := takeTurnLock(d, askqPrefix+id, s.now())
 	if !ok {
 		return false
 	}
 	defer l.release()
-	s.runAskq(ctx, d, cc, id, l, true)
-	return true
+	return s.runAskq(ctx, d, cc, id, l, true)
 }
 
-// askqSweepRef 는 대화 폴더 d(대화 cc)에서 기기 훑기가 이을 질문 도구 기록이다: 답이 있는데 못 적은 기록(askqLate) 가운데 그 대화의 자식
-// 창(turnScrapAge)을 지난 것이고 세션 행을 얻어 둔 것(Session) - 창 안은 그 대화의 Stop 자식 몫이다. 접수 번호는 없다(Seq 빈 글 - 나이는
-// 기록 파일로 이미 쟀다).
-func askqSweepRef(d *privDir, cc string, now time.Time) []openRef {
+// askqSweepRef 는 대화 폴더 d(대화 cc)에서 기기 훑기(지문 endpoint)가 이을 질문 도구 기록이다: 이 실행의 훑기 몫인 기록(askqOurs 의 late -
+// 세션 행을 얻어 둔 것) 가운데 답이 있는데 못 적은 것(askqLate)이고 그 대화의 자식 창(turnScrapAge)을 지난 것 - 창 안은 그 대화의 Stop 자식
+// 몫이다. 접수 번호는 없다(Seq 빈 글 - 나이는 기록 파일로 이미 쟀다).
+func askqSweepRef(d *privDir, cc, endpoint string, now time.Time) []openRef {
 	var out []openRef
-	askqEach(d, now, func(id string, rec askqRecord, st askqState, age time.Duration) {
-		if age >= turnScrapAge && age < turnKeepAge && st.Session != "" && askqLate(rec, st) {
+	askqEach(d, cc, endpoint, true, now, func(id string, rec askqRecord, st askqState, age time.Duration) {
+		if age >= turnScrapAge && age < turnKeepAge && askqLate(rec, st) {
 			out = append(out, openRef{CC: cc, Askq: id})
 		}
 	})
@@ -715,18 +747,19 @@ var askqLockWait = func(ctx context.Context) bool {
 
 // runAskq 는 질문 기록 하나를 처리한다(잠금 l 안): 질문마다 카드를 열고(이미 열었으면 그대로), 앞 카드를 대체하고(askqSupersede), 답이
 // 있으면 적는다 - 이 순서다(아래 본문의 까닭). 상태는 단계마다 적는다(잠금을 잃었으면 적지 않고 멈춘다). 서버가 질문 도구 꼴을 모르면(옛
-// 서버) 기록을 지운다. late 면 기기 훑기의 몫이다(sweepAskq - 세션은 적어 둔 행, 대체 없음).
-func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *turnLock, late bool) {
+// 서버) 기록을 지운다. late 면 기기 훑기의 몫이다(sweepAskq - 세션은 적어 둔 행, 대체 없음). 이 실행의 일이 아니면(askqOurs) 아무것도 안
+// 한다. 이 실행의 일로 처리했으면 참이다.
+func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *turnLock, late bool) bool {
 	var rec askqRecord
-	if readTurnJSON(d, askqPrefix+id+".json", &rec) != nil || rec.ID != id || rec.CC != cc || rec.Endpoint != s.endpoint || !rec.Cards {
-		return
+	if readTurnJSON(d, askqPrefix+id+".json", &rec) != nil {
+		return false
 	}
 	var st askqState
 	if err := readTurnJSON(d, askqPrefix+id+askqStateSuffix, &st); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return // 상태를 못 읽으면 보낸 본문을 모른다 - 같은 바이트로 못 보낸다
+		return false // 상태를 못 읽으면 보낸 본문을 모른다 - 같은 바이트로 못 보낸다
 	}
-	if st.Done {
-		return
+	if st.Done || !askqOurs(d, id, cc, s.endpoint, rec, st, late, s.now()) {
+		return false
 	}
 	for len(st.Items) < len(rec.Questions) {
 		st.Items = append(st.Items, askqItemState{})
@@ -739,7 +772,7 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 		if !slices.ContainsFunc(st.Items, func(is askqItemState) bool { return is.Card != "" }) {
 			_ = d.remove(askqPrefix + id + ".json") // 연 카드가 없다 - 기록을 걷는다
 			s.a.log.Info("settle: 서버가 질문 도구 꼴을 모른다 - 질문 기록을 걷었다", "event", "ask.tool", "shape", "nocap")
-			return
+			return true
 		}
 		// 앞서 연 카드가 있다 - 기록(카드와 답의 짝)을 지우지 않고 남은 질문을 표지 없음으로 끝낸다(카드는 사람 차례로 남는다).
 		for i := range st.Items {
@@ -751,19 +784,11 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 		if save() {
 			s.a.log.Info("settle: 서버가 질문 도구 꼴을 모른다 - 연 카드를 두고 끝냈다", "event", "ask.tool", "shape", "nocap")
 		}
-		return
-	}
-	if !s.chatOn(d) { // 대체까지 못 간다 - 대체가 할 일이면 못 한 시도로 센다(askqState 의 ★)
-		if st.missSweep() {
-			_ = save()
-		}
-		return
+		return true
 	}
 	var session string
 	if late {
-		if session = st.Session; session == "" {
-			return
-		}
+		session = st.Session // askqOurs 의 late 가 있음을 쟀다
 		// 물음 스냅숏(askSnapshot)이 이 대화의 세션 행으로 읽는다(openSession 과 같은 자리) - 훑기는 여러 대화를 잇달아 하니 끝나면 되돌린다.
 		prev := s.a.cli.Session
 		s.a.cli.Session = session
@@ -774,7 +799,7 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 			if st.missSweep() {
 				_ = save()
 			}
-			return
+			return true
 		}
 		st.Session = session
 	}
@@ -783,7 +808,7 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 	// Post 자식이 다시 하는 길이 그렇다.
 	for i, it := range rec.Questions {
 		if ctx.Err() != nil {
-			return
+			return true
 		}
 		is := &st.Items[i]
 		if is.Done || is.Card != "" {
@@ -804,7 +829,7 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 			is.Card = card
 		}
 		if !save() {
-			return
+			return true
 		}
 	}
 	if !late && st.sweepDue() && ctx.Err() == nil {
@@ -826,31 +851,45 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 			st.Swept = true
 		}
 		if !save() {
-			return
+			return true
 		}
 	}
+	// 보드 · 다른 대화가 먼저 고른 카드면 서버가 엇갈림으로 남겼다 - 채팅 답 정산과 같은 한 줄을 다음 UPS 가 대화에 알린다(이 실행의 엇갈림을
+	// 모아 한 번 - 질문 여럿이 한 답 번호를 나눈다). 써졌는지 모름이 정해졌으면 그 즉시 「연결할 카드 미확인」 표지를 남긴다(askqWriteUnlinked -
+	// 보존 기한까지 기다리지 않는다).
+	var conflicts turnSettled
+	defer func() {
+		s.noteConflicts(d, rec.AnswerSeq, conflicts)
+		if l.held() {
+			_ = askqWriteUnlinked(d, rec, st, unlinkedUnknown, s.now())
+		}
+	}()
 	for i, it := range rec.Questions {
 		if ctx.Err() != nil {
-			return
+			return true
 		}
 		is := &st.Items[i]
 		if is.Done || is.Card == "" || it.Answer == nil {
 			continue
 		}
 		s.answerAskq(ctx, d, rec, i, it, is, session)
+		if is.Result == askqWritten && is.Outcome == service.OutcomeConflict {
+			conflicts.Targets = append(conflicts.Targets, settledTarget{Project: rec.Project, Item: is.Card, Outcome: is.Outcome})
+		}
 		if !save() {
-			return
+			return true
 		}
 	}
 	st.Done = !slices.ContainsFunc(st.Items, func(is askqItemState) bool { return !is.Done })
 	if save() && st.Done {
 		s.a.log.Info("settle: 질문 도구 일을 끝냈다", "event", "ask.tool", "shape", "done", "targets", len(st.Items))
 	}
+	return true
 }
 
-// askqUnreached 는 서버에 못 닿은 자식(능력 표지를 못 읽음)의 몫이다: 질문 기록 ids 가운데 앞 카드 대체가 할 일인 것을 못 한 시도로 센다
-// (askqState 의 ★ - 원장에는 아무것도 안 쓴다). 처리 잠금을 남이 쥐었으면 그 기록은 건너뛴다(쥔 쪽이 한다).
-func (s *settler) askqUnreached(d *privDir, ids []string) {
+// askqUnreached 는 서버에 못 닿은 자식(능력 표지를 못 읽음)의 몫이다: 대화 cc 의 질문 기록 ids 가운데 이 실행의 일(askqOurs)이고 앞 카드 대체가
+// 할 일인 것을 못 한 시도로 센다(askqState 의 ★ - 원장에는 아무것도 안 쓴다). 처리 잠금을 남이 쥐었으면 그 기록은 건너뛴다(쥔 쪽이 한다).
+func (s *settler) askqUnreached(d *privDir, cc string, ids []string) {
 	for _, id := range ids {
 		if !askqIDShape.MatchString(id) {
 			continue
@@ -859,8 +898,10 @@ func (s *settler) askqUnreached(d *privDir, ids []string) {
 		if !ok {
 			continue
 		}
+		var rec askqRecord
 		var st askqState
-		if readTurnJSON(d, askqPrefix+id+askqStateSuffix, &st) == nil && !st.Done && st.missSweep() && l.held() {
+		if readTurnJSON(d, askqPrefix+id+".json", &rec) == nil && readTurnJSON(d, askqPrefix+id+askqStateSuffix, &st) == nil && !st.Done &&
+			askqOurs(d, id, cc, s.endpoint, rec, st, false, s.now()) && st.missSweep() && l.held() {
 			_ = writeTurnJSON(d, askqPrefix+id+askqStateSuffix, st)
 		}
 		l.release()
@@ -1031,8 +1072,6 @@ func (s *settler) answerAskq(ctx context.Context, d *privDir, rec askqRecord, i 
 	case status == http.StatusOK:
 		is.Done, is.Result, is.Outcome = true, askqWritten, r.Outcome
 		s.a.log.Info("settle: 질문 도구 답을 적었다", "event", "ask.tool.answer", "result", r.Outcome)
-		// 보드 · 다른 대화가 먼저 고른 카드면 서버가 엇갈림으로 남겼다 - 채팅 답 정산과 같은 한 줄을 다음 UPS 가 대화에 알린다.
-		s.noteConflicts(d, rec.AnswerSeq, turnSettled{Targets: []settledTarget{{Project: rec.Project, Item: is.Card, Outcome: r.Outcome}}})
 	case status == http.StatusForbidden && sent:
 		is.Done, is.Result = true, askqUnknown
 	case status == http.StatusForbidden:
@@ -1085,6 +1124,9 @@ func (s *settler) askqAct(ctx context.Context, rec askqRecord, i int, it askqIte
 	switch {
 	case !found && (asks.OpenTruncated || asks.QueueTruncated || asks.RecentTruncated):
 		return nil, service.AskCard{}, "" // 안 보임 ≠ 없음 - 다음에
+	case !found && s.now().Sub(turnSeqTime(rec.AnswerSeq)) >= judge.AskChosenWindow:
+		// 답 뒤 최근 고름 창이 지났다 - 보드가 먼저 고른 카드도 그 목록에서 빠지므로 「없음」이 닫힘인지 창 밖인지 못 가른다(써졌는지 모름 → 표지).
+		return nil, service.AskCard{}, askqUnknown
 	case !found:
 		return nil, service.AskCard{}, askqGone
 	}

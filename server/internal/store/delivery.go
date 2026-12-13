@@ -24,10 +24,11 @@ import (
 //   넘겨 같은 것을 부른다. 줄은 한 차례의 한 답에만 묶인다: 다시 묻기 · 정정이 연 새 차례에 옛 답이 배달되거나, 옛 답의 수령이 새
 //   물음 카드를 닫지 않게.
 // ★ 상태 옮김 UPDATE 는 문장에 지금 상태 조건을 다시 건다(열린 줄만) - 바뀐 행이 하나가 아니면 Tx 를 되감는다.
-// ★ 폐기(dropped)한 카드의 답은 건네지 않는다. 새 줄은 넣는 자리 하나(insertDelivery - 고르기 · 넘기기가 지난다)가 같은 Tx 에서 카드 상태를
-//   다시 읽어 폐기면 넣지 않는다 - 보드의 [정정]은 폐기한 카드에도 기록되지만(고르기 · 엇갈림) 전달 줄은 안 생긴다. 폐기 닫기가 열린 줄을
-//   같은 Tx 로 덮기 전(판 0.108.0 의 44)에 폐기된 카드에는 열린 줄이 남아 있을 수 있다: 그 줄은 읽기(받을 대화의 목록 OpenDeliveriesIn ·
-//   보드 칩 UnconfirmedDeliveries - deliveryLiveSQL)가 빼고, 출력 · 수령 보고는 서비스가 409 로 거절한다(쓰기 0). 증분 045 에서 행을
+// ★ 폐기(dropped)한 카드의 답은 건네지 않는다. 그 술어는 deliveryCardLiveSQL 하나이고 세 자리가 그것만 읽는다: 새 줄을 넣는 자리 하나
+//   (insertDelivery - 고르기 · 넘기기가 지난다)가 같은 Tx 에서 카드를 다시 읽어 폐기면 넣지 않는다 - 보드의 [정정]은 폐기한 카드에도
+//   기록되지만(고르기 · 엇갈림) 전달 줄은 안 생긴다. 폐기 닫기가 열린 줄을 같은 Tx 로 덮기 전(판 0.108.0 의 44)에 폐기된 카드에는 열린 줄이
+//   남아 있을 수 있다: 그 줄은 읽기(받을 대화의 목록 OpenDeliveriesIn · 보드 칩 UnconfirmedDeliveries - deliveryLiveSQL)가 빼고, 출력 · 수령
+//   보고는 서비스가 같은 술어(Tx.DeliveryCardLive)로 재 409 로 거절한다(쓰기 0). 증분 045 에서 행을
 //   고쳐 덮지 않는 까닭: 045 는 인덱스만 더한 증분(pg.IndexOnly)이라 이관 판 범위 · 기록을 잃지 않는 내림의 바탕이고, 행을 고치는 문장이
 //   들면 그 꼴을 잃는다. 읽기 거름은 카드 열쇠(item 의 기본 키)를 줄마다 한 번 본다.
 
@@ -38,10 +39,16 @@ const deliveryCols = `id, project, item_id, turn, act_event_id, judgment_id, cho
 // deliveryOpenSQL 은 열린 줄(출력 · 수령을 기다림 - judge.DeliveryOpen)의 술어다.
 const deliveryOpenSQL = `state IN ('` + judge.DeliveryPending + `', '` + judge.DeliveryEmitted + `')`
 
+// deliveryCardLiveSQL 은 「전달 줄을 건넬 카드인가」(폐기하지 않은 카드)의 술어 하나다(머리의 ★): 카드 (project, item) 를 가리키는 두 식을
+// 받아 짓는다 - 넣기(insertDelivery) · 읽기 거름(deliveryLiveSQL) · 보고 거절(Tx.DeliveryCardLive)이 이 글을 그대로 쓴다.
+func deliveryCardLiveSQL(project, item string) string {
+	return `NOT EXISTS (SELECT 1 FROM item WHERE item.project = ` + project + ` AND item.id = ` + item + ` AND item.state = '` +
+		string(model.ItemDropped) + `')`
+}
+
 // deliveryLiveSQL 은 건넬 줄의 술어다: 열린 줄이고 그 카드가 폐기되지 않았다(머리의 ★ - 폐기 닫기가 덮기 전에 남은 줄을 읽기에서 뺀다).
 // answer_delivery 를 별칭 없이 읽는 문장에 쓴다.
-const deliveryLiveSQL = deliveryOpenSQL + ` AND NOT EXISTS (SELECT 1 FROM item WHERE item.project = answer_delivery.project
-	AND item.id = answer_delivery.item_id AND item.state = '` + string(model.ItemDropped) + `')`
+var deliveryLiveSQL = deliveryOpenSQL + ` AND ` + deliveryCardLiveSQL("answer_delivery.project", "answer_delivery.item_id")
 
 // Delivery 는 전달 줄 하나다. 시각 칸은 서버 시계(UTC)이고 없으면 영값이다.
 //   - Turn · ActEvent · Judgment · Choice: 어느 답인가(그 차례의 처음 진입 id, 고르기 동작 기록 id, 고르기 노트, 고른 답의 열쇠).
@@ -135,14 +142,15 @@ func (t *Tx) EnqueueAnswerDelivery(w DeliveryWrite) (string, error) {
 		Choice: w.Choice, Machine: to.Machine, CC: to.CC}, stamp)
 }
 
-// insertDelivery 는 pending 줄 하나를 넣고 그 id 를 낸다. 새 줄을 넣는 유일한 자리다: 같은 Tx 에서 카드 상태를 다시 읽어 폐기(dropped)한
-// 카드면 넣지 않고 빈 id 다(머리의 ★ - 폐기한 카드의 답은 건네지 않는다).
+// insertDelivery 는 pending 줄 하나를 넣고 그 id 를 낸다. 새 줄을 넣는 유일한 자리다: 같은 Tx 에서 카드를 다시 읽어 건넬 카드가 아니면
+// (deliveryCardLiveSQL - 폐기한 카드) 넣지 않고 빈 id 다(머리의 ★). 카드가 없으면 오류다.
 func (t *Tx) insertDelivery(d Delivery, stamp string) (string, error) {
-	var state string
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT state FROM item WHERE project = ? AND id = ?`, d.Project, d.Item).Scan(&state); err != nil {
+	var live bool
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT `+deliveryCardLiveSQL("card.project", "card.id")+` FROM item card WHERE card.project = ? AND card.id = ?`,
+		d.Project, d.Item).Scan(&live); err != nil {
 		return "", fmt.Errorf("전달 줄의 카드 상태 조회 실패(project=%q item=%q): %w", clip(d.Project, 64), clip(d.Item, 64), err)
 	}
-	if model.ItemState(state) == model.ItemDropped {
+	if !live {
 		return "", nil
 	}
 	id := newDeliveryID()
@@ -234,6 +242,16 @@ func (t *Tx) DeliveryOf(id string) (Delivery, bool, error) {
 		return Delivery{}, false, fmt.Errorf("전달 줄 조회 실패(id=%q): %w", clip(id, 64), err)
 	}
 	return d, true, nil
+}
+
+// DeliveryCardLive 는 전달 줄 id 의 카드가 건넬 카드인가(deliveryCardLiveSQL - 폐기하지 않은 카드)를 이 Tx 에서 읽는다. 줄이 없으면 오류다.
+func (t *Tx) DeliveryCardLive(id string) (bool, error) {
+	var live bool
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT `+deliveryCardLiveSQL("answer_delivery.project", "answer_delivery.item_id")+
+		` FROM answer_delivery WHERE id = ?`, id).Scan(&live); err != nil {
+		return false, fmt.Errorf("전달 줄의 카드 상태 조회 실패(id=%q): %w", clip(id, 64), err)
+	}
+	return live, nil
 }
 
 // SetDeliveryEmitted 는 열린 줄 id 의 출력 시도 하나를 적는다(emitted, 시도 수 +1, 마지막 시각 at).

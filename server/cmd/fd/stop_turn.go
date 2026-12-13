@@ -316,8 +316,9 @@ func (a *App) stopTurn(p HookPayload) string {
 	}
 	// 자식은 할 일이 있을 때만 띄운다(Stop 마다 프로세스를 늘리지 않는다): 이번 일(열 카드 · 찾을 카드), 남은 일 파일(앞 자식이 못 끝냄),
 	// 남은 기록 · 출력 시도, 남은 질문 도구 일, 올릴 대화 표지.
-	if job.empty() && len(stopJobSeqs(d, now)) == 0 && !convWork(d) && len(askqPending(d, now)) == 0 &&
-		!marksPending(d, caps, capsOK, endpointPrint(a.cli.Endpoint)) {
+	endpoint := endpointPrint(a.cli.Endpoint)
+	if job.empty() && len(stopJobSeqs(d, now)) == 0 && !convWork(d) && len(askqPending(d, cc, endpoint, now)) == 0 &&
+		!marksPending(d, caps, capsOK, endpoint) {
 		return block
 	}
 	if job.Seq == "" {

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -167,9 +168,9 @@ func (a *App) runSettle(ctx context.Context, args []string) int {
 		// 서버에 못 닿았다 - 아무것도 안 쓰고, 질문 도구의 앞 카드 대체만 못 한 시도로 센다(askqState 의 ★ - 매 Stop 이 빈 자식을 띄우지 않게).
 		ids := []string{*askq}
 		if *stop != "" {
-			ids = askqPending(d, s.now())
+			ids = askqPending(d, *cc, s.endpoint, s.now())
 		}
-		s.askqUnreached(d, ids)
+		s.askqUnreached(d, *cc, ids)
 		return 0
 	}
 	// 대화 표지 올리기(session_marks.go)는 이 대화 몫의 끝에 한 번 - 세 갈래가 같은 길이다.
@@ -685,15 +686,19 @@ func conflictLine(item string) string {
 	return "[fd 답 엇갈림] " + clip(item, 80) + " 는 이미 다른 답으로 확정됐다 - 채팅 답은 엇갈림으로만 남겼다. 바꾸려면 보드 「정정」"
 }
 
-// noteConflicts 는 엇갈림(보드 · 다른 대화가 먼저 고른 카드)을 다음 UPS 가 대화에 한 번 알릴 줄로 남긴다.
+// noteConflicts 는 엇갈림(보드 · 다른 대화가 먼저 고른 카드)을 다음 UPS 가 대화에 한 번 알릴 줄로 남긴다(n-<seq>.json). 같은 번호의 줄이
+// 아직 남아 있으면(알리기 전) 합친다 - 질문 도구는 한 기록의 질문 여럿이 한 답 번호를 나누고 자식 여럿에 걸쳐 적힐 수 있다(부르는 쪽은 한
+// 실행의 엇갈림을 모아 한 번 부른다 - runAskq).
 func (s *settler) noteConflicts(d *privDir, seq string, out turnSettled) {
 	var lines []string
+	_ = readTurnJSON(d, "n-"+seq+".json", &lines)
+	add := false
 	for _, t := range out.Targets {
-		if t.Outcome == service.OutcomeConflict {
-			lines = append(lines, conflictLine(t.Item))
+		if l := conflictLine(t.Item); t.Outcome == service.OutcomeConflict && !slices.Contains(lines, l) {
+			lines, add = append(lines, l), true
 		}
 	}
-	if len(lines) > 0 {
+	if add {
 		_ = writeTurnJSON(d, "n-"+seq+".json", lines)
 	}
 }
@@ -702,7 +707,8 @@ func (s *settler) noteConflicts(d *privDir, seq string, out turnSettled) {
 // 않는다(답하고 창을 닫은 대화도 다음 사람 활동 · 다음 SessionStart 가 잇는다). 읽는 것은 색인 하나와 고른 기록뿐이다(폴더를 다 훑지
 // 않는다). 한 번에 sweepBudget 안, 정산한 기록 sweepMax 개 · 실제로 보낸 전달 보고 줄 sweepMax 개 - 둘은 예산을 따로 센다(결과 모름 ·
 // 거절이 되풀이되는 출력 시도 줄이 색인 앞에 서도 그 뒤 밀린 답의 정산을 굶기지 않는다). 결과 파일이 있거나 기록이 없어진 줄은 색인에서
-// 빼고, turnKeepAge 를 넘은 줄은 닫는다(expireRecord - 「연결할 카드 미확인」 표지 뒤 지움). 그다음 잠잠한 대화 폴더를 가지치기한다
+// 빼고, turnKeepAge 를 넘은 줄은 닫는다(expireRecord - 「연결할 카드 미확인」 표지 뒤 지움 - 그 표지는 곧바로 그 기록의 세션 행으로 올린다,
+// sweepMarks. 가지치기가 남긴 표지는 다음 훑기의 폴더 다시 찾기가 올린다). 그다음 잠잠한 대화 폴더를 가지치기한다
 // (pruneIdle). skip 은 이미 정산한 「cc/seq」 다.
 func (s *settler) sweep(ctx context.Context, skip string) {
 	ctx, cancel := context.WithTimeout(ctx, sweepBudget)
@@ -714,7 +720,7 @@ func (s *settler) sweep(ctx context.Context, skip string) {
 	defer root.close()
 	done, sent, now := 0, 0, s.now()
 	indexed := readOpenIndex(root)
-	work := append(indexed, rescanFolders(root, indexed, now)...)
+	work := append(indexed, rescanFolders(root, indexed, s.endpoint, now)...)
 	for _, o := range work {
 		if done >= sweepMax && sent >= sweepMax || ctx.Err() != nil {
 			break
@@ -745,6 +751,14 @@ func (s *settler) sweep(ctx context.Context, skip string) {
 		if o.Askq != "" { // 끝난 대화의 못 적은 질문 도구 답(askqSweepRef) - 그 기록의 세션 행으로 답만 잇는다
 			if s.sweepAskq(ctx, d, o.CC, o.Askq) {
 				done++
+				s.sweepMarks(ctx, d, o.CC) // 써졌는지 모름이 정해졌으면 그 표지를 곧바로(askqWriteUnlinked)
+			}
+			d.close()
+			continue
+		}
+		if o.Marks { // 끝난 대화에 남은 미확인 표지(lateMarksPending) - 그 표지의 세션 행으로 올린다
+			if s.sweepMarks(ctx, d, o.CC) {
+				done++
 			}
 			d.close()
 			continue
@@ -757,6 +771,7 @@ func (s *settler) sweep(ctx context.Context, skip string) {
 		case now.Sub(turnSeqTime(o.Seq)) >= turnKeepAge:
 			if expireRecord(d, o.Seq, now) {
 				_ = openIndexDrop(s.state, s.server, o.CC, o.Seq)
+				s.sweepMarks(ctx, d, o.CC) // 방금 남긴 미확인 표지를 그 기록의 세션 행으로
 			}
 		case s.settleRecord(ctx, d, o.Seq) != "":
 			done++

@@ -21,6 +21,8 @@ func TestCheckSessionMarkShapes(t *testing.T) {
 		{Kind: MarkKindUnlinked, CC: "cc-1", Seq: 4, Head: "A로 해", Why: "bare_named"},
 		{Kind: MarkKindHuman, CC: "cc-1", Verdict: "yes", Via: "wrapper"},
 		{Kind: MarkKindHuman, CC: "cc-1", Verdict: "no", Via: "print"},
+		// 대화 id 길이 상한은 세션 행 cc 의 상한 하나다 - 행이 받는 cc 는 표지도 받는다.
+		{Kind: MarkKindAsk, CC: strings.Repeat("c", store.SessionCCMaxBytes), Shape: board.AskShapeProse},
 	}
 	for _, in := range ok {
 		if err := checkSessionMark(in); err != nil {
@@ -31,6 +33,7 @@ func TestCheckSessionMarkShapes(t *testing.T) {
 		{Kind: "beat", CC: "cc-1"},
 		{Kind: MarkKindAsk, CC: "", Shape: board.AskShapeYesNo},
 		{Kind: MarkKindAsk, CC: "cc 1", Shape: board.AskShapeYesNo},
+		{Kind: MarkKindAsk, CC: strings.Repeat("c", store.SessionCCMaxBytes+1), Shape: board.AskShapeProse},
 		{Kind: MarkKindAsk, CC: "cc-1", Seq: -1, Shape: board.AskShapeYesNo},
 		{Kind: MarkKindAsk, CC: "cc-1", Shape: "maybe"},
 		{Kind: MarkKindAsk, CC: "cc-1", Shape: board.AskCleared, Head: "글"},

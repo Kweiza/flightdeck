@@ -34,7 +34,8 @@ const (
 	unlinkedNoCard  = "no_card"      // 원문이 앞 스냅숏의 카드 id 를 지목하지 않았다
 	unlinkedTurn    = "turn_changed" // 지목한 카드의 차례가 접수 뒤에 열렸거나 바뀌었다(앞 스냅숏과 다르다)
 	unlinkedProof   = "for_cc"       // 그 대화의 증명이 지금 서지 않는다(세션 행이 다른 대화로 바뀜 등)
-	unlinkedExpired = "expired"      // 미정산인 채 turnKeepAge 를 넘었다(expireRecord)
+	unlinkedExpired = "expired"      // 미정산인 채 turnKeepAge 를 넘었다(expireRecord · askqExpire)
+	unlinkedUnknown = "unknown"      // 질문 도구 답이 카드에 써졌는지 모른다(askqUnknown - 정해지는 즉시)
 )
 
 // enrichLateByID 는 보강 없는 기록에 정산자가 늦게 지은 보강의 표지다(turnEnrich.Late).
@@ -49,18 +50,32 @@ type unlinkedMark struct {
 	At   time.Time `json:"at"`
 	// Endpoint 는 그 접수의 서버 · 토큰 지문이다(turnIntake.Endpoint). 올리기(reportMarks)는 같은 지문의 실행만 한다.
 	Endpoint string `json:"endpoint,omitempty"`
+	// Session 은 그 기록의 세션 행 id 다(채팅 답은 그 기록 · 앞 기록의 보강, 질문 도구는 자식이 얻어 둔 행 - recordSession · askqState.Session).
+	// 대화가 끝난 뒤 기기 훑기가 이 행으로 올린다(sweepMarks - 세션을 새로 열지 않는다). 없으면(옛 판 표지 · 보강 없는 대화) 훑기는 못 올린다 -
+	// 그 대화의 다음 자식만 올린다(받아들인 비용).
+	Session string `json:"session,omitempty"`
 }
 
 // writeUnlinked 는 기록 rec 의 「연결할 카드 미확인」 표지를 쓴다(같은 번호는 덮어쓴다 - 몇 번 불러도 하나).
 func writeUnlinked(d *privDir, rec turnIntake, why string, now time.Time) error {
-	return writeUnlinkedMark(d, rec.Seq, why, rec.Text, rec.Endpoint, now)
+	return writeUnlinkedMark(d, rec.Seq, why, rec.Text, rec.Endpoint, recordSession(d, rec.Seq), now)
 }
 
-// writeUnlinkedMark 는 번호 seq 의 「연결할 카드 미확인」 표지다(가린 글 text 의 앞 60자, 그 실행의 서버 · 토큰 지문 endpoint) - 채팅 답
-// 기록(writeUnlinked)과 질문 도구 답(askqExpire)의 한 자리다.
-func writeUnlinkedMark(d *privDir, seq, why, text, endpoint string, now time.Time) error {
+// recordSession 은 접수 seq 의 세션 행 id 다: 그 기록의 보강이 있으면 그 행, 없으면 앞 보강(priorEnrich)의 행, 둘 다 없으면 빈 글.
+func recordSession(d *privDir, seq string) string {
+	var en turnEnrich
+	if readTurnJSON(d, seq+".asks.json", &en) == nil && en.Seq == seq && en.Session != "" {
+		return en.Session
+	}
+	prior, _ := priorEnrich(d, seq)
+	return prior.Session
+}
+
+// writeUnlinkedMark 는 번호 seq 의 「연결할 카드 미확인」 표지다(가린 글 text 의 앞 60자, 그 실행의 서버 · 토큰 지문 endpoint, 그 기록의 세션
+// 행 session) - 채팅 답 기록(writeUnlinked)과 질문 도구 답(askqWriteUnlinked)의 한 자리다.
+func writeUnlinkedMark(d *privDir, seq, why, text, endpoint, session string, now time.Time) error {
 	return writeTurnJSON(d, unlinkedPrefix+seq+".json", unlinkedMark{V: turnRecordV, Seq: seq, Why: why,
-		Head: judge.QuoteSnippet(text, judge.Span{}, judge.QuoteRunes), At: now.UTC(), Endpoint: endpoint})
+		Head: judge.QuoteSnippet(text, judge.Span{}, judge.QuoteRunes), At: now.UTC(), Endpoint: endpoint, Session: session})
 }
 
 // settleBare 는 보강 없는 기록 rec 의 정산이다(잠금 안, 접수 뒤 sweepAge 지남). 빈 결과면 이번에 정하지 않았다(결과 모름 - 다음 정산자).

@@ -167,6 +167,8 @@ func PlanImport(sc Scan, opt PlanOptions) ImportPlan {
 			p.Notes = append(p.Notes, fmt.Sprintf("세션 %s: %s", c.File, why))
 		}
 		cc := legacyCCPrefix + c.File
+		// 세션 cc 상한은 「새 값에만」 건다(store.sessionCCRefusal - 있는 행의 재개는 길이와 무관). 이관은 그 규칙의 예외가 아니라 그 적용이다:
+		// 이관이 세션 행을 새로 만들어 이 cc 를 처음 쓰므로 새 값이다 - 상한을 넘으면 적용이 세션 열기에서 실패하니 계획에서 미리 거절한다.
 		if len(cc) > store.SessionCCMaxBytes {
 			reject("session", c.File, "file", "cc_too_long",
 				fmt.Sprintf("세션 cc(`%s<파일 이름>`)가 %d 바이트라 세션 행 cc 의 상한 %d 를 넘는다 — 그 세션 행을 만들 수 없다(파일 이름을 줄여 다시 이관한다)",

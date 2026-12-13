@@ -91,14 +91,17 @@ func eventKeyRefusal(project, kind string) error {
 	return nil
 }
 
-// SessionCCMaxBytes 는 세션 행의 대화 id(session.cc_session_id)의 바이트 상한이다. 정식 훅이 싣는 값은 하네스의 대화 id(UUID 36자)다.
+// SessionCCMaxBytes 는 세션 행의 대화 id(session.cc_session_id)의 바이트 상한이다. 정식 훅이 싣는 값은 하네스의 대화 id(UUID 36바이트)라
+// 운영의 cc 는 36바이트를 넘지 않는다 - 상한은 그 일곱 배 남짓의 여유다. 이관 세션의 cc(`legacy:<파일 이름>`)도 이 상한 안이어야 한다
+// (legacy 계획의 cc_too_long).
 //
 // 상한은 새 값을 쓰는 자리(세션을 새로 만드는 열기 · cc 를 다른 값으로 바꾸는 rekey)에만 건다. 이미 있는 세션 행의 재개(같은 3중키로 다시 엶)와
 // 같은 cc 로의 rekey 는 길이와 무관하게 통과한다 - 상한 앞에 받아 둔 행의 재개를 깨지 않는다.
 //
 // 대화 표지 사건 넷(session.ask_mark · unlinked · human · prompt_head)은 payload 에 그 세션 행의 cc 를 싣고, 증분 045 의 부분 색인
 // event_session_mark_by_session 은 그 cc 의 고정 길이 지문(md5)을 키로 갖는다 - 색인 행 크기는 cc 길이와 무관하다(상한 앞에 들어온 긴 cc 의
-// 표지 · prompt 신호도 색인이 받는다 - keylimit_test.go). 상한은 대화 id 의 꼴을 묶는 몫이다(표지 신호의 cc 꼴 markCC 와 같은 쪽).
+// 표지 · prompt 신호도 색인이 받는다 - keylimit_test.go). 상한은 대화 id 의 꼴을 묶는 몫이다 - 표지 신호의 cc 꼴(service 의 markCC)도 이 상수
+// 하나로 길이를 잰다.
 const SessionCCMaxBytes = 256
 
 // sessionCCRefusal 은 세션 행에 새로 쓸 대화 id 가 상한(SessionCCMaxBytes) 안인지 잰다. 넘으면 *KeyTooLongError 다(API 400). 세션 행의 cc 를
