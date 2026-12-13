@@ -252,11 +252,14 @@ func TestParsePastAsks(t *testing.T) {
 			t.Errorf("%s: (%d, %v, %v), want (%d, %v, %v)", tc.name, n, more, ok, tc.n, tc.more, tc.ok)
 		}
 	}
-	if pastAsksBanner(0, true) != "" {
-		t.Error("0장인데 배너가 났다")
+	if pastAsksBanner(0, false) != "" {
+		t.Error("0장 · 잘림 없음인데 배너가 났다")
 	}
-	if b := pastAsksBanner(8, true); !strings.Contains(b, "8장 넘게") {
-		t.Errorf("잘린 배너 %q, want 「8장 넘게」", b)
+	// 잘림은 확인한 수와 조회 한계를 나눠 말한다 - 「넘게」로 옛 대화 몫을 부풀리지 않고, 확인한 카드가 0장이어도 사라지지 않는다.
+	for n, want := range map[int]string{8: "확인된 8장 · 일부 미조회", 0: "확인된 0장 · 일부 미조회"} {
+		if b := pastAsksBanner(n, true); !strings.Contains(b, want) || strings.Contains(b, "넘게") {
+			t.Errorf("잘린 배너(%d장) %q, want 「%s」", n, b, want)
+		}
 	}
 }
 
@@ -313,7 +316,7 @@ func (r *pastRig) beacons2(t *testing.T) map[string]bool {
 
 // 옛 대화 줄은 FD_LANG=en 에서 한글 0자다(두 꼴 다).
 func TestPastAsksBannerHasEnglish(t *testing.T) {
-	for _, b := range []string{pastAsksBanner(2, false), pastAsksBanner(8, true)} {
+	for _, b := range []string{pastAsksBanner(2, false), pastAsksBanner(8, true), pastAsksBanner(0, true)} {
 		if got := lang.English.Text(b); lang.HasHangul(got) {
 			t.Errorf("번역이 덮지 못했다: %q → %q", b, got)
 		}

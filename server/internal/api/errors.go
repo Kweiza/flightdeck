@@ -145,7 +145,7 @@ func ClassifyError(err error) Classified {
 		return c
 	}
 
-	// project · kind 가 이벤트 인덱스의 키 상한보다, 세션의 cc_session_id 가 대화 표지 색인 몫의 상한보다 길다. 쓰기 전에 거절한 입력 오류라
+	// project · kind 가 이벤트 인덱스의 키 상한보다, 새로 쓸 세션의 cc_session_id 가 세션 행 cc 의 상한보다 길다. 쓰기 전에 거절한 입력 오류라
 	// 400 이다(store.eventKeyRefusal · sessionCCRefusal).
 	var longKey *store.KeyTooLongError
 	if errors.As(err, &longKey) {

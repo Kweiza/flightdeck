@@ -201,7 +201,7 @@ type Service struct {
 	outsideSummarizer func(ctx context.Context, project string, since time.Time) (store.OutsideSummary, error)
 
 	// afterGate 는 시험 전용 후크다: add · label 이 세션을 처음 본 뒤(probeWriter) 워크스페이스 관문을 지나고, 카드 고정
-	// (PinSubproject) · finish 가 잠금 밖 관문(꼴 · 인가 · 세션 · 닫힌 항목)을 지나고 쓰기 Tx 에 들기 전에 한 번 부른다. 그 창에서 세션이 지워지거나 정의 ·
+	// (PinSubproject) · finish · 대화 표지(RecordSessionMark)가 잠금 밖 관문(꼴 · 인가 · 세션 · 닫힌 항목)을 지나고 쓰기 Tx 에 들기 전에 한 번 부른다. 그 창에서 세션이 지워지거나 정의 ·
 	// 고정이 바뀌는 경합은 실물로 고를 수 없다(outsideSummarizer 와 같은 이유). nil 이면 아무것도 안 한다.
 	afterGate func()
 	// afterAddCommit 은 시험 전용 후크다: add 의 쓰기 Tx 가 커밋된 뒤 · 응답용 되읽기 앞(남이 그 틈에 부모를 바꾸는 경합을 재는 자리).

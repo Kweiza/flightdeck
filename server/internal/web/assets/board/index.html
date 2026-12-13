@@ -3812,7 +3812,8 @@ var FDPure = (function () {
   var VIA_SAY = { chat: "채팅으로 고름", board: "보드에서 고름" }; // chooseSay 와 같은 글
   function viaSay(v) { return VIA_SAY[v] || plainText(v) || UNKNOWN; }
   // answerLines 는 상세의 「채팅 답」 줄들 [{t, cls, slot}] 이다(서버 v.answers · card.delivery_unconfirmed): 지금 후보(slot candidate - [이대로 확정]) ·
-  // 답 엇갈림(slot correct - [정정]) · 전달 미확인. 줄이 없으면 빈 목록이다(절을 안 그린다).
+  // 답 엇갈림(slot correct - [정정]) · 전달 미확인. 줄이 없으면 빈 목록이다(절을 안 그린다). 폐기한 카드의 엇갈림 줄은 [정정]이 기록만 되고
+  // 받을 대화에 건네지 않는다는 것을 꼬리에 적는다(서버가 폐기한 카드에는 전달 줄을 안 만든다 - store 의 insertDelivery).
   function answerLines(v) {
     var a = v.answers || {}, out = [], c = a.candidate, x = a.conflict, d = v.card && v.card.delivery_unconfirmed, now = v.at;
     if (c) {
@@ -3822,7 +3823,8 @@ var FDPure = (function () {
     if (x) {
       var xq = quoted(x.quote);
       out.push({ t: "답 엇갈림: 확정 " + quoted(x.kept) + "(" + viaSay(x.kept_via) + ") · 늦은 답 " + quoted(x.late) + "(" + viaSay(x.late_via) + ")" +
-                 (xq ? " · 원문 " + xq : ""), cls: "bad-text", slot: "correct" });
+                 (xq ? " · 원문 " + xq : "") + (v.card && v.card.state === "dropped" ? " · 폐기한 카드라 정정해도 대화에 전하지 않는다" : ""),
+                 cls: "bad-text", slot: "correct" });
     }
     if (d) {
       out.push({ t: nOf("전달 미확인: 보드 답을 받을 대화에 N번 출력했지만 받았다는 기록이 없다", d.emit_count) +

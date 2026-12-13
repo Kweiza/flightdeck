@@ -190,13 +190,17 @@ func parsePastAsks(raw []byte) (n int, more, ok bool) {
 
 // pastAsksBanner 는 배너 한 줄이다(없으면 빈 글). 순수 함수다. 시간을 약속하지 않는다 - 옛 대화 몫이 대기열로 열리는 때는 그 대화의 마지막
 // 관측 기준(judge.AliveAt)이지 /clear 시각이 아니고, fork 원본이 살아 있으면 그 몫은 그대로다.
+//
+// ★ 잘림(more)은 「옛 대화 몫이 n장보다 많다」가 아니다 - 서버의 후보 읽기가 상한에 닿았다는 것이고, 못 읽은 후보는 다른 대화 몫일 수도 있다.
+// 그래서 확인한 수와 조회 한계를 나눠 말한다(「확인된 n장 · 일부 미조회」). 확인한 카드가 0장이어도 잘림이면 말한다 - 못 본 것은 없는
+// 것이 아니다.
 func pastAsksBanner(n int, more bool) string {
-	if n <= 0 {
-		return ""
+	const tail = " - 보드에서 이 대화로 넘기기 · `fd board`"
+	switch {
+	case more:
+		return fmt.Sprintf("옛 대화(/clear 전)가 물은 카드: 확인된 %d장 · 일부 미조회", n) + tail
+	case n > 0:
+		return fmt.Sprintf("옛 대화(/clear 전)가 물은 카드 %d장에 답이 왔거나 기다린다", n) + tail
 	}
-	count := fmt.Sprintf("%d장", n)
-	if more {
-		count = fmt.Sprintf("%d장 넘게", n)
-	}
-	return "옛 대화(/clear 전)가 물은 카드 " + count + "에 답이 왔거나 기다린다 - 보드에서 이 대화로 넘기기 · `fd board`"
+	return ""
 }

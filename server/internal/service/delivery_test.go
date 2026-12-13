@@ -713,3 +713,75 @@ func TestDroppingACardSupersedesItsOpenDelivery(t *testing.T) {
 		t.Fatalf("마무리 뒤 물은 대화의 deliveries %v, want [%s]", deliveryIDs(a), kept.id)
 	}
 }
+
+// 폐기한 카드에는 새 전달 줄이 안 생긴다: 보드 [정정]은 폐기한 카드에도 기록되지만(고른 답이 바뀐다) 받을 대화에 건네지 않는다 - 넣는 자리
+// (store 의 insertDelivery)가 같은 Tx 에서 카드 상태를 다시 읽는다.
+func TestCorrectionOnADroppedCardEnqueuesNoDelivery(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "dr", proj)
+	f.beat(t, proj)
+	f.chooseOn(t, "p", "dr", "가")
+	before := oneDelivery(t, f.st, "dr")
+	if _, err := f.s.DropItem(ctx(), DropInput{Project: "p", ItemID: "dr", Reason: "필요 없어졌다", ExpectedState: "open"}); err != nil {
+		t.Fatalf("보드 [폐기]: %v", err)
+	}
+	if _, err := f.s.HumanAct(ctx(), actInChoice("dr", board.ActCorrect, "나 (추천)", f.shownView(t, "dr"))); err != nil {
+		t.Fatalf("폐기한 카드의 보드 정정: %v", err)
+	}
+	if v := f.shownView(t, "dr"); v.Chosen != "나 (추천)" {
+		t.Fatalf("폐기한 카드의 정정이 기록되지 않았다(고른 값 %q)", v.Chosen)
+	}
+	if got := oneDelivery(t, f.st, "dr"); got.id != before.id || got.state != judge.DeliverySuperseded {
+		t.Fatalf("폐기한 카드의 정정 뒤 전달 줄 %+v, want 옛 줄 superseded 하나뿐", deliveriesOf(t, f.st, "dr"))
+	}
+	if a := f.s.NoticeAsks(ownerDevice(), proj, "cc-p"); len(a.Deliveries) != 0 {
+		t.Fatalf("폐기한 카드의 답이 물은 대화에 실렸다 %v", deliveryIDs(a))
+	}
+}
+
+// 폐기 닫기가 열린 줄을 덮기 전(44)에 폐기된 카드의 열린 줄은 읽기에서 빠지고(물은 대화의 asks.deliveries · 보드의 전달 미확인 칩), 출력
+// 시도 · 수령 보고는 409 delivery_superseded 로 거절한다(쓰기 0). 옛 꼴은 원장에 직접 만든다(카드 상태만 dropped, 줄은 열린 그대로).
+func TestOpenDeliveryOfAnAlreadyDroppedCardIsNotDelivered(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCardLabeled(t, "old", proj, board.SrcChatAsk)
+	f.askCard(t, "p", "live", proj)
+	f.beat(t, proj)
+	f.chooseOn(t, "p", "old", "가")
+	f.chooseOn(t, "p", "live", "가")
+	old, live := oneDelivery(t, f.st, "old"), oneDelivery(t, f.st, "live")
+	for i := 0; i < judge.DeliveryBadgeEmits; i++ {
+		for _, id := range []string{old.id, live.id} {
+			if _, err := deliveryEmitted(f.s, ownerDevice(), deliveryIn(id, proj, "cc-p")); err != nil {
+				t.Fatalf("전제: 출력 시도 %v", err)
+			}
+		}
+	}
+	rawExec(t, f.st, `UPDATE item SET state = 'dropped', close_reason = '옛 판의 폐기', closed_at = '2026-01-02T00:00:00.000000Z'
+		WHERE project = 'p' AND id = 'old'`)
+	row := oneDelivery(t, f.st, "old")
+	if row.state != judge.DeliveryEmitted {
+		t.Fatalf("전제: 옛 꼴은 폐기한 카드에 열린 줄이다 %+v", row)
+	}
+	if a := f.s.NoticeAsks(ownerDevice(), proj, "cc-p"); !slices.Equal(deliveryIDs(a), []string{live.id}) {
+		t.Fatalf("물은 대화의 deliveries %v, want [%s] - 폐기한 카드의 줄은 빠진다", deliveryIDs(a), live.id)
+	}
+	badges, err := f.st.UnconfirmedDeliveries(ctx(), "p", []string{"old", "live"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := badges["old"]; ok || badges["live"].ID != live.id {
+		t.Fatalf("전달 미확인 칩 %+v, want live 만", badges)
+	}
+	_, err = deliveryEmitted(f.s, ownerDevice(), deliveryIn(old.id, proj, "cc-p"))
+	asDeliveryRefusal(t, "폐기한 카드 열린 줄의 출력 시도", err, CodeDeliverySuperseded)
+	_, err = deliveryReceived(f.s, ownerDevice(), deliveryIn(old.id, proj, "cc-p"))
+	asDeliveryRefusal(t, "폐기한 카드 열린 줄의 수령", err, CodeDeliverySuperseded)
+	if got := oneDelivery(t, f.st, "old"); got != row {
+		t.Fatalf("거절한 보고가 줄을 바꿨다 %+v → %+v", row, got)
+	}
+	if it := f.itemOf(t, "old"); it.State != model.ItemDropped {
+		t.Fatalf("거절한 수령이 카드를 바꿨다(%s)", it.State)
+	}
+}

@@ -16,8 +16,10 @@ import (
 // 세션 카드의 대화 표지 쓰기(POST /api/v1/sessions/{id}/signals 의 kind ask_mark · unlinked · human). 훅이 로컬에 남긴 표지(질문 표지 ask.json ·
 // 연결할 카드 미확인 u-<번호>.json · 마지막 접수의 사람 손 판정)를 정산 자식이 그대로 올리는 길 하나다(cmd/fd 의 reportMarks).
 //
-// ★ 관문은 신호와 같다(actOnSession - 그 기기 토큰의 세션). 그 위에 표지의 대화(cc)가 세션 행의 **지금** cc 여야 한다 - 같은 Tx 에서 세션
-//   행을 다시 읽어 잰다. 다르면 409 cc_changed 이고 쓰기 0 이다(그 대화는 이 세션 행을 떠났다 - /clear 뒤의 옛 표지가 새 대화에 붙지 않는다).
+// ★ 관문은 신호와 같다(actOnSession - 그 기기 토큰의 세션). 쓰기 Tx 안에서 지금 주체(RequireActor - 그사이 기기 토큰 철회 · 교체, 계정
+//   끄기면 401)와 다시 읽은 세션 행의 세션 몫 인가(sessionPermit - CanActOnSession)를 한 번 더 잰다 - 잠금 밖 관문과 쓰기 사이에 철회가
+//   먼저 커밋되면 철회된 자격으로 표지가 남는다. 그 위에 표지의 대화(cc)가 세션 행의 **지금** cc 여야 한다 - 다르면 409 cc_changed 이고
+//   쓰기 0 이다(그 대화는 이 세션 행을 떠났다 - /clear 뒤의 옛 표지가 새 대화에 붙지 않는다).
 // ★ 신호 시각(session.beat · Beat)은 안 건드린다 - 표지는 활동이 아니다(정산 자식이 늦게 올려도 그 세션이 일한 것처럼 보이지 않게).
 // ★ 글(head - 와이어 이름 text)은 받은 것을 그대로 두지 않고 answerQuote(가린 뒤 자름)로 다시 태운다. 꼴 거절은 모두 쓰기 전이다.
 
@@ -117,8 +119,8 @@ func checkSessionMark(in SessionMarkInput) error {
 	return nil
 }
 
-// RecordSessionMark 는 대화 표지 하나를 그 세션의 지금 대화에 남긴다. 순서: 관문(actOnSession - 인가가 첫 문장) → 꼴 → 한 Tx 에서 세션 행을 다시
-// 읽어 cc 대조 → 사건 한 줄(insertEvent). 글은 answerQuote 로 다시 가리고 자른다(가린 뒤 빈 질문 · 미확인 글이어도 표지는 남긴다 - 있다는
+// RecordSessionMark 는 대화 표지 하나를 그 세션의 지금 대화에 남긴다. 순서: 관문(actOnSession - 인가가 첫 문장) → 꼴 → 한 Tx 에서 지금 주체
+// (RequireActor) · 세션 행을 다시 읽어 세션 몫 인가(sessionPermit) · cc 대조 → 사건 한 줄(insertEvent). 글은 answerQuote 로 다시 가리고 자른다(가린 뒤 빈 질문 · 미확인 글이어도 표지는 남긴다 - 있다는
 // 사실이 화면의 몫이다).
 func (s *Service) RecordSessionMark(ctx context.Context, sessionID string, in SessionMarkInput) error {
 	if err := s.actOnSession(ctx, sessionID, "mark"); err != nil {
@@ -132,9 +134,19 @@ func (s *Service) RecordSessionMark(ctx context.Context, sessionID string, in Se
 	if in.Head != "" {
 		head = answerQuote(in.Head)
 	}
+	if s.afterGate != nil {
+		s.afterGate()
+	}
 	return s.st.Tx(ctx, func(t *store.Tx) error {
+		now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
+		if err != nil {
+			return err
+		}
 		sess, err := t.GetSession(sessionID)
 		if err != nil {
+			return err
+		}
+		if err := sessionPermit("mark")(now, sess); err != nil {
 			return err
 		}
 		if sess.CCSessionID != in.CC {

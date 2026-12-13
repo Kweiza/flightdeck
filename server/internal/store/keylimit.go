@@ -70,7 +70,7 @@ type KeyTooLongError struct {
 }
 
 func (e *KeyTooLongError) Error() string {
-	return fmt.Sprintf("%s 가 %d 바이트다 - %d 바이트를 넘는 %s 는 받지 않는다(Postgres 인덱스의 키 상한이고, 두 엔진이 같이 잰다)",
+	return fmt.Sprintf("%s 가 %d 바이트다 - %d 바이트를 넘는 %s 는 받지 않는다(원장 키의 상한이고, 두 엔진이 같이 잰다)",
 		e.Column, e.Bytes, e.Max, e.Column)
 }
 
@@ -93,14 +93,16 @@ func eventKeyRefusal(project, kind string) error {
 
 // SessionCCMaxBytes 는 세션 행의 대화 id(session.cc_session_id)의 바이트 상한이다. 정식 훅이 싣는 값은 하네스의 대화 id(UUID 36자)다.
 //
-// ★ 왜 상한이 있나: 대화 표지 사건 넷(session.ask_mark · unlinked · human · prompt_head)은 payload 에 그 세션 행의 cc 를 싣고, 증분 045 의
-// 부분 색인 event_session_mark_by_session 이 그 cc 를 키로 갖는다. 상한 없는 cc 를 받아 두면 압축이 안 되는 약 2.6KB 부터 그 색인이
-// 행을 못 받아(index row size) 표지 쓰기와 prompt 신호(앞부분과 같은 Tx)가 실패한다. 그 값이 들어오는 자리(세션 열기 · rekey)에서 막는다 -
-// 상한은 색인 키 한도보다 한참 작다(keylimit_test.go 가 상한까지 채운 cc 를 그 색인이 받는지 잰다).
+// 상한은 새 값을 쓰는 자리(세션을 새로 만드는 열기 · cc 를 다른 값으로 바꾸는 rekey)에만 건다. 이미 있는 세션 행의 재개(같은 3중키로 다시 엶)와
+// 같은 cc 로의 rekey 는 길이와 무관하게 통과한다 - 상한 앞에 받아 둔 행의 재개를 깨지 않는다.
+//
+// 대화 표지 사건 넷(session.ask_mark · unlinked · human · prompt_head)은 payload 에 그 세션 행의 cc 를 싣고, 증분 045 의 부분 색인
+// event_session_mark_by_session 은 그 cc 의 고정 길이 지문(md5)을 키로 갖는다 - 색인 행 크기는 cc 길이와 무관하다(상한 앞에 들어온 긴 cc 의
+// 표지 · prompt 신호도 색인이 받는다 - keylimit_test.go). 상한은 대화 id 의 꼴을 묶는 몫이다(표지 신호의 cc 꼴 markCC 와 같은 쪽).
 const SessionCCMaxBytes = 256
 
-// sessionCCRefusal 은 세션 행에 쓸 대화 id 가 상한(SessionCCMaxBytes) 안인지 잰다. 넘으면 *KeyTooLongError 다(API 400). 세션 행의 cc 를
-// 쓰는 두 자리(Tx.OpenSessionAs · Tx.Rekey)가 이 하나를 지난다.
+// sessionCCRefusal 은 세션 행에 새로 쓸 대화 id 가 상한(SessionCCMaxBytes) 안인지 잰다. 넘으면 *KeyTooLongError 다(API 400). 세션 행의 cc 를
+// 새로 쓰는 두 자리(Tx.OpenSessionAs 의 새 행 · Tx.Rekey 의 다른 값)가 이 하나를 지난다.
 func sessionCCRefusal(cc string) error {
 	if len(cc) > SessionCCMaxBytes {
 		return &KeyTooLongError{Column: "cc_session_id", Bytes: len(cc), Max: SessionCCMaxBytes}

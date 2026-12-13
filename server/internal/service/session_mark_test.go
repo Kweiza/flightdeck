@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -105,6 +106,56 @@ func TestRecordSessionMarkGatesOnTheCurrentConversation(t *testing.T) {
 	c := got[sess]
 	if c == nil || c.AskMark == nil || !strings.HasPrefix(c.AskMark.Head, "배포할까") || c.Human == nil || c.Human.Via != "wrapper" {
 		t.Fatalf("읽은 표지: %+v", c)
+	}
+}
+
+// 잠금 밖 관문(actOnSession)을 지난 뒤 쓰기 Tx 에 들기 전에 기기 토큰이 철회되거나 · 계정이 꺼지거나 · 세션 행이 다른 기기 것이 되면 표지를
+// 안 남긴다 - 쓰기 Tx 안에서 지금 주체(RequireActor)와 다시 읽은 세션 행의 인가(CanActOnSession)를 다시 잰다. 끼움 없이는 같은 주체가 쓴다.
+func TestRecordSessionMarkRechecksTheActorInTheWriteTx(t *testing.T) {
+	in := SessionMarkInput{Kind: MarkKindAsk, CC: "cc-p", Seq: 1, Shape: board.AskShapeYesNo, Head: "배포할까"}
+	marks := func(f *gateFixture) int {
+		return countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = $1`, store.EventSessionAskMark)
+	}
+	for _, tc := range []struct {
+		name string
+		gap  func(f *gateFixture)
+		want func(error) bool
+	}{
+		{"그대로", nil, func(err error) bool { return err == nil }},
+		{"기기 토큰 철회", func(f *gateFixture) {
+			rawExec(t, f.st, `UPDATE machine SET revoked_at = '2026-01-02T00:00:00.000000Z' WHERE id = 'm'`)
+		}, func(err error) bool { return errors.Is(err, auth.ErrActorGone) }},
+		{"계정 끄기", func(f *gateFixture) {
+			rawExec(t, f.st, `UPDATE account SET disabled_at = '2026-01-02T00:00:00.000000Z' WHERE id = 'owner'`)
+		}, func(err error) bool { return errors.Is(err, auth.ErrActorGone) }},
+		{"세션 행이 다른 기기 것", func(f *gateFixture) {
+			rawExec(t, f.st, `UPDATE session SET machine_id = 'm2' WHERE id = '`+f.id["proj"]+`'`)
+		}, func(err error) bool { var fb *SessionForbiddenError; return errors.As(err, &fb) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAckFixture(t)
+			gaps := 0
+			f.s.afterGate = func() {
+				gaps++
+				if tc.gap != nil {
+					tc.gap(f)
+				}
+			}
+			err := f.s.RecordSessionMark(ownerDevice(), f.id["proj"], in)
+			if !tc.want(err) {
+				t.Fatalf("표지 쓰기 = %v", err)
+			}
+			if gaps != 1 {
+				t.Fatalf("관문 뒤 끼움 %d번, want 1", gaps)
+			}
+			want := 0
+			if tc.gap == nil {
+				want = 1
+			}
+			if n := marks(f); n != want {
+				t.Fatalf("표지 %d줄, want %d", n, want)
+			}
+		})
 	}
 }
 

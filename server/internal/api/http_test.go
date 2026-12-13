@@ -483,7 +483,7 @@ func TestSearchJudgmentsTakesManyTerms(t *testing.T) {
 	}
 }
 
-// 대화 표지 색인 몫의 상한(store.SessionCCMaxBytes)을 넘는 cc_session_id 로 세션을 열면 400 key_too_long 이다 - 세션 행을 쓰지 않는다.
+// 세션 행 cc 의 상한(store.SessionCCMaxBytes)을 넘는 cc_session_id 로 새 세션을 열면 400 key_too_long 이다 - 세션 행을 쓰지 않는다.
 func TestOpenSessionWithAnOverCapCCIs400(t *testing.T) {
 	e := newEnv(t, nil)
 	w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{

@@ -17,7 +17,7 @@ import (
 //
 // ★ 표지마다 그 순간 세션 행의 대화(cc)를 싣는다. 읽기는 세션 행의 **지금** cc 의 것만 본다 - 재개는 같은 cc 라 이어지고, /clear 뒤의 새
 // 대화는 앞 대화의 표지를 안 물려받는다.
-// ★ 읽기는 증분 045 의 부분 색인 event_session_mark_by_session 을 (세션, 종류, 대화) 범위의 끝 몇 행으로 탄다 - 세션 박동이 쌓인 세션
+// ★ 읽기는 증분 045 의 부분 색인 event_session_mark_by_session 을 (세션, 종류, 대화 지문) 범위의 끝 몇 행으로 탄다 - 세션 박동이 쌓인 세션
 // 색인을 거꾸로 거르지 않는다. 종류는 문장에 글자로 박는다(sessionMarksSQL).
 // ★ 그 색인의 대화 키는 payload 식이라 이 네 종류의 쓰기마다 payload 를 JSON 으로 푼다 - 글 값에 \u0000 이 남으면 그 쓰기(같은 Tx 의
 // 신호까지)가 실패한다. payload 는 json.Marshal 로 짓고, 원장 칸 관문(cellgate)이 글 값의 \u0000 을 바꿔 넣은 뒤에 닿는다.
@@ -65,21 +65,22 @@ func (t *Tx) RecordSessionMark(project, session string, m SessionMark, at time.T
 //
 // ★ 종류는 갈래마다 **글자 그대로** 박는다(kind = $n 이 아니다). 일반 계획(서버가 prepared 문을 여섯 번째 실행부터 바꿀 수 있는 계획)은
 // 매개변수의 값을 모르니 kind = $n 으로는 부분 색인 event_session_mark_by_session(증분 045)의 조건을 증명하지 못해 그 색인을 못 탄다 - 023 과
-// 같은 까닭이다. 갈래마다 (session_id, kind, cc) 범위를 id 거꾸로 읽고 LIMIT 에서 멈춘다(시각만 범위 안 거름). cc 조건의 식
-// `(payload::json ->> 'cc')` 는 색인의 셋째 키와 글자 그대로 같아야 Index Cond 에 든다 - 다르면 cc 가 사후 거름으로 밀려, 한 세션 행에 쌓인
-// 앞 대화들의 행을 지금 대화의 행이 나올 때까지 다 훑는다. 계획 시험이 planSessionMarkBySession 으로 잠근다.
+// 같은 까닭이다. 갈래마다 (session_id, kind, cc 지문) 범위를 id 거꾸로 읽고 LIMIT 에서 멈춘다(시각 · 원문 cc 만 범위 안 거름). 지문 조건의 식
+// `md5(payload::json ->> 'cc')` 는 색인의 셋째 키와 글자 그대로 같아야 Index Cond 에 든다 - 다르면 cc 가 사후 거름으로 밀려, 한 세션 행에
+// 쌓인 앞 대화들의 행을 지금 대화의 행이 나올 때까지 다 훑는다. 원문 동등 조건 `(payload::json ->> 'cc') = c.cc` 은 지문 충돌을 거르는
+// 몫이라 함께 둔다(빼면 지문이 같은 다른 대화의 표지가 섞인다). 계획 시험이 planSessionMarkBySession 으로 잠근다.
 const sessionMarksSQL = `SELECT c.sid, m.id, m.kind, m.at, m.payload FROM unnest(?::text[], ?::text[]) AS c(sid, cc)
 	CROSS JOIN LATERAL (
-		(SELECT id, kind, at, payload FROM event WHERE session_id = c.sid AND kind = 'session.ask_mark' AND (payload::json ->> 'cc') = c.cc
+		(SELECT id, kind, at, payload FROM event WHERE session_id = c.sid AND kind = 'session.ask_mark' AND md5(payload::json ->> 'cc') = md5(c.cc) AND (payload::json ->> 'cc') = c.cc
 			ORDER BY id DESC LIMIT 1)
 		UNION ALL
-		(SELECT id, kind, at, payload FROM event WHERE session_id = c.sid AND kind = 'session.human' AND (payload::json ->> 'cc') = c.cc
+		(SELECT id, kind, at, payload FROM event WHERE session_id = c.sid AND kind = 'session.human' AND md5(payload::json ->> 'cc') = md5(c.cc) AND (payload::json ->> 'cc') = c.cc
 			ORDER BY id DESC LIMIT 1)
 		UNION ALL
-		(SELECT id, kind, at, payload FROM event WHERE session_id = c.sid AND kind = 'session.prompt_head' AND (payload::json ->> 'cc') = c.cc
+		(SELECT id, kind, at, payload FROM event WHERE session_id = c.sid AND kind = 'session.prompt_head' AND md5(payload::json ->> 'cc') = md5(c.cc) AND (payload::json ->> 'cc') = c.cc
 			ORDER BY id DESC LIMIT ?)
 		UNION ALL
-		(SELECT id, kind, at, payload FROM event WHERE session_id = c.sid AND kind = 'session.unlinked' AND (payload::json ->> 'cc') = c.cc
+		(SELECT id, kind, at, payload FROM event WHERE session_id = c.sid AND kind = 'session.unlinked' AND md5(payload::json ->> 'cc') = md5(c.cc) AND (payload::json ->> 'cc') = c.cc
 			AND at >= ? ORDER BY id DESC LIMIT ?)
 	) m`
 

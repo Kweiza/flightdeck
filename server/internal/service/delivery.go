@@ -8,6 +8,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -181,7 +182,9 @@ func (s *Service) deliveryReceiveTx(t *store.Tx, p auth.Principal, in DeliveryIn
 }
 
 // deliveryOfMine 은 보고하는 대화의 증명(proveConversation)을 세운 뒤 그 대화 몫 전달 줄을 이 Tx 에서 읽는다. 증명 실패는 403, 없는 줄 ·
-// 남의 줄은 404 다(줄을 읽기 전에 증명부터 - 증명 없는 주체는 줄이 있는지 가늠하지 못한다).
+// 남의 줄은 404 다(줄을 읽기 전에 증명부터 - 증명 없는 주체는 줄이 있는지 가늠하지 못한다). 열린 줄인데 그 카드가 폐기됐으면 409
+// delivery_superseded 다(쓰기 0 - 폐기 닫기가 열린 줄을 덮기 전에 폐기된 카드의 남은 줄이다. store 의 delivery.go 머리 ★): 출력 시도를 세지
+// 않고, 수령으로 폐기한 카드를 받음 · 닫힘으로 적지 않는다.
 func (s *Service) deliveryOfMine(ctx context.Context, t *store.Tx, in DeliveryInput) (store.Delivery, error) {
 	row, why, err := proveConversation(ctx, t.Reader(), store.AuthMachineOf(principalOf(ctx)), in.Session, in.SessionCC)
 	if err != nil {
@@ -199,6 +202,17 @@ func (s *Service) deliveryOfMine(ctx context.Context, t *store.Tx, in DeliveryIn
 	if !found || !judge.DeliveryMine(row, in.SessionCC, d.Machine, d.CC) {
 		return store.Delivery{}, &DeliveryRefusedError{Status: http.StatusNotFound, Code: CodeDeliveryNotFound,
 			Reason: "그런 전달 줄이 이 대화에 없다", Guidance: "notices 의 asks.deliveries 가 준 id 를 그 대화에서 그대로 보내라."}
+	}
+	if judge.DeliveryOpen(d.State) {
+		it, err := t.GetItem(d.Project, d.Item)
+		if err != nil {
+			return store.Delivery{}, err
+		}
+		if it.State == model.ItemDropped {
+			return store.Delivery{}, &DeliveryRefusedError{Status: http.StatusConflict, Code: CodeDeliverySuperseded,
+				Reason:   "폐기한 카드의 전달 줄이다 - 버린 카드의 답은 건네지 않는다",
+				Guidance: "이 줄의 출력을 멈춰라 - 지금 받을 몫은 notices 의 asks.deliveries 에 있다."}
+		}
 	}
 	return d, nil
 }

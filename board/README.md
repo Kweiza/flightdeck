@@ -405,7 +405,8 @@ shows 「연결할 카드 미확인 N건」 (chat answers whose card could not b
 
 **Closing ask cards.** An ask card with an answer does not close by a session's drop (`finish` dropped) (409 `already_chosen` - below). A
 person's [폐기] on the board is the person's call and goes through, and it supersedes that card's board-answer delivery line that has not
-arrived yet - 「[fd 보드 답]」 is no longer put on that conversation's next prompt. When the same conversation asks the very same question
+arrived yet - 「[fd 보드 답]」 is no longer put on that conversation's next prompt. Dropping a work card (board [폐기] · `finish`
+dropped) supersedes its delivery line the same way. A [정정] on a dropped card is recorded but not delivered to the conversation. When the same conversation asks the very same question
 word for word again, the hook closes the unanswered earlier card as 「superseded by <new card>」.
 A question reworded and asked again leaves the earlier card open, so drop a question you abandon with `finish` dropped while it has no answer.
 

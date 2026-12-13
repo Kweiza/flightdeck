@@ -223,7 +223,8 @@ func proveConversation(ctx context.Context, r store.Reader, authMachine, session
 //   - Projects: 프로젝트마다 그 대화 몫 카드 수 - 그 대화가 물은 열린 차례(아직 답 없음, notices asks 의 open 과 같은 판정 - 부른 대화만
 //     옛 대화다)와 그 대화가 받을 보드 답 가운데 아직 안 닿은 것(asks 의 deliveries 와 같은 읽기)을 (프로젝트, 카드)마다 한 장으로 센다.
 //     프로젝트 순으로 늘어놓는다.
-//   - Truncated: 두 읽기 가운데 하나라도 상한에 닿았다(안 보인 것이 없다는 뜻이 아니다 - 수는 「넘게」다).
+//   - Truncated: 두 읽기 가운데 하나라도 상한에 닿았다 - 못 읽은 후보가 있다는 것이지 옛 대화 몫이 그 수보다 많다는 것이 아니다(못 읽은 후보는
+//     다른 대화 몫일 수도 있다). 배너는 「확인된 N장 · 일부 미조회」로 둘을 나눠 말한다(cmd/fd 의 pastAsksBanner).
 type PastAsks struct {
 	ForCC     string           `json:"for_cc"`
 	Refused   string           `json:"refused,omitempty"`

@@ -9,6 +9,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/nulesc"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // ImportPlan 은 **무엇을 넣고 무엇을 거절하는지의 판정**이다. 실행이 아니다.
@@ -49,10 +50,13 @@ type CountRow struct {
 	Reject int
 }
 
+// legacyCCPrefix 는 이관한 세션 행 cc 의 머리다(`legacy:<파일 이름>`). 계획이 붙이고 되쓰기(export.go)가 떼어 파일 이름을 되찾는다.
+const legacyCCPrefix = "legacy:"
+
 // PlannedSession 은 넣을 세션 하나와 그 절들이다.
 type PlannedSession struct {
 	Card        SessionCard
-	CCSessionID string // `legacy:<파일이름>` — 되쓰기가 여기서 파일 이름과 track 을 복원한다
+	CCSessionID string // legacyCCPrefix + 파일 이름 — 되쓰기가 여기서 파일 이름과 track 을 복원한다
 	State       model.SessionState
 	BlockedWhy  string
 	Sections    []PlannedSection
@@ -162,7 +166,14 @@ func PlanImport(sc Scan, opt PlanOptions) ImportPlan {
 		if why != "" {
 			p.Notes = append(p.Notes, fmt.Sprintf("세션 %s: %s", c.File, why))
 		}
-		ps := PlannedSession{Card: c, CCSessionID: "legacy:" + c.File, State: state}
+		cc := legacyCCPrefix + c.File
+		if len(cc) > store.SessionCCMaxBytes {
+			reject("session", c.File, "file", "cc_too_long",
+				fmt.Sprintf("세션 cc(`%s<파일 이름>`)가 %d 바이트라 세션 행 cc 의 상한 %d 를 넘는다 — 그 세션 행을 만들 수 없다(파일 이름을 줄여 다시 이관한다)",
+					legacyCCPrefix, len(cc), store.SessionCCMaxBytes), true)
+			continue
+		}
+		ps := PlannedSession{Card: c, CCSessionID: cc, State: state}
 		if state == model.SessionBlocked {
 			ps.BlockedWhy = c.BlockedWhy()
 			if ps.BlockedWhy == "" {

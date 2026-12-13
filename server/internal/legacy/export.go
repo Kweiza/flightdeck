@@ -105,7 +105,7 @@ func ExportLegacy(ctx context.Context, st *store.Store, project, outDir string) 
 	}
 
 	for _, s := range sessions {
-		file, ok := strings.CutPrefix(s.CCSessionID, "legacy:")
+		file, ok := strings.CutPrefix(s.CCSessionID, legacyCCPrefix)
 		if !ok {
 			// 이관이 만들지 않은 세션이다. 옛 형식에는 대응하는 파일 이름이 없다 —
 			// 이름을 지어내면 다음 이관이 그것을 원본으로 읽는다.

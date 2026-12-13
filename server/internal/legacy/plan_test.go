@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 func scanFixture(t *testing.T) Scan {
@@ -245,5 +247,37 @@ func TestPlanImportKeepsLandingsWithEmptyNarrative(t *testing.T) {
 	RenderPlan(&buf, p, false)
 	if !strings.Contains(buf.String(), "empty_narrative") {
 		t.Error("제목을 본문 자리에 옮겼다는 사실이 출력에 없다")
+	}
+}
+
+// 세션 cc 는 `legacy:<파일 이름>` 이라 파일 이름이 길면 세션 행 cc 의 상한(store.SessionCCMaxBytes)을 넘는다 - 적용이 세션 열기에서 실패해
+// 가져오기 전체가 되감기기 전에, 계획이 그 카드를 이름 있는 사유(cc_too_long)로 통째 거절한다. 상한 안의 이름은 그대로 든다.
+func TestPlanImportRejectsASessionWhoseCCIsTooLong(t *testing.T) {
+	sc := scanFixture(t)
+	if len(sc.Sessions) < 2 {
+		t.Fatalf("시험 원본의 세션 카드가 %d장이다 - 둘이 있어야 한다", len(sc.Sessions))
+	}
+	fit := strings.Repeat("a", store.SessionCCMaxBytes-len(legacyCCPrefix)-3) + ".md"
+	long := strings.Repeat("b", store.SessionCCMaxBytes-len(legacyCCPrefix)-2) + ".md"
+	sc.Sessions[0].File, sc.Sessions[1].File = fit, long
+	p := PlanImport(sc, PlanOptions{Project: "cp"})
+	var hit *Reject
+	for i, r := range p.Rejects {
+		if r.Path == long {
+			hit = &p.Rejects[i]
+		}
+	}
+	if hit == nil || hit.Code != "cc_too_long" || !hit.Fatal || hit.Source != "session" {
+		t.Fatalf("긴 파일 이름의 세션 거절 %+v, want session · cc_too_long · fatal", hit)
+	}
+	planned := map[string]bool{}
+	for _, ps := range p.Sessions {
+		planned[ps.Card.File] = true
+		if len(ps.CCSessionID) > store.SessionCCMaxBytes {
+			t.Errorf("상한을 넘는 cc %d 바이트를 넣으려 한다", len(ps.CCSessionID))
+		}
+	}
+	if planned[long] || !planned[fit] {
+		t.Fatalf("계획의 세션 %v - 상한 안(%d 바이트)은 넣고 넘는 것은 뺀다", planned, len(legacyCCPrefix+fit))
 	}
 }

@@ -3939,6 +3939,14 @@ test("채팅 답 줄 · 단추 자리: 후보는 [이대로 확정], 엇갈림�
   assert.equal(lx[0].slot, "correct");
   assert.equal(lx[0].t, "답 엇갈림: 확정 「A」(보드에서 고름) · 늦은 답 「B」(채팅으로 고름) · 원문 「아니 B」");
   assert.equal(P.slotsOf(d(chosen, { conflict: x })).correct, true);
+  // 폐기한 카드: [정정]은 그대로 달리고(서버가 기록한다), 줄 꼬리가 대화에 전하지 않는다고 적는다 - 열린 · done 카드에는 꼬리가 없다.
+  const dropped = { ...card, state: "dropped" };
+  const lxd = J(P.answerLines({ ...d(chosen, { conflict: x }), card: dropped }));
+  assert.equal(lxd[0].t, "답 엇갈림: 확정 「A」(보드에서 고름) · 늦은 답 「B」(채팅으로 고름) · 원문 「아니 B」 · 폐기한 카드라 정정해도 대화에 전하지 않는다");
+  assert.equal(P.slotsOf({ ...d(chosen, { conflict: x }), card: dropped }).correct, true);
+  assert.ok(!J(P.answerLines({ ...d(chosen, { conflict: x }), card: { ...card, state: "done" } }))[0].t.includes("폐기한 카드"));
+  assert.equal(J(E.answerLines({ ...d(chosen, { conflict: x }), card: dropped }))[0].t.endsWith(
+    " · the card is dropped - a correction is recorded but not delivered to the conversation"), true);
   assert.equal(P.slotsOf(d(chosen, { conflict: { ...x, late: "A" } })).correct, false); // 확정과 같은 값
   assert.equal(P.slotsOf(d(chosen, { conflict: { ...x, late: "Q" } })).correct, false); // 고를 수 없는 값
   assert.equal(P.slotsOf(d({ ...chosen, chosen: "" }, { conflict: x })).correct, false); // 고르지 않은 차례

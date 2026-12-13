@@ -2371,7 +2371,7 @@ POST   /items/{id}/amend            (제목·본문·경로를 제자리에서 �
 POST   /items/{id}/amend/conditional (조건부 개정 - fd attach --backfill 전용: 열린 · 선점된 항목의 본문을 지금 본문 해시가 expected_body_sha256 일 때만 바꾼다, 어긋나면 409. 옛 서버에 없는 경로라 거기 닿은 쓰기는 404 다. 아래 「첨부」)
 POST   /items/card                  POST   /items/{id}/amend/card       POST   /items/{id}/finish/card  (카드 칸 decision · lines 의 전용 경로 - 서버가 정본 본문을 짓고 다시 읽어 맞댄다. 옛 경로에 칸이 오면 400 card_fields_route, 옛 서버에 닿은 쓰기는 404 다)
 POST   /items/{id}/act              (칸반의 사람 동작 하나 — 고르기·했어·옮기기·댓글. 화면이 본 표지(GET /items/{id} 의 view, dashboard.json 의 open_marks)를 기대값으로 받아 쓰기 잠금 아래에서 맞대고, 꼬리표와 판단 노트를 한 Tx 에 쓴다. 차례 세대는 스키마 칸이 아니라 원장 이벤트 둘에서 파생한다 - 꼬리표 쓰기가 카드를 사람 차례에 넣으면 같은 Tx 에 `item.human_turn`, 고르기·했어 노트를 쓰면(옛 길 `/judgments` 도) 같은 Tx 에 `item.human_act`(그 노트의 판단 id 를 싣고, 고른 보기는 그 노트에서 읽는다). 순서 축은 event.id(전역 쓰기 잠금 아래의 커밋 순서)다. 두 기록은 증분 023 의 부분 인덱스 `event_human_turn_by_item`(project, kind, payload 의 item, id)으로 항목 키 하나의 마지막 행을 바로 찾는다. 진입 기록이 없는 배포 전 카드에 세션 없는 고르기 노트가 있으면 이미 고른 것으로 본다. 멱등 기록은 카드 부모와 같은 업무 Tx 안이다 - 꼬리표 · 노트 · 멱등 기록이 한 Tx, 재생은 지금 주체 · 담당자 관문 뒤 첫 응답 바이트, 거절은 어느 층에도 안 남는다. 채팅 답(via chat)은 정산 직전에 읽은 카드의 물음 지문 `ask_hash`(notices asks 의 카드 칸 - 제목 · 질문 · 설명 · 보기 이름과 설명, 결정 꼴이 아닌 카드는 제목 · 끝의 규약 줄과 코드 덩이 밖 첨부 줄(그림 · 영상 · 파일 - 자리와 무관)을 뺀 자유 본문. 빈 줄 없이 자유 글에 붙은 사람 · 링크 줄은 자유 글이라 든다. 값은 판 표지 `a1:` 로 시작한다)를 실을 수 있고, 지금 카드를 그 판의 함수로 지은 지문과 다르면 409 `ask_changed` 다(모르는 판은 지금 판으로 지어 다르다 - 지문 규칙을 바꾸면 판을 올리고 옛 판 함수를 남긴다). 칸이 없으면 대조하지 않는다(옛 훅). healthz 의 `act_ask_hash` 가 이 대조의 표지다. board/README 「사람 동작」)
-POST   /deliveries/{id}/emitted    POST   /deliveries/{id}/received  (훅 전용 - 받을 대화의 보드 답 전달 보고 {session_id, session_cc, receipt?}: 출력 시도(열린 줄 → emitted, 시도 수 +1) · 수령(received, 묻기 카드면 같은 Tx 에서 닫고 closed). 대화 증명은 notices asks 의 for_cc 와 같은 판정(아니면 403 delivery_forbidden), 남의 대화 몫 · 없는 줄은 404, 덮인 줄 · 줄의 차례가 카드의 지금 물은 차례가 아닌 줄의 수령은 409 delivery_superseded(닫기 0), 끝난 줄 · 같은 수령의 되풀이는 unchanged. 줄은 한 차례의 한 답에 묶인다 - 새 고르기(받을 대화와 무관하게 전부) · 차례 진입(다시 묻기 · 정정 · 이동의 잇기 - 지금 차례가 아닌 줄) · 넘기기(넘긴 차례가 아닌 줄) · 폐기 닫기(dropped - 그 카드의 열린 줄 전부)가 같은 Tx 에서 열린 줄을 덮는다. 계정 알림 확인과 독립이다. 두 보고는 /act 와 같은 업무 Tx 멱등이다 - 줄 인가 뒤 재생, 멱등 기록은 상태 변경과 한 Tx, 같은 키 · 다른 바이트는 409 `idempotency_conflict`)
+POST   /deliveries/{id}/emitted    POST   /deliveries/{id}/received  (훅 전용 - 받을 대화의 보드 답 전달 보고 {session_id, session_cc, receipt?}: 출력 시도(열린 줄 → emitted, 시도 수 +1) · 수령(received, 묻기 카드면 같은 Tx 에서 닫고 closed). 대화 증명은 notices asks 의 for_cc 와 같은 판정(아니면 403 delivery_forbidden), 남의 대화 몫 · 없는 줄은 404, 덮인 줄 · 줄의 차례가 카드의 지금 물은 차례가 아닌 줄의 수령은 409 delivery_superseded(닫기 0) - 폐기한 카드에 남은 열린 줄의 출력 시도 · 수령도 같은 409(쓰기 0), 끝난 줄 · 같은 수령의 되풀이는 unchanged. 줄은 한 차례의 한 답에 묶인다 - 새 고르기(받을 대화와 무관하게 전부) · 차례 진입(다시 묻기 · 정정 · 이동의 잇기 - 지금 차례가 아닌 줄) · 넘기기(넘긴 차례가 아닌 줄) · 폐기 닫기(dropped - 그 카드의 열린 줄 전부)가 같은 Tx 에서 열린 줄을 덮는다. 계정 알림 확인과 독립이다. 두 보고는 /act 와 같은 업무 Tx 멱등이다 - 줄 인가 뒤 재생, 멱등 기록은 상태 변경과 한 Tx, 같은 키 · 다른 바이트는 409 `idempotency_conflict`)
 GET    /asks?for_cc=<옛 cc>        (훅 전용 - SessionStart(clear) 배너의 옛 대화 몫 물음: 그 대화가 물은 열린 차례와 아직 안 닿은 보드 답을 (프로젝트, 카드)마다 한 장으로 센 프로젝트별 수(projects: [{project, cards}])와 잘림 표지(truncated) - 배너가 쓰는 수뿐이고 카드 내용은 싣지 않는다. 부른 대화를 (토큰의 기계, 옛 cc)로 둔 notices asks 와 같은 관문 · 같은 전달 줄 읽기다. 기기 토큰이고 그 기계의 대화(세션 행 또는 대화 관측 - rekey 로 세션 행의 cc 가 바뀌어도 관측은 남는다)일 때만 for_cc: ok, 아니면 refused(no_device · unproven - 다른 기계와 없음을 가르지 않는다). 읽기라 쓰기 0, 옛 서버는 404 no_route 라 훅이 배너를 안 낸다)
 POST   /handoffs                    (사람이 카드들의 열린 물은 차례를 받을 대화 하나로 넘긴다 - 서버 보드의 /ui/handoff 와 같은 Handoff. 카드마다 본 차례 · 세대 · 쥠 대조(409), 요청 하나가 원자, 울림은 늘 원장(Fd-Ring 머리와 무관), 업무 Tx 멱등(보드 이름 공간). 아래 「D 계층」의 「넘기기와 대기열」)
 GET    /receivers?project&item      (카드 하나의 넘길 후보 읽기 - 서버 보드의 /ui/receivers.json 과 같은 처리 · 같은 Receivers. 받을 세션 칸 · 쥠 · 후보(제한 푼 범위, 닿음은 기기 관측) · 같은 물은 대화 카드, 읽기만. 아래 「D 계층」의 「넘기기와 대기열」)
@@ -4440,10 +4440,13 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   지움(`cleared`)을 올리고, 서버 읽기도 그 질문 **뒤**의 소유자 지시가 있으면 그리지 않는다 - 「뒤」는 접수 순번으로 잰다(표지는 정산 자식이 늦게
   올리므로 사건 번호는 질문의 차례가 아니다). 하네스 출처 프롬프트는 안 지운다.
 - 진행 화면 세션 줄: 질문 대기(예/아니오 · 산문) · 연결할 카드 미확인 N건(7일 창) · 최근 소유자 지시(마지막 3개, 텍스트 노드) · 작은 글씨의 사람 손
-  판정. 읽기는 증분 045 의 부분 인덱스 `event_session_mark_by_session`(세션, 종류, 대화 `payload::json ->> 'cc'`, id)을 세션 묶음
-  한 문장으로 탄다(`store.SessionMarksOf` - 대화도 범위 조건이라 /clear · 재개로 대화가 여럿 쌓인 세션 행에서도 지금 대화의 끝 행에서 멈춘다).
-  그 키의 cc 는 세션 행의 대화 id 라 세션 열기 · rekey 가 256 바이트(`store.SessionCCMaxBytes`)를 넘는 cc 를 400 `key_too_long` 으로 거절한다 -
-  상한 없이 받으면 약 2.6KB 부터 색인이 행을 못 받아 표지 쓰기 · prompt 신호가 실패한다. 정식 훅의 cc 는 UUID 다.
+  판정. 읽기는 증분 045 의 부분 인덱스 `event_session_mark_by_session`(세션, 종류, 대화 지문 `md5(payload::json ->> 'cc')`, id)을 세션
+  묶음 한 문장으로 탄다(`store.SessionMarksOf` - 대화도 범위 조건이라 /clear · 재개로 대화가 여럿 쌓인 세션 행에서도 지금 대화의 끝 행에서
+  멈춘다. 지문 충돌은 원문 동등 조건으로 다시 거른다). 키가 고정 길이 지문이라 색인 행 크기는 cc 길이와 무관하다 - 상한 앞에 받아 둔 긴 cc 의
+  표지 · prompt 신호도 쓰이고 판올림도 막히지 않는다. 세션 행의 cc 는 새 값을 쓸 때(새 세션 열기 · 다른 값으로의 rekey)만 256 바이트
+  (`store.SessionCCMaxBytes`)를 넘으면 400 `key_too_long` 으로 거절한다 - 이미 있는 행의 재개 · 같은 cc 의 rekey 는 거절하지 않는다. 정식 훅의
+  cc 는 UUID 다. 표지 쓰기는 쓰기 Tx 안에서 지금 주체(`RequireActor` - 그사이 기기 토큰 철회 · 계정 끄기면 401)와 다시 읽은 세션 행의 세션 몫
+  인가(`CanActOnSession`)를 다시 잰다.
 
 #### /clear 뒤 옛 물음
 
@@ -4451,7 +4454,8 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
 (session-start · user-prompt · stop)은 대화 비콘 `<상태>/convs/<기계-하네스 pid-시작 시각>.json` 에 그 하네스 프로세스의 마지막 cc 를 적는다(값이
 같으면 안 쓴다 - 비동기 훅은 `/clear` 뒤 늦게 끝나 옛 cc 로 되돌릴 수 있어 안 쓴다). SessionStart 가 사유 `clear` 이고 같은 창 비콘이 다른 cc 를
 가리킬 때만(`window.PastConversation`) `GET /asks?for_cc=<옛 cc>` 로 물어 「옛 대화(/clear 전)가 물은 카드 N장에 답이 왔거나 기다린다 - 보드에서 이
-대화로 넘기기 · `fd board`」 한 줄을 낸다. startup · resume · compact · fork · 비콘 없음은 0줄, 서버가 닿고 기기 토큰일 때만, 하위 기한 1.5초,
+대화로 넘기기 · `fd board`」 한 줄을 낸다. 서버의 후보 읽기가 상한에 닿으면(`truncated`) 못 읽은 후보가 다른 대화 몫일 수도 있어 「물은 카드:
+확인된 N장 · 일부 미조회」로 확인한 수와 조회 한계를 나눠 말한다(확인한 카드가 0장이어도 낸다). startup · resume · compact · fork · 비콘 없음은 0줄, 서버가 닿고 기기 토큰일 때만, 하위 기한 1.5초,
 시간을 약속하지 않는다. 옛 서버는 404 라 0줄이다. 끝난 창의 비콘은 SessionStart 가 걷는다.
 
 #### 받아들인 비용 - 창 식별의 거짓 음성
@@ -4471,7 +4475,11 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
 - **줄**: 보드 고르기(`/act` choose, via board)가 같은 Tx 에서 그 차례의 받을 대화 몫 전달 줄 하나(`pending`)를 연다. 줄 id 는 무작위 16진 12자다(다시 올린
   원장이 옛 수령 표지의 번호를 다시 내지 않게). 줄은 한 차례의 한 답에 묶인다 - 새 고르기 · 차례 진입(다시 묻기 · 정정 · 이동) · 넘기기가 같은
   Tx 에서 열린 줄을 덮는다(`superseded`). 카드를 dropped 로 닫으면(보드 [폐기] · `finish(dropped)` · 대체 닫기) 그 카드의 열린 줄이 전부 같은 Tx
-  에서 덮인다(`store.CloseItem`). done 으로 닫힌 카드의 줄은 그대로다 - 묻기 카드면 받을 때 `closed` 로 끝난다.
+  에서 덮인다(`store.CloseItem`). done 으로 닫힌 카드의 줄은 그대로다 - 묻기 카드면 받을 때 `closed` 로 끝난다. 폐기한 카드에는 새 줄이 안
+  생긴다 - 줄을 넣는 한 자리(`store` 의 `insertDelivery` - 고르기 · 넘기기가 지난다)가 같은 Tx 에서 카드 상태를 다시 읽는다. 그래서 보드 [정정]은
+  폐기한 카드에도 기록되지만(고른 답이 바뀐다) 받을 대화에 건네지 않는다(상세의 엇갈림 줄이 그렇다고 적는다). 폐기 닫기가 줄을 덮기 전(44)에
+  폐기된 카드에 남은 열린 줄은 읽기(`asks.deliveries` · 전달 미확인 칩)가 빼고 출력 시도 · 수령 보고는 409 `delivery_superseded`(쓰기 0)다 -
+  045 는 인덱스만 더한 증분이라 행을 고쳐 덮지 않는다.
 - **출력 시도**: UserPromptSubmit 이 notices `asks.deliveries` 의 이 대화 몫을 수령 표지와 함께 한 줄씩 싣는다 -
   `[fd 보드 답 #d<id>] <카드> 「<제목>」 → <답> (보드, N분 전)`(묻기 카드가 아니면 끝에 「 - 처리: fd pick <카드>」). 모든 출처의 프롬프트(작업
   알림 기상 턴 포함)에 싣는다 - 사람이 안 쳐도 닿게. 로컬에 `<id>.emit` 를 적고, 분리 자식이 `POST /deliveries/{id}/emitted`(시도 수 +1)를 보낸다.

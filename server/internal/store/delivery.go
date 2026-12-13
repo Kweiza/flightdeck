@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
 )
 
 // 보드 답의 전달 상태(증분 043 의 answer_delivery) - 쓰는 자리와 읽는 자리. 판정(받을 대화 · 상태 옮김)은 judge 의 delivery.go 가 하고,
@@ -23,6 +24,12 @@ import (
 //   넘겨 같은 것을 부른다. 줄은 한 차례의 한 답에만 묶인다: 다시 묻기 · 정정이 연 새 차례에 옛 답이 배달되거나, 옛 답의 수령이 새
 //   물음 카드를 닫지 않게.
 // ★ 상태 옮김 UPDATE 는 문장에 지금 상태 조건을 다시 건다(열린 줄만) - 바뀐 행이 하나가 아니면 Tx 를 되감는다.
+// ★ 폐기(dropped)한 카드의 답은 건네지 않는다. 새 줄은 넣는 자리 하나(insertDelivery - 고르기 · 넘기기가 지난다)가 같은 Tx 에서 카드 상태를
+//   다시 읽어 폐기면 넣지 않는다 - 보드의 [정정]은 폐기한 카드에도 기록되지만(고르기 · 엇갈림) 전달 줄은 안 생긴다. 폐기 닫기가 열린 줄을
+//   같은 Tx 로 덮기 전(판 0.108.0 의 44)에 폐기된 카드에는 열린 줄이 남아 있을 수 있다: 그 줄은 읽기(받을 대화의 목록 OpenDeliveriesIn ·
+//   보드 칩 UnconfirmedDeliveries - deliveryLiveSQL)가 빼고, 출력 · 수령 보고는 서비스가 409 로 거절한다(쓰기 0). 증분 045 에서 행을
+//   고쳐 덮지 않는 까닭: 045 는 인덱스만 더한 증분(pg.IndexOnly)이라 이관 판 범위 · 기록을 잃지 않는 내림의 바탕이고, 행을 고치는 문장이
+//   들면 그 꼴을 잃는다. 읽기 거름은 카드 열쇠(item 의 기본 키)를 줄마다 한 번 본다.
 
 // deliveryCols 는 answer_delivery 를 읽는 칸 순서다(scanDelivery 와 짝).
 const deliveryCols = `id, project, item_id, turn, act_event_id, judgment_id, choice, machine_id, cc_session_id, state, emit_count,
@@ -30,6 +37,11 @@ const deliveryCols = `id, project, item_id, turn, act_event_id, judgment_id, cho
 
 // deliveryOpenSQL 은 열린 줄(출력 · 수령을 기다림 - judge.DeliveryOpen)의 술어다.
 const deliveryOpenSQL = `state IN ('` + judge.DeliveryPending + `', '` + judge.DeliveryEmitted + `')`
+
+// deliveryLiveSQL 은 건넬 줄의 술어다: 열린 줄이고 그 카드가 폐기되지 않았다(머리의 ★ - 폐기 닫기가 덮기 전에 남은 줄을 읽기에서 뺀다).
+// answer_delivery 를 별칭 없이 읽는 문장에 쓴다.
+const deliveryLiveSQL = deliveryOpenSQL + ` AND NOT EXISTS (SELECT 1 FROM item WHERE item.project = answer_delivery.project
+	AND item.id = answer_delivery.item_id AND item.state = '` + string(model.ItemDropped) + `')`
 
 // Delivery 는 전달 줄 하나다. 시각 칸은 서버 시계(UTC)이고 없으면 영값이다.
 //   - Turn · ActEvent · Judgment · Choice: 어느 답인가(그 차례의 처음 진입 id, 고르기 동작 기록 id, 고르기 노트, 고른 답의 열쇠).
@@ -101,7 +113,7 @@ type DeliveryWrite struct {
 // EnqueueAnswerDelivery 는 고르기 w 의 전달 줄을 같은 Tx 에 쓴다: 먼저 같은 카드의 열린 줄을 **받을 대화와 무관하게** 모두 덮고(superseded -
 // 새 답이 옛 답의 전달을 대신한다. 새 답을 물은 대화 자신이 썼거나 건넬 대화가 없어도 옛 답이 그 대화에 계속 실리지 않게), 카드의 마지막
 // 물은 차례(LastAskedTurn - 정정이 새로 연 차례면 그 차례)를 이 Tx 에서 읽어 받을 대화(judge.DeliveryTarget)가 있을 때만 pending 한 줄을
-// 넣는다. 받을 대화가 없으면 새 줄 없이 빈 id 다.
+// 넣는다. 받을 대화가 없거나 카드가 폐기됐으면(insertDelivery) 새 줄 없이 빈 id 다.
 func (t *Tx) EnqueueAnswerDelivery(w DeliveryWrite) (string, error) {
 	at := w.At
 	if at.IsZero() {
@@ -123,8 +135,16 @@ func (t *Tx) EnqueueAnswerDelivery(w DeliveryWrite) (string, error) {
 		Choice: w.Choice, Machine: to.Machine, CC: to.CC}, stamp)
 }
 
-// insertDelivery 는 pending 줄 하나를 넣고 그 id 를 낸다.
+// insertDelivery 는 pending 줄 하나를 넣고 그 id 를 낸다. 새 줄을 넣는 유일한 자리다: 같은 Tx 에서 카드 상태를 다시 읽어 폐기(dropped)한
+// 카드면 넣지 않고 빈 id 다(머리의 ★ - 폐기한 카드의 답은 건네지 않는다).
 func (t *Tx) insertDelivery(d Delivery, stamp string) (string, error) {
+	var state string
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT state FROM item WHERE project = ? AND id = ?`, d.Project, d.Item).Scan(&state); err != nil {
+		return "", fmt.Errorf("전달 줄의 카드 상태 조회 실패(project=%q item=%q): %w", clip(d.Project, 64), clip(d.Item, 64), err)
+	}
+	if model.ItemState(state) == model.ItemDropped {
+		return "", nil
+	}
 	id := newDeliveryID()
 	if _, err := t.tx.ExecContext(t.ctx, `INSERT INTO answer_delivery(id, project, item_id, turn, act_event_id, judgment_id, choice,
 		machine_id, cc_session_id, state, emit_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
@@ -252,11 +272,11 @@ func oneDeliveryRow(res sql.Result, id string) error {
 	return nil
 }
 
-// OpenDeliveriesIn 은 대화 (machine, cc) 몫의 열린 전달 줄을 만든 순서대로 limit 줄까지 읽는다(notices asks 의 deliveries - 읽기
-// 스냅숏 r). 부르는 쪽이 limit 을 상한 + 1 로 불러 잘림을 잰다.
+// OpenDeliveriesIn 은 대화 (machine, cc) 몫의 건넬 전달 줄(deliveryLiveSQL - 열린 줄 · 폐기 안 한 카드)을 만든 순서대로 limit 줄까지 읽는다
+// (notices asks 의 deliveries - 읽기 스냅숏 r). 부르는 쪽이 limit 을 상한 + 1 로 불러 잘림을 잰다.
 func OpenDeliveriesIn(ctx context.Context, r Reader, machine, cc string, limit int) ([]Delivery, error) {
 	out := []Delivery{}
-	err := eachRow(ctx, r, `SELECT `+deliveryCols+` FROM answer_delivery WHERE machine_id = ? AND cc_session_id = ? AND `+deliveryOpenSQL+`
+	err := eachRow(ctx, r, `SELECT `+deliveryCols+` FROM answer_delivery WHERE machine_id = ? AND cc_session_id = ? AND `+deliveryLiveSQL+`
 		ORDER BY created_at, id LIMIT ?`, []any{machine, cc, limit}, "이 대화 몫 전달 줄", func(rs *rowSet) error {
 		d, err := scanDelivery(rs)
 		if err != nil {
@@ -271,8 +291,8 @@ func OpenDeliveriesIn(ctx context.Context, r Reader, machine, cc string, limit i
 	return out, nil
 }
 
-// UnconfirmedDeliveries 는 프로젝트 project 의 카드 items 가운데 「전달 미확인」(judge.DeliveryUnconfirmed - 열린 줄의 출력 시도가 문턱
-// 이상) 줄이 있는 카드와 그 줄(시도 수가 가장 많은 것, 같으면 먼저 만든 것)이다. 보드 카드 표지의 재료다.
+// UnconfirmedDeliveries 는 프로젝트 project 의 카드 items 가운데 「전달 미확인」(judge.DeliveryUnconfirmed - 건넬 줄(deliveryLiveSQL)의 출력
+// 시도가 문턱 이상) 줄이 있는 카드와 그 줄(시도 수가 가장 많은 것, 같으면 먼저 만든 것)이다. 보드 카드 표지의 재료다.
 func (s *Store) UnconfirmedDeliveries(ctx context.Context, project string, items []string) (map[string]Delivery, error) {
 	out := map[string]Delivery{}
 	if len(items) == 0 {
@@ -281,7 +301,7 @@ func (s *Store) UnconfirmedDeliveries(ctx context.Context, project string, items
 	in, args := inList(items)
 	args = append([]any{project}, args...)
 	// 문턱은 SQL 에 다시 적지 않는다 - 출력 시도가 한 번이라도 있는 열린 줄을 읽고 판정은 judge.DeliveryUnconfirmed 하나가 한다.
-	err := eachRow(ctx, s.db, `SELECT `+deliveryCols+` FROM answer_delivery WHERE project = ? AND `+deliveryOpenSQL+` AND emit_count > 0
+	err := eachRow(ctx, s.db, `SELECT `+deliveryCols+` FROM answer_delivery WHERE project = ? AND `+deliveryLiveSQL+` AND emit_count > 0
 		AND item_id IN `+in+` ORDER BY emit_count DESC, created_at, id`, args, "전달 미확인 카드", func(rs *rowSet) error {
 		d, err := scanDelivery(rs)
 		if err != nil {

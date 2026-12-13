@@ -159,9 +159,10 @@ func TestEventKeysOverTheCapAreRefused(t *testing.T) {
 	})
 }
 
-// 세션 행의 대화 id(cc)는 대화 표지 사건 넷의 payload 를 거쳐 증분 045 의 색인 키가 된다: 상한(SessionCCMaxBytes)까지 채운 cc 는 세션 열기 ·
-// 네 종류의 쓰기를 모두 지나고, 넘는 cc 는 세션 열기 · rekey 가 쓰기 전에 거절한다(KeyTooLongError cc_session_id - API 400). 상한 없이
-// 받아 둔 긴 cc 는 그 색인이 실제로 못 받는다 - 그 거절이 표지 쓰기 · prompt 신호를 막던 것이다.
+// 세션 행의 대화 id(cc)는 대화 표지 사건 넷의 payload 를 거쳐 증분 045 의 색인 키(그 지문 md5)가 된다: 상한(SessionCCMaxBytes)까지 채운 cc 는
+// 세션 열기 · 네 종류의 쓰기를 모두 지나고, 넘는 cc 는 새 세션 열기 · 다른 값으로의 rekey 가 쓰기 전에 거절한다(KeyTooLongError cc_session_id -
+// API 400). 상한 앞에 받아 둔 긴 cc 의 세션 행(원장에 직접 둔다)은 그대로 다시 열리고 같은 cc 로 rekey 되며, 그 대화의 표지 · prompt 신호를
+// 색인이 받고 지금 대화로 읽힌다 - 지문 색인은 cc 길이와 무관하다.
 func TestSessionCCCapFitsTheMarkIndex(t *testing.T) {
 	ctx := context.Background()
 	s := newPGStore(t, lockTimeout)
@@ -192,11 +193,11 @@ func TestSessionCCCapFitsTheMarkIndex(t *testing.T) {
 
 	over := incompressible(12, SessionCCMaxBytes+1)
 	_, _, err = s.OpenSession(ctx, "p", "m1", "/w/B", over, "", time.Time{})
-	var long *KeyTooLongError
-	if !errors.As(err, &long) || long.Column != "cc_session_id" {
+	var long2 *KeyTooLongError
+	if !errors.As(err, &long2) || long2.Column != "cc_session_id" {
 		t.Fatalf("상한을 넘는 cc 로 세션을 열었다: %v(KeyTooLongError cc_session_id 를 기대)", err)
 	}
-	if _, err := s.Rekey(ctx, sess.ID, over); !errors.As(err, &long) || long.Column != "cc_session_id" {
+	if _, err := s.Rekey(ctx, sess.ID, over); !errors.As(err, &long2) || long2.Column != "cc_session_id" {
 		t.Fatalf("상한을 넘는 cc 로 rekey 했다: %v(KeyTooLongError cc_session_id 를 기대)", err)
 	}
 	var sessions int
@@ -206,10 +207,32 @@ func TestSessionCCCapFitsTheMarkIndex(t *testing.T) {
 		t.Fatalf("거절 뒤 세션 %d 개 · cc 바뀜 %v: %v", sessions, kept != cc, err)
 	}
 
-	err = s.Tx(ctx, func(tx *Tx) error {
-		return tx.RecordPromptHead("p", sess.ID, incompressible(13, 2800), 4, "x", now)
-	})
-	if err == nil || !strings.Contains(err.Error(), "index row") {
-		t.Fatalf("상한 없는 긴 cc 를 대화 표지 색인이 받았다(이 상한이 재는 위험이 없다): %v", err)
+	long := incompressible(13, 1000)
+	pgExec(t, s, `INSERT INTO session(id, project, machine_id, worktree, cc_session_id, state, opened_at)
+		VALUES ('s-long', 'p', 'm1', '/w/L', $1, 'active', '2026-01-01T00:00:00.000000Z')`, long)
+	again, _, err := s.OpenSession(ctx, "p", "m1", "/w/L", long, "", time.Time{})
+	if err != nil || again.ID != "s-long" {
+		t.Fatalf("상한 앞에 받아 둔 긴 cc 의 세션 행을 다시 열지 못했다: %v (id %q)", err, again.ID)
+	}
+	if _, err := s.Rekey(ctx, "s-long", long); err != nil {
+		t.Fatalf("긴 cc 세션 행의 같은 cc rekey 를 거절했다: %v", err)
+	}
+	if _, err := s.Rekey(ctx, "s-long", over); !errors.As(err, &long2) || long2.Column != "cc_session_id" {
+		t.Fatalf("긴 cc 세션 행을 상한을 넘는 다른 cc 로 rekey 했다: %v", err)
+	}
+	if err := s.Tx(ctx, func(tx *Tx) error {
+		if err := tx.RecordSessionMark("p", "s-long", SessionMark{Kind: EventSessionAskMark, CC: long, Seq: 3, Shape: "yesno", Head: "할까?"}, now); err != nil {
+			return err
+		}
+		return tx.RecordPromptHead("p", "s-long", long, 2, "다음은 C", now)
+	}); err != nil {
+		t.Fatalf("긴 cc 의 대화 표지 · prompt 신호를 색인이 거절했다: %v", err)
+	}
+	got, err := s.SessionMarksOf(ctx, []SessionConv{{Session: "s-long", CC: long}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := got["s-long"]; c == nil || c.AskMark == nil || len(c.Heads) != 1 {
+		t.Fatalf("긴 cc 의 표지를 지금 대화로 못 읽었다: %+v", c)
 	}
 }

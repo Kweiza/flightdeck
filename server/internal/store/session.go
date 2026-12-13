@@ -60,10 +60,6 @@ func (t *Tx) OpenSessionAs(project, machineID, worktree, ccSessionID, label, har
 			"세션 3중키와 프로젝트는 전부 필요하다(project=%q machine=%q worktree=%q cc_session=%q)",
 			clip(project, 64), clip(machineID, 64), clip(worktree, 200), clip(ccSessionID, 64))
 	}
-	if err := sessionCCRefusal(ccSessionID); err != nil {
-		return model.Session{}, false, err
-	}
-
 	existing, err := sessionByTriple(t.ctx, t.tx, machineID, worktree, ccSessionID)
 	switch {
 	case err == nil:
@@ -105,7 +101,10 @@ func (t *Tx) OpenSessionAs(project, machineID, worktree, ccSessionID, label, har
 		}
 		return existing, false, nil
 	case errors.Is(err, ErrNotFound):
-		// 아래로
+		// 새 행이다 - cc 상한은 새로 쓰는 값에만 건다(이미 있는 행의 재개는 위에서 길이와 무관하게 이어진다 - keylimit.go 의 ★).
+		if err := sessionCCRefusal(ccSessionID); err != nil {
+			return model.Session{}, false, err
+		}
 	default:
 		return model.Session{}, false, err
 	}
@@ -453,8 +452,19 @@ func (t *Tx) Rekey(id, ccSessionID string) (model.Session, error) {
 	if cc == "" {
 		return model.Session{}, fmt.Errorf("cc_session_id 가 비었다 — 정체 없는 카드를 만들 수 없다")
 	}
-	if err := sessionCCRefusal(cc); err != nil {
-		return model.Session{}, err
+	// cc 상한은 다른 값으로 바꿀 때만 건다 - 지금과 같은 cc 의 rekey 는 새 값이 아니다(keylimit.go 의 ★). 행이 없으면 아래 UPDATE 가 404 다.
+	if len(cc) > SessionCCMaxBytes {
+		var cur string
+		switch err := t.tx.QueryRowContext(t.ctx, `SELECT cc_session_id FROM session WHERE id = ?`, id).Scan(&cur); {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return model.Session{}, fmt.Errorf("세션 cc 조회 실패(session=%s): %w", clip(id, 64), err)
+		}
+		if cur != cc {
+			if err := sessionCCRefusal(cc); err != nil {
+				return model.Session{}, err
+			}
+		}
 	}
 	res, err := t.tx.ExecContext(t.ctx,
 		`UPDATE session SET cc_session_id = ? WHERE id = ?`, cc, id)
