@@ -39,6 +39,8 @@ judgments, so a decision belongs in the card body (the decision field).
 
   A new card with a decision field (add · finish followup) is put into the human turn (`status:human`) by the server - no separate
   human-state label is needed (one already there is kept). A card that gets a decision through amend is not put in.
+  A decision-form question in chat or a question-tool question is not `add`ed by the session - the hook opens it as a decision card
+  (see 「Asking a person to choose in chat」 below).
 
 - **Person · preview · link · commit = the `lines` field.** `{"human": ["what · where · button"], "preview": ["https://..."],
   "link": [{"name": "console", "url": "https://..."}], "commit": ["<sha>"]}`. Leave a key out to keep those lines; `[]` removes them all.
@@ -305,12 +307,20 @@ screens choose on the same card at once exactly one wins.
   `chosen_via` (`board` · `chat`) its source. The board shows `conflict` as a warning
   (「already settled as 'A' (chat) - only the mismatch was recorded」), never as success. To change it, use correct (`correct`). 「했어」
   on a chosen turn is still 409 `already_chosen`.
+- **Correct · settle a candidate (the 「채팅 답」 section of the card detail).** [이대로 확정] sends a choose (`choose`) carrying the card's current
+  chat-answer candidate token (`candidate`) - if a new candidate replaced it meanwhile or there is none it is 409 `candidate_stale` and the screen
+  reads the card again. [정정] sends `action: "correct"` (option plus expected turn · human state), which in the same Tx enters a new turn and
+  chooses that option - it is also shown for a mismatch on a card closed by a chat settlement. A multi-choice card (a 「여럿 고름」 line in the
+  body) carries `choices` (a set of options) instead of `choice`. The conversation-binding fields of a chat answer (`via: "chat"` · `session` ·
+  `session_cc` · `seq` · `expect_mark` · `opts_hash` · `ask_hash` · `take_queue`) are sent only by the hooks (DESIGN 「채팅 답」) - a chat answer on
+  a card another conversation asked is 409 `asker_only`, and when the current card differs from the question the settlement saw it is 409
+  `mark_changed` (generation - handed over · moved · asked again) · `opts_changed` (options) · `ask_changed` (title · question · option text).
 
 | Code | Meaning |
 | --- | --- |
 | 409 `rev_mismatch` · `column_mismatch` | the body or options were edited after the screen read them / the column changed |
 | 409 `turn_changed` | the card entered the human turn again in between (asked again · moved), or this turn already ended with 「했어」 |
-| 409 `already_chosen` | this turn already has a choice and 「했어」 was sent (`current.chosen` is that option). Choose gets 200 `same` · `conflict` instead (above). A choose or done note on the old path (`/judgments`) gets this code too when the turn is already chosen (`turn_changed` when it ended with 「했어」, `item_closed` on a closed card) |
+| 409 `already_chosen` | this turn already has a choice and 「했어」 was sent (`current.chosen` is that option). Choose gets 200 `same` · `conflict` instead (above). A choose or done note on the old path (`/judgments`) gets this code too when the turn is already chosen (`turn_changed` when it ended with 「했어」, `item_closed` on a closed card). `finish` dropped on an ask card opened by chat or the question tool (`src:chat-ask` · `src:ask-tool`) also gets this code when the current turn has a chosen answer, or an unchosen current turn has a chat-answer candidate (a candidate alone is enough) - it is not closed by dropping (nothing written). `finish` done still works |
 | 409 `human_state_mismatch` | same generation, but the human state differs from what the screen saw (the label changed without a note) |
 | 409 `not_human_turn` | the card the screen saw was already not `status:human` |
 | 409 `item_closed` · `done_by_coordinator` | a closed card's turn and column do not change (comments do) / nothing moves to done |
@@ -339,6 +349,65 @@ notes write the action record in the same transaction too). The old path itself 
 two old-path choices, or an old-path choice after an `/act` one - **one choice across the whole ledger is guaranteed in the version that
 retires the old path.** The old path's authorisation bypass is closed: a human-action note an account principal writes on the old path goes
 through the same authorisation as `/act` (the 403 table above).
+
+## Asking a person to choose in chat
+
+When a session asks a person to choose something in the conversation, the fd hooks open that question as a board card and record the
+answer the person types in the conversation on that card (design: DESIGN 「채팅 답」). What the session has to keep is **the shape of the
+question**.
+
+1. **Use the question tool first** (`AskUserQuestion`, 2-4 options). The hook opens a decision card per question (`src:ask-tool`, the
+   recommendation reads 「추천 없음(질문 도구)」 - no recommendation) and records and closes it with the option the person picked. A question
+   whose two options are just yes · no leaves a question mark, not a card.
+2. **If you cannot, ask in chat in decision form.** One line with the choosing question, then two or more numbered options, and 「(추천)」 at
+   the end of exactly one recommended option name:
+
+       어느 쪽으로 낼까요?
+       1. A안 (추천): what changes · upside · risk
+       2. B안: …
+
+   When the turn ends the hook (Stop) opens it as a decision card (`src:chat-ask`). To ask an existing card again, write that card id inside
+   the decision block or right above it - only then is that card reused. A question with no ground (topic · background paragraph), only
+   「결정이 하나 필요합니다」, becomes a new card on every response.
+3. Asking a person to choose in prose whose options cannot be read comes back once at the end of that turn as 「[fd 질문 꼴] … 결정 꼴로 다시
+   써라」 (once per prompt the person typed). A yes/no question, or nothing to choose, may end as it is. A waiting turn (one waiting on
+   background work) is not blocked.
+
+Cards open only in sessions a person types into (DESIGN 「사람 손」 = yes). The hooks open the card and record the answer, so the session
+does not `add` that card or copy the chosen answer with `finish`.
+
+**How the person's answer reaches the card.** An answer typed in the conversation (「1」 · 「A로 해」 · 「추천대로」 · 「둘 다 추천대로」) is
+recorded as is only when the previous response showed that question to the person. When it is not certain, the hook puts a confirm line on
+the next prompt:
+
+    [fd 확인 #c…] q1 를 'A안' 로 적을까요? 그대로면 「예」, 아니면 보기 이름
+
+**Copy this line into the response as it is** so the person sees it (marker · card · option · 「적을까요?」 - if changed, 「예」 does not
+settle it). When the person types 「예」 the candidate is settled. The person can also settle it with [이대로 확정] in the 「채팅 답」 section of
+the board card detail. A chat answer on a card already settled with another answer leaves the settled value and records only the mismatch,
+and the next prompt carries 「[fd 답 엇갈림] … 바꾸려면 보드 「정정」」 - changing it is the person's board [정정].
+
+**How an answer chosen on the board reaches the conversation.** When the person chooses on the board, one line goes on the next prompt of
+the conversation that asked that turn (task-notification wake-up turns included):
+
+    [fd 보드 답 #d…] q1 「배포 방식」 → A안 (보드, 3분 전)
+
+An ask card (`src:chat-ask` · `src:ask-tool`) closes when that line reaches the conversation - the session just continues with that answer.
+For a work card the line ends with 「 - 처리: fd pick <card>」 (handle it as in 「The receiving session's rule」 below). A line that did not
+arrive is put on the next prompt again, and after three emits without receipt the board card gets a 「전달 미확인 · N회」 chip.
+
+**Question marks.** A yes/no question, a prose question and a question that could not be opened in decision form stay as the session's
+question mark, not a card (「질문 대기」 on the session row of the progress screen). The next prompt the person types clears it. The same row
+shows 「연결할 카드 미확인 N건」 (chat answers whose card could not be decided) · 「최근 소유자 지시」 (the start of prompts the person typed,
+60 characters after masking) · the human-driven verdict.
+
+**Closing ask cards.** An ask card with an answer does not close by dropping (`finish` dropped) (409 `already_chosen` - below). When the same
+conversation asks the very same question word for word again, the hook closes the unanswered earlier card as 「superseded by <new card>」.
+A question reworded and asked again leaves the earlier card open, so drop a question you abandon with `finish` dropped while it has no answer.
+
+**The original text stays on that device.** The prompt the person typed is kept, masked, only in that device's local record; the ledger
+(cards · session row) gets only a 60-character quote cut after masking secrets. Masking leans to the safe side and can hide words that are
+not secrets (「key rotate」 and the like).
 
 ## Where the coordinator reads: `fd inbox`
 
@@ -467,3 +536,7 @@ session) and this section, never by the notice text. Whatever the notice says (a
    (a held claim keeps the card in Running).
 4. The person's intent lives in the `[fdboard]` notes and labels. No notice does not mean no reading: keep reading `fd inbox` at session start and on
    every wake-up (waiting deliveries, unregistered sessions and notices held in a dialog exist).
+5. fd lines that arrive on a prompt (「[fd 보드 답 #d…]」 · 「[fd 확인 #c…]」 · 「[fd 답 엇갈림]」) are put there by this conversation's hook from the
+   ledger (not the socket doorbell). A board answer is the card's settled value - for an ask card continue with it, and handle a work card
+   carrying 「처리: fd pick」 as in 2 · 3 above. Copy a confirm line into the response as it is (see 「Asking a person to choose in chat」 above).
+   A mismatch is for the person to correct on the board; the session does not change the settled value.

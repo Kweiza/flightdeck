@@ -1298,6 +1298,70 @@ func TestDocsCountTheToolsThatActuallyExist(t *testing.T) {
 	}
 }
 
+// TestDesignHookTableMatchesHooksJSON 은 DESIGN 「훅 N종」 절이 hooks.json 과 같은 것을 말하는지 잰다: 제목의 N 이 이벤트 수이고, 표의
+// 줄이 (이벤트, matcher) 그룹마다 정확히 하나다(그룹 수 = 표 줄 수). 질문 도구 훅이 PreToolUse · PostToolUse 에 둘째 그룹으로 들어왔을 때
+// 문서 표는 한 판 늦게 따라왔다 - 훅을 더하는 사람의 빨간불이 여기서 나야 표가 같이 고쳐진다.
+//
+// ★ 잠그는 것은 수와 줄의 머리(이벤트 · matcher)뿐이다. 「하는 일」 칸의 산문은 잠그지 않는다(근거를 고칠 때마다 시험이 깨지면 수만 고치는
+// 쪽으로 사람을 민다 - 위 도구 수 시험과 같은 규율). 제목은 절 머리(`### 훅 N종`) 하나만 본다 - 본문의 옛 서술(「훅 4종」 따위)은 사료다.
+func TestDesignHookTableMatchesHooksJSON(t *testing.T) {
+	root := pluginRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "hooks", "hooks.json"))
+	if err != nil {
+		t.Fatalf("hooks.json 을 못 읽었다: %v", err)
+	}
+	var hf hooksFile
+	if err := json.Unmarshal(raw, &hf); err != nil {
+		t.Fatalf("hooks.json 을 못 읽었다: %v", err)
+	}
+	design, err := os.ReadFile(filepath.Join(root, "DESIGN.md"))
+	if err != nil {
+		t.Fatalf("DESIGN.md 를 못 읽었다: %v", err)
+	}
+	head := regexp.MustCompile(`(?m)^### 훅 (\d+)종 `)
+	heads := head.FindAllSubmatchIndex(design, -1)
+	if len(heads) != 1 {
+		t.Fatalf("DESIGN.md 에 「### 훅 N종」 절 머리가 %d개다 - 하나여야 한다", len(heads))
+	}
+	if got, want := string(design[heads[0][2]:heads[0][3]]), fmt.Sprintf("%d", len(hf.Hooks)); got != want {
+		t.Fatalf("DESIGN 「훅 %s종」 - hooks.json 의 이벤트는 %s개다", got, want)
+	}
+	// 절 본문: 머리 뒤부터 다음 ### 머리 앞까지.
+	body := design[heads[0][1]:]
+	if i := bytes.Index(body, []byte("\n### ")); i >= 0 {
+		body = body[:i]
+	}
+	rows := map[string]int{}
+	for _, line := range strings.Split(string(body), "\n") {
+		if !strings.HasPrefix(line, "| `") {
+			continue
+		}
+		// 줄 머리 = 이벤트 칸 · matcher 칸(「\|」 는 칸 안의 글자다).
+		cells := regexp.MustCompile(`\s\|\s`).Split(strings.TrimPrefix(line, "| "), 3)
+		if len(cells) < 3 {
+			t.Fatalf("DESIGN 훅 표의 줄 꼴이 틀렸다: %q", line)
+		}
+		rows[cells[0]+" | "+cells[1]]++
+	}
+	groups := 0
+	for ev, gs := range hf.Hooks {
+		for _, g := range gs {
+			groups++
+			m := "—"
+			if g.Matcher != "" {
+				m = "`" + strings.ReplaceAll(g.Matcher, "|", "\\|") + "`"
+			}
+			key := "`" + ev + "` | " + m
+			if rows[key] != 1 {
+				t.Errorf("DESIGN 훅 표에 그룹 %q 의 줄이 %d개다 - 하나여야 한다(표: %v)", key, rows[key], rows)
+			}
+		}
+	}
+	if n := len(rows); n != groups {
+		t.Fatalf("DESIGN 훅 표의 줄 머리가 %d가지다 - hooks.json 의 그룹은 %d개다(표: %v)", n, groups, rows)
+	}
+}
+
 // 문서가 세는 스킬 수와 실재하는 수가 어긋나면 여기서 걸린다.
 //
 // ★ 이 시험이 없어서 난 일이 이 항목이다: `cdce59d` 가 넷째를 만들었고 README 는 넷으로

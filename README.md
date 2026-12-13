@@ -49,6 +49,8 @@ The same board is also served at the server address <http://localhost:7420> as t
 - **Derived, not declared** — branch, HEAD, footprints and activity signals come from git and hooks.
   There is no write API for anything that can be derived.
 - **Claude Code and codex on one board** — sessions from both harnesses get the same overlap checks.
+- **Chat and board see the same answer** — a question a session asks a person to choose becomes a card through the hooks; the answer
+  typed in the conversation lands on that card, and an answer chosen on the board reaches the conversation that asked. The model copies nothing.
 - **Loud when the server is down** — every session gets a banner saying what still works and what does not.
 
 ## How it works
@@ -969,6 +971,28 @@ The board works from the keyboard alone: document order is Tab order (header →
 cycles inside it and Esc closes it (when a confirm line is up, the first Esc folds only that line) and returns focus to where it was opened. In a decision card's drawer the number keys (1-9) bring up that
 option's confirm line (they do not write - ignored inside inputs and while composing Hangul). Menus are `<details>`, opened with Enter ·
 Space and folded with Esc. There is no motion (no transitions or animations).
+
+### Choosing in chat
+
+Asking a person to choose in the conversation no longer drifts from the board. When a session asks with the question tool
+(`AskUserQuestion`) or in chat in decision form (one choosing question line, then two or more numbered options, 「(추천)」 on exactly one),
+the fd hooks open that question as a decision card and record on it the answer the person types in the conversation (「1」 · 「A로 해」 ·
+「추천대로」). An uncertain answer is asked back with one line 「[fd 확인 #…] … 적을까요?」 and settled with 「예」 (or the board's
+[이대로 확정]). The other way, an answer chosen on the board goes onto the next prompt of the conversation that asked, as one line
+「[fd 보드 답 #d…]」, and the ask card closes when that line reaches the conversation - if it does not, the card gets a 「전달 미확인」
+(delivery unconfirmed) chip. When the board and chat give different answers the one settled first stays and the mismatch is recorded
+(the board's [정정] changes it). The session row of the progress screen shows the question that conversation is waiting on, chat answers
+whose card could not be decided, and the person's latest instructions (60 characters after masking).
+
+- It runs only in sessions a person types into (the human-driven verdict in 「Session doorbell」 above). `-p` · SDK workers are not taken in.
+  Unix only.
+- The prompt's original text stays, masked, only in that device's local record; the ledger gets only a 60-character quote cut after masking
+  secrets.
+- It turns on only against a server that advertises the capability flags (`/healthz` `asks` · `act_binding` · `chat_answers` · `act_ask_hash` ·
+  `deliveries` · `ask_tool` · `session_marks`) - mixed with an old server it behaves as before. On a shared-token deployment chat-answer writes
+  are refused (403) and switch off for an hour at a time in that conversation (move to the accounts stage).
+- The rules for the question shape, confirm lines and received lines are in [board/README.md](board/README.md) 「Asking a person to choose in
+  chat」; the design is DESIGN 「채팅 답」 · 「보드 답 전달」.
 
 ## codex
 
