@@ -286,7 +286,7 @@ func (a *App) runHook(ctx context.Context, event string, stdin io.Reader, out io
 	}
 
 	if convBeaconEvent(event) { // 대화 비콘(conv_beacon.go) - session-start 는 고치기 전 값을 읽어야 해서 그 훅이 직접 고친다
-		a.touchConvBeacon(a.ccSessionID(p.SessionID))
+		a.touchConvBeacon(beaconCC(p))
 	}
 	switch event {
 	case "session-start":
@@ -316,6 +316,7 @@ func (a *App) runHook(ctx context.Context, event string, stdin io.Reader, out io
 
 // hookSessionStart 는 보드 요약 + 내 선점 + 미확인 + **서버 상태 배너**를 낸다.
 func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer) {
+	hookBegan := a.now()
 	a.bindHookCWD(p)
 	turn := a.receiverTurn(p) // 받는 곳 차례는 네트워크 전에 받는다(agent_files.go 의 regTakeTick)
 	defer turn.close()
@@ -327,6 +328,11 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	if turn.k != 0 && isDeviceToken(a.cli.Token) {
 		agentTail = agentBannerTail(observeAgentHealth(ctx, a.env, true), true, true)
 	}
+	// 대화 비콘(conv_beacon.go)은 고치기 전 값이 이 창의 /clear 전 대화다 - 첫 네트워크(modeOnce) 전에 읽고 고친다(서버가 죽거나 느려 훅
+	// 기한에 잘려도 다음 전환의 재료는 남는다).
+	convCC := beaconCC(p)
+	convKey, convPrev, convFound := a.touchConvBeacon(convCC)
+	pastCC := window.PastConversation(p.Source, convKey, convPrev, convFound, convCC)
 	mode := a.modeOnce(ctx, p)
 	a.cli.Flush(ctx)
 
@@ -375,9 +381,6 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	// 뒤바꿔도 컴파일도 되고 대부분의 시험도 초록이라, 그 축은 시험이 따로 붙들고 있다
 	// (TestClearKeepsOneCardAndItsClaim).
 	beaconKey, beacon, haveBeacon := a.findWindow()
-	// 대화 비콘(conv_beacon.go)은 고치기 전 값이 이 창의 /clear 전 대화다 - 네트워크 전에 읽고 고친다(서버가 죽어도 다음 전환의 재료는 남는다).
-	convKey, convPrev, convFound := a.touchConvBeacon(cc)
-	pastCC := window.PastConversation(p.Source, convKey, convPrev, convFound, cc)
 
 	// ★ **워크트리를 한 번 더 대조한다. 지우지 마라 — Find 는 이 축을 안 본다.**
 	// window.Find 가 맞추는 것은 (머신·조상 pid·시작 시각) 셋뿐이다. 그런데 바로 아래
@@ -557,7 +560,7 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	}
 	// /clear 배너: 이 창의 /clear 전 대화를 비콘으로 알고 서버가 닿고 기기 토큰일 때만 묻는다(그 밖은 역조회가 늘 거절이다).
 	if pastCC != "" && reachable && isDeviceToken(a.cli.Token) {
-		in.PastAsks = a.pastAsksLine(ctx, pastCC)
+		in.PastAsks = a.pastAsksLine(ctx, pastCC, pastAsksBudgetAt(a.now().Sub(hookBegan)))
 	}
 	in.FirstLineTail += agentTail
 	emitContext(out, "SessionStart", a.lang.Text(RenderSessionStart(in)))

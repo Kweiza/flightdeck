@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/board"
@@ -216,17 +218,52 @@ func proveConversation(ctx context.Context, r store.Reader, authMachine, session
 
 // PastAsks 는 옛 대화 몫 물음이다 - GET /api/v1/asks?for_cc=<옛 cc>. SessionStart(clear) 의 배너 한 줄(「옛 대화가 물은 카드 n장에 답이
 // 왔거나 기다린다」)이 이 하나를 읽는다.
+// 배너는 수만 쓰므로 카드 내용(제목 · 보기 · 답)은 싣지 않는다 - 프로젝트마다 카드 수와 잘림뿐이다.
 //   - ForCC · Refused: 증명(judge.PastAsksProof)이 섰나(ok · refused)와 거절 까닭. refused 면 목록은 늘 빈다.
-//   - Open: 그 대화가 물은 열린 차례, 아직 답 없음(notices asks 의 open 과 같은 판정 - 부른 대화만 옛 대화다).
-//   - Deliveries: 그 대화가 받을 보드 답 가운데 아직 안 닿은 것(asks 의 deliveries 와 같은 읽기).
-//   - OpenTruncated · DeliveriesTruncated: 그 목록이 상한에 닿았다(안 보인 것이 없다는 뜻이 아니다).
+//   - Projects: 프로젝트마다 그 대화 몫 카드 수 - 그 대화가 물은 열린 차례(아직 답 없음, notices asks 의 open 과 같은 판정 - 부른 대화만
+//     옛 대화다)와 그 대화가 받을 보드 답 가운데 아직 안 닿은 것(asks 의 deliveries 와 같은 읽기)을 (프로젝트, 카드)마다 한 장으로 센다.
+//     프로젝트 순으로 늘어놓는다.
+//   - Truncated: 두 읽기 가운데 하나라도 상한에 닿았다(안 보인 것이 없다는 뜻이 아니다 - 수는 「넘게」다).
 type PastAsks struct {
-	ForCC               string        `json:"for_cc"`
-	Refused             string        `json:"refused,omitempty"`
-	Open                []AskCard     `json:"open"`
-	Deliveries          []AskDelivery `json:"deliveries"`
-	OpenTruncated       bool          `json:"open_truncated"`
-	DeliveriesTruncated bool          `json:"deliveries_truncated"`
+	ForCC     string           `json:"for_cc"`
+	Refused   string           `json:"refused,omitempty"`
+	Projects  []PastAskProject `json:"projects"`
+	Truncated bool             `json:"truncated"`
+}
+
+// PastAskProject 는 옛 대화 몫의 프로젝트 하나와 그 카드 수다.
+type PastAskProject struct {
+	Project string `json:"project"`
+	Cards   int    `json:"cards"`
+}
+
+// pastAsksOf 는 옛 대화 몫 asks 읽기 na 의 열린 물음과 안 닿은 보드 답을 프로젝트마다 (프로젝트, 카드) 한 장으로 센 수(프로젝트 순)와,
+// 두 읽기 가운데 하나라도 잘렸나다. 순수 함수다.
+func pastAsksOf(na *NoticeAsks) ([]PastAskProject, bool) {
+	return pastAskProjects(na.Open, na.Deliveries), na.OpenTruncated || na.DeliveriesTruncated
+}
+
+// pastAskProjects 는 열린 물음 open 과 안 닿은 보드 답 deliv 를 프로젝트마다 (프로젝트, 카드) 한 장으로 센다(프로젝트 순). 순수 함수다.
+func pastAskProjects(open []AskCard, deliv []AskDelivery) []PastAskProject {
+	seen, per := map[[2]string]bool{}, map[string]int{}
+	add := func(project, item string) {
+		if k := [2]string{project, item}; !seen[k] {
+			seen[k] = true
+			per[project]++
+		}
+	}
+	for _, c := range open {
+		add(c.Project, c.Item)
+	}
+	for _, d := range deliv {
+		add(d.Project, d.Item)
+	}
+	out := make([]PastAskProject, 0, len(per))
+	for p, n := range per {
+		out = append(out, PastAskProject{Project: p, Cards: n})
+	}
+	slices.SortFunc(out, func(a, b PastAskProject) int { return strings.Compare(a.Project, b.Project) })
+	return out
 }
 
 // PastAsks 는 옛 대화 cc 몫의 물음이다. 쓰지 않는다(읽기 스냅숏 하나).
@@ -238,7 +275,7 @@ type PastAsks struct {
 func (s *Service) PastAsks(ctx context.Context, cc string) (*PastAsks, error) {
 	authMachine := store.AuthMachineOf(principalOf(ctx))
 	now := s.now()
-	out := &PastAsks{Open: []AskCard{}, Deliveries: []AskDelivery{}}
+	out := &PastAsks{Projects: []PastAskProject{}}
 	err := s.st.ReadSnapTx(ctx, func(t *store.Tx) error {
 		mine := false
 		if authMachine != "" && cc != "" {
@@ -260,8 +297,8 @@ func (s *Service) PastAsks(ctx context.Context, cc string) (*PastAsks, error) {
 		if err := a.deliveries(ctx, authMachine, cc); err != nil {
 			return err
 		}
-		out.ForCC, out.Open, out.OpenTruncated = AsksForCCOK, na.Open, na.OpenTruncated
-		out.Deliveries, out.DeliveriesTruncated = na.Deliveries, na.DeliveriesTruncated
+		out.Projects, out.Truncated = pastAsksOf(na)
+		out.ForCC = AsksForCCOK
 		return nil
 	})
 	if err == nil {

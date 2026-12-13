@@ -36,6 +36,10 @@ func (k Key) FileName() string {
 	return scrub(k.MachineID) + "-" + scrub(strconv.Itoa(k.ClaudePID)) + "-" + scrub(k.Started) + ".json"
 }
 
+// MachineFilePrefix 는 기계 machine 의 비콘 파일 이름 머리다(FileName 의 앞 몫) - 공유 홈의 남의 기계 비콘을 읽지 않고 이름으로 거른다.
+// 머리가 같아도 다른 기계일 수 있으니(이스케이프한 기계 id 가 다른 id 의 앞 몫) 내용의 기계 id 를 따로 맞댄다.
+func MachineFilePrefix(machine string) string { return scrub(machine) + "-" }
+
 // Valid 는 이 좌표로 파일을 만들어도 되는지다. 빈 축이 있으면 안 된다 —
 // 빈 값끼리는 서로 같아 보여서 다른 창이 한 파일을 공유하게 된다.
 func (k Key) Valid() bool {

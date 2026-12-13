@@ -32,6 +32,13 @@ func TestYesNoOptions(t *testing.T) {
 		{[]string{"Yes", "No", "Later"}, false},
 		{[]string{"Yesterday", "Now"}, false},
 		{[]string{"지금", "나중에"}, false},
+		// 한 글자 낱말 · 낱말 안 빗금 · 줄표는 예/아니오가 아니다(고르는 질문 - 카드).
+		{[]string{"Y axis", "N axis"}, false},
+		{[]string{"N/A", "Yes"}, false},
+		{[]string{"Okay-ish fallback", "No-cache mode"}, false},
+		{[]string{"y", "No"}, false},
+		{[]string{"Yes", "n"}, false},
+		{[]string{"No. Cancel", "Yes (default)"}, true},
 	}
 	for _, c := range cases {
 		if got := YesNoOptions(c.labels); got != c.want {

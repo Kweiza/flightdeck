@@ -73,6 +73,7 @@ type chatRig struct {
 	opened      []string                       // 카드 열기로 새로 연 id(연 순서)
 	openedDec   map[string]board.DecisionInput // 새로 연 카드의 결정 칸
 	openedTitle map[string]string              // 새로 연 카드의 제목
+	openedFree  map[string]string              // 새로 연 카드의 자유 본문(결정 칸 앞 - 질문 도구의 「여럿 고름」 줄)
 	finishes    []string                       // 닫은(POST /items/{id}/finish 가 받아들인) 카드 id(받은 순서)
 	chosen      map[string]bool                // 고른 /act 가 받아들여진 카드 - 그 카드의 닫기는 실제 서버처럼 409 already_chosen
 	cands       map[string]string              // 후보 /act 가 받아들여진 카드 → 그 후보 토큰(autoOpen 의 열린 물음에 candidate 로 싣는다 - 닫기는 거절하지 않는다: 클라이언트의 거르기를 잰다)
@@ -131,7 +132,12 @@ func askCardOf(item string, in board.DecisionInput) string {
 
 // askCardTitled 는 제목이 title 인 결정 칸 in 카드의 물음 스냅숏 한 줄이다 - 물음 지문(ask_hash)은 서버처럼 제목 · 지은 본문으로 잰다.
 func askCardTitled(item, title string, in board.DecisionInput) string {
-	body := board.Compose("", board.CardFields{Decision: &in})
+	return askCardComposed(item, title, "", in)
+}
+
+// askCardComposed 는 자유 본문 free 까지 서버처럼 지은(Compose(free, 결정 칸)) 카드의 물음 스냅숏 한 줄이다.
+func askCardComposed(item, title, free string, in board.DecisionInput) string {
+	body := board.Compose(free, board.CardFields{Decision: &in})
 	opts := board.DecisionChoices(in)
 	rec := ""
 	for _, o := range opts {
@@ -170,7 +176,7 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		var extra []string
 		for _, id := range r.opened {
 			if !r.cardClosed[id] {
-				card := askCardTitled(id, r.openedTitle[id], r.openedDec[id])
+				card := askCardComposed(id, r.openedTitle[id], r.openedFree[id], r.openedDec[id])
 				if tok := r.cands[id]; tok != "" {
 					card = withCandidate(card, tok)
 				}
@@ -300,6 +306,7 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		var in struct {
 			ID       string               `json:"id"`
 			Title    string               `json:"title"`
+			Body     string               `json:"body"`
 			Decision *board.DecisionInput `json:"decision"`
 		}
 		_ = json.Unmarshal(body, &in)
@@ -317,13 +324,13 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		}
 		r.cards[in.ID] = true
 		if !dup && in.Decision != nil {
-			r.setCardLocked(in.ID, board.Compose("", board.CardFields{Decision: in.Decision}), false)
+			r.setCardLocked(in.ID, board.Compose(in.Body, board.CardFields{Decision: in.Decision}), false)
 		}
 		if !dup {
 			if r.cardKeys == nil {
-				r.cardKeys, r.openedDec, r.openedTitle = map[string]string{}, map[string]board.DecisionInput{}, map[string]string{}
+				r.cardKeys, r.openedDec, r.openedTitle, r.openedFree = map[string]string{}, map[string]board.DecisionInput{}, map[string]string{}, map[string]string{}
 			}
-			r.openedTitle[in.ID] = in.Title
+			r.openedTitle[in.ID], r.openedFree[in.ID] = in.Title, in.Body
 			r.cardKeys[q.Header.Get("Idempotency-Key")] = in.ID
 			r.opened = append(r.opened, in.ID)
 			if in.Decision != nil {

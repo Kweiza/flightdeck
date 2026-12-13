@@ -681,13 +681,24 @@ func (s *settler) openCard(ctx context.Context, session string, job stopJob, dec
 // (카드 id 도 응답마다 새것이다 - askGroundKey). 말을 바꿔 되물은 앞 카드는 열린 채 남는다(쌓이는 비용). asks 가 nil(못 읽음)이면 아무것도
 // 모으지 않는다(물음 지문을 안 내는 옛 서버의 카드는 빈 지문이라 어느 새 카드와도 같지 않다).
 func (sup *stopSupersede) add(asks *service.NoticeAsks, project, id string, dec stopDecision) {
-	if asks == nil || strings.TrimSpace(dec.Title) == "" {
+	if strings.TrimSpace(dec.Title) == "" {
 		return
 	}
 	title := cardTitle(dec)
+	sup.collect(asks, project, chatAskPrefix, id, func(seen string) string { return board.DecisionAskHashAs(seen, title, dec.Input) })
+}
+
+// collect 는 새 카드 id 가 대체할 앞 카드를 모으는 한 자리다(채팅 결정 꼴 카드 add · 질문 도구 카드 askqSupersede): 스냅숏 asks 의 이 대화가
+// 물은 열린 차례(Open - 아직 답 없음) 가운데 같은 프로젝트 · 같은 출처 머리(prefix - 카드 id 머리)이고, 채팅 답 후보가 없고, 서버가 낸 물음
+// 지문이 새 카드의 지문(hashAs - 앞 카드 지문의 판으로 지은 것)과 글자 그대로 같은 카드. asks 가 nil 이면 아무것도 모으지 않는다. 닫지 않을
+// id(keep)는 닫을 때 뺀다(supersedeAsks).
+func (sup *stopSupersede) collect(asks *service.NoticeAsks, project, prefix, id string, hashAs func(seen string) string) {
+	if asks == nil {
+		return
+	}
 	for _, c := range asks.Open {
-		if c.Project != project || !strings.HasPrefix(c.Item, chatAskPrefix) || c.Candidate != "" || c.AskHash == "" ||
-			c.AskHash != board.DecisionAskHashAs(c.AskHash, title, dec.Input) {
+		if c.Project != project || !strings.HasPrefix(c.Item, prefix) || c.Item == id || c.Candidate != "" || c.AskHash == "" ||
+			c.AskHash != hashAs(c.AskHash) {
 			continue
 		}
 		sup.cards = append(sup.cards, supersededAsk{card: c, by: id})

@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // 묻기 꼴 - 모델 응답 글이 사람에게 무엇을 묻고 끝났나를 가르는 순수 규칙이다. 결정(결정 꼴 머리 · 표지 붙은 보기 목록)은 여기서 보지
@@ -257,17 +258,19 @@ func askParagraph(lines []string) (int, AskShapeKind) {
 // 예/아니오 보기 낱말이다(YesNoOptions - 보기 이름의 머리 낱말을 이 표와 맞댄다). 좁게 둔다: 이 표 밖의 보기는 고르는 질문(카드)이다 -
 // 잘못 예/아니오로 읽으면 사람이 고른 답이 원장에 안 남고, 잘못 카드로 읽으면 카드 한 장이 더 생길 뿐이다(안전 쪽).
 var (
-	yesOptionWords = []string{"예", "네", "응", "그래", "좋아", "좋아요", "맞아", "맞아요", "yes", "y", "yeah", "yep", "ok", "okay", "sure"}
-	noOptionWords  = []string{"아니오", "아니요", "아니", "아뇨", "노", "no", "n", "nope"}
+	// 한 글자 낱말(y · n)은 두지 않는다 - 「Y axis / N axis」 같은 좌표 · 기호 보기를 예/아니오로 읽는다.
+	yesOptionWords = []string{"예", "네", "응", "그래", "좋아", "좋아요", "맞아", "맞아요", "yes", "yeah", "yep", "ok", "okay", "sure"}
+	noOptionWords  = []string{"아니오", "아니요", "아니", "아뇨", "노", "no", "nope"}
 )
 
-// optionHead 는 보기 이름의 머리 낱말이다: 소문자로 접고 첫 가름(공백 · 쉼표 · 마침표 · 콜론 · 괄호 · 줄표 · 빗금) 앞, 끝 문장부호를 뗀 것.
+// optionHead 는 보기 이름의 머리 낱말이다: 소문자로 접고 첫 가름(공백 · 쉼표 · 여는 괄호) 앞, 끝 문장부호를 뗀 것. 가름을 좁게 둔다 - 빗금 ·
+// 줄표 · 마침표 · 콜론은 낱말 안의 글자다(「N/A」 · 「No-cache mode」 · 「Okay-ish」는 예/아니오 낱말이 아니다).
 func optionHead(label string) string {
 	l := strings.ToLower(strings.TrimSpace(label))
-	if i := strings.IndexAny(l, " \t,.:;(（-—/"); i >= 0 {
+	if i := strings.IndexFunc(l, func(r rune) bool { return unicode.IsSpace(r) || r == ',' || r == '(' || r == '（' }); i >= 0 {
 		l = l[:i]
 	}
-	return strings.TrimRight(l, "!?。！？")
+	return strings.TrimRight(l, ".!?。！？")
 }
 
 // YesNoOptions 는 보기 이름 labels 가 예/아니오 꼴인가다: 보기가 둘이고 하나의 머리 낱말이 긍정(예 · 네 · Yes …), 다른 하나가 부정(아니오 ·

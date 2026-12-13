@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -127,8 +128,7 @@ func (r *pastRig) onlyBeacon() (string, time.Time) {
 	return "", time.Time{}
 }
 
-const pastAsksTwo = `{"for_cc":"ok","open":[{"project":"p","item":"a"},{"project":"q","item":"a"}],` +
-	`"deliveries":[{"project":"p","item":"a"}],"open_truncated":false,"deliveries_truncated":false}`
+const pastAsksTwo = `{"for_cc":"ok","projects":[{"project":"p","cards":1},{"project":"q","cards":1}],"truncated":false}`
 
 // 동기 훅(user-prompt · stop)이 비콘을 고치고 값이 같으면 안 쓴다. 비동기 훅(post-tool · pre-compact · session-end)은 안 쓴다.
 func TestConvBeaconFollowsOnlySyncHooks(t *testing.T) {
@@ -181,7 +181,7 @@ func TestSessionStartClearBannerFromTheBeacon(t *testing.T) {
 	}
 
 	// 같은 창에서 다시 clear 하되 앞 대화(cc-new)가 물은 것이 없으면 0줄
-	r.body = `{"for_cc":"ok","open":[],"deliveries":[],"open_truncated":false,"deliveries_truncated":false}`
+	r.body = `{"for_cc":"ok","projects":[],"truncated":false}`
 	if out := r.hook("session-start", "SessionStart", "cc-third", "clear"); strings.Contains(out, "옛 대화") {
 		t.Errorf("물은 것이 없는데 배너가 났다:\n%s", out)
 	}
@@ -206,8 +206,9 @@ func TestSessionStartBannerZeroLinesOutsideAKnownClear(t *testing.T) {
 		{"비콘 없음", "clear", false, pastAsksTwo, pastTestToken, false},
 		{"기기 토큰 아님", "clear", true, pastAsksTwo, "plain-shared-token", false},
 		{"옛 서버(404 no_route)", "clear", true, "", pastTestToken, true},
-		{"거절(다른 기계)", "clear", true, `{"for_cc":"refused","refused":"unproven","open":[],"deliveries":[]}`, pastTestToken, true},
+		{"거절(다른 기계)", "clear", true, `{"for_cc":"refused","refused":"unproven","projects":[]}`, pastTestToken, true},
 		{"목록 없는 꼴", "clear", true, `{"for_cc":"ok"}`, pastTestToken, true},
+		{"옛 꼴(카드 목록)", "clear", true, `{"for_cc":"ok","open":[{"project":"p","item":"a"}],"deliveries":[]}`, pastTestToken, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newPastRig(t)
@@ -237,14 +238,13 @@ func TestParsePastAsks(t *testing.T) {
 		more bool
 		ok   bool
 	}{
-		{"카드마다 한 장", pastAsksTwo, 2, false, true},
-		{"open 잘림", `{"for_cc":"ok","open":[{"project":"p","item":"a"}],"deliveries":[],"open_truncated":true}`, 1, true, true},
-		{"deliveries 잘림", `{"for_cc":"ok","open":[],"deliveries":[{"project":"p","item":"b"}],"deliveries_truncated":true}`, 1, true, true},
-		{"빈 목록", `{"for_cc":"ok","open":[],"deliveries":[]}`, 0, false, true},
-		{"거절", `{"for_cc":"refused","open":[],"deliveries":[]}`, 0, false, false},
-		{"open 없음", `{"for_cc":"ok","deliveries":[]}`, 0, false, false},
-		{"deliveries 없음", `{"for_cc":"ok","open":[]}`, 0, false, false},
-		{"좌표 빈 카드", `{"for_cc":"ok","open":[{"project":"p"}],"deliveries":[]}`, 0, false, false},
+		{"프로젝트 수의 합", pastAsksTwo, 2, false, true},
+		{"잘림", `{"for_cc":"ok","projects":[{"project":"p","cards":3}],"truncated":true}`, 3, true, true},
+		{"빈 목록", `{"for_cc":"ok","projects":[]}`, 0, false, true},
+		{"거절", `{"for_cc":"refused","projects":[]}`, 0, false, false},
+		{"목록 없음", `{"for_cc":"ok"}`, 0, false, false},
+		{"빈 프로젝트", `{"for_cc":"ok","projects":[{"cards":1}]}`, 0, false, false},
+		{"음수", `{"for_cc":"ok","projects":[{"project":"p","cards":-1}]}`, 0, false, false},
 		{"JSON 아님", `<html>`, 0, false, false},
 	} {
 		n, more, ok := parsePastAsks([]byte(tc.raw))
@@ -322,3 +322,153 @@ func TestPastAsksBannerHasEnglish(t *testing.T) {
 
 // pastTestToken 은 기기 토큰 꼴의 시험 값이다.
 var pastTestToken = "fdd_" + strings.Repeat("P", 43)
+
+// 역조회 기한은 1.5초와 훅의 남은 몫(SessionStart 기한 - 끝 몫 - 지난 시간) 가운데 짧은 것이다. 남은 몫이 없으면 부르지 않는다.
+func TestPastAsksBudgetFollowsTheHookDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		elapsed, want time.Duration
+	}{
+		{0, pastAsksBudget},
+		{sessionStartHookTimeout - sessionStartTail - 200*time.Millisecond, 200 * time.Millisecond},
+		{sessionStartHookTimeout - sessionStartTail, 0},
+		{sessionStartHookTimeout, 0},
+	} {
+		if got := pastAsksBudgetAt(tc.elapsed); got != tc.want {
+			t.Errorf("pastAsksBudgetAt(%v) = %v, want %v", tc.elapsed, got, tc.want)
+		}
+	}
+}
+
+// 기한 상수는 hooks.json 의 SessionStart 훅 기한과 같다.
+func TestSessionStartHookTimeoutMatchesHooksJSON(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(pluginRoot(t), "hooks", "hooks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hf hooksFile
+	if err := json.Unmarshal(raw, &hf); err != nil {
+		t.Fatal(err)
+	}
+	groups := hf.Hooks["SessionStart"]
+	if len(groups) != 1 || len(groups[0].Hooks) != 1 || time.Duration(groups[0].Hooks[0].Timeout)*time.Second != sessionStartHookTimeout {
+		t.Fatalf("SessionStart 훅 기한이 %v 와 다르다: %+v", sessionStartHookTimeout, groups)
+	}
+}
+
+// 페이로드를 못 읽은 훅은 환경 변수의 cc 로 비콘을 고치지 않는다(하네스 환경은 /clear 를 넘어 옛 cc 로 남는다).
+func TestConvBeaconIgnoresTheEnvironmentCC(t *testing.T) {
+	r := newPastRig(t)
+	r.hook("user-prompt", "UserPromptSubmit", "cc-new", "")
+	for _, ev := range [][2]string{{"user-prompt", "UserPromptSubmit"}, {"stop", "Stop"}} {
+		var out, errb bytes.Buffer
+		run([]string{"hook", ev[0], "--harness", "claude"}, envOf(r.env("cc-env-old")), strings.NewReader("{깨진"), &out, &errb)
+		if cc, _ := r.onlyBeacon(); cc != "cc-new" {
+			t.Errorf("%s: 페이로드 없는 훅이 비콘을 환경의 %q 로 고쳤다", ev[0], cc)
+		}
+	}
+}
+
+// SessionStart 는 첫 네트워크 전에 비콘을 고친다 - 서버가 멈춰 훅 기한에 잘려도 다음 /clear 의 재료가 남는다.
+func TestSessionStartTouchesTheBeaconBeforeTheNetwork(t *testing.T) {
+	r := newPastRig(t)
+	r.hook("user-prompt", "UserPromptSubmit", "cc-old", "")
+	hit, release := make(chan struct{}, 1), make(chan struct{})
+	gated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		select {
+		case hit <- struct{}{}:
+		default:
+		}
+		<-release
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer gated.Close()
+	r.srv.Close()
+	r.srv = gated
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.hook("session-start", "SessionStart", "cc-new", "clear")
+	}()
+	select {
+	case <-hit:
+	case <-done:
+		t.Fatal("SessionStart 가 네트워크 없이 끝났다 - 시험 전제")
+	}
+	cc, _ := r.onlyBeacon()
+	close(release)
+	<-done
+	if cc != "cc-new" {
+		t.Fatalf("첫 네트워크 때 비콘이 %q 다(want cc-new) - 네트워크 뒤에 고친다", cc)
+	}
+}
+
+// 사람 손 판정을 끈 손잡이(FD_HUMAN_DRIVEN=legacy)면 옛 동작이다 - 비콘을 안 쓰고 /clear 배너도 없다.
+func TestConvBeaconOffUnderTheLegacyHumanSwitch(t *testing.T) {
+	r := newPastRig(t)
+	r.body = pastAsksTwo
+	legacy := func(event, hookName, cc, source string) string {
+		env := r.env(cc)
+		env["FD_HUMAN_DRIVEN"] = "legacy"
+		payload, _ := json.Marshal(map[string]string{"session_id": cc, "cwd": r.cwd, "hook_event_name": hookName, "source": source, "prompt": "x"})
+		var out, errb bytes.Buffer
+		run([]string{"hook", event, "--harness", "claude"}, envOf(env), bytes.NewReader(payload), &out, &errb)
+		return out.String()
+	}
+	legacy("user-prompt", "UserPromptSubmit", "cc-old", "")
+	out := legacy("session-start", "SessionStart", "cc-new", "clear")
+	if bs := r.beacons(); len(bs) != 0 {
+		t.Errorf("끄는 손잡이에서 비콘을 썼다: %v", bs)
+	}
+	if strings.Contains(out, "옛 대화") || len(r.asked()) != 0 {
+		t.Errorf("끄는 손잡이에서 배너 · 역조회가 났다(%v):\n%s", r.asked(), out)
+	}
+}
+
+// 가지치기 상한은 이 기계 비콘만 센다(남의 기계 파일이 상한을 채워 제 끝난 창을 못 걷는 일이 없다). 시작 시각을 잠깐 못 읽은 산 창은
+// 두고, 못 읽었고 프로세스가 없는 창은 걷는다.
+func TestPruneConvBeaconsCapCountsOnlyThisMachine(t *testing.T) {
+	r := newPastRig(t)
+	r.hook("user-prompt", "UserPromptSubmit", "cc-live", "")
+	var machine, live string
+	for name, b := range r.beacons() {
+		machine, live = b.MachineID, name
+	}
+	dir := filepath.Join(r.state, convsDirName)
+	plant := func(b window.ConvBeacon) string {
+		raw, _ := json.Marshal(b)
+		name := b.Key().FileName()
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	if machine == "0" {
+		t.Skip("이 기계 id 가 남의 기계 시험 값과 같다")
+	}
+	for i := range convPruneMax + 10 { // 이름 순으로 이 기계 비콘보다 앞서는 남의 기계 파일(「0-」 머리 - 「-」는 이스케이프 안 하는 가름이라 가장 앞)
+		plant(window.ConvBeaconOf(window.Key{MachineID: "0", ClaudePID: i + 2, Started: "1.000001"}, "cc-far"))
+	}
+	dead := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: os.Getpid(), Started: "1.000001"}, "cc-dead"))
+	gone := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: 1 << 30, Started: "1.000001"}, "cc-gone"))
+	prev := convLaunchedOf
+	convLaunchedOf = func(pid int) (string, error) {
+		if pid == os.Getpid() || pid == 1<<30 {
+			return "", errors.New("잠깐 못 읽음")
+		}
+		return prev(pid)
+	}
+	defer func() { convLaunchedOf = prev }()
+	r.hook("session-start", "SessionStart", "cc-live", "resume")
+	got := r.beacons2(t)
+	if got[gone] {
+		t.Errorf("못 읽었고 프로세스가 없는 창 비콘 %s 가 남았다", gone)
+	}
+	if !got[live] || !got[dead] {
+		t.Errorf("시작 시각을 잠깐 못 읽은 산 창 비콘을 지웠다: live=%v dead=%v", got[live], got[dead])
+	}
+	convLaunchedOf = prev
+	r.hook("session-start", "SessionStart", "cc-live", "resume")
+	if got := r.beacons2(t); got[dead] || !got[live] {
+		t.Errorf("시작 시각이 다른 창 비콘 %s 를 남의 기계 파일 뒤에서 못 걷었다(live=%v)", dead, got[live])
+	}
+}
