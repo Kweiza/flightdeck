@@ -102,3 +102,23 @@ func TestOptsHashIsDeterministicAndSeparating(t *testing.T) {
 		seen[h] = name
 	}
 }
+
+// 옛 대화 역조회의 증명: 기기 토큰이고 그 기계의 대화일 때만 선다(겹마다 하나씩).
+func TestPastAsksProof(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		machine string
+		mine    bool
+		cc      string
+		want    AsksRefusal
+	}{
+		{"선다", "m", true, "cc", ""},
+		{"기기 토큰 아님", "", true, "cc", AsksNoDevice},
+		{"그 기계의 대화 아님", "m", false, "cc", AsksUnproven},
+		{"빈 cc", "m", true, "", AsksUnproven},
+	} {
+		if got := PastAsksProof(tc.machine, tc.mine, tc.cc); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

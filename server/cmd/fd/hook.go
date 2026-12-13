@@ -285,6 +285,9 @@ func (a *App) runHook(ctx context.Context, event string, stdin io.Reader, out io
 		a.log.Warn("훅 페이로드 해석 실패", "mode", event, "error", perr.Error())
 	}
 
+	if convBeaconEvent(event) { // 대화 비콘(conv_beacon.go) - session-start 는 고치기 전 값을 읽어야 해서 그 훅이 직접 고친다
+		a.touchConvBeacon(a.ccSessionID(p.SessionID))
+	}
 	switch event {
 	case "session-start":
 		a.hookSessionStart(ctx, p, out)
@@ -372,6 +375,9 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	// 뒤바꿔도 컴파일도 되고 대부분의 시험도 초록이라, 그 축은 시험이 따로 붙들고 있다
 	// (TestClearKeepsOneCardAndItsClaim).
 	beaconKey, beacon, haveBeacon := a.findWindow()
+	// 대화 비콘(conv_beacon.go)은 고치기 전 값이 이 창의 /clear 전 대화다 - 네트워크 전에 읽고 고친다(서버가 죽어도 다음 전환의 재료는 남는다).
+	convKey, convPrev, convFound := a.touchConvBeacon(cc)
+	pastCC := window.PastConversation(p.Source, convKey, convPrev, convFound, cc)
 
 	// ★ **워크트리를 한 번 더 대조한다. 지우지 마라 — Find 는 이 축을 안 본다.**
 	// window.Find 가 맞추는 것은 (머신·조상 pid·시작 시각) 셋뿐이다. 그런데 바로 아래
@@ -507,6 +513,7 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	// 호출 여부만 재면 runHook 머리에 한 줄 넣는 판도 초록인데, 그 판이 왜 안 되는지는
 	// pruneWindows 머리말이 말한다 — 여기서 다시 적지 않는다.
 	a.pruneWindows()
+	a.pruneConvBeacons() // 대화 비콘도 같은 자리 · 같은 실패 모양(conv_beacon.go)
 	// ★ 바이너리 캐시 GC 도 **같은 자리**다. 위 함수가 "훅에서만 한다 — SessionStart
 	// 타임아웃이 10초라 디렉토리 하나를 훑을 여유가 있고 MCP 는 도구 응답 지연에
 	// 민감하다"고 적어 둔 그 판정이 여기에 그대로 선다. 잴 것도 같은 모양이다 —
@@ -547,6 +554,10 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 		if _, why := a.coordinatorSkip(); why == "" && fresh {
 			in.FirstLineTail += subprojectBannerTail(v.SubprojectHealth) // 캐시된 보드의 낡음은 지금 경고가 아니다
 		}
+	}
+	// /clear 배너: 이 창의 /clear 전 대화를 비콘으로 알고 서버가 닿고 기기 토큰일 때만 묻는다(그 밖은 역조회가 늘 거절이다).
+	if pastCC != "" && reachable && isDeviceToken(a.cli.Token) {
+		in.PastAsks = a.pastAsksLine(ctx, pastCC)
 	}
 	in.FirstLineTail += agentTail
 	emitContext(out, "SessionStart", a.lang.Text(RenderSessionStart(in)))

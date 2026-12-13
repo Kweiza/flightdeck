@@ -48,6 +48,22 @@ func AsksProof(authMachine string, row CardSession, found bool, cc string) AsksR
 	return ""
 }
 
+// PastAsksProof 는 옛 대화 역조회(GET /api/v1/asks?for_cc=)의 증명을 잰다: 토큰의 기계 authMachine(기기 토큰이 아니면 빈 글), 옛 대화 cc 가
+// 그 기계의 대화였나 mine(store.MachineConversationIn). 순수 함수다. 기기 토큰이고 그 기계의 대화일 때만 선다 - 다른 기계의 대화 · 원장에
+// 없는 대화를 가르지 않는다(AsksUnproven 하나 - 남의 기계 대화가 있는지를 알려 주지 않는다).
+//
+// ★ AsksProof 와 다른 점은 「지금 대화」를 요구하지 않는 것 하나다: 역조회의 대상은 /clear 로 이미 끝난 대화라 세션 행의 지금 cc 가 아니다.
+// 그래서 몫 읽기만 허락한다(쓰기 · 채팅 답 · 전달 보고는 AsksProof).
+func PastAsksProof(authMachine string, mine bool, cc string) AsksRefusal {
+	switch {
+	case authMachine == "":
+		return AsksNoDevice
+	case cc == "" || !mine:
+		return AsksUnproven
+	}
+	return ""
+}
+
 // AskPlace 는 열린 물음 후보 카드 하나가 asks 의 어느 목록 후보인가다.
 type AskPlace string
 

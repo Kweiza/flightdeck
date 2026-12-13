@@ -90,6 +90,28 @@ func ConversationKnownIn(ctx context.Context, q Reader, machine, cc string) (boo
 	return true, nil
 }
 
+// machineConversationQuery 는 기계의 대화 하나가 원장에 남은 자리(세션 행의 지금 cc · 대화 관측)가 있나다(색인 session_by_conversation ·
+// conversation_seen 의 열쇠).
+const machineConversationQuery = `SELECT 1 FROM session WHERE machine_id = ? AND cc_session_id = ?
+	UNION ALL SELECT 1 FROM conversation_seen WHERE machine_id = ? AND cc_session_id = ? LIMIT 1`
+
+// MachineConversationIn 은 대화 cc 가 기계 machine 의 대화였나다: 그 (기계, cc)의 세션 행이 있거나(상태 무관) 그 대화의 관측 행이 있다.
+// 옛 대화 역조회(GET /api/v1/asks?for_cc=)의 증명 재료다.
+//
+// ★ ConversationKnownIn(세션 행만)과 따로다. 창 비콘이 선 기계에서는 /clear 가 세션 행의 cc 를 새 대화로 갈아끼워(rekey) 옛 cc 의 세션
+// 행이 남지 않는다 - 그 대화가 이 기계에서 남긴 관측(conversation_seen, 신호마다 그 행의 그때 cc 로 적힌다)은 남는다. 수신함의 「명시했지만
+// 없음」(404)은 지금처럼 세션 행만 본다.
+func MachineConversationIn(ctx context.Context, q Reader, machine, cc string) (bool, error) {
+	var one int
+	switch err := q.QueryRowContext(ctx, machineConversationQuery, machine, cc, machine, cc).Scan(&one); {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("대화의 기계 조회 실패: %w", err)
+	}
+	return true, nil
+}
+
 // conversationSeenIn 은 대화 (machine, cc)의 관측 행이다(없으면 nil). 열쇠(PK) 한 번이다 - 전역 쓰기 잠금 안에서도 부른다.
 func conversationSeenIn(ctx context.Context, q Reader, machine, cc string) (*judge.ConversationSeen, error) {
 	var sig, dev sql.NullString

@@ -34,6 +34,8 @@ type SessionStartInput struct {
 	Blocked    []model.Judgment
 	Pending    int    // 아웃박스에 남아 있는 판단 수 — 고정 자리 + 옛 채널 자리 합계(hookSessionStart 참고)
 	Notice     string // 도구가 스스로 못 한 것(예: machine-id 를 못 적었다)
+	// PastAsks 는 /clear 배너 한 줄이다(pastAsksBanner - 옛 대화가 물은 카드). 없으면 빈 글.
+	PastAsks string
 	// FirstLineTail 은 첫 줄(세션 줄) 끝에 붙는 꼬리다 - 조정 세션의 서브 프로젝트 낡음(subprojectBannerTail). 없으면 빈 글.
 	FirstLineTail string
 
@@ -72,6 +74,9 @@ func RenderSessionStart(in SessionStartInput) string {
 		fmt.Fprintf(&b, "내 선점: %s — 이 세션은 이미 이것을 쥐고 있다\n", strings.Join(in.Claims, " "))
 	} else {
 		b.WriteString("내 선점: 없음 — 무엇을 집을지는 pick 이 고른다\n")
+	}
+	if in.PastAsks != "" {
+		b.WriteString(in.PastAsks + "\n")
 	}
 	if in.Pending > 0 {
 		fmt.Fprintf(&b, "아직 못 보낸 판단 %d건이 이 머신에 쌓여 있다 — 서버가 살아나면 자동 재생된다\n", in.Pending)

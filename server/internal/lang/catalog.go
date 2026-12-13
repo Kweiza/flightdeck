@@ -60,6 +60,9 @@ var catalog = [][2]string{
 	{"세션 재개({w}) · 프로젝트 {w} · 브랜치 {$}", "session resumed ({1}) · project {2} · branch {3}"},
 	{"세션 재개({w}) · 프로젝트 {w} · {$}", "session resumed ({1}) · project {2} · {3}"},
 	{"내 선점: 없음 — 무엇을 집을지는 pick 이 고른다", "My claims: none — pick chooses what to take"},
+	// SessionStart(clear) 의 옛 대화 줄(cmd/fd 의 pastAsksBanner) - 잘린 꼴(「넘게」)을 먼저.
+	{"옛 대화(/clear 전)가 물은 카드 {n}장 넘게에 답이 왔거나 기다린다 - 보드에서 이 대화로 넘기기 · `fd board`", "More than {1} cards asked by the previous conversation (before /clear) have answers or are waiting - hand them to this conversation on the board · `fd board`"},
+	{"옛 대화(/clear 전)가 물은 카드 {n}장에 답이 왔거나 기다린다 - 보드에서 이 대화로 넘기기 · `fd board`", "{1} card(s) asked by the previous conversation (before /clear) have answers or are waiting - hand them to this conversation on the board · `fd board`"},
 	{"내 선점: {$}", "My claims: {1}"},
 	{"잡혀 있는 작업 {n}건 (선점 기준이다 — 세션의 생사가 아니다)", "Claimed work: {1} (counted by claims — not by whether a session is alive)"},
 	{"잡혀 있는 작업이 없다 — 아무 세션도 큐 항목을 쥐고 있지 않다. 서버 장애가 아니다.", "No claimed work — no session holds a queue item. This is not a server outage."},

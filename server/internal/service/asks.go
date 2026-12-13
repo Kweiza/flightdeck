@@ -214,6 +214,65 @@ func proveConversation(ctx context.Context, r store.Reader, authMachine, session
 	return row, judge.AsksProof(authMachine, row, found, cc), nil
 }
 
+// PastAsks 는 옛 대화 몫 물음이다 - GET /api/v1/asks?for_cc=<옛 cc>. SessionStart(clear) 의 배너 한 줄(「옛 대화가 물은 카드 n장에 답이
+// 왔거나 기다린다」)이 이 하나를 읽는다.
+//   - ForCC · Refused: 증명(judge.PastAsksProof)이 섰나(ok · refused)와 거절 까닭. refused 면 목록은 늘 빈다.
+//   - Open: 그 대화가 물은 열린 차례, 아직 답 없음(notices asks 의 open 과 같은 판정 - 부른 대화만 옛 대화다).
+//   - Deliveries: 그 대화가 받을 보드 답 가운데 아직 안 닿은 것(asks 의 deliveries 와 같은 읽기).
+//   - OpenTruncated · DeliveriesTruncated: 그 목록이 상한에 닿았다(안 보인 것이 없다는 뜻이 아니다).
+type PastAsks struct {
+	ForCC               string        `json:"for_cc"`
+	Refused             string        `json:"refused,omitempty"`
+	Open                []AskCard     `json:"open"`
+	Deliveries          []AskDelivery `json:"deliveries"`
+	OpenTruncated       bool          `json:"open_truncated"`
+	DeliveriesTruncated bool          `json:"deliveries_truncated"`
+}
+
+// PastAsks 는 옛 대화 cc 몫의 물음이다. 쓰지 않는다(읽기 스냅숏 하나).
+//
+// ★ 몫은 새 판정이 아니다: 부른 대화를 (토큰의 기계, 옛 cc)로 둔 같은 관문(store.AskerGatesIn → judge.AskPlaceOf)과 같은 전달 줄 읽기다.
+// 옛 대화 자신이 물은 차례는 관문 5층(PassAsker)이라 그 대화의 생존(AliveAt)과 무관하게 이 몫이다 - 대기열로 열렸어도 센다.
+// ★ 증명은 기기 토큰 · 그 기계의 대화(judge.PastAsksProof)다. 기기 토큰이 아니면 원장을 읽지 않는다.
+// ★ 읽기 실패 · 기한은 오류다(이 경로는 배너 하나만 위한 따로 된 부름이라 칸 하나를 버리고 나머지를 낼 것이 없다).
+func (s *Service) PastAsks(ctx context.Context, cc string) (*PastAsks, error) {
+	authMachine := store.AuthMachineOf(principalOf(ctx))
+	now := s.now()
+	out := &PastAsks{Open: []AskCard{}, Deliveries: []AskDelivery{}}
+	err := s.st.ReadSnapTx(ctx, func(t *store.Tx) error {
+		mine := false
+		if authMachine != "" && cc != "" {
+			var err error
+			if mine, err = store.MachineConversationIn(ctx, t.Reader(), authMachine, cc); err != nil {
+				return err
+			}
+		}
+		if why := judge.PastAsksProof(authMachine, mine, cc); why != "" {
+			out.ForCC, out.Refused = AsksForCCRefused, string(why)
+			return nil
+		}
+		na := emptyAsks(AsksForCCOK)
+		a := asksRead{s: s, t: t, out: na, writer: judge.GateWriter{Conv: &judge.CardSession{Machine: authMachine, CC: cc}},
+			authMachine: authMachine, now: now, past: true}
+		if err := a.openAndQueue(ctx); err != nil {
+			return err
+		}
+		if err := a.deliveries(ctx, authMachine, cc); err != nil {
+			return err
+		}
+		out.ForCC, out.Open, out.OpenTruncated = AsksForCCOK, na.Open, na.OpenTruncated
+		out.Deliveries, out.DeliveriesTruncated = na.Deliveries, na.DeliveriesTruncated
+		return nil
+	})
+	if err == nil {
+		err = ctx.Err() // 마지막 질의 뒤에도 기한을 본다
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // asksRead 는 asks 한 번의 읽기 재료다(같은 스냅숏 t · 같은 부른 대화 · 같은 now).
 type asksRead struct {
 	s           *Service
@@ -223,6 +282,8 @@ type asksRead struct {
 	authMachine string
 	session     string
 	now         time.Time
+	// past 는 옛 대화 역조회(PastAsks)다 - 대기열 인수 후보를 가르지 않는다(끝난 대화는 대기열에서 집지 않는다).
+	past bool
 }
 
 // openAndQueue 는 open 과 queue_takeable 을 채운다. 후보는 원장의 열린 물음 카드(사람 상태 human) 최근 AskCandidateReadMax 장이고, 두 목록이
@@ -262,6 +323,9 @@ func (a *asksRead) openAndQueue(ctx context.Context) error {
 			}
 			a.out.Open = append(a.out.Open, card)
 		case judge.AskQueue:
+			if a.past {
+				continue
+			}
 			if len(a.out.QueueTakeable) >= judge.AsksCap {
 				a.out.QueueTruncated = true
 				continue

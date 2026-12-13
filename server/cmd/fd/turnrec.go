@@ -409,20 +409,31 @@ func writeConfirm(d *privDir, c turnConfirm) error {
 	return writeTurnJSON(d, name, c)
 }
 
-// turnWindowOf 는 이 훅을 띄운 대화 창의 식별자다: 조상 사슬로 검증한 하네스 pid(CLAUDE_PID - 사람 손 판정과 같은 관측)와 그 프로세스의
-// 시작 시각의 해시. /clear 를 넘어 같고(같은 하네스 프로세스) 같은 cc 를 재개한 다른 창과는 다르다. 못 가리면(하네스를 못 잼 · 시작 시각을
-// 못 읽는 플랫폼) 빈 글이다. 시험이 바꿔 끼운다(시험 프로세스 안의 훅에는 하네스 조상이 없다).
-var turnWindowOf = func(a *App) string {
-	pid := a.human().Claude.PID
+// harnessProcOf 는 이 훅을 띄운 하네스 프로세스다: 조상 사슬로 검증한 하네스 pid(CLAUDE_PID - 사람 손 판정과 같은 관측)와 그 프로세스의 시작
+// 시각(window.LaunchedOf). /clear 를 넘어 같다(같은 하네스 프로세스). 못 가리면(하네스를 못 잼 · 시작 시각을 못 읽는 플랫폼) 0 과 빈 글이다.
+// 채팅 답의 창 식별(turnWindowOf)과 대화 비콘(conv_beacon.go)이 이 하나로 창을 잰다. 시험이 바꿔 끼운다(시험 프로세스 안의 훅에는 하네스
+// 조상이 없다).
+var harnessProcOf = func(a *App) (pid int, started string) {
+	pid = a.human().Claude.PID
 	if pid <= 0 && a.human().Config.Legacy { // 끄는 손잡이면 사람 손 판정이 하네스를 안 쟀다 - 창 식별만 따로 잰다
 		env, _ := a.env("CLAUDE_PID")
 		pid = probeClaude(env).PID
 	}
 	if pid <= 0 {
-		return ""
+		return 0, ""
 	}
 	started, err := window.LaunchedOf(pid)
 	if err != nil || strings.TrimSpace(started) == "" {
+		return 0, ""
+	}
+	return pid, started
+}
+
+// turnWindowOf 는 이 훅을 띄운 대화 창의 식별자다: 하네스 pid 와 그 프로세스의 시작 시각(harnessProcOf)의 해시. 같은 cc 를 재개한 다른 창과는
+// 다르다. 못 가리면 빈 글이다. 시험이 바꿔 끼운다.
+var turnWindowOf = func(a *App) string {
+	pid, started := harnessProcOf(a)
+	if pid <= 0 {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(strconv.Itoa(pid) + "\x00" + started))
