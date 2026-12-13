@@ -154,13 +154,20 @@ var secretWords = []string{"password", "passwd", "passphrase", "pwd", "secret", 
 
 // secretFieldWords 는 이름 칸 꼴(JSON 키 · 「Cookie: …」처럼 `:` · `=` 로 값을 단 이름)일 때만 비밀 낱말인 낱말이다 - 글 속 「auth 모듈」 ·
 // 「cookie 배너」는 비밀이 아니라, 공백 뒤 낱말까지 가리는 secretWords 에 두지 않는다. auth 는 값 한 낱말(secretFieldRE), cookie 는
-// 「a=1; sid=…」처럼 쌍을 잇는 값이라 줄 끝 · 닫는 따옴표까지(cookieFieldRE) 가린다.
+// 「a=1; sid=…」처럼 쌍을 잇는 값이라 이어진 쿠키 쌍 끝까지(cookieFieldRE) 가린다.
 const (
 	secretFieldAuth   = "auth"
 	secretFieldCookie = "cookie"
 )
 
 var secretFieldWords = []string{secretFieldAuth, secretFieldCookie}
+
+// cookieFieldRE 의 조각: 쿠키 이름, 값 낱말(공백 · 「;」 · 「,」 · 따옴표 · 백슬래시 · 가림 글자 앞까지), `=` 앞뒤 공백을 받은 「=값」.
+const (
+	cookieName = `[A-Za-z0-9_.\-]+`
+	cookieWord = `[^\s;,"'\\•]+`
+	cookieEq   = `[ \t]*=[ \t]*[^\s;,"'\\•]*`
+)
 
 // secretKeyPattern 은 비밀 낱말 이름이다: 비밀 낱말 한 마디와 그 뒤 `_` · `-` 로 이은 마디.
 var secretKeyPattern = `(?:` + strings.Join(secretWords, "|") + `)(?:[_-][A-Za-z0-9]+)*`
@@ -196,12 +203,14 @@ var (
 	// secretFieldRE 는 이름 칸 꼴 비밀 낱말 auth + `:` · `=` + 값 한 낱말이다(「auth=…」).
 	secretFieldRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(` + secretFieldAuth +
 		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)((?:bearer|basic|token)[ \t]+)?([^\s•]+)`)
-	// cookieFieldRE 는 이름 칸 꼴 cookie(Set-Cookie 포함) + `:` · `=` + 값이다. 값은 첫 낱말과 그 뒤 「;」로 이은 쿠키 낱말(이름[=값] -
-	// 「a=1; sid=…」 · 「; Path=/; HttpOnly」)까지다: 「;」로 잇지 않은 다음 낱말(「Cookie: sid=… 를 붙였다」의 「를」 ·
+	// cookieFieldRE 는 이름 칸 꼴 cookie(Set-Cookie 포함) + `:` · `=` + 값이다. 값은 첫 낱말(「sid = …」처럼 `=` 앞뒤가 띄어져도 한
+	// 쌍)과 그 뒤 같은 줄에 이어진 쿠키 쌍까지다: 「;」 뒤는 이름[=값](「; Path=/; HttpOnly」), 「,」 뒤는 이름=값(합친 Set-Cookie ·
+	// 「theme=dark, sid=…」)이고, `=` 앞뒤 공백 · 탭을 받는다. `=` 없는 다음 낱말(「Cookie: sid=… 를 붙였다」의 「를」 · 「, then」 ·
 	// 「SESSION_COOKIE_SECURE=true 로 바꾼다」의 「로」)에서 멈추고, 따옴표 · 백슬래시(감싼 문자열의 닫는 \")도 넘지 않는다. 여는
 	// 따옴표는 남긴다.
 	cookieFieldRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(` + secretFieldCookie +
-		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)(["']?)([^\s;"'\\•]+(?:[ \t]*;[ \t]*[A-Za-z0-9_.\-]+(?:=[^\s;"'\\•]*)?)*)`)
+		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)(["']?)(` + cookieWord + `(?:` + cookieEq + `)?(?:[ \t]*;[ \t]*` + cookieName +
+		`(?:` + cookieEq + `)?|[ \t]*,[ \t]*` + cookieName + cookieEq + `)*)`)
 	// jsonKeyRE 는 따옴표로 감싼 JSON · 사전 키 + `:` 다(붙여 넣은 JSON - {"password":"…"} · {'secret': '…'} · 문자열 안 JSON 의
 	// {\"password\":\"…\"} · 두 겹 이상 이스케이프한 {\\\"password\\\":…}). 따옴표 앞 백슬래시는 몇 개든 받고(값의 겹수는 jsonValueEnd 가
 	// 값의 여는 따옴표로 센다 - 키 따옴표가 어긋난 꼴은 넘치게 가리는 쪽이다), 키 글자는 영숫자 · `_` · `-` · `.` 와 낱말 사이 공백 · 탭
@@ -224,7 +233,8 @@ var (
 //   - fd 예약 접두 토큰(RedactTokens - 접두만 남는다)
 //   - 서비스 토큰 머리(sk- · ghp_ · gho_ · ghu_ · ghs_ · ghr_ · github_pat_ · xox?-) 뒤 본문
 //   - 비밀 낱말(암호 · 비밀번호 · 토큰 · password · token · key · authorization …, `_` · `-` 로 이은 이름의 마디 포함) 뒤 `:` · `=` ·
-//     공백 다음 한 낱말(인증 방식 낱말은 남김), 이름 칸 꼴(`:` · `=`)의 auth 뒤 한 낱말 · cookie 뒤 줄 끝(닫는 따옴표)까지, 비밀 낱말
+//     공백 다음 한 낱말(인증 방식 낱말은 남김), 이름 칸 꼴(`:` · `=`)의 auth 뒤 한 낱말, 이름 칸 꼴 cookie 뒤 쿠키 쌍들(「;」 ·
+//     「,」로 이은 이름=값 · 「;」 뒤 속성 낱말, `=` 앞뒤 공백 허용 - `=` 없는 산문 낱말 · 따옴표 · 줄 끝에서 멈춤), 비밀 낱말
 //     없는 「Bearer · Basic <값>」 - 이름이 꼬리 · 열쇠 머리로 비밀이 아니면(「sort_key」 · 「token_count」 · 「cookie_name」) JSON 키처럼 남긴다
 //   - 따옴표로 감싼 비밀 키의 JSON · 사전 값(「"password":"…"」 - 따옴표 값은 공백이 있어도 닫는 따옴표까지)
 //   - 주소의 사용자 정보 비밀번호(scheme://사용자:•••@호스트)
