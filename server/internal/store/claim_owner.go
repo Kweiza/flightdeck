@@ -26,10 +26,12 @@ type ClaimWriter struct {
 }
 
 // ClaimOwnership 은 Tx.ClaimOwned 의 답이다: 쓰기와 선점의 관계(judge.ClaimOwner - Owns · ClaimSelf · ClaimSibling)와, 쥔 카드의 워크트리
-// 끝 이름(표시 전용 - 형제 카드가 쥔 선점의 pick 거절 문구가 싣는다. 판정 재료가 아니다).
+// 끝 이름(표시 전용 - 형제 카드가 쥔 선점의 pick 거절 문구가 싣는다. 판정 재료가 아니다), 그리고 Undisclosed(표시 전용 - 요청이 대화를
+// 밝히지 않아 남으로 잰 선점이 밝혔다면 형제였다: judge.OwnerWriter.SiblingIfDisclosed. leave 거절이 회수 대신 다른 길을 안내한다).
 type ClaimOwnership struct {
 	judge.ClaimOwner
 	HolderWorktree string
+	Undisclosed    bool
 }
 
 // ownerRow 는 주인 판정 열쇠 한 장과 그 카드의 워크트리(표시 전용)다.
@@ -119,7 +121,8 @@ func (t *Tx) ClaimOwned(holder string, w ClaimWriter) (ClaimOwnership, error) {
 		return ClaimOwnership{}, err
 	}
 	writer := judge.OwnerWriter{GateWriter: judge.WriterOf(row.CardSession, ok, w.CC), Account: row.Account, Auth: by}
-	return ClaimOwnership{ClaimOwner: writer.Owner(held.OwnerCard), HolderWorktree: WorktreeTail(held.Worktree)}, nil
+	return ClaimOwnership{ClaimOwner: writer.Owner(held.OwnerCard), HolderWorktree: WorktreeTail(held.Worktree),
+		Undisclosed: writer.SiblingIfDisclosed(held.OwnerCard)}, nil
 }
 
 // ConversationClaim 은 같은 대화의 다른 카드가 쥔 선점 하나다 - 배너 · 보드 · finish 응답의 「같은 대화의 다른 카드가 쥔 선점」 별도 칸이다

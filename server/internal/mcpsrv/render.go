@@ -2509,19 +2509,24 @@ func RenderFinish(r service.FinishResult) string {
 			conversationClaimList(*r.ConversationHeld))
 		b.WriteString("  주인은 이 대화다 — 같은 프로젝트 것은 이 카드에서 finish · leave 로 닫는다(pick 재개는 카드마다다).\n")
 	}
-	// 남은 것의 글은 셋 중 하나로 고정한다 - 레인 이름만 끼우는 자리라 영어 표(lang 의 catalog)가 줄 전체를 한 규칙으로 옮긴다.
-	if r.HolderCard != "" && (len(r.HolderLanes) > 0 || r.HolderQueued) {
+	// 형제의 finish(HolderCard)는 레인 · 줄 행이 없어도 쥔 카드를 늘 말한다 - 한 조정 대화가 띄운 병렬 작업자끼리도 형제라, 항목 id 를
+	// 잘못 넣어 다른 작업자가 쥔 선점을 끝내도 응답이 조용하면 그 작업자는 제 finish 가 「이미 끝난 항목」으로 막힐 때 처음 안다. 남은 것의
+	// 글은 셋 중 하나로 고정한다 - 레인 이름만 끼우는 자리라 영어 표(lang 의 catalog)가 줄 전체를 한 규칙으로 옮긴다.
+	if r.HolderCard != "" {
+		fmt.Fprintf(&b, "★ 같은 대화의 다른 카드 %s%s 가 쥔 선점을 이 카드에서 닫았다.\n", ShortID(r.HolderCard), judge.WorktreeNote(r.HolderWorktree))
 		var left string
 		switch lanes := strings.Join(r.HolderLanes, ", "); {
 		case lanes != "" && r.HolderQueued:
 			left = "레인 " + lanes + " · 랜딩 줄 행이"
 		case lanes != "":
 			left = "레인 " + lanes + " 이"
-		default:
+		case r.HolderQueued:
 			left = "랜딩 줄 행이"
 		}
-		fmt.Fprintf(&b, "★ 이 선점을 집은 같은 대화의 다른 카드 %s 에 %s 남았다 — 자원 · 줄은 카드 단위라 이 finish 가 놓지 않는다. "+
-			"그 카드에서 `fd land --leave \"사유\"` 로 놓아라.\n", ShortID(r.HolderCard), left)
+		if left != "" {
+			fmt.Fprintf(&b, "  그 카드에 %s 남았다 — 자원 · 줄은 카드 단위라 이 finish 가 놓지 않는다. "+
+				"그 카드에서 `fd land --leave \"사유\"` 로 놓아라.\n", left)
+		}
 	}
 	// 문장이 조건부인 이유: 중복 id 후속은 트랜잭션 밖으로 빠졌다(finish.go 의 ② 주석).
 	// 넷이 한 트랜잭션이라고 그대로 적으면 그 응답에서만 거짓이 된다.

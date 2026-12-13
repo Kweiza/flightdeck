@@ -59,6 +59,29 @@ func TestClaimOwnerIsSameCardOrSiblingWithinOneAccountAndDevice(t *testing.T) {
 			t.Errorf("%s: OwnsClaim = %v, want %v", c.name, got, c.want.Owns())
 		}
 	}
+
+	// 대화를 밝히지 않은 요청이 밝혔다면 형제였을 것인가(표시 전용): 밝힌 요청 · 같은 카드 · 계정 · 기기가 다른 카드 · 원장 cc 가 다른 카드는
+	// 아니다.
+	for _, c := range []struct {
+		name   string
+		w      OwnerWriter
+		holder OwnerCard
+		want   bool
+	}{
+		{"밝히지 않은 요청 · 형제 카드", writer(me, "", dev), sib, true},
+		{"밝힌 요청은 Owner 가 이미 잰다", writer(me, "cc-x", dev), sib, false},
+		{"밝히지 않은 요청 · 같은 카드", writer(me, "", dev), me, false},
+		{"밝히지 않은 요청 · 토큰 없는 주체", writer(me, "", OwnerAuth{}), sib, false},
+		{"밝히지 않은 요청 · 같은 계정의 다른 기기 카드", writer(me, "", dev), card("s-2", "m-a2", "cc-x", "acc-a"), false},
+		{"밝히지 않은 요청 · 원장 cc 가 다른 카드", writer(me, "", dev), card("s-main", "m-a", "cc-y", "acc-a"), false},
+	} {
+		if got := c.w.SiblingIfDisclosed(c.holder); got != c.want {
+			t.Errorf("%s: SiblingIfDisclosed = %v, want %v", c.name, got, c.want)
+		}
+		if c.w.Unproven && c.want && c.w.Owner(c.holder) != ClaimOther {
+			t.Errorf("%s: 밝히지 않은 요청이 형제 갈래를 탔다", c.name)
+		}
+	}
 }
 
 // 물은 차례 관문의 PassHolder 는 지목 연산과 같은 주인 판정이다 - 형제 카드의 finish 도 선점 예외로 지나고, 다른 기기의 같은 cc 는 못 지난다.

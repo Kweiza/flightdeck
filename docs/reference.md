@@ -57,8 +57,9 @@ While a card has an open asked turn (`status:human`, or `status:human-done` afte
 alive (last observation + 15 minutes; a device observation gets 120 more seconds), only the asking conversation handles the card. The
 gated writes are a new claim (`pick` - not a resume), `finish` (done · dropped), a `label` write that touches the asked turn (changes the
 human state, ends the turn or asks again) and a manual ack that carries a session. What passes: the asking conversation (`--resume`
-with the same cc and subagents included), `finish` by the session holding the card's claim, writes without a session (a person's
-shell, board actions), and a turn with no asking session or past its grace period.
+with the same cc and subagents included), `finish` by the owner of the card's claim (the card's current conversation - with that
+account's device token when an account opened the card - or a sibling card with the same ledger cc on the same account and device),
+writes without a session (a person's shell, board actions), and a turn with no asking session or past its grace period.
 
 | Code | HTTP | When | What to do |
 |---|---|---|---|

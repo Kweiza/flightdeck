@@ -215,12 +215,9 @@ func rejectionsFor(c Candidate, in EligibleInput) []model.Rejection {
 				Detail: "이미 내가 선점했다 — 새로 집을 것이 아니라 맥락을 다시 내면 된다"}}
 		}
 		if wt, ok := in.SiblingCards[c.ClaimedBy]; ok {
-			where := ""
-			if wt != "" {
-				where = "(워크트리 " + wt + ")"
-			}
 			return []model.Rejection{{Item: id, Reason: RejectClaimedBySibling,
-				Detail: fmt.Sprintf("같은 대화의 다른 카드 %s%s 가 선점했다 — 그 카드에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다", c.ClaimedBy, where)}}
+				Detail: fmt.Sprintf("같은 대화의 다른 카드 %s%s 가 선점했다 — 그 카드에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다", c.ClaimedBy,
+					WorktreeNote(wt))}}
 		}
 		return []model.Rejection{{Item: id, Reason: RejectClaimed,
 			Detail: fmt.Sprintf("세션 %s 가 선점했다", c.ClaimedBy)}}

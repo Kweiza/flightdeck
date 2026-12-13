@@ -79,5 +79,25 @@ func (w OwnerWriter) Owner(holder OwnerCard) ClaimOwner {
 	return ClaimSibling
 }
 
+// SiblingIfDisclosed 는 대화를 밝히지 않은 요청(Unproven - 옛 클라이언트 · cc 를 못 읽은 fd)이 밝혔다면 쥔 카드가 형제였을 것인가다. 표시
+// 전용이다 - 판정은 Owner 하나이고 이 값으로 형제 갈래를 열지 않는다. 그 거절이 회수가 아니라 「쥔 카드에서 하거나 대화를 밝히는 클라이언트로
+// 다시」를 안내하게 한다. 밝혔다면의 cc 는 쓴 카드의 원장 cc 다(WriterOf 가 Unproven 일 때 지은 그대로). 순수 함수다.
+func (w OwnerWriter) SiblingIfDisclosed(holder OwnerCard) bool {
+	if !w.Unproven {
+		return false
+	}
+	w.Unproven = false
+	return w.Owner(holder) == ClaimSibling
+}
+
+// WorktreeNote 는 형제 카드를 가리키는 문구의 워크트리 꼬리 「(워크트리 X)」다 - X 는 그 카드의 워크트리 끝 이름(store.WorktreeTail)을
+// 표시용으로 자른 것이고, 비면 빈 글이다. 형제 pick 거절 · 추천 탈락 사유 · 형제 leave 거절 · 형제 finish 응답이 이 하나로 쓴다. 순수 함수다.
+func WorktreeNote(tail string) string {
+	if tail == "" {
+		return ""
+	}
+	return "(워크트리 " + ClipRunes(tail, 60) + ")"
+}
+
 // OwnsClaim 은 쓰기 w 가 그 선점을 놓거나 끝낼 수 있는가다(Owner(holder).Owns()). 물은 차례 관문의 PassHolder 가 쓴다.
 func (w OwnerWriter) OwnsClaim(holder OwnerCard) bool { return w.Owner(holder).Owns() }

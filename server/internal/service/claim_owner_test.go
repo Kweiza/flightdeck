@@ -133,10 +133,20 @@ func TestSiblingCardLeavesButDoesNotResumeTheConversationsClaim(t *testing.T) {
 
 	// 형제의 leave 는 대화를 밝혀야 한다: cc 없는 요청(옛 클라이언트) · 원장 cc 와 다른 cc(/clear 전 대화)는 형제 갈래가 없다. 항목 없는
 	// 일괄 놓기의 대상은 이 카드가 쥔 것뿐이다 - 형제의 선점까지 한꺼번에 놓지 않는다.
-	for name, cc := range map[string]string{"cc 없음": "", "다른 대화": "cc-old"} {
-		if _, err := f.leave(f.devA, f.a2, cc, "x"); !refusedWith(err, "내 선점이 아니다") {
-			t.Errorf("%s 의 형제 leave 가 거절이 아니다: %v", name, err)
-		}
+	if _, err := f.leave(f.devA, f.a2, "cc-old", "x"); !refusedWith(err, "내 선점이 아니다") {
+		t.Errorf("/clear 전 대화의 형제 leave 가 거절이 아니다: %v", err)
+	}
+	// 대화를 안 밝힌 형제 leave 는 거절이되 회수로 보내지 않는다 - 그 카드에서 놓거나 대화를 밝히는 클라이언트로 다시. 밝혔어도 형제가 아닌
+	// 카드(같은 계정의 다른 기기)는 예전 거절 그대로다.
+	var refused *RefusedError
+	if _, err := f.leave(f.devA, f.a2, "", "x"); !errors.As(err, &refused) || !strings.Contains(refused.Reason, "대화(session_cc)를 밝히지 않아") ||
+		!strings.Contains(refused.Reason, "워크트리 "+store.WorktreeTail(f.repo)) || !strings.Contains(refused.Guidance, "`fd pick x --leave") ||
+		strings.Contains(refused.Guidance, "--item") {
+		t.Errorf("대화를 안 밝힌 형제 leave 의 거절 · 안내: %v / %+v", err, refused)
+	}
+	if _, err := f.leave(f.devA2, f.a4, "", "x"); !errors.As(err, &refused) || !strings.Contains(refused.Reason, "내 선점이 아니다") ||
+		!strings.Contains(refused.Guidance, "fd claim release --item") {
+		t.Errorf("다른 기기 카드의 cc 없는 leave 가 예전 거절이 아니다: %v / %+v", err, refused)
 	}
 	if _, err := f.leave(f.devA, f.a2, "cc-x", ""); !refusedWith(err, "쥔 선점이 없다") {
 		t.Fatalf("형제 선점만 있는 카드의 일괄 놓기가 거절이 아니다: %v", err)
@@ -164,6 +174,23 @@ func TestSiblingCardLeavesButDoesNotResumeTheConversationsClaim(t *testing.T) {
 		AND c.payload::jsonb->>'item' = 'x' AND c.payload::jsonb->>'claimed_at' = l.payload::jsonb->'holders'->'x'->>'at'
 		WHERE l.kind = 'claim.leave' AND l.session_id = $1 AND l.payload::jsonb->'holders'->'x'->>'card' = $2`, f.a2, f.a1); n != 1 {
 		t.Fatalf("claim.leave 의 회차가 a1 의 item.claim 과 안 맞는다: %d", n)
+	}
+}
+
+// 묶음 구성원의 선점 거절 코드는 쥔 쪽과의 관계를 가른다: 남(claimed) · 같은 대화의 다른 카드(claimed-by-sibling) · 이 카드 자신인데 이
+// 요청이 주인이 아님(claimed-by-self - 적격 판정이 이 카드의 선점에 내는 코드, 처방은 회수가 아니라 지금 대화 · 그 토큰으로 다시).
+func TestBundleMemberRejectionTellsTheHoldersRelation(t *testing.T) {
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"남":            {&store.ClaimHeldError{Holder: "s", Reason: "r"}, judge.RejectClaimed},
+		"같은 대화의 다른 카드": {&store.ClaimHeldError{Holder: "s", Reason: "r", Sibling: true}, judge.RejectClaimedBySibling},
+		"이 카드 · 주인 아님": {&store.ClaimHeldError{Holder: "s", Reason: "r", SameCard: true}, judge.RejectClaimedBySelf},
+	} {
+		if got := rejectionOf("x", c.err); got.Reason != c.want || !strings.Contains(got.Detail, "r") {
+			t.Errorf("%s: 탈락 = %+v, want %s", name, got, c.want)
+		}
 	}
 }
 
@@ -262,8 +289,14 @@ func TestStaleConversationOnTheSameCardIsNotTheOwner(t *testing.T) {
 	}
 }
 
+// 형제의 finish 응답은 끝낸 선점을 쥐었던 카드(워크트리 끝 이름 포함)와 그 카드에 남은 레인 · 줄 행, 그리고 같은 대화의 다른 카드가 아직 쥔
+// 선점을 낸다 - a1 이 x · y 를 쥐고 a2 가 x 를 끝내면 a2 몫(StillHeld)은 0건이어도 y 는 a1 에 남았다. 서버가 그 칸을 늘 빈 목록으로 채우면
+// 렌더가 「남은 선점이 없다」를 단정한다.
 func TestSiblingFinishLeavesTheOtherCardsLaneAndQueueRow(t *testing.T) {
 	f := newOwnerSvc(t)
+	if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a1, SessionCC: "cc-x", ItemID: "y"}); err != nil {
+		t.Fatalf("a1 의 y 선점: %v", err)
+	}
 	mine, err := f.s.Land(f.devA, LandInput{Project: "p", SessionID: f.a1})
 	if err != nil || mine.State != "turn" {
 		t.Fatalf("a1 의 줄 서기: %+v %v", mine, err)
@@ -290,12 +323,18 @@ func TestSiblingFinishLeavesTheOtherCardsLaneAndQueueRow(t *testing.T) {
 	if n := countRows(t, f.st, `SELECT count(*) FROM landing_queue WHERE id = $1 AND left_kind = 'finish'`, sib.RowID); n != 1 {
 		t.Fatalf("끝낸 카드(a2) 자신의 줄 행이 finish 로 안 닫혔다(id=%d)", sib.RowID)
 	}
-	// 응답이 쥔 카드에 남은 레인 · 줄 행을 알리고, 같은 대화의 다른 카드가 아직 쥔 선점(이제 없다)을 「모름」이 아닌 빈 목록으로 낸다.
-	if res.HolderCard != f.a1 || len(res.HolderLanes) != 1 || !res.HolderQueued {
-		t.Fatalf("쥔 카드의 남은 것 = %q %v %v", res.HolderCard, res.HolderLanes, res.HolderQueued)
+	// 응답이 쥔 카드(워크트리 끝 이름)와 거기 남은 레인 · 줄 행을 알리고, 같은 대화의 다른 카드가 아직 쥔 선점(a1 의 y)을 낸다.
+	if res.HolderCard != f.a1 || res.HolderWorktree != store.WorktreeTail(f.repo) || len(res.HolderLanes) != 1 || !res.HolderQueued {
+		t.Fatalf("쥔 카드의 남은 것 = %q %q %v %v", res.HolderCard, res.HolderWorktree, res.HolderLanes, res.HolderQueued)
 	}
-	if res.ConversationHeld == nil || len(*res.ConversationHeld) != 0 {
-		t.Fatalf("같은 대화의 남은 선점 = %v", res.ConversationHeld)
+	if res.StillHeld == nil || len(*res.StillHeld) != 0 {
+		t.Fatalf("a2 가 쥔 남은 선점 = %v", res.StillHeld)
+	}
+	if res.ConversationHeld == nil || len(*res.ConversationHeld) != 1 {
+		t.Fatalf("같은 대화의 남은 선점 = %v (a1 의 y 하나 기대)", res.ConversationHeld)
+	}
+	if c := (*res.ConversationHeld)[0]; c.Project != "p" || c.Item != "y" || c.Label != "y" || c.Card != f.a1 || c.Worktree != store.WorktreeTail(f.repo) {
+		t.Fatalf("같은 대화의 남은 선점 = %+v (a1 의 y 기대)", c)
 	}
 	if n := countRows(t, f.st, `SELECT count(*) FROM event f JOIN event c ON c.kind = 'item.claim' AND c.session_id = $2
 		AND c.payload::jsonb->>'item' = 'x' AND c.payload::jsonb->>'claimed_at' = f.payload::jsonb->'holder'->>'at'

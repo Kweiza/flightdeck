@@ -76,12 +76,8 @@ func JudgeClaim(itemFound bool, itemState model.ItemState, holder, requester str
 			Reason: "이미 이 세션의 선점이다 — 맥락을 다시 낸다"}
 
 	case holder != "" && own.ClaimOwner == judge.ClaimSibling:
-		where := ""
-		if own.HolderWorktree != "" {
-			where = "(워크트리 " + clip(own.HolderWorktree, 60) + ")"
-		}
 		return ClaimVerdict{Sibling: true, Reason: fmt.Sprintf("같은 대화의 다른 카드 %s%s 가 쥔 선점이다 — pick 재개는 카드마다다: "+
-			"그 카드에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다", holder, where)}
+			"그 카드에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다", holder, judge.WorktreeNote(own.HolderWorktree))}
 
 	case holder != "" && holder == requester:
 		return ClaimVerdict{SameCard: true, Reason: sameCardNotOwner}

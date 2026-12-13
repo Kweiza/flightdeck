@@ -218,19 +218,31 @@ func TestFinishSaysNoClaimsLeftOnlyWhenTheConversationHasNone(t *testing.T) {
 			t.Errorf("%s: 같은 대화의 남은 선점 이름 = %v:\n%s", name, got, out)
 		}
 	}
-	out := RenderFinish(service.FinishResult{StillHeld: &none, ConversationHeld: &empty, HolderCard: "01ZYXWVUTSRQ",
+	out := RenderFinish(service.FinishResult{StillHeld: &none, ConversationHeld: &empty, HolderCard: "01ZYXWVUTSRQ", HolderWorktree: "wt-x",
 		HolderLanes: []string{"lane"}, HolderQueued: true})
-	if !strings.Contains(out, "01ZYXWVU") || !strings.Contains(out, "레인 lane · 랜딩 줄 행이 남았다") || !strings.Contains(out, "fd land --leave") {
+	if !strings.Contains(out, "다른 카드 01ZYXWVU…(워크트리 wt-x) 가 쥔 선점을 이 카드에서 닫았다") ||
+		!strings.Contains(out, "그 카드에 레인 lane · 랜딩 줄 행이 남았다") || !strings.Contains(out, "fd land --leave") {
 		t.Fatalf("쥔 카드에 남은 레인 · 줄 행을 안 알렸다:\n%s", out)
 	}
-	// 새 줄은 영어 표가 줄 전체를 옮긴다(남은 것 꼴 셋 · 대화 선점 줄 · 못 읽음 줄).
+	// 형제의 finish 는 쥔 카드에 레인 · 줄 행이 없어도 그 카드의 선점을 닫았다고 말한다 - 조용한 성공이 없다. 형제가 아니면(HolderCard 빔)
+	// 그 줄이 없다.
+	quiet := RenderFinish(service.FinishResult{StillHeld: &none, ConversationHeld: &empty, HolderCard: "01ZYXWVUTSRQ", HolderWorktree: "wt-x"})
+	if !strings.Contains(quiet, "다른 카드 01ZYXWVU…(워크트리 wt-x) 가 쥔 선점을 이 카드에서 닫았다") || strings.Contains(quiet, "그 카드에") {
+		t.Fatalf("레인 · 줄 없는 형제 finish 가 쥔 카드를 안 말했다(또는 없는 남은 것을 말했다):\n%s", quiet)
+	}
+	if own := RenderFinish(service.FinishResult{StillHeld: &none, ConversationHeld: &empty}); strings.Contains(own, "이 카드에서 닫았다") {
+		t.Fatalf("제 선점의 finish 에 형제 줄이 섰다:\n%s", own)
+	}
+	// 새 줄은 영어 표가 줄 전체를 옮긴다(쥔 카드 줄 두 꼴 · 남은 것 꼴 셋 · 대화 선점 줄 · 못 읽음 줄).
 	for _, r := range []service.FinishResult{
-		{StillHeld: &none, ConversationHeld: &left, HolderCard: "01ZYXWVUTSRQ", HolderLanes: []string{"lane"}, HolderQueued: true},
+		{StillHeld: &none, ConversationHeld: &left, HolderCard: "01ZYXWVUTSRQ", HolderWorktree: "wt-x", HolderLanes: []string{"lane"}, HolderQueued: true},
 		{StillHeld: &none, HolderCard: "01ZYXWVUTSRQ", HolderLanes: []string{"lane", "env:db"}},
-		{StillHeld: &none, HolderCard: "01ZYXWVUTSRQ", HolderQueued: true},
+		{StillHeld: &none, HolderCard: "01ZYXWVUTSRQ", HolderWorktree: "wt x", HolderQueued: true},
+		{StillHeld: &none, HolderCard: "01ZYXWVUTSRQ"},
 	} {
 		for _, ln := range strings.Split(RenderFinish(r), "\n") {
-			if strings.Contains(ln, "01ZYXWVU") || strings.Contains(ln, "0건이다") || strings.Contains(ln, "같은 대화") || strings.Contains(ln, "주인은 이 대화다") {
+			if strings.Contains(ln, "01ZYXWVU") || strings.Contains(ln, "그 카드에") || strings.Contains(ln, "0건이다") || strings.Contains(ln, "같은 대화") ||
+				strings.Contains(ln, "주인은 이 대화다") {
 				if en := lang.English.Text(ln); lang.HasHangul(en) {
 					t.Errorf("영어 표가 못 옮긴 줄: %q", en)
 				}

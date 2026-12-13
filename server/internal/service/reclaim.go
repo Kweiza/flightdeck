@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/shellq"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -381,6 +383,14 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 			if oerr != nil {
 				return oerr
 			}
+			if !own.Owns() && own.Undisclosed {
+				// 같은 대화의 형제 카드가 쥔 선점인데 요청이 대화를 안 밝혔다(옛 클라이언트 · cc 를 못 읽은 fd) - 판정은 그대로 거절이지만 처방은
+				// 회수가 아니다: 그 카드에서 놓거나 대화를 밝히는 클라이언트로 다시 부른다.
+				return &RefusedError{What: "claim leave",
+					Reason: fmt.Sprintf("%s 는 같은 대화의 다른 카드 %s%s 가 쥔 선점인데, 이 요청이 대화(session_cc)를 밝히지 않아 이 대화의 것으로 "+
+						"못 잰다", id, clip(live.SessionID, 64), judge.WorktreeNote(own.HolderWorktree)),
+					Guidance: undisclosedLeaveGuidance(id)}
+			}
 			if !own.Owns() {
 				return &RefusedError{What: "claim leave",
 					Reason: fmt.Sprintf("%s 는 내 선점이 아니다 — 세션 %s 가 쥐고 있다", id, clip(live.SessionID, 64)),
@@ -431,6 +441,18 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 	s.log.InfoContext(ctx, "선점 반납",
 		"project", clip(project, 64), "session", clip(sessionID, 64), "items", len(out.Items))
 	return out, nil
+}
+
+// undisclosedLeaveGuidance 는 대화를 안 밝힌 형제 leave 거절의 처방이다: 그 카드에서 놓거나, 대화를 밝히는 클라이언트(fd · 플러그인을 올린
+// 것)로 다시 부른다. 회수로 보내지 않는다 - 주인은 이 대화다. 칠 명령의 항목 id 는 셸 인용 도우미로 감싸고, 제어 문자가 든 id 면 명령 줄을
+// 내지 않는다. 순수 함수다.
+func undisclosedLeaveGuidance(id string) string {
+	onCard := "그 카드(워크트리)에서 놓거나"
+	if shellq.Plain(id) {
+		onCard = "그 카드(워크트리)에서 `fd pick " + shellq.Word(id) + " --leave \"사유\"` 로 놓거나"
+	}
+	return onCard + ", 대화를 밝히는 클라이언트(fd · 플러그인을 올린 것)로 이 카드에서 다시 불러라. " +
+		"회수(fd claim release)는 이 선점에 쓰는 것이 아니다 - 주인은 이 대화다."
 }
 
 // leaveTitle 은 반납 판단의 제목이다 — **개수를 앞에 둔다.**

@@ -80,8 +80,9 @@ worktree card is refused as "held by another card of this conversation", so cont
 one account on one device (the device token from `fd login`) and only between cards the ledger records under the same conversation. The same
 conversation id on another device or another person's machine is someone else, and devices on the shared token (`FD_TOKEN`) or
 unauthenticated stay per card as before (a card opened under an account is handled only with that account's device token, even for its own
-claim). The landing lane and queue row belong to the card that queued, so another card's `finish` does not release them, and the response says
-what is left on that card. The session-start banner and `fd open` show "claims held by another card of this conversation" on a line of their
+claim). An older `fd` or MCP that does not send the conversation cannot drop another card's claim - drop it on that card or update `fd`. A
+`finish` that closes another card's claim always names that card (with its worktree's last path element). The landing lane and queue row
+belong to the card that queued, so another card's `finish` does not release them, and the response says what is left on that card. The session-start banner and `fd open` show "claims held by another card of this conversation" on a line of their
 own (claims in other projects on another line), and the board marks those cards with `+`. A `--cc-session` that differs from this window's
 session environment is refused.
 
@@ -366,7 +367,7 @@ cannot tell who took the card. One exception: while the card has an open asked t
 with no turn binding included) belong to the asking conversation - a judgment (`note`), a revision or a release of one's own claim does not acknowledge them; `pick` (resuming a
 card you already hold too, when you are the asking conversation), `finish` or the manual ack (`fd inbox ack` - typed inside a session it
 is sent as that session's ack) clears them. Even `finish` acknowledges them only when the asking conversation closes the card or there is
-no asking conversation to receive them (no asking session recorded, or it went quiet past the grace period); otherwise (the session holding the card's
+no asking conversation to receive them (no asking session recorded, or it went quiet past the grace period); otherwise (the owner of the card's
 claim, a close without a session) they are "handled". While anything is unacknowledged, MCP and CLI reply tails carry one line,
 "보드 알림 미확인 n건, `fd inbox`" ("보드 알림: 못 읽었다" when the count could not be read). That line only goes to a coordinator session a
 person launched (Claude Code opened in a terminal - the launch record the SessionStart hook writes); unattended sessions such as
@@ -392,8 +393,10 @@ refused with 409 `asker_only` and writes nothing - the reply says whose share it
 and what to do. The receiving session skips the card. The refusal releases nothing, so drop a claim you hold with `fd pick --leave` and a
 landing lane you hold with `fd land --leave`. Once the asking conversation goes quiet, the same request goes through after the grace
 period (the refusal is not kept in the idempotency record). A person can end the turn by moving the card on the board. What passes: the
-asking conversation (`--resume` with the same cc and that conversation's subagents too), `finish` by the session holding the card's
-claim, writes without a session (a person's shell, board actions), a turn with no asking session and a turn past its grace period. An
+asking conversation (`--resume` with the same cc and that conversation's subagents too), `finish` by the owner of the card's claim
+(the card's current conversation - with that account's device token when an account opened the card - or a sibling card with the same
+ledger cc on the same account and device), writes without a session (a person's shell, board actions), a turn with no asking session
+and a turn past its grace period. An
 unattended worker with its own cc is not the asking conversation and is refused - the coordinator conversation that launched it wraps
 the card up. A bundle claim is a 409 as a whole when its lead is refused; a later member is left out of a partial success
 (`asker-only`), and the `fd pick` recommendation drops such cards with the rejection reason `asker-only` as well. The worker close hook's

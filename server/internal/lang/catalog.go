@@ -163,10 +163,13 @@ var catalog = [][2]string{
 	{"이 카드가 쥔 항목은 이제 0건이다.", "This card now holds 0 items."},
 	{"★ 같은 대화의 다른 카드가 **아직 쥐고 있는** 항목 {n}건: {$}", "★ {1} item(s) **still held** by other cards of this conversation: {2}"},
 	{"  주인은 이 대화다 — 같은 프로젝트 것은 이 카드에서 finish · leave 로 닫는다(pick 재개는 카드마다다).", "  This conversation owns them — close the ones in this project with finish or leave on this card (resuming with pick is per card)."},
-	// finish 의 쥔 카드에 남은 것(RenderFinish) - 레인 · 줄 행 둘 다인 꼴을 먼저 바꾼다(레인만인 꼴의 {} 가 「· 랜딩 줄 행」까지 삼키지 않게).
-	{"★ 이 선점을 집은 같은 대화의 다른 카드 {w} 에 레인 {} · 랜딩 줄 행이 남았다 — 자원 · 줄은 카드 단위라 이 finish 가 놓지 않는다. 그 카드에서 `fd land --leave \"사유\"` 로 놓아라.", "★ The other card of this conversation that took this claim, {1}, still holds lane {2} and a landing queue row — resources and queue rows are per card, so this finish does not release them. Release them on that card with `fd land --leave \"reason\"`."},
-	{"★ 이 선점을 집은 같은 대화의 다른 카드 {w} 에 레인 {} 이 남았다 — 자원 · 줄은 카드 단위라 이 finish 가 놓지 않는다. 그 카드에서 `fd land --leave \"사유\"` 로 놓아라.", "★ The other card of this conversation that took this claim, {1}, still holds lane {2} — resources and queue rows are per card, so this finish does not release them. Release them on that card with `fd land --leave \"reason\"`."},
-	{"★ 이 선점을 집은 같은 대화의 다른 카드 {w} 에 랜딩 줄 행이 남았다 — 자원 · 줄은 카드 단위라 이 finish 가 놓지 않는다. 그 카드에서 `fd land --leave \"사유\"` 로 놓아라.", "★ The other card of this conversation that took this claim, {1}, still holds a landing queue row — resources and queue rows are per card, so this finish does not release them. Release them on that card with `fd land --leave \"reason\"`."},
+	// finish 가 닫은 형제 카드의 선점(RenderFinish) - 워크트리가 있는 꼴을 먼저 바꾼다(워크트리 없는 꼴의 {w} 는 「(워크트리 …)」의 빈칸을 못 넘는다).
+	{"★ 같은 대화의 다른 카드 {w}(워크트리 {}) 가 쥔 선점을 이 카드에서 닫았다.", "★ This card closed a claim held by {1} (worktree {2}), another card of the same conversation."},
+	{"★ 같은 대화의 다른 카드 {w} 가 쥔 선점을 이 카드에서 닫았다.", "★ This card closed a claim held by {1}, another card of the same conversation."},
+	// 그 카드에 남은 것 - 레인 · 줄 행 둘 다인 꼴을 먼저 바꾼다(레인만인 꼴의 {} 가 「· 랜딩 줄 행」까지 삼키지 않게).
+	{"  그 카드에 레인 {} · 랜딩 줄 행이 남았다 — 자원 · 줄은 카드 단위라 이 finish 가 놓지 않는다. 그 카드에서 `fd land --leave \"사유\"` 로 놓아라.", "  That card still holds lane {1} and a landing queue row — resources and queue rows are per card, so this finish does not release them. Release them on that card with `fd land --leave \"reason\"`."},
+	{"  그 카드에 레인 {} 이 남았다 — 자원 · 줄은 카드 단위라 이 finish 가 놓지 않는다. 그 카드에서 `fd land --leave \"사유\"` 로 놓아라.", "  That card still holds lane {1} — resources and queue rows are per card, so this finish does not release them. Release them on that card with `fd land --leave \"reason\"`."},
+	{"  그 카드에 랜딩 줄 행이 남았다 — 자원 · 줄은 카드 단위라 이 finish 가 놓지 않는다. 그 카드에서 `fd land --leave \"사유\"` 로 놓아라.", "  That card still holds a landing queue row — resources and queue rows are per card, so this finish does not release them. Release them on that card with `fd land --leave \"reason\"`."},
 	{"이 세션이 쥔 항목은 이제 {n}건이다{$}", "This session now holds {1} item(s){2}"},
 	{"판단 저장·후속 등록·종료·자원 반납이 한 트랜잭션이었다 — 검산할 순서가 없다.", "Saving the judgment, registering followups, closing and releasing resources were one transaction — there is no order to double-check."},
 	{"큐 수지: 이 마무리가 닫음 {n} · 만듦 {n} → {w}", "Queue balance: this finish closed {1} · created {2} → {3}"},

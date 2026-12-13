@@ -136,11 +136,12 @@ type FinishResult struct {
 	ConversationHeld *[]store.ConversationClaim `json:"conversation_held,omitempty"`
 
 	// HolderCard 는 이 finish 가 끝낸 선점을 쥐었던 같은 대화의 다른 카드다(형제의 finish - 비면 이 카드 자신이거나 선점이 없었다).
-	// 레인 · 랜딩 줄 행은 카드 단위라 이 finish 가 놓지 않는다 - 그 카드에 남은 레인(HolderLanes)과 살아 있는 줄 행(HolderQueued)을 같은
-	// Tx 에서 읽어 알린다.
-	HolderCard   string   `json:"holder_card,omitempty"`
-	HolderLanes  []string `json:"holder_lanes,omitempty"`
-	HolderQueued bool     `json:"holder_queued,omitempty"`
+	// HolderWorktree 는 그 카드의 워크트리 끝 이름이다(표시 전용 - store.WorktreeTail, 형제 pick 거절 문구와 같은 읽기). 레인 · 랜딩 줄 행은
+	// 카드 단위라 이 finish 가 놓지 않는다 - 그 카드에 남은 레인(HolderLanes)과 살아 있는 줄 행(HolderQueued)을 같은 Tx 에서 읽어 알린다.
+	HolderCard     string   `json:"holder_card,omitempty"`
+	HolderWorktree string   `json:"holder_worktree,omitempty"`
+	HolderLanes    []string `json:"holder_lanes,omitempty"`
+	HolderQueued   bool     `json:"holder_queued,omitempty"`
 
 	// QueueBalance 는 이 마무리가 큐에 한 일과, 그 직후 큐가 어떤 상태인가다.
 	//
@@ -840,6 +841,12 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		}
 		if holderCard != "" {
 			out.HolderCard = holderCard
+			switch sess, serr := t.GetSession(holderCard); {
+			case serr == nil:
+				out.HolderWorktree = store.WorktreeTail(sess.Worktree)
+			case !errors.Is(serr, store.ErrNotFound):
+				return serr
+			}
 			switch _, qerr := t.LiveLandingRow(in.Project, holderCard); {
 			case qerr == nil:
 				out.HolderQueued = true
