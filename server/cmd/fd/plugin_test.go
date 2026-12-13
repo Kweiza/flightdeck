@@ -34,18 +34,22 @@ func pluginRoot(t *testing.T) string {
 }
 
 type hooksFile struct {
-	Hooks map[string][]struct {
-		Matcher string `json:"matcher"`
-		Hooks   []struct {
-			Type    string `json:"type"`
-			Command string `json:"command"`
-			Async   bool   `json:"async"`
-			Timeout int    `json:"timeout"`
-			// StatusMessage 는 훅이 도는 동안 화면에 뜨는 한 줄이다. 표시 전용이라 동작을 바꾸지 않는다 —
-			// 작업자 훅 둘(TestWorkerHooksAreWiredAsDesigned)만 쓴다: 15초 · 120초를 기다리는 동안 무엇을 기다리는지 보이게.
-			StatusMessage string `json:"statusMessage"`
-		} `json:"hooks"`
-	} `json:"hooks"`
+	Hooks map[string][]hooksGroup `json:"hooks"`
+}
+
+type hooksGroup struct {
+	Matcher string      `json:"matcher"`
+	Hooks   []hooksHook `json:"hooks"`
+}
+
+type hooksHook struct {
+	Type    string `json:"type"`
+	Command string `json:"command"`
+	Async   bool   `json:"async"`
+	Timeout int    `json:"timeout"`
+	// StatusMessage 는 훅이 도는 동안 화면에 뜨는 한 줄이다. 표시 전용이라 동작을 바꾸지 않는다 —
+	// 작업자 훅 둘(TestWorkerHooksAreWiredAsDesigned)만 쓴다: 15초 · 120초를 기다리는 동안 무엇을 기다리는지 보이게.
+	StatusMessage string `json:"statusMessage"`
 }
 
 func TestHooksJSONIsWiredAsDesigned(t *testing.T) {
@@ -61,10 +65,15 @@ func TestHooksJSONIsWiredAsDesigned(t *testing.T) {
 		t.Fatalf("hooks.json 이 유효한 JSON 이 아니거나 모르는 키가 있다: %v", err)
 	}
 
-	want := map[string]struct {
+	type groupSpec struct {
 		matcher string
 		async   bool
-	}{
+	}
+	// extra 는 이벤트의 둘째 그룹이다(질문 도구 훅 - matcher 와 async 가 첫 그룹과 달라 한 그룹에 못 합친다, hook_askq.go).
+	// ★ 동기다: Pre 의 질문 기록이 도구 화면이 뜨기 전에 디스크에 남아야 Post 가 오지 않는 취소에도 카드가 선다.
+	askTool := groupSpec{"AskUserQuestion", false}
+	extra := map[string]groupSpec{"PreToolUse": askTool, "PostToolUse": askTool}
+	want := map[string]groupSpec{
 		// ★ `fork` 는 2.1.240 실측으로 들어왔다 — 그 전 판(2.1.221·2.1.222)에는 이 값이 없었고,
 		//   빠진 채로는 /fork 로 갈라진 대화에서 이 훅이 안 돌아 **카드가 갈린다**(rekey 를 못 탄다).
 		//   저장소 축의 완전성은 repo_hooks_test.go 의 platformMatcherValues 가 따로 문다.
@@ -107,31 +116,40 @@ func TestHooksJSONIsWiredAsDesigned(t *testing.T) {
 		t.Fatalf("SessionEnd 의 matcher 가 %q 다 — 없어야 한다(받는 곳 끝 표지는 모든 사유에 맞고, 카드 닫기는 코드가 clear 만 본다)", se[0].Matcher)
 	}
 
-	for ev, w := range want {
+	for ev, w0 := range want {
 		groups, ok := hf.Hooks[ev]
 		if !ok || len(groups) == 0 {
 			t.Fatalf("%s 훅이 없다", ev)
 		}
-		g := groups[0]
-		if g.Matcher != w.matcher {
-			t.Fatalf("%s 의 matcher 가 %q 다, %q 를 기대했다", ev, g.Matcher, w.matcher)
+		specs := []groupSpec{w0}
+		if x, ok := extra[ev]; ok {
+			specs = append(specs, x)
 		}
-		if len(g.Hooks) != 1 {
-			t.Fatalf("%s 에 훅이 %d개다", ev, len(g.Hooks))
+		if len(groups) != len(specs) {
+			t.Fatalf("%s 그룹이 %d개다 — %d개여야 한다", ev, len(groups), len(specs))
 		}
-		h := g.Hooks[0]
-		if h.Type != "command" {
-			t.Fatalf("%s 의 type 이 %q 다", ev, h.Type)
-		}
-		// ★ 절대경로여야 한다. 훅 실행 환경이 Bash 도구와 같다는 보장이 없다(설계 §13).
-		if !strings.Contains(h.Command, "${CLAUDE_PLUGIN_ROOT}/bin/fd") {
-			t.Fatalf("%s 의 명령이 ${CLAUDE_PLUGIN_ROOT}/bin/fd 절대경로가 아니다: %q", ev, h.Command)
-		}
-		if h.Async != w.async {
-			t.Fatalf("%s 의 async 가 %v 다, %v 를 기대했다", ev, h.Async, w.async)
-		}
-		if h.Timeout <= 0 {
-			t.Fatalf("%s 에 타임아웃이 없다 — 훅이 끊기지 않으면 세션이 멈춘다", ev)
+		for gi, w := range specs {
+			g := groups[gi]
+			if g.Matcher != w.matcher {
+				t.Fatalf("%s 의 matcher 가 %q 다, %q 를 기대했다", ev, g.Matcher, w.matcher)
+			}
+			if len(g.Hooks) != 1 {
+				t.Fatalf("%s 에 훅이 %d개다", ev, len(g.Hooks))
+			}
+			h := g.Hooks[0]
+			if h.Type != "command" {
+				t.Fatalf("%s 의 type 이 %q 다", ev, h.Type)
+			}
+			// ★ 절대경로여야 한다. 훅 실행 환경이 Bash 도구와 같다는 보장이 없다(설계 §13).
+			if !strings.Contains(h.Command, "${CLAUDE_PLUGIN_ROOT}/bin/fd") {
+				t.Fatalf("%s 의 명령이 ${CLAUDE_PLUGIN_ROOT}/bin/fd 절대경로가 아니다: %q", ev, h.Command)
+			}
+			if h.Async != w.async {
+				t.Fatalf("%s 의 async 가 %v 다, %v 를 기대했다", ev, h.Async, w.async)
+			}
+			if h.Timeout <= 0 {
+				t.Fatalf("%s 에 타임아웃이 없다 — 훅이 끊기지 않으면 세션이 멈춘다", ev)
+			}
 		}
 	}
 
@@ -142,38 +160,46 @@ func TestHooksJSONIsWiredAsDesigned(t *testing.T) {
 		known[n] = true
 	}
 	for ev, groups := range hf.Hooks {
-		cmd := groups[0].Hooks[0].Command
-		fields := strings.Fields(cmd)
-		// ★ **하네스 선언을 프로덕션과 같은 함수로 뗀다.** 앞선 판은 마지막 토큰을 그대로
-		// 훅 이름으로 읽었는데, 그것은 "명령 뒤에 플래그가 절대 안 붙는다"에 기댄 파싱이라
-		// `--harness claude` 를 싣는 순간 훅 이름을 "claude" 로 읽고 빨개졌다. 파싱을 여기서
-		// 손으로 다시 짜면 판정이 두 자리에 살고 그 둘은 반드시 표류한다 — 진입점이 실제로
-		// 쓰는 SplitHarnessFlag 를 그대로 부른다.
-		harness, rest := SplitHarnessFlag(fields)
-		// ★ 하네스 선언이 **있어야 한다.** 없으면 `--harness` 는 「미상」으로 남고
-		// (claude 로 안 접는 것이 판정이다), 그러면 이 함대의 Claude 카드가 전부 영영
-		// 「미상」인 채로 codex 카드만 이름이 붙어 보드가 반쪽 진실을 말한다.
-		if harness != "claude" {
-			t.Fatalf("%s 의 명령이 --harness claude 를 안 싣는다(%q) — "+
-				"선언이 없으면 그 세션은 보드에서 영영 「미상」이다", ev, cmd)
-		}
-		if len(rest) == 0 {
-			t.Fatalf("%s 의 명령에 하네스 선언 말고 아무것도 없다(%q)", ev, cmd)
-		}
-		name := rest[len(rest)-1]
-		if !known[name] {
-			t.Fatalf("%s 가 fd 가 모르는 훅 이름 %q 를 부른다", ev, name)
+		for _, g := range groups {
+			hookNameCheck(t, ev, g.Hooks[0].Command, known)
 		}
 	}
 }
 
-// TestEveryHookEventHasOneGroup 는 위 시험이 groups[0] 만 보는 빈자리를 메운다.
+// hookNameCheck 는 훅 명령 하나가 --harness claude 를 싣고 fd 가 아는 훅 이름을 부르는지 잰다.
+func hookNameCheck(t *testing.T, ev, cmd string, known map[string]bool) {
+	t.Helper()
+	fields := strings.Fields(cmd)
+	// ★ **하네스 선언을 프로덕션과 같은 함수로 뗀다.** 앞선 판은 마지막 토큰을 그대로
+	// 훅 이름으로 읽었는데, 그것은 "명령 뒤에 플래그가 절대 안 붙는다"에 기댄 파싱이라
+	// `--harness claude` 를 싣는 순간 훅 이름을 "claude" 로 읽고 빨개졌다. 파싱을 여기서
+	// 손으로 다시 짜면 판정이 두 자리에 살고 그 둘은 반드시 표류한다 — 진입점이 실제로
+	// 쓰는 SplitHarnessFlag 를 그대로 부른다.
+	harness, rest := SplitHarnessFlag(fields)
+	// ★ 하네스 선언이 **있어야 한다.** 없으면 `--harness` 는 「미상」으로 남고
+	// (claude 로 안 접는 것이 판정이다), 그러면 이 함대의 Claude 카드가 전부 영영
+	// 「미상」인 채로 codex 카드만 이름이 붙어 보드가 반쪽 진실을 말한다.
+	if harness != "claude" {
+		t.Fatalf("%s 의 명령이 --harness claude 를 안 싣는다(%q) — "+
+			"선언이 없으면 그 세션은 보드에서 영영 「미상」이다", ev, cmd)
+	}
+	if len(rest) == 0 {
+		t.Fatalf("%s 의 명령에 하네스 선언 말고 아무것도 없다(%q)", ev, cmd)
+	}
+	name := rest[len(rest)-1]
+	if !known[name] {
+		t.Fatalf("%s 가 fd 가 모르는 훅 이름 %q 를 부른다", ev, name)
+	}
+}
+
+// TestEveryHookGroupIsOneFdHook 는 모든 그룹이 fd 훅 하나라는 것을 잠근다.
 //
 // 세션 알림의 등록은 한때 SessionStart · UserPromptSubmit 의 **둘째 그룹**(파이썬 보드 폴더의 등록 스크립트)이
 // 따로 적었다. 이제 받는 곳은 fd 훅이 세션을 연 김에 적는다(inbox.go, board/README 「세션에 알림」). 둘째 그룹이
-// 되살아나면 세션 장부가 다시 둘이 되고, fd 바이너리를 안 부르는 그룹은 위 단정에 안 걸려 아무도 모른다. 그래서
-// 모든 이벤트가 그룹 하나 · 훅 하나이고, 어느 명령도 board/ 폴더의 스크립트를 부르지 않는다는 것을 잠근다.
-func TestEveryHookEventHasOneGroup(t *testing.T) {
+// 되살아나면 세션 장부가 다시 둘이 되고, fd 바이너리를 안 부르는 그룹은 아무도 모른다. 그래서 둘째 그룹은 도구 이름이
+// 다른 matcher 의 fd 훅(질문 도구 - PreToolUse · PostToolUse)만이고, 모든 그룹이 훅 하나 · fd 바이너리이며, 어느 명령도
+// board/ 폴더의 스크립트를 부르지 않는다는 것을 잠근다.
+func TestEveryHookGroupIsOneFdHook(t *testing.T) {
 	root := pluginRoot(t)
 	raw, err := os.ReadFile(filepath.Join(root, "hooks", "hooks.json"))
 	if err != nil {
@@ -184,8 +210,15 @@ func TestEveryHookEventHasOneGroup(t *testing.T) {
 		t.Fatalf("hooks.json 을 못 읽었다: %v", err)
 	}
 	for ev, groups := range hf.Hooks {
-		if len(groups) != 1 || len(groups[0].Hooks) != 1 {
-			t.Fatalf("%s 의 그룹 · 훅이 하나가 아니다(그룹 %d개): 보드 등록은 fd 훅이 한다", ev, len(groups))
+		if len(groups) != 1 && ev != "PreToolUse" && ev != "PostToolUse" {
+			t.Fatalf("%s 의 그룹이 %d개다: 보드 등록은 fd 훅이 한다", ev, len(groups))
+		}
+		seen := map[string]bool{}
+		for _, g := range groups {
+			if len(g.Hooks) != 1 || !strings.Contains(g.Hooks[0].Command, "${CLAUDE_PLUGIN_ROOT}/bin/fd") || seen[g.Matcher] {
+				t.Fatalf("%s 의 그룹(matcher %q)이 fd 훅 하나가 아니거나 matcher 가 겹친다", ev, g.Matcher)
+			}
+			seen[g.Matcher] = true
 		}
 	}
 	if strings.Contains(string(raw), "board/") {

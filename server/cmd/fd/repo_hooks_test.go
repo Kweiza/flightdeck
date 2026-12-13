@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -513,6 +514,9 @@ func TestPostToolUseCatchesEveryFileWritingTool(t *testing.T) {
 		}
 		got := map[string]bool{}
 		for _, g := range groups {
+			if !slices.ContainsFunc(g.Hooks, func(h hooksHook) bool { return strings.Contains(h.Command, " hook post-tool") }) {
+				continue // 발자국 훅이 아닌 그룹(질문 도구 훅 - hook_askq.go)은 이 계약 밖이다
+			}
 			// ★ 빈 matcher 는 "전 도구"다. 그것은 이 계약이 아니다 — Read·Grep·Bash 까지
 			// 매 호출마다 훅 프로세스가 뜨는데, 그 예산은 이 훅이 **편집마다** 도는 것만으로
 			// 이미 횟수 쪽에서 걸리는 자리다(hook.go 의 hookBudget 주석). 표류에 강하다는

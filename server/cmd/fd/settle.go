@@ -132,7 +132,8 @@ func (a *App) runSettle(ctx context.Context, args []string) int {
 	seq := fs.String("seq", "", "")
 	stop := fs.String("stop", "", "")
 	sweepOnly := fs.Bool("sweep", false, "")
-	if err := fs.Parse(args); err != nil || !*bg || JudgeServerName(*server) != nil || !settleArgsOK(*cc, *seq, *stop, *sweepOnly) {
+	askq := fs.String("askq", "", "")
+	if err := fs.Parse(args); err != nil || !*bg || JudgeServerName(*server) != nil || !settleArgsOK(*cc, *seq, *stop, *askq, *sweepOnly) {
 		a.log.Warn("settle: 인자가 틀렸다", "reason", "bad_args")
 		return 0
 	}
@@ -160,6 +161,10 @@ func (a *App) runSettle(ctx context.Context, args []string) int {
 		s.settleStop(ctx, d, *cc, *stop) // Stop 의 몫은 이 대화만 - 기기 훑기는 UPS · SessionStart 의 몫이다
 		return 0
 	}
+	if *askq != "" {
+		s.settleAskq(ctx, d, *cc, *askq) // 질문 도구 Pre · Post 의 몫은 그 호출 하나(hook_askq.go)
+		return 0
+	}
 	s.settleRecord(ctx, d, *seq)
 	if s.deliveryOn() {
 		s.reportDeliveries(ctx, d)
@@ -168,10 +173,14 @@ func (a *App) runSettle(ctx context.Context, args []string) int {
 	return 0
 }
 
-// settleArgsOK 는 정산 자식의 몫 인자가 한 꼴인가다: 이번 접수(--cc · --seq), Stop(--cc · --stop), 기기 훑기(--sweep 만 - 대화 없음).
-func settleArgsOK(cc, seq, stop string, sweepOnly bool) bool {
-	if sweepOnly {
-		return cc == "" && seq == "" && stop == ""
+// settleArgsOK 는 정산 자식의 몫 인자가 한 꼴인가다: 이번 접수(--cc · --seq), Stop(--cc · --stop), 질문 도구(--cc · --askq <tool_use_id>),
+// 기기 훑기(--sweep 만 - 대화 없음).
+func settleArgsOK(cc, seq, stop, askq string, sweepOnly bool) bool {
+	switch {
+	case sweepOnly:
+		return cc == "" && seq == "" && stop == "" && askq == ""
+	case askq != "":
+		return ccShape.MatchString(cc) && seq == "" && stop == "" && askqIDShape.MatchString(askq)
 	}
 	return ccShape.MatchString(cc) && (seq == "") != (stop == "") && turnSeqShape(seq+stop)
 }
@@ -257,12 +266,13 @@ func (s *settler) settleLocked(ctx context.Context, d *privDir, seq string, l *t
 	return out.Result
 }
 
-// chatAct 는 대상 하나에 보낼 사람 동작이다.
+// chatAct 는 대상 하나에 보낼 사람 동작이다. choices 는 여럿 고름 카드의 보기 묶음이다(질문 도구의 여럿 고른 답 - 있으면 t.Choice 대신 싣는다).
 type chatAct struct {
 	t         judge.ChatTarget
 	action    string
 	interp    string
 	candidate string
+	choices   []string
 }
 
 // actsOf 는 판정 m 이 원장에 쓸 동작들이다(none · defer · 보기 없는 후보는 없음).
@@ -511,24 +521,25 @@ func (s *settler) resolveWait(ctx context.Context, d *privDir, rec turnIntake, e
 
 // actReq 는 사람 동작 요청의 본문이다(api 의 actRequest 와 같은 칸 이름 - 채팅 답 몫만).
 type actReq struct {
-	Project            string  `json:"project"`
-	Action             string  `json:"action"`
-	ExpectedRev        *int64  `json:"expected_rev"`
-	ExpectedColumn     *string `json:"expected_column"`
-	ExpectedTurn       *int64  `json:"expected_turn"`
-	ExpectedHumanState *string `json:"expected_human_state"`
-	Choice             string  `json:"choice"`
-	Via                string  `json:"via"`
-	Interp             string  `json:"interp,omitempty"`
-	Quote              string  `json:"quote,omitempty"`
-	Session            string  `json:"session"`
-	SessionCC          string  `json:"session_cc"`
-	Seq                int64   `json:"seq"`
-	ExpectMark         *int64  `json:"expect_mark"`
-	OptsHash           string  `json:"opts_hash"`
-	AskHash            string  `json:"ask_hash,omitempty"`
-	Candidate          string  `json:"candidate,omitempty"`
-	TakeQueue          bool    `json:"take_queue,omitempty"`
+	Project            string   `json:"project"`
+	Action             string   `json:"action"`
+	ExpectedRev        *int64   `json:"expected_rev"`
+	ExpectedColumn     *string  `json:"expected_column"`
+	ExpectedTurn       *int64   `json:"expected_turn"`
+	ExpectedHumanState *string  `json:"expected_human_state"`
+	Choice             string   `json:"choice"`
+	Choices            []string `json:"choices,omitempty"`
+	Via                string   `json:"via"`
+	Interp             string   `json:"interp,omitempty"`
+	Quote              string   `json:"quote,omitempty"`
+	Session            string   `json:"session"`
+	SessionCC          string   `json:"session_cc"`
+	Seq                int64    `json:"seq"`
+	ExpectMark         *int64   `json:"expect_mark"`
+	OptsHash           string   `json:"opts_hash"`
+	AskHash            string   `json:"ask_hash,omitempty"`
+	Candidate          string   `json:"candidate,omitempty"`
+	TakeQueue          bool     `json:"take_queue,omitempty"`
 }
 
 // snapshotCard 는 보강 스냅숏에서 카드 (project, item) 이다(열린 물음 · 대기열 · 최근 고름 순).
@@ -568,6 +579,20 @@ func (s *settler) actBody(ctx context.Context, rec turnIntake, en turnEnrich, ac
 		r.Code = "not_in_snapshot"
 		return actReq{}, false, http.StatusBadRequest
 	}
+	return s.actBodyOf(ctx, card, act, actBinding{Quote: judge.QuoteSnippet(rec.Text, en.Match.Span, judge.QuoteRunes), Session: en.Session,
+		SessionCC: en.SessionCC, Seq: turnSeqNum(rec.Seq)}, r)
+}
+
+// actBinding 은 /act 본문의 대화 결박 · 인용 몫이다(답을 쓴 대화의 세션 행 · cc · 그 대화 안 순번, 가린 뒤 자른 인용).
+type actBinding struct {
+	Quote, Session, SessionCC string
+	Seq                       int64
+}
+
+// actBodyOf 는 스냅숏 카드 card 에 보낼 /act 본문이다 - 채팅 답 정산(actBody)과 질문 도구 답(hook_askq.go)의 한 자리: 차례(view.turn) ·
+// 세대 · 보기 지문 · 물음 지문은 스냅숏(사람이 답한 물음)의 값, 개정 · 열 · 사람 상태는 지금 다시 읽은 값이다. 못 지으면 거짓과 그 상태(0
+// 이면 결과 모름), 까닭은 r.Code.
+func (s *settler) actBodyOf(ctx context.Context, card service.AskCard, act chatAct, b actBinding, r *settledTarget) (actReq, bool, int) {
 	view, status := s.itemView(ctx, act.t.Project, act.t.Item)
 	if view == nil {
 		r.Code = "view_unread"
@@ -576,9 +601,11 @@ func (s *settler) actBody(ctx context.Context, rec turnIntake, en turnEnrich, ac
 	turn, mark := card.View.Turn, act.t.AskedMark
 	body := actReq{Project: act.t.Project, Action: act.action, ExpectedRev: &view.Rev, ExpectedColumn: &view.Column,
 		ExpectedTurn: &turn, ExpectedHumanState: &view.HumanState, Choice: act.t.Choice, Via: model.HumanActViaChat,
-		Interp: act.interp, Quote: judge.QuoteSnippet(rec.Text, en.Match.Span, judge.QuoteRunes), Session: en.Session,
-		SessionCC: en.SessionCC, Seq: turnSeqNum(rec.Seq), ExpectMark: &mark, OptsHash: act.t.OptsHash, AskHash: card.AskHash, Candidate: act.candidate,
-		TakeQueue: act.t.Queue && act.action != board.ActCandidate}
+		Interp: act.interp, Quote: b.Quote, Session: b.Session, SessionCC: b.SessionCC, Seq: b.Seq, ExpectMark: &mark,
+		OptsHash: act.t.OptsHash, AskHash: card.AskHash, Candidate: act.candidate, TakeQueue: act.t.Queue && act.action != board.ActCandidate}
+	if len(act.choices) > 0 {
+		body.Choice, body.Choices = "", act.choices
+	}
 	return body, true, http.StatusOK
 }
 

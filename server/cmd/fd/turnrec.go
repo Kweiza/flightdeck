@@ -546,10 +546,14 @@ type chatCaps struct {
 	Deliveries  bool      `json:"deliveries"`
 	ChatAnswers bool      `json:"chat_answers"`
 	ActAskHash  bool      `json:"act_ask_hash"`
+	AskTool     bool      `json:"ask_tool"`
 }
 
 // chat 은 채팅 답 정산을 켤 표지가 다 섰나다(물음 · 결박 · 서버 몫 · 물음 지문 대조).
 func (c chatCaps) chat() bool { return c.Asks && c.ActBinding && c.ChatAnswers && c.ActAskHash }
+
+// askTool 은 질문 도구 카드(hook_askq.go)를 켤 표지가 섰나다 - 채팅 답 정산의 표지 전부(답을 같은 /act 결박으로 적는다)와 질문 도구 꼴.
+func (c chatCaps) askTool() bool { return c.chat() && c.AskTool }
 
 // delivery 는 보드 답 전달을 켤 표지가 섰나다.
 func (c chatCaps) delivery() bool { return c.Asks && c.Deliveries }
@@ -557,7 +561,7 @@ func (c chatCaps) delivery() bool { return c.Asks && c.Deliveries }
 // capsOf 는 /healthz 응답의 능력 표지다.
 func capsOf(h healthzResponse, at time.Time) chatCaps {
 	return chatCaps{At: at.UTC(), Asks: h.Asks, ActBinding: h.ActBinding, Deliveries: h.Deliveries, ChatAnswers: h.ChatAnswers,
-		ActAskHash: h.ActAskHash}
+		ActAskHash: h.ActAskHash, AskTool: h.AskTool}
 }
 
 // readCaps 는 캐시된 능력 표지다(수명 안일 때만).

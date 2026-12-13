@@ -2,6 +2,7 @@ package judge
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -251,4 +252,32 @@ func askParagraph(lines []string) (int, AskShapeKind) {
 		return score, kind
 	}
 	return 0, ShapeNone
+}
+
+// 예/아니오 보기 낱말이다(YesNoOptions - 보기 이름의 머리 낱말을 이 표와 맞댄다). 좁게 둔다: 이 표 밖의 보기는 고르는 질문(카드)이다 -
+// 잘못 예/아니오로 읽으면 사람이 고른 답이 원장에 안 남고, 잘못 카드로 읽으면 카드 한 장이 더 생길 뿐이다(안전 쪽).
+var (
+	yesOptionWords = []string{"예", "네", "응", "그래", "좋아", "좋아요", "맞아", "맞아요", "yes", "y", "yeah", "yep", "ok", "okay", "sure"}
+	noOptionWords  = []string{"아니오", "아니요", "아니", "아뇨", "노", "no", "n", "nope"}
+)
+
+// optionHead 는 보기 이름의 머리 낱말이다: 소문자로 접고 첫 가름(공백 · 쉼표 · 마침표 · 콜론 · 괄호 · 줄표 · 빗금) 앞, 끝 문장부호를 뗀 것.
+func optionHead(label string) string {
+	l := strings.ToLower(strings.TrimSpace(label))
+	if i := strings.IndexAny(l, " \t,.:;(（-—/"); i >= 0 {
+		l = l[:i]
+	}
+	return strings.TrimRight(l, "!?。！？")
+}
+
+// YesNoOptions 는 보기 이름 labels 가 예/아니오 꼴인가다: 보기가 둘이고 하나의 머리 낱말이 긍정(예 · 네 · Yes …), 다른 하나가 부정(아니오 ·
+// No …)이다(「Yes, proceed」 · 「No, cancel」 포함). 질문 도구의 이 꼴은 카드가 아니라 예/아니오 표지다(설계 3.4.1 · 3.4.5). 순수 함수다.
+func YesNoOptions(labels []string) bool {
+	if len(labels) != 2 {
+		return false
+	}
+	a, b := optionHead(labels[0]), optionHead(labels[1])
+	yes := func(s string) bool { return slices.Contains(yesOptionWords, s) }
+	no := func(s string) bool { return slices.Contains(noOptionWords, s) }
+	return yes(a) && no(b) || no(a) && yes(b)
 }

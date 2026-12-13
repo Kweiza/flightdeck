@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1924,7 +1925,8 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (Ad
 		return AddedItem{}, &RefusedError{What: "add", Reason: "제목이 비었다"}
 	}
 	// 카드 규약 판정은 여기서 계산하고 반환은 Tx 안 재인가 · 멱등 재생 뒤다(card_convention.go). 빈 본문은 지은 본문으로 잰다(body 또는 decision).
-	card := judgeCardWrite("add", []cardPart{{Body: in.Body, Fields: in.Card, AddLabels: in.Labels}})
+	card := judgeCardWrite("add", []cardPart{{Body: in.Body, Fields: in.Card, AddLabels: in.Labels,
+		ToolOrigin: slices.Contains(in.Labels, board.SrcAskTool)}})
 	if card.Err == nil {
 		in.Body = card.Bodies[0]
 	}

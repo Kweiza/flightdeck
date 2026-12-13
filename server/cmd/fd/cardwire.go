@@ -133,6 +133,9 @@ func parseCardFlags(given map[string]bool, decision, lines string) (*board.Decis
 		if err := decodeStrict(raw, d); err != nil {
 			return nil, nil, fmt.Errorf("--decision 을 못 읽었다: %w", err)
 		}
+		if d.Origin != "" {
+			return nil, nil, fmt.Errorf("--decision 의 origin 은 질문 도구 훅 몫이다 - 빼고 recommend 를 채워라")
+		}
 	}
 	if given["lines"] {
 		raw, err := readArgValue(lines, "--lines")

@@ -16,3 +16,26 @@ func TestAskShapeGolden(t *testing.T) {
 		}
 	}
 }
+
+func TestYesNoOptions(t *testing.T) {
+	cases := []struct {
+		labels []string
+		want   bool
+	}{
+		{[]string{"Yes", "No"}, true},
+		{[]string{"Yes, proceed", "No, cancel"}, true},
+		{[]string{"아니요", "네 (추천)"}, true},
+		{[]string{"예", "아니오"}, true},
+		{[]string{"OK.", "Nope!"}, true},
+		{[]string{"Yes", "Yes"}, false},
+		{[]string{"빠른 길", "느린 길"}, false},
+		{[]string{"Yes", "No", "Later"}, false},
+		{[]string{"Yesterday", "Now"}, false},
+		{[]string{"지금", "나중에"}, false},
+	}
+	for _, c := range cases {
+		if got := YesNoOptions(c.labels); got != c.want {
+			t.Errorf("YesNoOptions(%q) = %v, want %v", c.labels, got, c.want)
+		}
+	}
+}

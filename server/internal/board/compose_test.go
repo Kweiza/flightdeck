@@ -715,3 +715,70 @@ func TestCheckDecisionBounded(t *testing.T) {
 		t.Fatalf("본문 문제 목록 %d 개", n)
 	}
 }
+
+// 질문 도구 꼴(origin: tool): 추천 · 판정자 없이 서고, 추천 절은 「추천 없음(질문 도구)」 한 줄로 짓고, 다시 읽어도 같은 꼴(정본)이다.
+// 추천 · 판정자를 실으면 거절, 모르는 출처 꼴도 거절, 보통 결정(origin 없음)은 여전히 추천이 있어야 한다.
+func TestDecisionToolOrigin(t *testing.T) {
+	tool := DecisionInput{Origin: DecisionOriginTool, Question: "고르세요", Background: "질문 도구로 물었다",
+		Options: []OptionInput{{Name: "가", Body: "가 설명"}, {Name: "나", Body: "나 설명"}}}
+	if ps := CheckDecision(tool); len(ps) != 0 {
+		t.Fatalf("질문 도구 꼴이 거절됐다: %+v", ps)
+	}
+	body := Compose("", CardFields{Decision: &tool})
+	want := "### 질문\n고르세요\n### 배경\n질문 도구로 물었다\n### 보기: 가\n가 설명\n### 보기: 나\n나 설명\n### 추천\n추천 없음(질문 도구)\n선택: 가 | 나"
+	if body != want {
+		t.Fatalf("질문 도구 꼴 본문 =\n%s\n기대\n%s", body, want)
+	}
+	if ps := Verify(body, CardFields{Decision: &tool}, nil); len(ps) != 0 {
+		t.Fatalf("다시 읽기가 어긋났다: %+v", ps)
+	}
+	if _, d, _, ok := Parts(body); !ok || d == nil || d.Origin != DecisionOriginTool || d.Recommend != (RecommendInput{}) {
+		t.Fatalf("Parts = %v %+v - 정본 질문 도구 꼴이어야 한다", ok, d)
+	}
+	if RecommendedChoice(body, ChoicesOf(body)) != "" {
+		t.Fatal("질문 도구 카드에 추천이 생겼다")
+	}
+	codeOf := func(ps []Problem) []string {
+		var out []string
+		for _, p := range ps {
+			out = append(out, p.Code)
+		}
+		return out
+	}
+	rec := tool
+	rec.Recommend = RecommendInput{Name: "가", Why: "까닭"}
+	judged := tool
+	judged.Judges = []JudgeInput{{Who: "Claude", Pick: "가", Why: "까닭"}}
+	odd := tool
+	odd.Origin = "Tool"
+	plain := tool
+	plain.Origin = ""
+	for _, c := range []struct {
+		name string
+		in   DecisionInput
+		code string
+	}{
+		{"추천 실음", rec, CodeDecisionRecommend},
+		{"판정자 실음", judged, CodeDecisionJudge},
+		{"모르는 출처", odd, CodeDecisionOrigin},
+		{"보통 결정은 추천 필수", plain, CodeDecisionRecommend},
+	} {
+		if got := codeOf(CheckDecision(c.in)); !slices.Contains(got, c.code) {
+			t.Errorf("%s: %v, want %s", c.name, got, c.code)
+		}
+	}
+	if got := codeOf(CheckDecisionOrigin(tool, false)); !slices.Equal(got, []string{CodeDecisionOrigin}) {
+		t.Fatalf("허락 안 된 쓰기의 질문 도구 꼴 = %v", got)
+	}
+	if len(CheckDecisionOrigin(tool, true)) != 0 || len(CheckDecisionOrigin(plain, false)) != 0 {
+		t.Fatal("CheckDecisionOrigin 이 허락된 쓰기 · 보통 결정을 막았다")
+	}
+}
+
+// 손으로 쓴 같은 꼴의 보통 결정(추천 표지 보기가 있음)은 질문 도구 꼴로 안 읽힌다.
+func TestToolOriginNeedsNoRecommendedOption(t *testing.T) {
+	body := "### 질문\nq\n### 배경\nb\n### 보기: 가 (추천)\nx\n### 보기: 나\ny\n### 추천\n추천 없음(질문 도구)\n선택: 가 (추천) | 나"
+	if d := looseDecision(body); d == nil || d.Origin != "" {
+		t.Fatalf("추천 표지 보기가 있는 결정이 질문 도구 꼴로 읽혔다: %+v", d)
+	}
+}

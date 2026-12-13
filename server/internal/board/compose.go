@@ -18,14 +18,24 @@ import (
 // ★ 읽기 판정(directivesOf · decisionOf)은 바꾸지 않는다. 여기의 쓰기 판정이 그 읽기와 같은 줄 경계(lineSpans) · 코드 덩이 문맥
 // (fencedLines) · 규약 줄 해석(scanLines)을 쓴다 - 판정한 것과 보드가 그리는 것이 한 해석에서 나온다.
 
-// DecisionInput 은 결정 카드의 구조화 칸이다.
+// DecisionInput 은 결정 카드의 구조화 칸이다. Origin 은 결정의 출처 꼴이다: 빈 글(사람 · 모델이 지은 결정 - 추천 필수)이거나
+// DecisionOriginTool(질문 도구 AskUserQuestion 이 물은 결정 - 추천 · 판정자 없음, CheckDecisionOrigin 이 그 꼴을 받는 쓰기를 좁힌다).
 type DecisionInput struct {
 	Question   string         `json:"question"`
 	Background string         `json:"background"`
 	Options    []OptionInput  `json:"options"`
 	Recommend  RecommendInput `json:"recommend"`
 	Judges     []JudgeInput   `json:"judges,omitempty"`
+	Origin     string         `json:"origin,omitempty"`
 }
+
+// DecisionOriginTool 은 질문 도구가 물은 결정의 출처 꼴이다. 질문 도구에는 추천이 없다 - 추천을 지어내지 않고 추천 절에
+// ToolNoRecommend 한 줄을 짓는다(composeDecision). 이 꼴은 질문 도구 카드(꼬리표 SrcAskTool 을 단 새 카드)의 쓰기만 받는다 - 다른 결정
+// 카드의 추천 필수를 풀지 않는다(CheckDecisionOrigin).
+const DecisionOriginTool = "tool"
+
+// ToolNoRecommend 는 질문 도구 결정의 추천 절 글이다(이 글 한 줄 · 추천 표지 보기 없음 · 판정자 없음이 질문 도구 꼴이다 - looseDecision).
+const ToolNoRecommend = "추천 없음(질문 도구)"
 
 // OptionInput 은 보기 하나다.
 type OptionInput struct {
@@ -112,6 +122,7 @@ const (
 	CodeDecisionContentJudge = "decision_content_judge"
 	CodeDecisionHandwritten  = "decision_handwritten"
 	CodeDecisionTwice        = "decision_twice"
+	CodeDecisionOrigin       = "decision_origin"
 	CodeChoiceWithout        = "choice_without_decision"
 	CodeChoiceTwice          = "choice_twice"
 	CodeLinePreview          = "line_preview"
@@ -142,6 +153,7 @@ var codeText = map[string][2]string{
 	CodeDecisionContentFence: {"글 칸 안 코드 울타리가 그 칸 안에서 안 닫혔다 - 뒤의 결정이 예시 글이 된다", "울타리를 그 칸 안에서 닫아라"},
 	CodeDecisionContentJudge: {"추천 까닭의 줄이 판정자 줄(Claude: … 꼴)로 읽힌다", "판정자 의견은 judges 칸으로"},
 	CodeDecisionHandwritten:  {"손으로 쓴 결정 꼴(질문 · 배경 · 보기 · 추천 머리 · 선택: 줄)이다 - 새 결정 · 결정 변경은 decision 칸으로만 받는다", "decision 칸으로 보내라(서버가 머리 · (추천) · 선택: 줄을 짓는다)"},
+	CodeDecisionOrigin:       {"decision.origin 은 빈 글이거나 `tool`(질문 도구 꼴)이고, `tool` 은 질문 도구 카드(src:ask-tool 꼬리표를 단 새 카드)만 쓴다 - 다른 결정 카드는 추천이 있어야 한다", "origin 을 빼고 recommend 를 채워라"},
 	CodeDecisionTwice:        {"decision 칸과 함께 보낸 본문(body)에 결정 꼴 줄이 있다 - 칸과 손 꼴을 섞지 않는다", "본문에서 결정 꼴 줄을 빼라"},
 	CodeChoiceWithout:        {"결정 없이 `선택:` 줄을 썼다 - 보드가 고를 보기가 없다", "고를 일이면 decision 칸으로, 아니면 그 줄을 빼라"},
 	CodeChoiceTwice:          {"결정 덩이 밖에 `선택:` 줄이 또 있다", "그 줄을 빼라 - 선택: 줄은 서버가 짓는다"},
@@ -270,6 +282,21 @@ func CheckDecision(d DecisionInput) []Problem {
 			}
 		}
 	}
+	switch d.Origin {
+	case "":
+	case DecisionOriginTool:
+		// 질문 도구 꼴: 추천 · 판정자를 받지 않는다(추천을 지어내지 않는다 - 추천 절은 서버가 ToolNoRecommend 로 짓는다).
+		if d.Recommend.Name != "" || d.Recommend.Why != "" {
+			out = append(out, problem(CodeDecisionRecommend, "decision.recommend", 0, d.Recommend.Name))
+		}
+		if len(d.Judges) > 0 {
+			out = append(out, problem(CodeDecisionJudge, "decision.judges", 0, fmt.Sprint(len(d.Judges))))
+		}
+		return capProblems(out)
+	default:
+		out = append(out, problem(CodeDecisionOrigin, "decision.origin", 0, d.Origin))
+		return capProblems(out)
+	}
 	if !slices.Contains(names, d.Recommend.Name) {
 		out = append(out, problem(CodeDecisionRecommend, "decision.recommend.name", 0, d.Recommend.Name))
 	}
@@ -284,6 +311,16 @@ func CheckDecision(d DecisionInput) []Problem {
 		}
 	}
 	return capProblems(out)
+}
+
+// CheckDecisionOrigin 은 결정 칸 d 의 출처 꼴을 이 쓰기가 받는가다. 순수 함수다. 질문 도구 꼴(DecisionOriginTool)은 allowTool 인 쓰기
+// (꼬리표 SrcAskTool 을 단 새 카드 · 지금 본문의 질문 도구 결정을 그대로 둔 칸만 개정)만 받는다 - 그 밖의 쓰기(후속 · 결정을 바꾸는 개정 ·
+// 꼬리표 없는 새 카드)가 이 꼴로 추천 필수를 건너뛰지 못한다. 모르는 출처 꼴은 CheckDecision 이 거절한다.
+func CheckDecisionOrigin(d DecisionInput, allowTool bool) []Problem {
+	if d.Origin == DecisionOriginTool && !allowTool {
+		return []Problem{problem(CodeDecisionOrigin, "decision.origin", 0, d.Origin)}
+	}
+	return nil
 }
 
 // validName 은 보기 이름 꼴이다. 이름이 렌더되는 자리(보기 머리 · 선택: 줄 · 추천 첫 줄 · 판정자 줄)마다 줄 머리 앞에 고정 글이 서므로
@@ -614,8 +651,12 @@ func composeDecision(d DecisionInput) string {
 		choices = append(choices, mark(o.Name))
 	}
 	line("### 추천")
-	line("→ " + d.Recommend.Name)
-	line(normText(d.Recommend.Why))
+	if d.Origin == DecisionOriginTool {
+		line(ToolNoRecommend)
+	} else {
+		line("→ " + d.Recommend.Name)
+		line(normText(d.Recommend.Why))
+	}
 	for _, j := range d.Judges {
 		line(j.Who + ": " + j.Pick + " - " + j.Why)
 	}
@@ -812,6 +853,9 @@ func looseDecision(body string) *DecisionInput {
 	if first, rest, _ := strings.Cut(p.dec.Recommendation, "\n"); strings.HasPrefix(first, "→ ") {
 		d.Recommend.Name, d.Recommend.Why = strings.TrimPrefix(first, "→ "), strip(rest)
 	}
+	if p.dec.Recommended == "" && p.dec.Recommendation == ToolNoRecommend && len(p.dec.Judges) == 0 {
+		d.Origin, d.Recommend = DecisionOriginTool, RecommendInput{} // 질문 도구 꼴(composeDecision 이 짓는 추천 절 그대로)
+	}
 	for _, j := range p.dec.Judges {
 		why := strings.TrimPrefix(j.Text, j.Pick+" - ")
 		d.Judges = append(d.Judges, JudgeInput{Who: j.Who, Pick: j.Pick, Why: why})
@@ -898,8 +942,11 @@ func Verify(body string, want CardFields, kept []string) []Problem {
 					bad(fmt.Sprintf("decision.options[%d]", i+1))
 				}
 			}
-			wantRec := "→ " + w.Recommend.Name + "\n" + normText(w.Recommend.Why)
-			if d.Recommended != w.Recommend.Name || d.Recommendation != wantRec {
+			wantRec, wantName := "→ "+w.Recommend.Name+"\n"+normText(w.Recommend.Why), w.Recommend.Name
+			if w.Origin == DecisionOriginTool {
+				wantRec, wantName = ToolNoRecommend, ""
+			}
+			if d.Recommended != wantName || d.Recommendation != wantRec {
 				bad("decision.recommend")
 			}
 			if len(d.Judges) != len(w.Judges) {

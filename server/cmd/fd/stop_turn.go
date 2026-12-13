@@ -310,8 +310,8 @@ func (a *App) stopTurn(p HookPayload) string {
 		}
 	}
 	// 자식은 할 일이 있을 때만 띄운다(Stop 마다 프로세스를 늘리지 않는다): 이번 일(열 카드 · 찾을 카드), 남은 일 파일(앞 자식이 못 끝냄),
-	// 남은 기록 · 출력 시도.
-	if job.empty() && len(stopJobSeqs(d, now)) == 0 && !convWork(d) {
+	// 남은 기록 · 출력 시도, 남은 질문 도구 일.
+	if job.empty() && len(stopJobSeqs(d, now)) == 0 && !convWork(d) && len(askqPending(d, now)) == 0 {
 		return block
 	}
 	if job.Seq == "" {
@@ -401,6 +401,7 @@ func (s *settler) settleStop(ctx context.Context, d *privDir, cc, seq string) {
 	if s.deliveryOn() {
 		s.reportDeliveries(ctx, d)
 	}
+	s.settleAskqs(ctx, d, cc) // Pre · Post 자식이 결과 모름으로 놓은 질문 도구 일(hook_askq.go)
 }
 
 // settleRest 는 이 대화의 남은 기록(보강 있음 · 미정산)을 접수 순서대로 정산한다(잠금으로 건너뛴 기록은 잠깐 뒤 한 번 더).

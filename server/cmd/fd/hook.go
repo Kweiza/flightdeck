@@ -259,7 +259,7 @@ func emitBlock(out io.Writer, reason string) {
 // 안내 문구와 hooks.json 잠금 시험(plugin_test · codex_test)이 이 목록을 읽는다 — 이름 목록을 따로 두지 않는다.
 var HookNames = []string{
 	"session-start", "user-prompt", "post-tool", "pre-compact", "stop", "session-end",
-	"worker-card", "worker-close",
+	"worker-card", "worker-close", "ask-tool",
 }
 
 // runHook 은 훅 하나를 처리한다. **항상 0 을 돌려준다.**
@@ -302,6 +302,8 @@ func (a *App) runHook(ctx context.Context, event string, stdin io.Reader, out io
 		a.hookWorkerCard(ctx, raw, out)
 	case "worker-close":
 		a.hookWorkerClose(ctx, raw, out)
+	case "ask-tool":
+		a.hookAskTool(raw, p) // 출력 없음 - 질문 도구 훅은 막지 않는다(hook_askq.go)
 	default:
 		a.log.Error("모르는 훅 이름", "mode", clip(event, 40),
 			"error", strings.Join(HookNames, "|")+" 중 하나여야 한다")

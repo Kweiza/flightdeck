@@ -1112,7 +1112,7 @@ func TestSessionStartSpawnsTheSweepOnlyWhenDue(t *testing.T) {
 	}
 	r.bareRecord("A안으로 해", time.Minute)
 	got := start()
-	if len(got) != 1 || !slices.Contains(got[0], "--sweep") || slices.Contains(got[0], "--cc") || !settleArgsOK("", "", "", true) {
+	if len(got) != 1 || !slices.Contains(got[0], "--sweep") || slices.Contains(got[0], "--cc") || !settleArgsOK("", "", "", "", true) {
 		t.Fatalf("훑기 자식 = %v - --sweep 하나, 대화 인자 없이", got)
 	}
 }

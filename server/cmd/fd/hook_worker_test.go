@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -404,11 +405,12 @@ func TestWorkerHooksAreWiredAsDesigned(t *testing.T) {
 		"SubagentStop": {"", `"${CLAUDE_PLUGIN_ROOT}/bin/fd" hook worker-close --harness claude`, 120},
 	}
 	for ev, w := range want {
-		g := hf.Hooks[ev]
-		if len(g) != 1 || g[0].Matcher != w.matcher || len(g[0].Hooks) != 1 {
-			t.Fatalf("%s 그룹 꼴이 다르다: %+v", ev, g)
+		gs := hf.Hooks[ev]
+		at := slices.IndexFunc(gs, func(g hooksGroup) bool { return g.Matcher == w.matcher })
+		if at < 0 || len(gs[at].Hooks) != 1 {
+			t.Fatalf("%s 그룹 꼴이 다르다: %+v", ev, gs)
 		}
-		hk := g[0].Hooks[0]
+		hk := gs[at].Hooks[0]
 		if hk.Command != w.cmd || hk.Async || hk.Timeout != w.timeout || hk.StatusMessage == "" {
 			t.Fatalf("%s 훅이 다르다: %+v (기대 %q, 동기, %d초, 상태 줄 있음)", ev, hk, w.cmd, w.timeout)
 		}

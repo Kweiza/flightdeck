@@ -403,6 +403,12 @@ func pruneConv(d *privDir, now time.Time) int {
 		if budget <= 0 {
 			break
 		}
+		if strings.HasPrefix(n, askqPrefix) { // 질문 도구 기록 · 상태 · 잠금(hook_askq.go) - 남은 일은 turnScrapAge 안에만 잇는다
+			if fi, err := d.stat(n); err == nil && fi.Mode().IsRegular() && now.Sub(fi.ModTime()) >= turnKeepAge {
+				rm(n)
+			}
+			continue
+		}
 		if seq, ok := recordSeqOf(n); ok {
 			if !liveSet[seq] && turnSeqShape(seq) && !strings.HasSuffix(n, ".in.json") {
 				rm(n) // 짝 잃은 꼬리(접수를 먼저 지운 뒤 죽은 자리)

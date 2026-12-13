@@ -115,6 +115,7 @@ const (
 	InterpExact     = "exact"
 	InterpBatch     = "batch"
 	InterpConfirmed = "confirmed"
+	InterpTool      = "tool" // 질문 도구의 구조화된 답(보기 이름 - 제시 근거 불필요)
 )
 
 // 후보 · none 의 까닭(Reason)이다.

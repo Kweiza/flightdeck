@@ -424,10 +424,16 @@ type showArgs struct {
 	Project string `json:"project"`
 }
 
-// cardOf 는 도구 인자의 두 칸을 묶는다(둘 다 없으면 nil - 칸 없는 쓰기).
+// cardOf 는 도구 인자의 두 칸을 묶는다(둘 다 없으면 nil - 칸 없는 쓰기). 결정의 출처 꼴(origin)은 버린다: 질문 도구 꼴(추천 없음)은
+// 질문 도구 훅 몫이라 도구 스키마에 없고, 모델이 그 칸을 실어도 보통 결정(추천 필수)으로 판정된다.
 func cardOf(d *board.DecisionInput, l *board.LinesInput) *board.CardFields {
 	if d == nil && l == nil {
 		return nil
+	}
+	if d != nil && d.Origin != "" {
+		c := *d
+		c.Origin = ""
+		d = &c
 	}
 	return &board.CardFields{Decision: d, Lines: l}
 }

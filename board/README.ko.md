@@ -58,6 +58,7 @@ flightdeck 큐를 칸반으로 보는 사람의 작업 데스크톱이다. 보�
 |---|---|
 | `decision_handwritten` | 보드가 결정으로 읽는 손 꼴 본문(새로 쓰거나 바꿈) - decision 칸으로 |
 | `decision_twice` | decision 칸과 자유 본문의 결정 꼴을 함께 보냄 |
+| `decision_origin` | 모르는 `origin`, 또는 질문 도구 꼴(`origin: tool` - 추천 없음)을 질문 도구 카드(`src:ask-tool` 을 단 새 카드) 밖에서 씀 |
 | `decision_missing` · `decision_options_count` | 빈 글 칸 · 보기 수(2~9) |
 | `decision_option_name` · `decision_option_dup` · `decision_option_prefix` | 보기 이름(한 줄 · 앞뒤 공백 · `\|` · 끝 「(추천)」 없음 · 80자) · 겹침 · 앞머리 |
 | `decision_recommend` · `decision_judge` | 추천 이름이 보기에 없음 · 판정자 줄 꼴 |

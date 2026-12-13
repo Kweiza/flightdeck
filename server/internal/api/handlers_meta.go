@@ -124,6 +124,10 @@ type HealthzBody struct {
 	// 맞대는가다(다르면 409 ask_changed) - 능력 표지라 늘 참이다. 옛 서버는 모르는 칸을 버린다(질문 · 보기 설명이 바뀐 카드에 옛 답이 적힌다)
 	// 이므로 훅은 이 표지가 있을 때만 채팅 답 정산을 켠다.
 	ActAskHash bool `json:"act_ask_hash"`
+	// AskTool 은 이 서버가 질문 도구(AskUserQuestion)의 결정 카드 꼴을 받는가다: 결정 칸의 출처 꼴 origin: tool(추천 · 판정자 없음 - 추천
+	// 절을 「추천 없음(질문 도구)」으로 짓는다, 꼬리표 src:ask-tool 을 단 새 카드만). 능력 표지라 늘 참이다. 옛 서버는 모르는 칸을 버리고
+	// 추천 없는 결정을 거절한다(400) - 훅은 이 표지가 있을 때만 질문 도구 카드를 연다.
+	AskTool bool `json:"ask_tool"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -267,6 +271,7 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		Deliveries:       true,
 		ChatAnswers:      true,
 		ActAskHash:       true,
+		AskTool:          true,
 		DeviceStreamV:    streamVersion,
 		Observations:     true,
 	}

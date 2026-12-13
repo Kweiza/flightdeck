@@ -66,6 +66,7 @@ Error codes (`problems[].code` of 400 `card_convention`):
 |---|---|
 | `decision_handwritten` | hand-written body the board reads as a decision (new or changed) - use the decision field |
 | `decision_twice` | the decision field together with a decision form in the free body |
+| `decision_origin` | unknown `origin`, or the question-tool form (`origin: tool` - no recommendation) outside a question-tool card (a new card labelled `src:ask-tool`) |
 | `decision_missing` · `decision_options_count` | empty text field · option count (2-9) |
 | `decision_option_name` · `decision_option_dup` · `decision_option_prefix` | option name (one line · no outer spaces · no `\|` · no trailing 「(추천)」 · 80 chars) · duplicate · prefix of another |
 | `decision_recommend` · `decision_judge` | recommended name not an option · judge line form |

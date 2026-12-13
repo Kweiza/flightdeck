@@ -36,6 +36,10 @@ type cardPart struct {
 	// Kept 는 amend 의 지금 저장 본문에 이미 적힌 미리보기 값이다(board.PreviewValues) - 같은 규칙으로 그 값(같은 글)의 꼴은 재지 않는다:
 	// 개정은 새로 생긴 미리보기 값만 잰다(손 본문 · 칸 모두). nil 이면 모두 잰다(add · 후속).
 	Kept []string
+	// ToolOrigin 은 이 조각의 결정 칸이 질문 도구 꼴(board.DecisionOriginTool - 추천 없음)이어도 되는가다(board.CheckDecisionOrigin): 꼬리표
+	// board.SrcAskTool 을 단 새 카드(add), 지금 본문의 결정을 그대로 둔 칸만 개정(amend 의 Merge - 결정 칸을 안 보냄). 후속 · 결정을 보내는
+	// 개정은 거짓이다 - 다른 결정 카드가 이 꼴로 추천 필수를 건너뛰지 못한다.
+	ToolOrigin bool
 }
 
 // prepareCard 는 조각 하나를 짓고 판정한다. 순수 함수다. 지은 본문 · 입력 문제 · 서버 불일치(입력 판정을 다 지났는데 다시 읽어 안 맞음)를
@@ -48,6 +52,7 @@ func prepareCard(p cardPart) (body string, input, internal []board.Problem) {
 	}
 	if p.Fields.Decision != nil {
 		input = append(input, board.CheckDecision(*p.Fields.Decision)...)
+		input = append(input, board.CheckDecisionOrigin(*p.Fields.Decision, p.ToolOrigin)...)
 	}
 	if p.Fields.Lines != nil {
 		input = append(input, board.CheckLines(*p.Fields.Lines, p.Kept)...)
@@ -258,7 +263,8 @@ func amendCheck(in AmendInput) func(old string) (*string, error) {
 					Why: "지금 본문의 결정 덩이가 정본 꼴이 아니라 칸만 갈아 끼울 수 없다",
 					Fix: "body(결정 꼴 줄을 뺀 자유 본문)와 decision 칸을 함께 보내라 - suggest 가 서버가 읽은 결정이다"}}}
 			}
-			v := judgeCardWrite("amend", []cardPart{{Body: free, Fields: &final, Kept: board.PreviewValues(old)}})
+			// 결정 칸을 안 보낸 개정은 지금 본문의 결정을 그대로 다시 짓는다 - 질문 도구 결정도 그대로 둘 수 있다(lines 만 고치는 개정).
+			v := judgeCardWrite("amend", []cardPart{{Body: free, Fields: &final, Kept: board.PreviewValues(old), ToolOrigin: in.Card.Decision == nil}})
 			if v.Err != nil {
 				return nil, v.Err
 			}

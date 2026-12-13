@@ -289,3 +289,12 @@ func TestWriteRecordDefinite(t *testing.T) {
 		t.Errorf("refusalCodes: %d %q %v", st, code, sub)
 	}
 }
+
+// --decision 의 출처 꼴(origin)은 질문 도구 훅 몫이라 CLI 가 거절한다(추천 필수를 건너뛰는 길을 사람 셸에 안 연다).
+func TestParseCardFlagsRefusesTheDecisionOrigin(t *testing.T) {
+	_, _, err := parseCardFlags(map[string]bool{"decision": true},
+		`{"question":"q","background":"b","options":[{"name":"A","body":"a"},{"name":"B","body":"b"}],"recommend":{"name":"","why":""},"origin":"tool"}`, "")
+	if err == nil || !strings.Contains(err.Error(), "origin") {
+		t.Fatalf("origin 을 받았다: %v", err)
+	}
+}
