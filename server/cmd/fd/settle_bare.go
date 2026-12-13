@@ -74,7 +74,7 @@ func (s *settler) settleBare(ctx context.Context, d *privDir, rec turnIntake, l 
 		case en != nil:
 			return s.decide(ctx, d, rec, *en, l)
 		case verdict == "":
-			return s.countTry(d, rec.Seq) // 물음을 못 읽음 · 늦은 보강을 못 씀(결과 모름) - 시도 수에 넣고 다음 정산자(상한이면 unknown)
+			return s.countTry(d, rec.Seq, l) // 물음을 못 읽음 · 늦은 보강을 못 씀(결과 모름) - 시도 수에 넣고 다음 정산자(상한이면 unknown)
 		case verdict == settledNone:
 			return turnSettled{Result: settledNone, Why: "bare_named"}
 		}

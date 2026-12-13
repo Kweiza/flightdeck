@@ -8,9 +8,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kweiza/flightdeck/internal/model"
 )
 
 // 정산 · 전달 보고의 복구 몫(서버 · 토큰 지문, 남의 대화가 받은 거절, 출력 시도 색인, 잠금 잃음, 훑기 문턱, 결과 모름의 시도 셈)을 잰다.
@@ -159,15 +162,9 @@ func TestDeliveryIdempotencyConflictKeepsTheRecord(t *testing.T) {
 	}
 }
 
-// 잠금을 잃은 정산자(낡은 잠금 걷기가 제자리로 못 되돌린 틈에 남이 새로 쥠)는 결과도 보낸 본문도 적지 않는다.
-func TestSettlerThatLostTheLockWritesNothing(t *testing.T) {
-	r := newChatRig(t)
-	seq := agedAnswer(t, r)
-	d, err := turnDir(r.state, agentTestServer, chatCC)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.close()
+// lostLock 은 기록 seq 의 잠금을 쥔 뒤 남에게 잃은 꼴(낡은 잠금 걷기가 제자리로 못 되돌린 틈에 남이 새로 쥠)을 만든다.
+func lostLock(t *testing.T, d *privDir, seq string) *turnLock {
+	t.Helper()
 	l, ok := takeTurnLock(d, seq, time.Now())
 	if !ok || !l.held() {
 		t.Fatal("잠금을 못 쥐었다")
@@ -179,23 +176,70 @@ func TestSettlerThatLostTheLockWritesNothing(t *testing.T) {
 	if l.held() {
 		t.Fatal("남이 새로 쥔 잠금을 제 것으로 읽었다")
 	}
-	s := &settler{a: newApp(envOf(r.env()), quietLogger(), r.cwd, strings.NewReader("")), state: r.state, server: agentTestServer, endpoint: r.endpoint(), own: chatCC, now: time.Now,
-		caps: chatCaps{Asks: true, ActBinding: true, Deliveries: true, ChatAnswers: true, ActAskHash: true}}
+	return l
+}
+
+// rigSettler 는 rig 의 서버 · 지문으로 지은 이 대화(chatCC)의 정산자다(능력 표지 다 켬).
+func rigSettler(r *chatRig) *settler {
+	return &settler{a: newApp(envOf(r.env()), quietLogger(), r.cwd, strings.NewReader("")), state: r.state, server: agentTestServer, endpoint: r.endpoint(),
+		own: chatCC, now: time.Now, caps: chatCaps{Asks: true, ActBinding: true, Deliveries: true, ChatAnswers: true, ActAskHash: true}}
+}
+
+// 잠금을 잃은 정산자(낡은 잠금 걷기가 제자리로 못 되돌린 틈에 남이 새로 쥠)는 결과도 시도 셈도 보낸 본문도 적지 않는다. 원장에 안 가는 결과
+// (none - 시도 셈 없이 정해진다)도 적지 않는다(settleLocked 의 마지막 대조).
+func TestSettlerThatLostTheLockWritesNothing(t *testing.T) {
+	r := newChatRig(t)
+	seq := agedAnswer(t, r)
+	d, err := turnDir(r.state, agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	l := lostLock(t, d, seq)
+	s := rigSettler(r)
+	if _, _, ok := s.nextTry(d, seq, l); ok {
+		t.Fatal("잠금을 잃은 시도 셈이 보내도 된다고 했다")
+	}
 	if got := s.settleLocked(t.Context(), d, seq, l); got != "" {
 		t.Fatalf("잠금을 잃은 정산 결과 %q", got)
 	}
-	if _, err := d.stat(seq + ".settled.json"); err == nil {
-		t.Fatal("잠금을 잃은 정산자가 결과를 적었다")
-	}
-	if _, err := d.stat(seq + ".try"); err == nil {
-		var try turnTry
-		if readTurnJSON(d, seq+".try", &try) == nil && len(try.Bodies) > 0 {
-			t.Fatal("잠금을 잃은 정산자가 보낸 본문을 적었다")
+	for _, suf := range []string{".settled.json", ".try"} {
+		if _, err := d.stat(seq + suf); err == nil {
+			t.Fatalf("잠금을 잃은 정산자가 %s 를 적었다", suf)
 		}
 	}
 	if n := r.count("POST", "/act"); n != 0 {
 		t.Fatalf("잠금을 잃은 정산자가 /act %d 번", n)
 	}
+	r.prompt("고마워")
+	none := onlySeq(t, r)
+	_ = d.remove(none + ".settled.json") // UPS 가 로컬로 닫은 none 을 미정산으로 되돌린다(정산자가 정할 몫)
+	if out := s.decide(t.Context(), d, readIntake(t, d, none), readEnrich(t, d, none), nil); out.Result != settledNone {
+		t.Fatalf("시험 전제: 「고마워」 = %+v, want none", out)
+	}
+	if got := s.settleLocked(t.Context(), d, none, lostLock(t, d, none)); got != "" {
+		t.Fatalf("잠금을 잃은 정산자의 none 결과 %q", got)
+	}
+	if _, err := d.stat(none + ".settled.json"); err == nil {
+		t.Fatal("잠금을 잃은 정산자가 none 결과를 적었다")
+	}
+}
+
+// readIntake · readEnrich 는 기록 seq 의 접수 · 보강이다.
+func readIntake(t *testing.T, d *privDir, seq string) (rec turnIntake) {
+	t.Helper()
+	if err := readTurnJSON(d, seq+".in.json", &rec); err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+func readEnrich(t *testing.T, d *privDir, seq string) (en turnEnrich) {
+	t.Helper()
+	if err := readTurnJSON(d, seq+".asks.json", &en); err != nil {
+		t.Fatal(err)
+	}
+	return en
 }
 
 // SessionStart 훑기의 기기 단위 문턱: 띄운 지 sweepAge 안이면 다른 창의 SessionStart 는 또 띄우지 않는다.
@@ -210,6 +254,59 @@ func TestSessionStartSweepHasAMachineThreshold(t *testing.T) {
 	}
 	if !sweepMarkDue(state, agentTestServer, now.Add(sweepAge+time.Second)) {
 		t.Fatal("문턱 뒤의 훑기를 막았다")
+	}
+}
+
+// SessionStart 의 훑기 자식은 기기 단위 문턱(sweepMarkDue)을 지난다: 밀린 기록이 있어도 문턱 안의 두 번째 SessionStart 는 또 띄우지 않는다.
+func TestSessionStartSweepIsWiredToTheThreshold(t *testing.T) {
+	r := newChatRig(t)
+	agedAnswer(t, r)
+	var sweeps int
+	prev := settleSpawn
+	settleSpawn = func(args []string, dir string) error {
+		if slices.Contains(args, "--sweep") {
+			sweeps++
+		}
+		return nil
+	}
+	defer func() { settleSpawn = prev }()
+	a := newApp(envOf(r.env()), quietLogger(), r.cwd, strings.NewReader(""))
+	a.harness = model.HarnessClaude
+	a.startSweep(r.cwd)
+	a.startSweep(r.cwd)
+	if sweeps != 1 {
+		t.Fatalf("SessionStart 두 번에 훑기 자식 %d 번 - 문턱 안에서는 하나여야 한다", sweeps)
+	}
+}
+
+// 물음 지문 대조 표지(act_ask_hash)가 없는 서버(그 칸을 모르는 판)에는 채팅 답을 안 쓴다(/act 0 - 옛 물음에 한 답을 못 가른다). 캐시된
+// 능력 표지는 capsTTL 안에서만 쓴다(넘으면 /healthz 를 다시 잰다 - 서버를 내린 뒤 옛 표지로 쓰지 않게).
+func TestChatAnswersNeedTheAskHashMark(t *testing.T) {
+	r := newChatRig(t)
+	r.hz = `{"ok":true,"asks":true,"act_binding":true,"deliveries":true,"chat_answers":true}`
+	r.prompt("q1 A안")
+	for range r.spawned {
+		r.settleLast()
+	}
+	if n := r.count("POST", "/act"); n != 0 {
+		t.Fatalf("물음 지문 표지 없는 서버에 /act %d 번", n)
+	}
+	root, err := turnRoot(r.state, agentTestServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.close()
+	now := time.Now()
+	all := chatCaps{Asks: true, ActBinding: true, Deliveries: true, ChatAnswers: true, ActAskHash: true}
+	for _, c := range []struct {
+		at   time.Time
+		want bool
+	}{{now.Add(-capsTTL + time.Minute), true}, {now.Add(-capsTTL - time.Minute), false}} {
+		all.At = c.at.UTC()
+		_ = writeTurnJSON(root, "caps.json", all)
+		if _, ok := readCaps(root, now); ok != c.want {
+			t.Fatalf("%v 전에 잰 능력 표지의 캐시 = %v, want %v", now.Sub(c.at).Round(time.Minute), ok, c.want)
+		}
 	}
 }
 
@@ -276,28 +373,218 @@ func TestDeliveryReportKeepsTheMarkerCursor(t *testing.T) {
 	}
 }
 
-// 남의 대화를 훑다 받은 전달 보고의 403 · 404 는 출력 시도 기록을 지우지도 그 대화의 전달을 끄지도 않는다(그 대화 몫으로 남긴다).
-func TestForeignDeliveryRefusalLeavesTheRecord(t *testing.T) {
+// plantEmit 은 대화 chatCC 폴더에 보드 답 id 의 출력 시도 기록 하나를 둔다: 처음 실은 접수는 first 때, reported 면 그 출력 시도는 이미
+// 보고했다. 대화 기록(r.transcript)이 있으면 커서를 그 끝에 둔다(표지가 안 오는 「막힌」 기록 - 다시 찾아도 바뀔 것이 없다). 색인 줄을 낸다.
+func plantEmit(t *testing.T, r *chatRig, id string, first time.Time, reported bool) openRef {
+	t.Helper()
+	d, err := turnDir(r.state, agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	seq := fmt.Sprintf("%019d-%08x", first.UnixNano(), 1)
+	e := emitRecord{V: turnRecordV, ID: id, Project: "testproj", Item: "q9", Session: rigSession(chatCC), SessionCC: chatCC, Endpoint: r.endpoint(),
+		Transcript: r.transcript, Seqs: []string{seq}}
+	if fi, err := os.Stat(r.transcript); err == nil {
+		e.From, e.Cursor = fi.Size(), fi.Size()
+	}
+	if reported {
+		e.Reported = []string{seq}
+	}
+	if err := writeTurnJSON(d, id+".emit", e); err != nil {
+		t.Fatal(err)
+	}
+	return openRef{CC: chatCC, Seq: seq, Emit: id}
+}
+
+// deliveryReports 는 받은 전달 보고(출력 시도 · 수령) 수다.
+func (r *chatRig) deliveryReports() int {
+	return r.count("POST", "/emitted") + r.count("POST", "/received")
+}
+
+// indexFirst 는 정산 색인을 refs 다음 접수 seq 한 줄로 다시 쓴다(막힌 줄이 접수보다 앞에 선다).
+func indexFirst(t *testing.T, r *chatRig, refs []openRef, seq string) {
+	t.Helper()
+	root, err := turnRoot(r.state, agentTestServer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.close()
+	if err := writeTurnJSON(root, openIndexFile, openIndex{V: turnRecordV, Open: append(refs, openRef{CC: chatCC, Seq: seq})}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 훑기 상한 sweepMax 는 실제 네트워크 보고만 센다: 다 보고하고 수령 표지만 기다리는(보낼 것 없는) 출력 시도 기록이 상한보다 많이 색인 앞에
+// 서도 그 뒤 밀린 접수가 같은 훑기에서 정산된다. 바뀐 것이 없는 출력 시도 기록은 다시 쓰지 않는다(수정 시각이 그대로 - 다시 쓰면 묵은
+// 기록 · 잠잠한 대화 폴더의 가지치기를 피한다).
+func TestStuckEmitsDoNotStarveTheSweep(t *testing.T) {
+	r := newChatRig(t)
+	r.transcript = filepath.Join(t.TempDir(), "t.jsonl")
+	if err := os.WriteFile(r.transcript, []byte(`{"type":"user"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seq := agedAnswer(t, r)
+	var refs []openRef
+	old := time.Now().Add(-time.Hour)
+	for i := 0; i < sweepMax+2; i++ {
+		refs = append(refs, plantEmit(t, r, fmt.Sprintf("%012x", i+1), time.Now().Add(-time.Hour), true))
+		_ = os.Chtimes(filepath.Join(r.ccDir(), refs[i].Emit+".emit"), old, old)
+	}
+	indexFirst(t, r, refs, seq)
+	r.sweepHere()
+	if n := r.count("POST", "/act"); n != 1 || readSettled(t, r.ccDir(), seq).Result != settledWritten {
+		t.Fatalf("막힌 출력 시도 %d 개 뒤 접수의 /act %d 번 · 정산 %+v - 보낼 것 없는 줄이 훑기 상한을 먹었다", len(refs), n,
+			readSettled(t, r.ccDir(), seq))
+	}
+	if n := r.deliveryReports(); n != 0 {
+		t.Fatalf("보낼 것 없는 출력 시도에 전달 보고 %d 번", n)
+	}
+	for _, o := range refs {
+		if fi, err := os.Stat(filepath.Join(r.ccDir(), o.Emit+".emit")); err != nil || !fi.ModTime().Equal(old) {
+			t.Fatalf("바뀐 것 없는 출력 시도 %s 를 다시 썼다(%v)", o.Emit, err)
+		}
+	}
+}
+
+// 출력 시도 보고의 403 · 404 는 시도 · 나이 상한이 있다: 거절이 되풀이되는 출력 시도 기록이 훑기 상한만큼 색인 앞에 서도 그 뒤 밀린 접수가
+// 정산된다 - 404 는 emitRefuseMax 번 뒤 기록을 지우고, 403 은 그 대화의 전달을 꺼 다음 훑기가 그 줄을 보내지 않는다(상한에 안 든다).
+func TestRefusedEmitsAreCapped(t *testing.T) {
 	for _, st := range []int{http.StatusForbidden, http.StatusNotFound} {
 		t.Run(fmt.Sprint(st), func(t *testing.T) {
 			r := newChatRig(t)
-			r.deliveries = `[{"id":"0123456789ab","project":"testproj","item":"q9","title":"t","choice":"예","state":"pending","chosen_at":"2026-01-01T00:00:00Z","closes":true}]`
-			r.prompt("고마워")
-			root, _ := turnRoot(r.state, agentTestServer)
-			defer root.close()
-			old := fmt.Sprintf("%019d-%08x", time.Now().Add(-time.Hour).UnixNano(), 1)
-			_ = writeTurnJSON(root, openIndexFile, openIndex{V: turnRecordV, Open: []openRef{{CC: chatCC, Seq: old, Emit: "0123456789ab"}}})
+			seq := agedAnswer(t, r)
+			var refs []openRef
+			for i := 0; i < sweepMax; i++ {
+				refs = append(refs, plantEmit(t, r, fmt.Sprintf("%012x", i+1), time.Now().Add(-time.Hour), false))
+			}
+			indexFirst(t, r, refs, seq)
 			r.delStatus, r.delCode = st, "x"
-			r.runChild(otherChild())
-			if r.count("POST", "/emitted") != 1 {
-				t.Fatalf("출력 시도 보고 %d 번", r.count("POST", "/emitted"))
+			for i := 0; i < emitRefuseMax+1 && r.count("POST", "/act") == 0; i++ {
+				_ = os.Remove(filepath.Join(r.ccDir(), "deliveries.off")) // 끔 TTL 이 지난 뒤의 훑기
+				r.sweepHere()
 			}
-			if _, err := os.Stat(filepath.Join(r.ccDir(), "0123456789ab.emit")); err != nil {
-				t.Fatalf("남의 대화 훑기가 받은 %d 로 출력 시도 기록을 지웠다", st)
+			if n := r.count("POST", "/act"); n != 1 {
+				t.Fatalf("거절되는 출력 시도 %d 개 뒤 접수의 /act %d 번(전달 보고 %d 번)", len(refs), n, r.count("POST", "/emitted"))
 			}
-			if _, err := os.Stat(filepath.Join(r.ccDir(), "deliveries.off")); err == nil {
-				t.Fatalf("남의 대화 훑기가 받은 %d 로 그 대화의 전달을 껐다", st)
+			if got := r.files(".emit"); st == http.StatusNotFound && len(got) != 0 {
+				t.Fatalf("404 상한 뒤에도 출력 시도 기록 %v", got)
 			}
 		})
+	}
+}
+
+// 출력 시도 보고의 403 · 404 는 서버 · 토큰 지문이 같으면 남의 대화 훑기와 그 대화의 자식이 같은 판정이다(보내는 바이트가 같다): 한 번의
+// 거절로는 기록을 지우지 않고(시도 상한 전), 403 이면 그 대화의 전달을 끈다. 첫 실은 접수가 settleRetryAge 를 넘었으면 거절 한 번에 지운다.
+func TestDeliveryRefusalIsTheSameForAnyConversation(t *testing.T) {
+	for _, st := range []int{http.StatusForbidden, http.StatusNotFound} {
+		for _, foreign := range []bool{false, true} {
+			t.Run(fmt.Sprint(st, foreign), func(t *testing.T) {
+				r := newChatRig(t)
+				r.deliveries = `[{"id":"0123456789ab","project":"testproj","item":"q9","title":"t","choice":"예","state":"pending","chosen_at":"2026-01-01T00:00:00Z","closes":true}]`
+				r.delStatus, r.delCode = st, "x"
+				r.prompt("고마워")
+				if foreign {
+					root, _ := turnRoot(r.state, agentTestServer)
+					old := fmt.Sprintf("%019d-%08x", time.Now().Add(-time.Hour).UnixNano(), 1)
+					_ = writeTurnJSON(root, openIndexFile, openIndex{V: turnRecordV, Open: []openRef{{CC: chatCC, Seq: old, Emit: "0123456789ab"}}})
+					root.close()
+					r.runChild(otherChild())
+				} else {
+					r.settleLast()
+				}
+				if r.count("POST", "/emitted") != 1 {
+					t.Fatalf("출력 시도 보고 %d 번", r.count("POST", "/emitted"))
+				}
+				if _, err := os.Stat(filepath.Join(r.ccDir(), "0123456789ab.emit")); err != nil {
+					t.Fatalf("거절 한 번(%d)에 출력 시도 기록을 지웠다", st)
+				}
+				if _, err := os.Stat(filepath.Join(r.ccDir(), "deliveries.off")); (err == nil) != (st == http.StatusForbidden) {
+					t.Fatalf("%d 뒤 그 대화의 전달 끔 = %v - 403 일 때만 끈다", st, err == nil)
+				}
+			})
+		}
+	}
+	r := newChatRig(t)
+	refs := []openRef{plantEmit(t, r, "0123456789ab", time.Now().Add(-settleRetryAge-time.Hour), false)}
+	indexFirst(t, r, refs, refs[0].Seq)
+	r.delStatus, r.delCode = http.StatusNotFound, "x"
+	r.sweepHere()
+	if _, err := os.Stat(filepath.Join(r.ccDir(), "0123456789ab.emit")); err == nil || r.count("POST", "/emitted") != 1 {
+		t.Fatalf("나이 상한을 넘은 출력 시도의 404 뒤 기록이 남았다(보고 %d 번)", r.count("POST", "/emitted"))
+	}
+}
+
+// 출력 시도 기록의 수명은 처음 실은 접수의 시각이다(turnKeepAge): 훑기는 넘은 기록을 보고 없이 지우고 색인 줄을 뺀다. 가지치기도 수정 시각이
+// 아니라 그 시각으로 잰다 - 방금 다시 쓴 묵은 기록은 지우고, 수정 시각만 오래된 새 기록은 남긴다.
+func TestEmitLifetimeIsTheFirstSeq(t *testing.T) {
+	r := newChatRig(t)
+	refs := []openRef{plantEmit(t, r, "0123456789ab", time.Now().Add(-turnKeepAge-time.Hour), false)}
+	indexFirst(t, r, refs, refs[0].Seq)
+	r.sweepHere()
+	if _, err := os.Stat(filepath.Join(r.ccDir(), "0123456789ab.emit")); err == nil || r.deliveryReports() != 0 {
+		t.Fatalf("수명을 넘은 출력 시도를 훑기가 안 지웠다(보고 %d 번)", r.deliveryReports())
+	}
+	root, _ := turnRoot(r.state, agentTestServer)
+	defer root.close()
+	for _, o := range readOpenIndex(root) {
+		if o.Emit != "" {
+			t.Fatalf("지운 출력 시도의 색인 줄이 남았다: %v", o)
+		}
+	}
+	// 전달이 꺼진 대화(403 끔)의 수명 넘은 줄도 훑기가 지운다 - 보고를 안 하는 동안에도 나이는 간다.
+	refs = []openRef{plantEmit(t, r, "00000000000c", time.Now().Add(-turnKeepAge-time.Hour), false)}
+	indexFirst(t, r, refs, refs[0].Seq)
+	d0, err := turnDir(r.state, agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = setTurnOff(d0, "deliveries", "403 x", time.Now())
+	d0.close()
+	r.sweepHere()
+	if _, err := os.Stat(filepath.Join(r.ccDir(), "00000000000c.emit")); err == nil {
+		t.Fatal("전달이 꺼진 대화의 수명 넘은 출력 시도를 훑기가 안 지웠다")
+	}
+	_ = os.Remove(filepath.Join(r.ccDir(), "deliveries.off"))
+	// 그 대화 자식의 보고(reportDeliveries)도 수명 넘은 기록은 보내지 않고 지운다.
+	plantEmit(t, r, "00000000000d", time.Now().Add(-turnKeepAge-time.Hour), false)
+	r.runChild([]string{"hook", "settle", "--background", "--server", agentTestServer, "--cc", chatCC,
+		"--seq", fmt.Sprintf("%019d-%08x", time.Now().UnixNano(), 9), "--harness", "claude"})
+	if _, err := os.Stat(filepath.Join(r.ccDir(), "00000000000d.emit")); err == nil || r.deliveryReports() != 0 {
+		t.Fatalf("그 대화 자식이 수명 넘은 출력 시도를 남겼다(보고 %d 번)", r.deliveryReports())
+	}
+	plantEmit(t, r, "00000000000a", time.Now().Add(-turnKeepAge-time.Hour), false) // 묵었지만 방금 쓴 기록
+	plantEmit(t, r, "00000000000b", time.Now(), false)                             // 새 기록 - 수정 시각만 오래됨
+	stale := time.Now().Add(-turnKeepAge - time.Hour)
+	_ = os.Chtimes(filepath.Join(r.ccDir(), "00000000000b.emit"), stale, stale)
+	d, err := turnDir(r.state, agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	pruneConv(d, time.Now())
+	if _, err := os.Stat(filepath.Join(r.ccDir(), "00000000000a.emit")); err == nil {
+		t.Fatal("가지치기가 수명을 넘은 출력 시도를 수정 시각 때문에 남겼다")
+	}
+	if _, err := os.Stat(filepath.Join(r.ccDir(), "00000000000b.emit")); err != nil {
+		t.Fatal("가지치기가 새 출력 시도를 수정 시각 때문에 지웠다")
+	}
+}
+
+// 출력 시도 보고는 실은 실행과 서버 · 토큰 지문이 같을 때만 보낸다(다른 토큰의 훑기는 그 기록을 안 건드린다).
+func TestEmitReportNeedsTheSameEndpoint(t *testing.T) {
+	r := newChatRig(t)
+	refs := []openRef{plantEmit(t, r, "0123456789ab", time.Now().Add(-time.Hour), false)}
+	indexFirst(t, r, refs, refs[0].Seq)
+	env := r.env()
+	env["FD_TOKEN"] = "fdd_" + strings.Repeat("z", 40)
+	var out, errb bytes.Buffer
+	run([]string{"hook", "settle", "--background", "--server", agentTestServer, "--sweep"}, envOf(env), strings.NewReader(""), &out, &errb)
+	if n := r.count("POST", "/emitted"); n != 0 {
+		t.Fatalf("다른 토큰의 훑기가 출력 시도를 %d 번 보고했다", n)
+	}
+	r.sweepHere()
+	if n := r.count("POST", "/emitted"); n != 1 {
+		t.Fatalf("같은 지문의 훑기 보고 %d 번", n)
 	}
 }

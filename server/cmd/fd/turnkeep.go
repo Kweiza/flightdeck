@@ -414,6 +414,9 @@ func pruneConv(d *privDir, now time.Time) int {
 			continue
 		}
 		age := now.Sub(fi.ModTime())
+		if strings.HasSuffix(n, ".emit") {
+			age = emitAge(d, n, age, now)
+		}
 		switch {
 		case strings.HasPrefix(n, "s-") || strings.Contains(n, ".lock.gone-") || strings.Contains(n, ".tmp-"):
 			if age >= turnScrapAge {
@@ -434,6 +437,19 @@ func pruneConv(d *privDir, now time.Time) int {
 		}
 	}
 	return left
+}
+
+// emitAge 는 출력 시도 기록 name 의 나이다: 처음 실은 접수의 시각부터(emitBorn - 보고 · 커서가 다시 써 수정 시각은 나이가 아니다). 못 읽거나
+// 실은 접수가 없는 기록은 수정 시각의 나이 byMtime 이다(그런 기록은 아무도 다시 쓰지 않는다).
+func emitAge(d *privDir, name string, byMtime time.Duration, now time.Time) time.Duration {
+	var e emitRecord
+	if readTurnJSON(d, name, &e) != nil {
+		return byMtime
+	}
+	if born, ok := emitBorn(e); ok {
+		return now.Sub(born)
+	}
+	return byMtime
 }
 
 // recordSeqOf 는 접수 번호에 딸린 파일 이름(<seq><꼬리>)의 번호다.

@@ -73,7 +73,8 @@ func isHexDigit(c rune) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= '
 // emitRecord 는 보드 답 하나의 출력 시도 기록이다. Seqs 는 실은 접수 번호, Reported 는 원장에 출력 시도로 보고한 번호, Transcript · From 은
 // 표지를 찾을 대화 기록과 처음 실은 때의 크기(그 앞에는 표지가 있을 수 없다), Cursor 는 표지를 못 찾고 다 읽은 자리(다음 찾기는 거기서 -
 // 대화 기록이 markerScanMax 보다 자라도 같은 앞부분만 되풀이해 읽지 않는다), Session · SessionCC 는 보고할 대화, Endpoint 는 실은 실행의
-// 서버 · 토큰 지문(endpointPrint - 같은 지문의 실행만 보고한다)이다.
+// 서버 · 토큰 지문(endpointPrint - 같은 지문의 실행만 보고한다), Refused 는 받은 403 · 404 수(emitRefuseMax 에서 지운다)다. 기록의 나이는
+// 처음 실은 접수(Seqs[0])의 시각이다 - 수정 시각은 보고 · 커서가 다시 써서 나이가 아니다.
 type emitRecord struct {
 	V          int      `json:"v"`
 	ID         string   `json:"id"`
@@ -87,6 +88,26 @@ type emitRecord struct {
 	Cursor     int64    `json:"cursor,omitempty"`
 	Seqs       []string `json:"seqs"`
 	Reported   []string `json:"reported,omitempty"`
+	Refused    int      `json:"refused,omitempty"`
+}
+
+// emitRefuseMax 는 출력 시도 기록 하나가 받는 전달 보고 403 · 404 의 상한이다(넘으면 기록을 지운다 - 거절이 되풀이되는 줄이 훑기를 영영
+// 먹지 않게). 403 은 그 대화의 전달을 turnOffTTL 동안 끄므로 상한까지 몇 시간이 걸린다. 처음 실은 접수 뒤 settleRetryAge 가 지난 줄은 거절
+// 한 번에 지운다(나이 상한 - 옛 판이 다시 써 Refused 를 잃어도 선다).
+const emitRefuseMax = 3
+
+// emitBorn 은 출력 시도 기록의 나이를 잴 시각(처음 실은 접수의 시각)이다. 실은 접수가 없으면 거짓이다.
+func emitBorn(e emitRecord) (time.Time, bool) {
+	if len(e.Seqs) == 0 || !turnSeqShape(e.Seqs[0]) {
+		return time.Time{}, false
+	}
+	return turnSeqTime(e.Seqs[0]), true
+}
+
+// emitExpired 는 출력 시도 기록이 수명(turnKeepAge - 처음 실은 접수부터)을 넘었나다. 순수 함수다.
+func emitExpired(e emitRecord, now time.Time) bool {
+	born, ok := emitBorn(e)
+	return ok && now.Sub(born) >= turnKeepAge
 }
 
 // recordEmits 는 이번 UPS(접수 seq)가 실을 보드 답의 출력 시도를 적는다(주입 **전** - 출력 시도의 기록이다). 폴더 잠금 아래 읽고-고쳐-쓴다.
@@ -241,8 +262,9 @@ type deliveryReport struct {
 }
 
 // reportDeliveries 는 대화 폴더 d 의 출력 시도 기록을 원장에 보고한다: 보고 안 한 출력 시도마다 emitted(요청마다 따로 멱등 키), 그다음
-// 대화 기록에 표지가 보이면 received(receipt transcript). 끝난 줄(받음 · 닫힘 · 덮임 · 없음)이면 그 기록을 지운다. 전달 보고(POST)의
-// 403 이면 그 대화의 전달을 turnOffTTL 동안 끈다(deliveries.off). 미도달 · 5xx 는 기록을 그대로 두고 다음 자식이 잇는다.
+// 대화 기록에 표지가 보이면 received(receipt transcript). 끝난 줄(받음 · 닫힘 · 덮임)이면 그 기록을 지운다. 전달 보고(POST)의 403 이면
+// 그 대화의 전달을 turnOffTTL 동안 끈다(deliveries.off). 403 · 404 는 시도 · 나이 상한(refuseEmit), 미도달 · 5xx 는 기록을 그대로 두고 다음
+// 자식이 잇는다.
 func (s *settler) reportDeliveries(ctx context.Context, d *privDir) {
 	names, err := d.names()
 	if err != nil {
@@ -258,37 +280,44 @@ func (s *settler) reportDeliveries(ctx context.Context, d *privDir) {
 }
 
 // reportDelivery 는 출력 시도 기록 하나를 보고한다(reportDeliveries). 실은 실행과 서버 · 토큰 지문이 다르면 보내지 않는다(그 지문의 실행이
-// 잇는다). 다른 대화의 훑기(foreign)가 받은 403 · 404 는 그 기록을 닫지도 그 대화의 전달을 끄지도 않는다 - 그 대화 몫으로 남긴다.
-func (s *settler) reportDelivery(ctx context.Context, d *privDir, id string) {
+// 잇는다). 수명(emitExpired)을 넘은 기록은 보내지 않고 지운다. 받은 403 · 404 는 보내는 대화와 무관하게 같은 판정이다(지문이 같으면 보내는
+// 바이트가 같다 - refuseEmit). 바뀐 것이 없으면 기록을 다시 쓰지 않는다(updateEmit). 실제로 전달 보고를 보냈으면 참이다(훑기 상한에 든다).
+func (s *settler) reportDelivery(ctx context.Context, d *privDir, id string) (sent bool) {
 	var e emitRecord
 	if err := readTurnJSON(d, id+".emit", &e); err != nil || e.Session == "" || e.SessionCC == "" || e.Endpoint != s.endpoint {
-		return
+		return false
 	}
-	foreign := e.SessionCC != s.own
+	if emitExpired(e, s.now()) {
+		_ = d.remove(id + ".emit")
+		return false
+	}
 	body := deliveryReport{SessionID: e.Session, SessionCC: e.SessionCC}
 	tag := deliveryKeyTag(e.Session, e.SessionCC)
+	reported := slices.Clone(e.Reported)
 	for _, seq := range e.Seqs {
-		if slices.Contains(e.Reported, seq) {
+		if slices.Contains(reported, seq) {
 			continue
 		}
-		res, code := s.postDelivery(ctx, d, id, "emitted", "fd-emit-"+id+"-"+seq+"-"+tag, body, foreign)
+		res, code := s.postDelivery(ctx, d, id, "emitted", "fd-emit-"+id+"-"+seq+"-"+tag, body)
+		sent = true
 		switch code {
 		case deliveryDone:
 			_ = d.remove(id + ".emit")
 			return
 		case deliveryRetry:
+			_ = s.updateEmit(d, id, reported, 0, 0)
+			return
+		case deliveryRefused:
+			s.refuseEmit(d, id, e, reported)
 			return
 		}
-		e.Reported = append(e.Reported, seq)
+		reported = append(reported, seq)
 		if res != nil && !judge.DeliveryOpen(res.Delivery.State) {
 			_ = d.remove(id + ".emit")
 			return
 		}
 	}
-	if err := s.updateEmit(d, id, e.Reported, 0); err != nil {
-		return
-	}
-	if e.Transcript == "" {
+	if err := s.updateEmit(d, id, reported, 0, 0); err != nil || e.Transcript == "" {
 		return
 	}
 	found, next, err := findDeliveryMarkers(ctx, e.Transcript, max(e.From, e.Cursor), []string{id})
@@ -296,13 +325,30 @@ func (s *settler) reportDelivery(ctx context.Context, d *privDir, id string) {
 		return
 	}
 	if !found[id] {
-		_ = s.updateEmit(d, id, e.Reported, next)
+		_ = s.updateEmit(d, id, reported, next, 0)
 		return
 	}
 	body.Receipt = judge.ReceiptTranscript
-	if _, code := s.postDelivery(ctx, d, id, "received", "fd-recv-"+id+"-"+tag, body, foreign); code != deliveryRetry {
+	_, code := s.postDelivery(ctx, d, id, "received", "fd-recv-"+id+"-"+tag, body)
+	switch code {
+	case deliveryRetry:
+	case deliveryRefused:
+		s.refuseEmit(d, id, e, reported)
+	default:
 		_ = d.remove(id + ".emit")
 	}
+	return true
+}
+
+// refuseEmit 은 출력 시도 기록 e 가 받은 403 · 404 하나를 센다: 상한 emitRefuseMax 에 닿았거나 처음 실은 접수 뒤 settleRetryAge 가 지났으면
+// 기록을 지우고, 아니면 거절 수를 더해 적는다(다음 보고가 다시 해 본다 - 증명이 잠깐 안 선 대화).
+func (s *settler) refuseEmit(d *privDir, id string, e emitRecord, reported []string) {
+	born, ok := emitBorn(e)
+	if e.Refused+1 >= emitRefuseMax || !ok || s.now().Sub(born) > settleRetryAge {
+		_ = d.remove(id + ".emit")
+		return
+	}
+	_ = s.updateEmit(d, id, reported, 0, 1)
 }
 
 // deliveryKeyTag 는 전달 보고 멱등 키의 대화 몫이다(보고하는 (session, session_cc) 의 지문 앞 8자). 키는 본문과 짝이다 - 같은 줄을 /clear ·
@@ -312,30 +358,37 @@ func deliveryKeyTag(session, cc string) string {
 	return hex.EncodeToString(sum[:])[:8]
 }
 
-// updateEmit 는 보고한 출력 시도 번호와 표지 찾기 커서(cursor - 0 이면 그대로, 앞으로만 옮긴다)를 폴더 잠금 아래 기록에 옮긴다(그사이 UPS 가
-// 더한 번호를 잃지 않게 다시 읽는다).
-func (s *settler) updateEmit(d *privDir, id string, reported []string, cursor int64) error {
+// updateEmit 는 보고한 출력 시도 번호 · 표지 찾기 커서(cursor - 앞으로만 옮긴다) · 거절 수(refused 만큼 더한다)를 폴더 잠금 아래 기록에
+// 옮긴다(그사이 UPS 가 더한 번호를 잃지 않게 다시 읽는다). 바뀐 것이 없으면 쓰지 않는다 - 되풀이 보고가 기록과 대화 폴더의 수정 시각을
+// 새로 하면 잠잠한 대화 폴더의 가지치기(pruneIdle)가 영영 그 폴더를 건너뛴다.
+func (s *settler) updateEmit(d *privDir, id string, reported []string, cursor int64, refused int) error {
 	return withDirLock(d, turnLockWait, func() error {
 		var e emitRecord
 		if err := readTurnJSON(d, id+".emit", &e); err != nil {
 			return err
 		}
+		if slices.Equal(e.Reported, reported) && cursor <= e.Cursor && refused == 0 {
+			return nil
+		}
 		e.Reported = reported
 		e.Cursor = max(e.Cursor, cursor)
+		e.Refused += refused
 		return writeTurnJSON(d, id+".emit", e)
 	})
 }
 
 // 전달 보고 한 번의 갈래다.
 const (
-	deliveryOK    = iota // 받았다(응답의 상태를 본다)
-	deliveryDone         // 그 줄은 끝났다(덮임 409 · 없음 404 · 403 끔) - 기록을 지운다
-	deliveryRetry        // 결과 모름(미도달 · 5xx · 모르는 응답 · 같은 키의 다른 요청) 또는 다른 대화가 훑다 받은 403 · 404 - 기록을 둔다
+	deliveryOK      = iota // 받았다(응답의 상태를 본다)
+	deliveryDone           // 그 줄은 끝났다(덮임 409) - 기록을 지운다
+	deliveryRetry          // 결과 모름(미도달 · 5xx · 모르는 응답 · 같은 키의 다른 요청) - 기록을 둔다
+	deliveryRefused        // 403 · 404 - 시도 · 나이 상한 안이면 기록을 둔다(refuseEmit)
 )
 
-// postDelivery 는 전달 보고 하나를 보낸다(멱등 키 key). foreign 이면(다른 대화의 훑기) 403 · 404 를 그 대화 몫으로 남긴다(끄지도 닫지도
-// 않는다 - 지금 실행의 주체 · 대화가 아니라서 받은 거절일 수 있다).
-func (s *settler) postDelivery(ctx context.Context, d *privDir, id, what, key string, body deliveryReport, foreign bool) (*service.DeliveryResult, int) {
+// postDelivery 는 전달 보고 하나를 보낸다(멱등 키 key). 403 · 404 는 보내는 실행이 그 대화의 자식이든 남의 대화의 훑기든 같은 판정이다 -
+// 실은 실행과 서버 · 토큰 지문이 같아야 보내므로(reportDelivery) 주체 · 본문이 같은 요청이다. 403 이면 그 대화의 전달을 turnOffTTL 동안
+// 끈다(deliveries.off - 끈 대화의 줄은 훑기가 안 보낸다).
+func (s *settler) postDelivery(ctx context.Context, d *privDir, id, what, key string, body deliveryReport) (*service.DeliveryResult, int) {
 	raw, _, err := s.a.cli.do(ctx, http.MethodPost, "/api/v1/deliveries/"+urlPath(id)+"/"+what, body, key)
 	if err == nil {
 		var res service.DeliveryResult
@@ -349,14 +402,14 @@ func (s *settler) postDelivery(ctx context.Context, d *privDir, id, what, key st
 		return nil, deliveryRetry
 	}
 	switch {
-	case foreign && (ae.Status == http.StatusForbidden || ae.Status == http.StatusNotFound):
-		return nil, deliveryRetry
 	case ae.Status == http.StatusForbidden:
 		_ = setTurnOff(d, "deliveries", "403 "+diagCode(ae.Code), s.now())
-		return nil, deliveryDone
+		return nil, deliveryRefused
+	case ae.Status == http.StatusNotFound:
+		return nil, deliveryRefused
 	case ae.Status == http.StatusConflict && ae.Code == service.CodeIdempotencyConflict:
 		return nil, deliveryRetry // 같은 키에 다른 본문이 먼저 섰다 - 써졌는지 모른다
-	case ae.Status == http.StatusNotFound, ae.Status == http.StatusConflict:
+	case ae.Status == http.StatusConflict:
 		return nil, deliveryDone
 	}
 	return nil, deliveryRetry

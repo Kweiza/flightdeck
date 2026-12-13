@@ -104,7 +104,8 @@ type turnTry struct {
 }
 
 // settler 는 정산 한 벌의 재료다: 서버(그 이름의 접수 폴더 묶음), 지금 능력 표지, 이 실행의 서버 · 토큰 지문(endpointPrint - 같은 지문의
-// 기록만 정산 · 보고한다), 이 자식을 띄운 대화(own - 그 밖의 대화 기록은 「남의 대화」다: 받은 403 · 404 로 닫거나 끄지 않는다).
+// 기록만 정산 · 보고한다), 이 자식을 띄운 대화(own - 그 밖의 대화 기록은 「남의 대화」다: 채팅 답 /act 가 받은 403 · 404 로 닫거나 끄지
+// 않는다. 전달 보고의 403 · 404 는 지문이 같으면 대화와 무관하게 같은 판정이다 - delivery.go postDelivery).
 type settler struct {
 	a        *App
 	state    string
@@ -303,7 +304,7 @@ func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en tur
 		case waitPending:
 			return turnSettled{} // 카드 연결 전 - 다음 정산자
 		case waitUnknown:
-			return s.countTry(d, rec.Seq) // 물음을 못 읽음 · 보강을 못 씀 - 시도 수에 넣고 다음 정산자(상한이면 unknown)
+			return s.countTry(d, rec.Seq, l) // 물음을 못 읽음 · 보강을 못 씀 - 시도 수에 넣고 다음 정산자(상한이면 unknown)
 		}
 	}
 	acts := actsOf(en.Match)
@@ -319,7 +320,7 @@ func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en tur
 	if acts, gone = dropSuperseded(acts, supersededTargets(d, rec.Seq)); len(acts) == 0 {
 		return turnSettled{Result: settledSuperseded, Targets: gone}
 	}
-	try, stop, ok := s.nextTry(d, rec.Seq)
+	try, stop, ok := s.nextTry(d, rec.Seq, l)
 	if !ok {
 		return stop
 	}
@@ -421,8 +422,9 @@ func dropSuperseded(acts []chatAct, gone map[string]bool) ([]chatAct, []settledT
 
 // nextTry 는 기록 seq 의 시도 하나를 센다(<seq>.try 의 N 을 올려 적는다): 보낸 본문을 못 읽으면 unknown(try_unreadable), 시도 상한
 // settleTriesMax · 나이 상한 settleRetryAge 를 넘었으면 unknown(tries) 을 결과로, 세기를 못 적으면 빈 결과(다음 정산자)를 돌려준다 - 셋 다
-// 거짓이다. /act 를 보내기 전과 미룬 판정의 결과 모름(물음을 못 읽음)이 이 한 셈을 쓴다.
-func (s *settler) nextTry(d *privDir, seq string) (turnTry, turnSettled, bool) {
+// 거짓이다. /act 를 보내기 전과 미룬 판정의 결과 모름(물음을 못 읽음)이 이 한 셈을 쓴다. 적기 직전에 잠금 l 이 아직 제 것인지 다시 잰다
+// (잃었으면 적지 않고 빈 결과 - 새로 쥔 정산자의 셈 · 보낸 본문을 덮지 않는다).
+func (s *settler) nextTry(d *privDir, seq string, l *turnLock) (turnTry, turnSettled, bool) {
 	var try turnTry
 	if err := readTurnJSON(d, seq+".try", &try); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return try, turnSettled{Result: settledUnknown, Why: "try_unreadable"}, false // 보낸 본문을 모르면 같은 바이트로 못 보낸다 - 다시 안 보낸다
@@ -431,15 +433,15 @@ func (s *settler) nextTry(d *privDir, seq string) (turnTry, turnSettled, bool) {
 		return try, turnSettled{Result: settledUnknown, Why: "tries"}, false
 	}
 	try.V, try.N = turnRecordV, try.N+1
-	if err := writeTurnJSON(d, seq+".try", try); err != nil {
+	if !l.held() || writeTurnJSON(d, seq+".try", try) != nil {
 		return try, turnSettled{}, false // 시도를 못 세면 보내지 않는다(상한 · 403 을 가를 근거가 없다)
 	}
 	return try, turnSettled{}, true
 }
 
 // countTry 는 보내지 않고 시도 하나만 센다(상한이면 그 결과, 아니면 빈 결과 - 다음 정산자).
-func (s *settler) countTry(d *privDir, seq string) turnSettled {
-	_, stop, _ := s.nextTry(d, seq)
+func (s *settler) countTry(d *privDir, seq string, l *turnLock) turnSettled {
+	_, stop, _ := s.nextTry(d, seq, l)
 	return stop
 }
 
@@ -711,21 +713,28 @@ func (s *settler) sweep(ctx context.Context, skip string) {
 	}
 }
 
-// sweepEmit 은 훑기의 출력 시도 줄 o 하나를 보고한다(전달 보고가 켜졌을 때). .emit 이 없어졌으면(보고가 끝남 · 가지치기) 줄을 뺀다. 보고를
-// 해 봤으면 참이다(훑기 상한 sweepMax 에 든다).
+// sweepEmit 은 훑기의 출력 시도 줄 o 하나를 보고한다(전달 보고가 켜졌을 때). .emit 이 없어졌으면(보고가 끝남 · 가지치기) 줄을 빼고, 수명을
+// 넘었으면(emitExpired - 처음 실은 접수부터 turnKeepAge) 꺼졌어도 기록과 줄을 뺀다. 실제로 전달 보고를 보냈을 때만 참이다(훑기 상한
+// sweepMax 에 든다) - 다 보고하고 수령 표지만 기다리는 줄 · 지문이 다른 줄 · 꺼진 대화의 줄이 상한을 먹으면 그 뒤 밀린 접수가 영영 안 닿는다.
 func (s *settler) sweepEmit(ctx context.Context, d *privDir, o openRef) bool {
-	if _, err := d.stat(o.Emit + ".emit"); errors.Is(err, os.ErrNotExist) {
+	var e emitRecord
+	switch err := readTurnJSON(d, o.Emit+".emit", &e); {
+	case errors.Is(err, os.ErrNotExist):
+		_ = openIndexDropEmit(s.state, s.server, o.CC, o.Emit)
+		return false
+	case err == nil && emitExpired(e, s.now()):
+		_ = d.remove(o.Emit + ".emit")
 		_ = openIndexDropEmit(s.state, s.server, o.CC, o.Emit)
 		return false
 	}
 	if !s.deliveryOn(d) {
 		return false
 	}
-	s.reportDelivery(ctx, d, o.Emit)
+	sent := s.reportDelivery(ctx, d, o.Emit)
 	if _, err := d.stat(o.Emit + ".emit"); errors.Is(err, os.ErrNotExist) {
 		_ = openIndexDropEmit(s.state, s.server, o.CC, o.Emit)
 	}
-	return true
+	return sent
 }
 
 // spawnSettle 은 이번 접수의 정산 자식을 띄운다(기다리지 않는다). 자식은 같은 저장소 자리(dir)에서 떠 같은 서버를 고른다.

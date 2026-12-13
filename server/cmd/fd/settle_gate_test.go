@@ -230,7 +230,9 @@ func (g *gateRig) quiet() {
 	for _, p := range g.pids() {
 		if !processGone(p.pid) {
 			left = append(left, p)
-			_ = syscall.Kill(p.pid, syscall.SIGKILL)
+			if p.sameProcess() { // 끝난 뒤 pid 가 남에게 다시 쓰였으면 끄지 않는다
+				_ = syscall.Kill(p.pid, syscall.SIGKILL)
+			}
 		}
 	}
 	g.t.Fatalf("끝나지 않은 프로세스 %d 개: %v", len(left), left)
@@ -427,6 +429,9 @@ func TestGateG1KilledAtTheActIsResentWithTheSameBytes(t *testing.T) {
 	child := g.childPid("--seq")
 	g.waitHit("POST /act")
 	g.kill(child)
+	g.mu.Lock()
+	g.viewRev = 9 // 카드 개정이 오른 뒤의 재시도 - 본문을 다시 지으면 expected_rev 가 달라 바이트가 갈린다
+	g.mu.Unlock()
 	g.release("POST /act")
 	g.quiet()
 	if got := g.files(".settled.json"); len(got) != 1 { // 「골라 줘」 none 뿐

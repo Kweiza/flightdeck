@@ -183,9 +183,11 @@ var (
 	secretFieldRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])((?:` + strings.Join(secretFieldWords, "|") +
 		`)(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)((?:bearer|basic|token)[ \t]+)?[^\s•]+`)
 	// jsonKeyRE 는 따옴표로 감싼 JSON · 사전 키 + `:` 다(붙여 넣은 JSON - {"password":"…"} · {'secret': '…'} · 문자열 안 JSON 의
-	// {\"password\":\"…\"}). 비밀 키인지는 secretJSONKey 가, 값의 끝은 jsonValueEnd 가 가른다. 키 길이에 상한을 두지 않는다 - 상한을 넘는
-	// 긴 키(「…_password」)의 값이 가림을 피했다(RE2 라 길이와 무관하게 선형이다).
-	jsonKeyRE = regexp.MustCompile(`(\\?["'])([A-Za-z0-9_\-]+)\\?["'][ \t]*:[ \t]*`)
+	// {\"password\":\"…\"} · 두 겹 이상 이스케이프한 {\\\"password\\\":…}). 따옴표 앞 백슬래시는 몇 개든 받고(값의 겹수는 jsonValueEnd 가
+	// 값의 여는 따옴표로 센다 - 키 따옴표가 어긋난 꼴은 넘치게 가리는 쪽이다), 키 글자는 영숫자 · `_` · `-` · `.` 와 낱말 사이 공백
+	// 하나씩이다(「spring.datasource.password」 · 「db password」). 비밀 키인지는 secretJSONKey 가, 값의 끝은 jsonValueEnd 가 가른다. 키 길이에 상한을 두지 않는다 - 상한을 넘는 긴
+	// 키(「…_password」)의 값이 가림을 피했다(RE2 라 길이와 무관하게 선형이다).
+	jsonKeyRE = regexp.MustCompile(`\\*["']([A-Za-z0-9_.\-]+(?: [A-Za-z0-9_.\-]+)*)\\*["'][ \t]*:[ \t]*`)
 	// bearerRE 는 비밀 낱말 없이 쓴 인증 머리 값(「Bearer <값>」)이다.
 	bearerRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(bearer|basic)[ \t]+[^\s•]+`)
 	// urlUserinfoRE 는 주소의 사용자 정보 비밀번호(scheme://사용자:비밀번호@호스트)다. 사용자 이름 · 호스트는 남긴다.
@@ -229,9 +231,9 @@ func RedactSecrets(s string) string {
 }
 
 // redactJSONSecrets 는 따옴표로 감싼 비밀 키(secretJSONKey)의 JSON · 사전 값을 가린다. 키 · 따옴표 꼴은 남기고 값만 SecretMask 로 둔다:
-// 따옴표 값은 닫는 따옴표까지(공백 · 이스케이프한 따옴표 포함, 줄은 넘지 않고 안 닫혔으면 줄 끝까지), 문자열 안 JSON 의 \" 값은 다음 \"
-// 까지, 맨 값은 `,` · `}` · `]` · 공백 앞까지. 값이 객체 · 배열(「{」 · 「[」)이면 가리지 않고 그 안의 키를 이어서 본다. 비밀 키가 아닌 키의
-// 값도 건너뛰지 않는다 - 「"body":"{\"password\":\"…\"}"」처럼 문자열 값 안에 비밀 키가 있다. 순수 함수다.
+// 따옴표 값은 같은 겹수의 닫는 따옴표까지(공백 · 이스케이프한 따옴표 포함, 줄은 넘지 않고 안 닫혔으면 줄 끝까지, 감싼 바깥 문자열이 먼저
+// 닫히면 거기까지), 맨 값은 `,` · `}` · `]` · 공백 · 따옴표 앞까지. 값이 객체 · 배열(「{」 · 「[」)이면 가리지 않고 그 안의 키를 이어서
+// 본다. 비밀 키가 아닌 키의 값도 건너뛰지 않는다 - 「"body":"{\"password\":\"…\"}"」처럼 문자열 값 안에 비밀 키가 있다. 순수 함수다.
 func redactJSONSecrets(s string) string {
 	var b strings.Builder
 	at := 0
@@ -240,10 +242,11 @@ func redactJSONSecrets(s string) string {
 		if m == nil {
 			break
 		}
-		head := at + m[1]
+		base := at
+		head := base + m[1]
 		b.WriteString(s[at:head])
 		at = head
-		if !secretJSONKey(s[at-m[1]+m[4] : at-m[1]+m[5]]) {
+		if !secretJSONKey(s[base+m[2] : base+m[3]]) {
 			continue
 		}
 		if open, closed, end, ok := jsonValueEnd(s[at:]); ok {
@@ -255,66 +258,78 @@ func redactJSONSecrets(s string) string {
 	return b.String()
 }
 
+// escapeDepth 는 따옴표 앞 백슬래시 n 개가 나타내는 이스케이프 겹수다: 한 겹 풀 때마다 n 이 홀수면 그 따옴표는 글자로 남고 백슬래시는
+// (n-1)/2 개가 된다 - 짝수가 될 때까지 센 수다(0 → 0, 1 → 1, 3 → 2, 7 → 3, 2 → 0: 이스케이프한 백슬래시 뒤의 맨 따옴표). 순수 함수다.
+func escapeDepth(n int) int {
+	d := 0
+	for n%2 == 1 {
+		d, n = d+1, (n-1)/2
+	}
+	return d
+}
+
 // jsonValueEnd 는 키 뒤 글 v 의 값 덩이다: 여는 따옴표 · 닫는 따옴표(맨 값 · 안 닫힌 값은 빈 글)와 값이 끝나는 자리. 객체 · 배열 · 빈
-// 값이면 거짓이다.
+// 값이면 거짓이다. 따옴표 값의 겹수는 여는 따옴표 앞 백슬래시 수로 센다(escapeDepth) - 닫는 따옴표도 같은 겹수여야 한다.
 func jsonValueEnd(v string) (string, string, int, bool) {
-	q := ""
+	k := len(v) - len(strings.TrimLeft(v, "\\"))
 	switch {
-	case strings.HasPrefix(v, `\"`):
-		q = `\"`
-	case strings.HasPrefix(v, `"`), strings.HasPrefix(v, "'"):
-		q = v[:1]
+	case k < len(v) && v[k] == '"':
+		return quotedValueEnd(v, k, '"', escapeDepth(k))
+	case k < len(v) && v[k] == '\'':
+		return quotedValueEnd(v, k, '\'', 0)
 	case v == "" || strings.ContainsAny(v[:1], "{[ \t\r\n,}]•"):
 		return "", "", 0, false
 	}
-	if q == "" {
-		end := strings.IndexFunc(v, func(r rune) bool { return strings.ContainsRune(" \t\r\n,}]•\"'", r) })
-		if end < 0 {
-			end = len(v)
+	for i := 1; i < len(v); i++ {
+		if strings.ContainsRune(" \t\r\n,}]•\"'", rune(v[i])) {
+			return "", "", i, true
 		}
-		return "", "", end, true
-	}
-	if q == `\"` {
-		return embeddedValueEnd(v)
-	}
-	for i := len(q); i < len(v); i++ {
-		switch {
-		case v[i] == '\n':
-			return q, "", i, true // 안 닫힌 값 - 줄 끝까지(모자라게보다 넘치게)
-		case strings.HasPrefix(v[i:], q):
-			return q, q, i + len(q), true
-		case v[i] == '\\':
-			i++ // 이스케이프한 글자 하나를 건너뛴다
+		if v[i] == '\\' { // 백슬래시 묶음 뒤 따옴표는 감싼 바깥 문자열의 따옴표다(\" - 맨 값의 끝). 경로 같은 맨 백슬래시는 값 안이다
+			j := i + len(v[i:]) - len(strings.TrimLeft(v[i:], "\\"))
+			if j < len(v) && v[j] == '"' {
+				return "", "", i, true
+			}
+			i = j - 1
 		}
 	}
-	return q, "", len(v), true
+	return "", "", len(v), true
 }
 
-// embeddedValueEnd 는 문자열 안 JSON 의 값(\" 로 연 값 - 바깥 JSON 문자열에 한 번 더 이스케이프된 안쪽 JSON)의 끝이다. 따옴표마다 바로 앞
-// 백슬래시 수 n 으로 가른다: 바깥을 한 겹 풀면 백슬래시 n/2 개(내림)와, n 이 홀수면 글자 「"」가 남는다. n 이 짝수면 그 따옴표는 바깥
-// 문자열을 닫는다(값은 거기까지 - 닫는 꼴 없이). n 이 홀수면 안쪽에 남은 백슬래시 (n-1)/2 개가 짝수일 때만 안쪽 값을 닫고(n = 1 · 5 · 9 …),
-// 홀수면 안쪽에서 이스케이프한 따옴표다(n = 3 · 7 …) - 한 칸씩 건너뛰면 「\\\"」(안쪽의 \")에서 값을 닫아 뒤 글자가 드러났다. 줄은 넘지
-// 않는다(안 닫혔으면 줄 끝까지 - 모자라게보다 넘치게). 순수 함수다.
-func embeddedValueEnd(v string) (string, string, int, bool) {
-	const q = `\"`
-	for i := len(q); i < len(v); i++ {
+// quotedValueEnd 는 v[:open+1] 이 여는 따옴표 q(앞 백슬래시 open 개 - 겹수 d)인 값의 끝이다. 따옴표 q 마다 바로 앞 백슬래시 수 n 을 한 겹씩
+// 푼다: 겹수 d 에 닿기 전에 n 이 짝수가 되면 그 따옴표는 이 값을 감싼 바깥 문자열을 닫는다(값은 그 백슬래시 앞까지 - 닫는 꼴 없이). d 겹을
+// 다 푼 뒤 n 이 짝수면 이 값을 닫고(앞 백슬래시는 값 안의 이스케이프한 백슬래시다 - 가림에 든다), 홀수면 값 안에서 이스케이프한 따옴표다.
+// 한 칸씩 건너뛰면 「\\\"」(안쪽의 \")에서 값을 닫아 뒤 글자가 드러났다. 줄은 넘지 않는다(안 닫혔으면 줄 끝까지 - 모자라게보다 넘치게).
+// 순수 함수다.
+func quotedValueEnd(v string, open int, q byte, d int) (string, string, int, bool) {
+	opener := v[:open+1]
+	for i := open + 1; i < len(v); i++ {
 		switch v[i] {
 		case '\n':
-			return q, "", i, true
-		case '"':
-			n := 0
-			for j := i - 1; j >= len(q) && v[j] == '\\'; j-- {
-				n++
+			return opener, "", i, true
+		case q:
+			raw := countBackslashes(v, open, i)
+			n := raw
+			for lvl := 0; lvl < d; lvl++ {
+				if n%2 == 0 {
+					return opener, "", i - raw, true // 감싼 바깥 문자열이 먼저 닫힌다
+				}
+				n = (n - 1) / 2
 			}
-			switch {
-			case n%2 == 0:
-				return q, "", i - n, true // 바깥 문자열이 닫힌다
-			case (n-1)/2%2 == 0:
-				return q, q, i + 1, true // 앞 백슬래시 (n-1) 개는 안쪽 값의 이스케이프한 백슬래시다 - 가림에 든다
+			if n%2 == 0 {
+				return opener, opener, i + 1, true
 			}
 		}
 	}
-	return q, "", len(v), true
+	return opener, "", len(v), true
+}
+
+// countBackslashes 는 v[i] 바로 앞(open 뒤)에 이어진 백슬래시 수다.
+func countBackslashes(v string, open, i int) int {
+	n := 0
+	for j := i - 1; j > open && v[j] == '\\'; j-- {
+		n++
+	}
+	return n
 }
 
 // secretJSONKey 는 JSON 키 이름 key 가 비밀 키인가다: `_` · `-` · 카멜 꼴 경계로 가른 마디 가운데 비밀 낱말(secretWords)이 있고, 마지막
@@ -333,7 +348,7 @@ func secretJSONKey(key string) bool {
 	rs := []rune(key)
 	for i, r := range rs {
 		switch {
-		case r == '_' || r == '-':
+		case r == '_' || r == '-' || r == '.' || r == ' ':
 			flush()
 			continue
 		case i > 0 && unicode.IsUpper(r) && (unicode.IsLower(rs[i-1]) || unicode.IsDigit(rs[i-1])):
