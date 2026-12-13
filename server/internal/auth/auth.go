@@ -196,10 +196,12 @@ var (
 	// secretFieldRE 는 이름 칸 꼴 비밀 낱말 auth + `:` · `=` + 값 한 낱말이다(「auth=…」).
 	secretFieldRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(` + secretFieldAuth +
 		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)((?:bearer|basic|token)[ \t]+)?([^\s•]+)`)
-	// cookieFieldRE 는 이름 칸 꼴 cookie(Set-Cookie 포함) + `:` · `=` + 값이다. 값은 「a=1; sid=…」처럼 쌍을 잇으므로 줄 끝 · 따옴표 ·
-	// 백슬래시(감싼 문자열의 닫는 \") 앞까지다. 여는 따옴표는 남긴다.
+	// cookieFieldRE 는 이름 칸 꼴 cookie(Set-Cookie 포함) + `:` · `=` + 값이다. 값은 첫 낱말과 그 뒤 「;」로 이은 쿠키 낱말(이름[=값] -
+	// 「a=1; sid=…」 · 「; Path=/; HttpOnly」)까지다: 「;」로 잇지 않은 다음 낱말(「Cookie: sid=… 를 붙였다」의 「를」 ·
+	// 「SESSION_COOKIE_SECURE=true 로 바꾼다」의 「로」)에서 멈추고, 따옴표 · 백슬래시(감싼 문자열의 닫는 \")도 넘지 않는다. 여는
+	// 따옴표는 남긴다.
 	cookieFieldRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(` + secretFieldCookie +
-		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)(["']?)([^\r\n"'\\•]+)`)
+		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)(["']?)([^\s;"'\\•]+(?:[ \t]*;[ \t]*[A-Za-z0-9_.\-]+(?:=[^\s;"'\\•]*)?)*)`)
 	// jsonKeyRE 는 따옴표로 감싼 JSON · 사전 키 + `:` 다(붙여 넣은 JSON - {"password":"…"} · {'secret': '…'} · 문자열 안 JSON 의
 	// {\"password\":\"…\"} · 두 겹 이상 이스케이프한 {\\\"password\\\":…}). 따옴표 앞 백슬래시는 몇 개든 받고(값의 겹수는 jsonValueEnd 가
 	// 값의 여는 따옴표로 센다 - 키 따옴표가 어긋난 꼴은 넘치게 가리는 쪽이다), 키 글자는 영숫자 · `_` · `-` · `.` 와 낱말 사이 공백 · 탭
@@ -255,21 +257,36 @@ func RedactSecrets(s string) string {
 // 이름은 둘째 묶음에서 앞으로 이름 글자(영숫자 · `_` · `-` · `.`)를 이어 붙인 온 이름이다(「CACHE_KEY」 · 「sort_key」 ·
 // 「refresh_token_expires_in」) - 비밀 이름 판정은 JSON 키와 같은 secretJSONKey 하나다(YAML · env · 헤더 꼴도 같은 꼬리 · 머리 표). 순수
 // 함수다.
+//
+// ★ 비밀 이름이 아니라 건너뛴 자리는 그 값을 삼키지 않는다 - 다음 찾기를 그 자리의 구분(셋째 묶음) 끝에서 다시 한다. 「sort_key password
+// hunter2」에서 「sort_key」의 값 낱말로 읽힌 「password」가 다시 이름이 되어 「hunter2」를 가린다. 다시 찾는 자리 바로 앞 글자는 늘 구분
+// 글자(공백 · 탭 · `:` · `=`)라, 그 자리에서 맞는 `^` 는 앞 경계 묶음(영숫자가 아님)과 같은 뜻이다.
 func redactNamed(s string, re *regexp.Regexp) string {
 	var b strings.Builder
-	at := 0
-	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+	at, from := 0, 0
+	for from <= len(s) {
+		m := re.FindStringSubmatchIndex(s[from:])
+		if m == nil {
+			break
+		}
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += from
+			}
+		}
 		name := m[4]
 		for name > 0 && isNameByte(s[name-1]) {
 			name--
 		}
 		if !secretJSONKey(s[name:m[5]]) {
+			from = m[7] // 구분 끝 - 값 자리부터 다시 찾는다
 			continue
 		}
 		val := m[len(m)-2]
 		b.WriteString(s[at:val])
 		b.WriteString(SecretMask)
 		at = m[len(m)-1]
+		from = at
 	}
 	b.WriteString(s[at:])
 	return b.String()

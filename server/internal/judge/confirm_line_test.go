@@ -12,6 +12,7 @@ func TestConfirmShownMatchesTheCore(t *testing.T) {
 	one := []ChatTarget{{Item: "q1", Choice: "A안: 빠른 길"}}
 	two := []ChatTarget{{Item: "q1", Choice: "A안"}, {Item: "q2", Choice: "가"}}
 	l1, l2 := ConfirmLine(tok, one), ConfirmLine(tok, two)
+	under := []ChatTarget{{Item: "_q1_", Choice: "A안"}} // 밑줄로 시작 · 끝나는 카드 id 는 짝 걷기 없이도 맞는다
 	for _, c := range []struct {
 		name    string
 		text    string
@@ -19,6 +20,8 @@ func TestConfirmShownMatchesTheCore(t *testing.T) {
 		want    bool
 	}{
 		{"그대로", l1, one, true},
+		{"밑줄 카드 id 그대로", ConfirmLine(tok, under), under, true},
+		{"밑줄 카드 id 를 걷은 줄", "[fd 확인 #" + tok + "] q1 를 'A안' 로 적을까요?", under, false},
 		{"앞뒤 글", "정리하면 " + l1 + " 이렇게 묻는다.", one, true},
 		{"꼬리 뺌", strings.TrimSuffix(l1, confirmTailOne), one, true},
 		{"꼬리 다 뺌", strings.SplitAfter(l1, confirmAsk)[0], one, true},
@@ -33,6 +36,19 @@ func TestConfirmShownMatchesTheCore(t *testing.T) {
 		{"따옴표 둘 사이 다른 말", "[fd 확인 #" + tok + "] q1 를 'A안: 빠른 길' 또는 'A안: 빠른 길' 로 적을까요?", one, false},
 		{"조사 없음 · 붙여 씀", "[fd 확인 #" + tok + "] q1 'A안: 빠른 길'로 적을까요?", one, true},
 		{"별표 강조", "[fd 확인 #" + tok + "] *q1 를 'A안: 빠른 길' 로 적을까요?", one, true},
+		{"이탤릭 보기", "[fd 확인 #" + tok + "] q1 를 *'A안: 빠른 길'* 로 적을까요?", one, true},
+		{"이탤릭 카드", "[fd 확인 #" + tok + "] *q1* 를 'A안: 빠른 길' 로 적을까요?", one, true},
+		{"이탤릭 둘레 전체", "[fd 확인 #" + tok + "] *q1 를 'A안: 빠른 길' 로* 적을까요?", one, true},
+		{"밑줄 짝 카드", "[fd 확인 #" + tok + "] _q1_ 를 'A안: 빠른 길' 로 적을까요?", one, true},
+		{"밑줄 짝 보기", "[fd 확인 #" + tok + "] q1 를 _'A안: 빠른 길'_ 로 적을까요?", one, true},
+		{"밑줄 짝 둘레 전체", "[fd 확인 #" + tok + "] _q1 를 'A안: 빠른 길' 로_ 적을까요?", one, true},
+		{"밑줄 홑 - 다른 카드 id", "[fd 확인 #" + tok + "] _q1 를 'A안: 빠른 길' 로 적을까요?", one, false},
+		{"백틱 카드", "[fd 확인 #" + tok + "] `q1` 를 'A안: 빠른 길' 로 적을까요?", one, true},
+		{"따옴표 카드", "[fd 확인 #" + tok + "] 'q1'을 'A안: 빠른 길'로 적을까요?", one, true},
+		{"카드 따옴표 한쪽", "[fd 확인 #" + tok + "] 'q1 를 'A안: 빠른 길' 로 적을까요?", one, false},
+		{"(으)로", "[fd 확인 #" + tok + "] q1 를 'A안: 빠른 길'(으)로 적을까요?", one, true},
+		{"카드 낱말 끼임", "[fd 확인 #" + tok + "] q1 카드를 'A안: 빠른 길' 로 적을까요?", one, false},
+		{"보기 따옴표 없음", "[fd 확인 #" + tok + "] q1 를 A안: 빠른 길 로 적을까요?", one, false},
 		{"다른 보기", strings.Replace(l1, "A안: 빠른 길", "B안", 1), one, false},
 		{"다른 카드", strings.Replace(l1, "q1", "q2", 1), one, false},
 		{"다른 토큰", strings.Replace(l1, tok, "c0000bee1", 1), one, false},
@@ -58,6 +74,39 @@ func TestConfirmLineIsAnFdLine(t *testing.T) {
 		}
 		if got := AskShape(v + " 이제 푸시할까요?"); got != ShapeYesNo {
 			t.Errorf("확인 줄 %q 뒤 질문: 묻기 꼴 %q, want yesno", v, got)
+		}
+	}
+}
+
+// 한 장 확인 줄을 모델이 옮겨 적는 꼴(강조 · 백틱 · 조사 · 공백)마다 받는가다 - 고정 꼴로 좁힌 대조가 그 앞 판(첫 낱말 · 첫과 마지막 따옴표)이
+// 받던 꼴을 잃지 않는다. 다른 낱말이 끼거나(「카드를」) 작은따옴표가 아닌 따옴표 · 표지 뒤 「:」는 앞 판도 안 받거나 설계상 거부다.
+func TestConfirmShownKeepsTheRenderedShapes(t *testing.T) {
+	const tok = "c0000abcd"
+	one := []ChatTarget{{Item: "chat-ask-0123456789ab", Choice: "지금"}}
+	h := "[fd 확인 #" + tok + "] "
+	for _, c := range []struct {
+		name, line string
+		want       bool
+	}{
+		{"정본", ConfirmLine(tok, one), true},
+		{"굵게 줄", "**" + ConfirmLine(tok, one) + "**", true},
+		{"백틱 id", h + "`chat-ask-0123456789ab` 를 '지금' 로 적을까요?", true},
+		{"이탤릭 보기", h + "chat-ask-0123456789ab 를 *'지금'* 로 적을까요?", true},
+		{"굵게 보기", h + "chat-ask-0123456789ab 를 **'지금'** 로 적을까요?", true},
+		{"굵게 id", h + "**chat-ask-0123456789ab** 를 '지금' 로 적을까요?", true},
+		{"이탤릭 id", h + "*chat-ask-0123456789ab* 를 '지금' 로 적을까요?", true},
+		{"(으)로", h + "chat-ask-0123456789ab 를 '지금'(으)로 적을까요?", true},
+		{"굽은 따옴표", h + "chat-ask-0123456789ab 를 ‘지금’ 으로 적을까요?", true},
+		{"nbsp", h + "chat-ask-0123456789ab 를 '지금' 로 적을까요?", true},
+		{"적을까요 앞 공백 둘", h + "chat-ask-0123456789ab 를 '지금' 로   적을까요?", true},
+		{"이탤릭 전체 seg", h + "*chat-ask-0123456789ab 를 '지금' 로* 적을까요?", true},
+		{"큰따옴표", h + "chat-ask-0123456789ab 를 \"지금\" 로 적을까요?", false},
+		{"낫표", h + "chat-ask-0123456789ab 를 「지금」 로 적을까요?", false},
+		{"카드 낱말", h + "chat-ask-0123456789ab 카드를 '지금' 로 적을까요?", false},
+		{"콜론", "[fd 확인 #" + tok + "]: chat-ask-0123456789ab 를 '지금' 로 적을까요?", false},
+	} {
+		if got := ConfirmShown(c.line, tok, one); got != c.want {
+			t.Errorf("%s: ConfirmShown = %v, want %v (%q)", c.name, got, c.want, c.line)
 		}
 	}
 }

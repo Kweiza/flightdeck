@@ -1328,17 +1328,36 @@ func refuseSpentTurnNote(t *store.Tx, j model.Judgment) error {
 }
 
 // refuseDroppingAnsweredAsk 는 답이 있는 물음 카드의 폐기를 잠금 안에서 거절한다(409 already_chosen - 쓰기 · 이벤트 0): 채팅 · 도구가 연
-// 묻기 카드(board.ClosesOnChatAnswer)의 지금 차례에 고른 답이 있으면 dropped 로 닫지 않는다. 그 답은 받을 대화에 전달 중이다 - 같은 질문을
-// 다시 물어 앞 카드를 대체하는 닫기(cmd/fd 의 supersedeAsks)가 그 사이 사람이 보드에서 고른 카드를 「폐기」로 덮지 않게. 물은 차례 조건
-// (expect_turn)은 고르기로 바뀌지 않아 이 경합을 못 가른다. 작업 카드 · done 마무리는 그대로다. 순수하지 않다(잠금 안 읽기).
+// 묻기 카드(board.ClosesOnChatAnswer)의 지금 차례에 고른 답이 있거나, 아직 고르지 않은 지금 차례에 채팅 답 후보(item.answer_candidate -
+// CurrentCandidate, 확인 줄을 기다리는 답)가 있으면 dropped 로 닫지 않는다. 고른 답은 받을 대화에 전달 중이고, 후보는 사람이 확인 줄에 「예」로
+// 굳힐 답이다 - 같은 질문을 다시 물어 앞 카드를 대체하는 닫기(cmd/fd 의 supersedeAsks)가 그 사이 사람이 보드에서 고른 카드나 채팅 답이
+// 후보로 닿은 카드를 「폐기」로 덮지 않게. 물은 차례 조건(expect_turn)은 고르기 · 후보로 바뀌지 않아 이 경합을 못 가른다. 후보는 지금 차례
+// (사람 차례 진입 id - 정정 · 다시 묻기로 바뀐다)의 것만 센다 - 지난 차례의 후보는 승격도 못 하는 낡은 기록이다. 작업 카드 · done 마무리는
+// 그대로다. 순수하지 않다(잠금 안 읽기).
 func refuseDroppingAnsweredAsk(t *store.Tx, in FinishInput) error {
 	if in.Outcome != model.ItemDropped {
 		return nil
 	}
-	// 차례를 먼저 본다 - 고른 답이 없는 흔한 폐기는 카드 행(선행 표 포함)을 더 읽지 않는다.
+	// 차례를 먼저 본다 - 고른 답도 후보도 없는 흔한 폐기는 카드 행(선행 표 포함)을 더 읽지 않는다. 후보 읽기는 항목 키 색인 한 행이다.
 	turn, err := t.HumanTurn(in.Project, in.ItemID)
-	if err != nil || turn.Acted != board.ActChoose {
+	if err != nil {
 		return err
+	}
+	why, next := "", "답은 받을 대화에 전달되고 받으면 닫힌다."
+	switch turn.Acted {
+	case board.ActChoose:
+		why = "이미 고른 답이 있다"
+	case "":
+		cand, err := t.CurrentCandidate(in.Project, in.ItemID, turn.Turn)
+		if err != nil {
+			return err
+		}
+		if cand != "" {
+			why, next = "확인을 기다리는 채팅 답 후보가 있다", "사람이 확인 줄에 답하면 굳거나 낡는다."
+		}
+	}
+	if why == "" {
+		return nil
 	}
 	it, err := t.GetItem(in.Project, in.ItemID)
 	switch {
@@ -1349,8 +1368,8 @@ func refuseDroppingAnsweredAsk(t *store.Tx, in FinishInput) error {
 	case !board.ClosesOnChatAnswer(it.Labels):
 		return nil
 	}
-	return &HumanActConflictError{Code: CodeAlreadyChosen, Reason: fmt.Sprintf("항목 %s 의 이 차례에 이미 고른 답이 있다 - 폐기로 닫지 않는다",
-		clip(in.ItemID, 64)), Guidance: "답은 받을 대화에 전달되고 받으면 닫힌다. 지금 닫아야 하면 done 으로 마무리하라."}
+	return &HumanActConflictError{Code: CodeAlreadyChosen, Reason: fmt.Sprintf("항목 %s 의 이 차례에 %s - 폐기로 닫지 않는다",
+		clip(in.ItemID, 64), why), Guidance: next + " 지금 닫아야 하면 done 으로 마무리하라."}
 }
 
 // Alloc 은 논리 카운터의 다음 번호를 발급한다.

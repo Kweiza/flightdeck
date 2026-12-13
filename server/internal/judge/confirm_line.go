@@ -76,8 +76,8 @@ func ConfirmLine(tok string, targets []ChatTarget) string {
 }
 
 // ConfirmShown 은 응답 text 가 후보 tok · 대상 targets 의 확인 줄을 사람에게 보였나다: 한 줄에 표지(「[fd 확인 #토큰]」)가 있고 그 뒤
-// 같은 줄에 「적을까요?」가 있으며, 한 장이면 표지와 「적을까요?」 사이가 고정 꼴(confirmPairRE - 카드 id · 붙거나 띄운 조사 「를 · 을」 ·
-// 작은따옴표 보기 · 「로 · 으로」 말고 다른 낱말 없음)이고 그 카드 id · 보기가 대상과 같고, 묶음이면 「적을까요?」 뒤에 쌍마다 「카드=보기」가 낱말 경계로 있다. 조사 · 띄어쓰기
+// 같은 줄에 「적을까요?」가 있으며, 한 장이면 표지와 「적을까요?」 사이가 대상 카드 id · 보기의 고정 꼴(confirmPairIs - 카드 id · 붙거나 띄운
+// 조사 「를 · 을」 · 작은따옴표 보기 · 「로 · 으로 · (으)로」와 강조 · 따옴표 꾸밈 말고 다른 낱말 없음)이고, 묶음이면 「적을까요?」 뒤에 쌍마다 「카드=보기」가 낱말 경계로 있다. 조사 · 띄어쓰기
 // (「q1을 'A안'으로」)를 바꿔 옮겨도 사람이 본 (카드, 보기)가 같으면 보인 것이다. 순수 함수다.
 func ConfirmShown(text, tok string, targets []ChatTarget) bool {
 	if tok == "" || len(targets) == 0 {
@@ -99,8 +99,7 @@ func ConfirmShown(text, tok string, targets []ChatTarget) bool {
 			continue
 		}
 		if pairs == nil {
-			if item, choice, ok := confirmPairOf(seg); ok && item == confirmFold(ClipRunes(targets[0].Item, confirmItemRunes)) &&
-				choice == confirmFold(ClipRunes(targets[0].Choice, confirmChoiceRunes)) {
+			if confirmPairIs(seg, confirmFold(ClipRunes(targets[0].Item, confirmItemRunes)), confirmFold(ClipRunes(targets[0].Choice, confirmChoiceRunes))) {
 				return true
 			}
 			continue
@@ -112,19 +111,24 @@ func ConfirmShown(text, tok string, targets []ChatTarget) bool {
 	return false
 }
 
-// confirmPairRE 는 한 장 확인 줄의 표지와 「적을까요?」 사이(접은 꼴)의 고정 꼴이다: [공백 · 강조] 카드id[을|를] [공백] '보기' (로|으로)
-// [공백]. 카드 id 는 공백 · 따옴표 · * 없는 한 낱말(** · __ 강조는 접기가 먼저 걷는다), 보기는 첫 ' 와 「로」 바로 앞 ' 사이다. 그 밖의 낱말(「그럼」 · 「q1 말고
-// q2 를」 · 「'A' 말고 다른 걸로」)이 끼면 꼴이 아니다.
-var confirmPairRE = regexp.MustCompile(`^[ *]*([^\s'*]+?) ?(?:을|를)? ?'(.+)' ?(?:으로|로) ?$`)
-
-// confirmPairOf 는 한 장 확인 줄의 표지와 「적을까요?」 사이 글 seg(접은 꼴)에서 카드 id 와 보기를 꺼낸다(confirmPairRE). 꼴이 아니면
-// 거짓이다.
-func confirmPairOf(seg string) (item, choice string, ok bool) {
-	m := confirmPairRE.FindStringSubmatch(seg)
-	if m == nil {
-		return "", "", false
+// confirmPairIs 는 한 장 확인 줄의 표지와 「적을까요?」 사이 글 seg(접은 꼴)가 카드 item · 보기 choice(둘 다 접은 꼴)의 고정 꼴인가다:
+// 카드id[을|를] '보기' (로|으로|(으)로), 낱말 사이 공백은 있어도 없어도 된다. 렌더 · 모델이 붙이는 꾸밈은 받는다: 홑 * 강조는 어디에 있든
+// 걷고(** · __ 는 접기가 먼저 걷는다 - * 는 카드 id 글자가 아니라 seg 와 대상 모두에서 걷어 맞댄다), 홑 _ 강조는 카드 id · 보기 · 줄 전체를
+// 감싼 짝일 때만 걷으며(_ 는 카드 id 글자라 짝이 아니면 id 의 일부다), 카드 id 는 따옴표(백틱은 접기가 ' 로 바꾼다) 한 겹으로 감싸도 된다.
+// 그 밖의 낱말(「그럼」 · 「q1 말고 q2 를」 · 「'A' 말고 다른 걸로」 · 「카드를」)이 끼면 꼴이 아니다 - 보기는 대상 글자 그대로 맞댄다. 순수
+// 함수다.
+func confirmPairIs(seg, item, choice string) bool {
+	unstar := func(v string) string { return strings.Join(strings.Fields(strings.ReplaceAll(v, "*", "")), " ") }
+	seg, item, choice = unstar(seg), unstar(item), unstar(choice)
+	if item == "" || choice == "" {
+		return false
 	}
-	return m[1], m[2], true
+	wrap := func(core string) string { return `(?:` + core + `|_` + core + `_)` }
+	q := regexp.QuoteMeta(item)
+	id := wrap(`(?:` + q + `|'` + q + `')`)
+	pick := wrap(`'` + regexp.QuoteMeta(choice) + `'`)
+	body := id + ` ?(?:을|를)? ?` + pick + ` ?(?:\(으\)로|으로|로)`
+	return regexp.MustCompile(`^` + wrap(body) + `$`).MatchString(seg)
 }
 
 // pairIn 은 글 s 에 쌍 p(「카드=보기」)가 낱말 경계로 있나다: 앞은 글 처음 · 공백 · 「,」, 뒤는 글 끝 · 공백 · 「,」 · 「-」. 「q1=A」가

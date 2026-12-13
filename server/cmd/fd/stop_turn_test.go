@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -586,10 +587,15 @@ func TestStopGenericQuestionLineIsNotTheSameQuestion(t *testing.T) {
 }
 
 // 작음(id 바닥): 같은 질문을 chatAskTries 번 넘게 되풀이해도 매번 새 카드가 열리고(이음 id 가 Stop 범위라 앞 회차 카드와 겹쳐 바닥나지
-// 않는다) 제시는 늘 그 새 카드 하나, 답 없는 앞 카드는 차례로 닫힌다. 근거가 같든(주제 문단) 없든(일반 물음 줄뿐) 같다.
+// 않는다) 제시는 늘 그 새 카드 하나다. 근거(주제 문단)가 같으면 답 없는 앞 카드는 차례로 닫히고, 근거가 없으면(일반 물음 줄뿐 - 같은
+// 질문인지 모른다) 앞 카드는 열린 채 남는다(TestStopGroundlessDecisionDoesNotSupersede).
 func TestStopRepeatedQuestionNeverRunsOutOfIDs(t *testing.T) {
 	const list = "\n\n1. 지금 (추천): 오늘 낸다\n2. 나중에: 다음 주에 낸다"
-	for _, text := range []string{"배포 시점을 정해야 합니다.\n\n어느 쪽으로 할까요?" + list, "어느 쪽으로 할까요?" + list} {
+	for _, c := range []struct {
+		text       string
+		supersedes bool
+	}{{"배포 시점을 정해야 합니다.\n\n어느 쪽으로 할까요?" + list, true}, {"어느 쪽으로 할까요?" + list, false}} {
+		text := c.text
 		r := newChatRig(t)
 		r.autoOpen = true
 		r.setOpen(`[]`)
@@ -605,8 +611,12 @@ func TestStopRepeatedQuestionNeverRunsOutOfIDs(t *testing.T) {
 		r.mu.Lock()
 		opened, finished := slices.Clone(r.opened), slices.Clone(r.finishes)
 		r.mu.Unlock()
-		if !slices.Equal(finished, opened[:rounds-1]) {
-			t.Fatalf("%q: 닫은 카드 %v, want 앞 카드들 %v", text, finished, opened[:rounds-1])
+		want := []string{}
+		if c.supersedes {
+			want = opened[:rounds-1]
+		}
+		if !slices.Equal(finished, want) {
+			t.Fatalf("%q: 닫은 카드 %v, want %v", text, finished, want)
 		}
 	}
 }
@@ -1176,5 +1186,127 @@ func TestStopRetriedJobDoesNotSupersedeItsOwnCard(t *testing.T) {
 	r.mu.Unlock()
 	if id := r.lastOpened(); len(finished) != 0 || !slices.Equal(presentedItems(r.presented()), []string{id}) {
 		t.Fatalf("재시도: 닫은 카드 %v · 제시 %v - 제 카드 %s 를 닫지 않고 제시해야 한다", finished, presentedItems(r.presented()), id)
+	}
+}
+
+// 중요(후보가 닿은 앞 카드): X 를 보고 친 「응」이 Stop 자식의 남은 기록 정산에서 X 의 후보로 적힌 뒤에는(고르기가 아니라 확인 줄을 기다리는
+// 답), 같은 물음을 글자 그대로 다시 물은 새 카드가 X 를 대체로 닫지 않는다 - 카드를 열기 전 스냅숏에는 후보가 없어도, 닫기 직전 다시 읽은
+// 스냅숏이 후보를 본다(stillSuperseded). 이 가짜 서버는 후보 카드의 닫기를 거절하지 않는다 - 서버의 같은 거절(refuseDroppingAnsweredAsk)과
+// 따로 클라이언트의 거르기를 잰다(서버 몫은 서비스 시험 TestSupersedeRefusesACardWithACandidate).
+func TestStopDoesNotSupersedeACardThatGotACandidate(t *testing.T) {
+	r := newChatRig(t)
+	r.autoOpen = true
+	r.setOpen(`[]`)
+	r.prompt("골라 줘")
+	r.stop(stopDecisionText, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	x := r.lastOpened()
+	r.prompt("응")
+	r.stop(stopDecisionText, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	acts := r.actsTo(x)
+	if len(acts) != 1 || acts[0]["action"] != board.ActCandidate {
+		t.Fatalf("X 로 간 동작 %v - 「응」이 후보 하나로 정산돼야 한다(시험 전제)", acts)
+	}
+	if y := r.lastOpened(); y == x {
+		t.Fatalf("되물음이 새 카드를 열지 않았다(%s) - 시험 전제", y)
+	}
+	r.mu.Lock()
+	finished := slices.Clone(r.finishes)
+	r.mu.Unlock()
+	if len(finished) != 0 || r.count("POST", "/"+x+"/finish") != 0 {
+		t.Fatalf("후보가 닿은 X(%s)를 대체로 닫으려 했다: 닫음 %v", x, finished)
+	}
+}
+
+// 대체 직전 다시 읽은 스냅숏이 앞 카드를 대체할 수 없다고 말하면(못 읽음 · 다시 물어 차례가 바뀜 · 후보 · 안 보임) 닫기를 보내지 않는다.
+// 열기 전 스냅숏은 첫 notices 하나(noticesQ)이고, 그 뒤 읽기는 r.notices 다.
+func TestStopRereadsTheSnapshotBeforeSuperseding(t *testing.T) {
+	same := askedCard(t, "chat-ask-same00000001", stopDecisionText)
+	for _, c := range []struct {
+		name, after string // after 는 닫기 직전 스냅숏의 열린 물음(빈 글이면 못 읽음)
+		want        int
+	}{
+		{"그대로", same, 1},
+		{"못 읽음", "", 0},
+		{"다시 물음", strings.Replace(same, `"asked_turn":10`, `"asked_turn":12`, 1), 0},
+		{"세대 바뀜", strings.Replace(same, `"asked_mark":20`, `"asked_mark":21`, 1), 0},
+		{"후보", withCandidate(same, "c0000beef"), 0},
+		{"물음 지문 바뀜", strings.Replace(same, `"ask_hash":"`, `"ask_hash":"x`, 1), 0},
+		{"다른 프로젝트", strings.Replace(same, `"testproj"`, `"otherproj"`, 1), 0},
+		{"안 보임", askCardOf("chat-ask-other0000001", decisionOf(t, stopDecisionText)), 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newChatRig(t)
+			r.prompt("골라 줘")
+			r.mu.Lock()
+			r.noticesQ = []string{noticesJSON(same, ``)}
+			r.notices = ""
+			if c.after != "" {
+				r.notices = noticesJSON(c.after, ``)
+			}
+			r.mu.Unlock()
+			r.stop(stopDecisionText, stopTurnNormal)
+			r.runChild(r.lastStopChild())
+			if r.count("POST", "/items/card") != 1 {
+				t.Fatalf("카드 열기 %d 번 - 시험 전제는 1", r.count("POST", "/items/card"))
+			}
+			if n := r.count("POST", "/chat-ask-same00000001/finish"); n != c.want {
+				t.Fatalf("앞 카드 닫기 %d 번, want %d", n, c.want)
+			}
+		})
+	}
+}
+
+// 중요(근거 없는 결정): 일반 물음 줄 · 보기뿐인 결정(근거 없음 - 제목이 「어느 쪽으로 할까요?」로 떨어진다)은 서로 다른 응답 회차의 다른
+// 질문이 같은 물음 지문을 지어도 앞 카드를 대체하지 않는다. 근거 있는 같은 꼴 되물음은 대체한다(TestStopSupersedesOnlyTheUnansweredSameAsk).
+func TestStopGroundlessDecisionDoesNotSupersede(t *testing.T) {
+	const generic = "어느 쪽으로 할까요?\n\n1. 지금 (추천): 오늘\n2. 나중에: 다음 주"
+	r := newChatRig(t)
+	r.autoOpen = true
+	r.setOpen(`[]`)
+	r.prompt("배포 정리")
+	r.stop(generic, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	x := r.lastOpened()
+	r.prompt("백업은?")
+	r.stop(generic, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	if y := r.lastOpened(); y == "" || y == x {
+		t.Fatalf("두 응답이 카드 둘을 열어야 한다: X=%s Y=%s", x, y)
+	}
+	r.mu.Lock()
+	finished := slices.Clone(r.finishes)
+	title := r.openedTitle[x]
+	r.mu.Unlock()
+	if len(finished) != 0 {
+		t.Fatalf("근거 없는 결정이 앞 카드 %s(제목 %q)를 닫았다: %v", x, title, finished)
+	}
+}
+
+// 판올림 창: 앞 카드의 물음 지문을 서버가 옛 판(「a0:…」)으로 냈어도, 대체 판정은 그 판으로 새 결정의 지문을 지어 맞대므로(board.DecisionAskHashAs)
+// 글자 그대로 되물은 앞 카드를 닫는다. 같은 옛 판이라도 다른 물음이면 닫지 않는다.
+func TestStopSupersedeMatchesTheServersAskHashVersion(t *testing.T) {
+	restore := board.AddAskHashVersionForTest("a0", func(title, _ string, _ []string) string { return "old-" + title })
+	t.Cleanup(restore)
+	a := board.ChatAskOf(stopDecisionText)
+	title := cardTitle(stopDecisionOf(chatCC, "1", a.Decisions[0], nil))
+	reAsk := func(card string) string {
+		return regexp.MustCompile(`"ask_hash":"[^"]*"`).ReplaceAllString(card, `"ask_hash":"a0:old-`+title+`"`)
+	}
+	open := strings.Join([]string{
+		reAsk(askedCard(t, "chat-ask-oldver000001", stopDecisionText)),
+		strings.Replace(reAsk(askedCard(t, "chat-ask-oldver000002", stopDecisionText)), "a0:old-", "a0:old-x", 1),
+	}, ",")
+	r := newChatRig(t)
+	r.setOpen(`[` + open + `]`)
+	r.prompt("골라 줘")
+	r.stop(stopDecisionText, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	r.mu.Lock()
+	finished := slices.Clone(r.finishes)
+	r.mu.Unlock()
+	if !slices.Equal(finished, []string{"chat-ask-oldver000001"}) {
+		t.Fatalf("닫은 카드 %v - 옛 판 지문이 같은 물음인 카드 하나만이어야 한다", finished)
 	}
 }

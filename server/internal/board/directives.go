@@ -69,10 +69,15 @@ func DecisionChoices(in DecisionInput) []string {
 func composeDecisionCard(in DecisionInput) string { return Compose("", CardFields{Decision: &in}) }
 
 // DecisionAskHash 는 제목 title · 결정 칸 in 으로 지은 카드(Compose)의 물음 지문이다 - 서버가 그 카드의 물음 스냅숏에 낼 AskHash(제목 ·
-// 지은 본문 · 그 보기)와 같은 값이다. 채팅이 새로 연 결정 꼴 카드가 글자 그대로 되물은 앞 카드인지 맞대는 재료다. 순수 함수다.
-func DecisionAskHash(title string, in DecisionInput) string {
+// 지은 본문 · 그 보기)와 같은 값이다. 순수 함수다.
+func DecisionAskHash(title string, in DecisionInput) string { return DecisionAskHashAs("", title, in) }
+
+// DecisionAskHashAs 는 같은 카드의 물음 지문을 본 지문 seen 의 판으로 짓는다(AskHashAs - 모르는 판이면 지금 판). 채팅이 새로 연 결정 꼴
+// 카드가 글자 그대로 되물은 앞 카드인지 서버가 낸 그 카드의 지문과 맞댈 때 쓴다 - 판올림 창에 서버와 클라이언트의 지금 판이 달라도 같은
+// 물음이 같은 지문으로 나온다. 순수 함수다.
+func DecisionAskHashAs(seen, title string, in DecisionInput) string {
 	body := composeDecisionCard(in)
-	return AskHash(title, body, ChoicesOf(body))
+	return AskHashAs(seen, title, body, ChoicesOf(body))
 }
 
 // DirectivesOf 는 본문의 규약 줄을 모은다. 모르는 줄 머리는 본문 그대로다. 순수 함수다. 코드 덩이 안의 규약 꼴 줄은 예시 글이라 안 모은다.

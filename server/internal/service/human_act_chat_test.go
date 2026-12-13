@@ -866,6 +866,102 @@ func TestSupersededAskRefusesTheLateAnswer(t *testing.T) {
 	}
 }
 
+// 판올림 창: 옛 판 지문(「a0:…」 - 옛 서버의 notices 가 낸 값)을 싣고 정산하는 채팅 답은 물음이 그대로면 받아들여진다 - 서버는 요청이 본
+// 지문의 판 함수로 지금 물음을 다시 지어 맞댄다(board.AskHashAs). 같은 옛 판이라도 다른 물음의 지문이면 ask_changed(쓰기 0)다.
+func TestChatAnswerAcceptsAnOlderAskHashVersion(t *testing.T) {
+	restore := board.AddAskHashVersionForTest("a0", func(title, _ string, _ []string) string { return "old-" + title })
+	t.Cleanup(restore)
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	f.askCard(t, "p", "a", proj)
+	f.askCard(t, "p", "b", proj)
+	f.beat(t, proj)
+	stale := f.chatIn(t, "b", board.ActChoose, "가", proj, "cc-p", 1)
+	stale.AskHash = "a0:old-다른 물음"
+	before := f.marksOf(t, "b")
+	_, err := actResult(f.s.HumanAct(ownerDevice(), stale))
+	wantCode(t, "옛 판의 다른 물음 지문", err, CodeAskChanged)
+	if got := f.marksOf(t, "b"); got != before {
+		t.Fatalf("거절이 원장을 썼다 %+v → %+v", before, got)
+	}
+	in := f.chatIn(t, "a", board.ActChoose, "가", proj, "cc-p", 2)
+	in.AskHash = "a0:old-" + f.itemOf(t, "a").Title
+	if res, err := actResult(f.s.HumanAct(ownerDevice(), in)); err != nil || res.Outcome != OutcomeChosen {
+		t.Fatalf("옛 판 지문의 같은 물음 답 = %q: %v, want chosen", res.Outcome, err)
+	}
+}
+
+// 채팅 답이 후보(item.answer_candidate - 확인 줄을 기다린다)로 닿은 묻기 카드는 지금 차례에 고른 답이 없어도 대체 닫기(finish dropped)가
+// 409 already_chosen 으로 거절된다(쓰기 · 이벤트 0, 후보는 그대로 지금 후보다). 대체를 모은 스냅숏(notices asks)이 후보 전이라 물은 차례
+// 조건으로는 못 가른다. 지난 차례(다시 물은 앞)의 후보는 막지 않고, 작업 카드는 후보가 있어도 폐기로 닫힌다.
+func TestSupersedeRefusesACardWithACandidate(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	for _, id := range []string{"cand", "reasked"} {
+		if err := f.st.AddItem(ctx(), model.Item{Project: "p", ID: id, Title: "t", Body: askBody, CreatedSession: proj,
+			Labels: []string{judge.StatusHuman, board.SrcChatAsk}, Assignee: "owner"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.askCard(t, "p", "work", proj)
+	f.beat(t, proj)
+	snap := func() map[string]AskCard {
+		out := map[string]AskCard{}
+		for _, c := range f.s.NoticeAsks(ownerDevice(), proj, "cc-p").Open {
+			out[c.Item] = c
+		}
+		return out
+	}
+	before := snap()
+	candidate := func(id, tok string, seq int64) {
+		t.Helper()
+		in := f.chatIn(t, id, board.ActCandidate, "가", proj, "cc-p", seq)
+		in.Candidate = tok
+		if res, err := actResult(f.s.HumanAct(ownerDevice(), in)); err != nil || res.Outcome != OutcomeCandidate {
+			t.Fatalf("%s 후보 = %q: %v", id, res.Outcome, err)
+		}
+	}
+	drop := func(id string, c AskCard) error {
+		_, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: proj, SessionCC: "cc-p", ItemID: id, Outcome: model.ItemDropped,
+			Title: "다시 물은 질문으로 대체", Body: "새 카드로 대체했다", CloseReason: "superseded by new", ExpectTurn: c.AskedTurn,
+			ExpectMark: c.AskedMark})
+		return err
+	}
+	finishEvents := func(id string) int {
+		return countRows(t, f.st, `SELECT count(*) FROM event WHERE kind LIKE 'item.finish%' AND (payload::json ->> 'item') = $1`, id)
+	}
+
+	candidate("cand", "c0000cad1", 1)
+	m0, e0 := f.marksOf(t, "cand"), finishEvents("cand")
+	wantCode(t, "후보가 닿은 카드의 대체 닫기", drop("cand", before["cand"]), CodeAlreadyChosen)
+	if got, n := f.marksOf(t, "cand"), finishEvents("cand"); got != m0 || n != e0 || f.itemOf(t, "cand").State.Closed() {
+		t.Fatalf("거절된 대체가 원장을 썼다 - 자국 %+v → %+v, 마무리 이벤트 %d → %d, 상태 %s", m0, got, e0, n, f.itemOf(t, "cand").State)
+	}
+	if c := snap()["cand"]; c.Candidate != "c0000cad1" {
+		t.Fatalf("거절 뒤 지금 후보 %q - 그대로 c0000cad1 여야 한다", c.Candidate)
+	}
+
+	// 다시 물어 새 차례에 들어가면 앞 차례의 후보는 낡았다 - 그 카드의 대체는 선다.
+	candidate("reasked", "c000ead01", 2)
+	if err := f.st.Tx(ctx(), func(tx *store.Tx) error { return tx.EnterHumanTurn("p", "reasked", proj) }); err != nil {
+		t.Fatal(err)
+	}
+	now := snap()["reasked"]
+	if now.Candidate != "" || now.AskedTurn == before["reasked"].AskedTurn {
+		t.Fatalf("다시 물은 뒤 스냅숏 %+v - 새 차례 · 빈 후보여야 한다", now)
+	}
+	if err := drop("reasked", now); err != nil || f.itemOf(t, "reasked").State != model.ItemDropped {
+		t.Fatalf("지난 차례 후보뿐인 카드의 대체 = %v · 상태 %s - dropped 로 닫혀야 한다", err, f.itemOf(t, "reasked").State)
+	}
+
+	// 작업 카드(채팅 · 도구가 연 묻기 카드가 아님)는 후보가 있어도 폐기로 닫힌다.
+	candidate("work", "c0000bee1", 3)
+	if _, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: proj, ItemID: "work", Outcome: model.ItemDropped, Title: "t",
+		Body: "버린다", CloseReason: "뜻을 잃었다"}); err != nil || f.itemOf(t, "work").State != model.ItemDropped {
+		t.Fatalf("후보 있는 작업 카드의 폐기 = %v · 상태 %s - 닫혀야 한다", err, f.itemOf(t, "work").State)
+	}
+}
+
 // 채팅이 연 결정 꼴 카드(결정 칸 · src:chat-ask)의 물음 지문은 서버 스냅숏(NoticeAsks)과 클라이언트가 board.DecisionAskHash 로 미리 잰
 // 값이 같다 - 글자 그대로 되물은 앞 카드의 대체 판정(cmd/fd 의 Stop 자식)이 이 같음에 기댄다. 배경의 문단 나눔 · 끝 공백도 같게 잰다.
 func TestChatAskCardHashMatchesTheClient(t *testing.T) {

@@ -73,6 +73,7 @@ type chatRig struct {
 	openedTitle map[string]string              // 새로 연 카드의 제목
 	finishes    []string                       // 닫은(POST /items/{id}/finish 가 받아들인) 카드 id(받은 순서)
 	chosen      map[string]bool                // 고른 /act 가 받아들여진 카드 - 그 카드의 닫기는 실제 서버처럼 409 already_chosen
+	cands       map[string]string              // 후보 /act 가 받아들여진 카드 → 그 후보 토큰(autoOpen 의 열린 물음에 candidate 로 싣는다 - 닫기는 거절하지 않는다: 클라이언트의 거르기를 잰다)
 }
 
 // rigSession 은 가짜 서버가 대화 cc 에 내는 세션 행 id 다 - 대화마다 다르다(이 대화 chatCC 는 S1). /act 는 본문의 session 이 그 session_cc 에
@@ -167,7 +168,11 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		var extra []string
 		for _, id := range r.opened {
 			if !r.cardClosed[id] {
-				extra = append(extra, askCardTitled(id, r.openedTitle[id], r.openedDec[id]))
+				card := askCardTitled(id, r.openedTitle[id], r.openedDec[id])
+				if tok := r.cands[id]; tok != "" {
+					card = withCandidate(card, tok)
+				}
+				extra = append(extra, card)
 			}
 		}
 		if len(extra) > 0 {
@@ -238,6 +243,7 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 			Session   string `json:"session"`
 			SessionCC string `json:"session_cc"`
 			Action    string `json:"action"`
+			Candidate string `json:"candidate"`
 		}
 		_ = json.Unmarshal(body, &in)
 		key := q.Header.Get("Idempotency-Key")
@@ -261,8 +267,15 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 			if r.chosen == nil {
 				r.chosen = map[string]bool{}
 			}
-			if in.Action == board.ActChoose {
-				r.chosen[strings.TrimSuffix(strings.TrimPrefix(q.URL.Path, "/api/v1/items/"), "/act")] = true
+			item := strings.TrimSuffix(strings.TrimPrefix(q.URL.Path, "/api/v1/items/"), "/act")
+			switch in.Action {
+			case board.ActChoose:
+				r.chosen[item] = true
+			case board.ActCandidate:
+				if r.cands == nil {
+					r.cands = map[string]string{}
+				}
+				r.cands[item] = in.Candidate
 			}
 		}
 		r.mu.Unlock()

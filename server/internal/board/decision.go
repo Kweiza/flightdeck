@@ -207,6 +207,21 @@ const askHashVersion = "a1"
 // askHashFuncs 는 판 표지마다 그 판의 물음 지문 함수다(지금 판과, 판올림 뒤 받아들이는 옛 판).
 var askHashFuncs = map[string]func(title, body string, choices []string) string{askHashVersion: askHashV1}
 
+// AddAskHashVersionForTest 는 시험이 판 v 의 물음 지문 함수 f 를 더하는 자리다 - 판올림 창(옛 판 지문을 낸 서버 · 정산자와 새 판이 섞인)의
+// 대조를 다른 꾸러미(service · cmd/fd)의 시험이 잰다. 되돌리는 함수를 낸다. 운영 코드는 부르지 않는다. 표를 잠그지 않으므로 병렬
+// 시험(t.Parallel)에서 부르지 않는다.
+func AddAskHashVersionForTest(v string, f func(title, body string, choices []string) string) (restore func()) {
+	prev, had := askHashFuncs[v]
+	askHashFuncs[v] = f
+	return func() {
+		if had {
+			askHashFuncs[v] = prev
+		} else {
+			delete(askHashFuncs, v)
+		}
+	}
+}
+
 // AskHashAs 는 지금 물음(title · body · choices)의 지문을 본 지문 seen 의 판으로 짓는다 - 대조 쪽(/act 의 ask_hash)이 쓴다. 순수 함수다.
 // seen 의 판을 모르면(표지 없음 · 모르는 판) 지금 판으로 짓는다 - 본 지문과 다르니 「물음이 바뀌었다」로 닫힌다.
 func AskHashAs(seen, title, body string, choices []string) string {
