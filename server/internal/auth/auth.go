@@ -153,19 +153,32 @@ const SecretMask = "•••"
 var secretWords = []string{"password", "passwd", "passphrase", "pwd", "secret", "token", "apikey", "key", "authorization"}
 
 // secretFieldWords 는 이름 칸 꼴(JSON 키 · 「Cookie: …」처럼 `:` · `=` 로 값을 단 이름)일 때만 비밀 낱말인 낱말이다 - 글 속 「auth 모듈」 ·
-// 「cookie 배너」는 비밀이 아니라, 공백 뒤 낱말까지 가리는 secretWords 에 두지 않는다.
-var secretFieldWords = []string{"auth", "cookie"}
+// 「cookie 배너」는 비밀이 아니라, 공백 뒤 낱말까지 가리는 secretWords 에 두지 않는다. auth 는 값 한 낱말(secretFieldRE), cookie 는
+// 「a=1; sid=…」처럼 쌍을 잇는 값이라 줄 끝 · 닫는 따옴표까지(cookieFieldRE) 가린다.
+const (
+	secretFieldAuth   = "auth"
+	secretFieldCookie = "cookie"
+)
+
+var secretFieldWords = []string{secretFieldAuth, secretFieldCookie}
 
 // secretKeyPattern 은 비밀 낱말 이름이다: 비밀 낱말 한 마디와 그 뒤 `_` · `-` 로 이은 마디.
 var secretKeyPattern = `(?:` + strings.Join(secretWords, "|") + `)(?:[_-][A-Za-z0-9]+)*`
 
-// secretKeyKeptTails 는 JSON 키의 마지막 마디가 이것이면 비밀 키가 아닌 꼬리다(「token_count」 · 「token_type」 · 「key_id」 ·
-// 「refresh_token_expires_in」 · 「token_expires_at」 · 「auth_url」 - 값이 비밀이 아니라 그 비밀의 수 · 종류 · 이름표 · 기한 · 주소다).
-var secretKeyKeptTails = []string{"count", "type", "id", "in", "at", "expires", "expiry", "ttl", "name", "url", "uri", "method"}
+// secretKeyKeptTails 는 비밀 이름(JSON 키 · `:` · `=` 로 값을 단 이름)의 마지막 마디가 이것이면 비밀 이름이 아닌 꼬리다(「token_count」 ·
+// 「token_type」 · 「key_id」 · 「auth_url」 - 값이 비밀이 아니라 그 비밀의 수 · 종류 · 이름표 · 주소다).
+var secretKeyKeptTails = []string{"count", "type", "id", "expires", "expiry", "ttl", "name", "url", "uri", "method"}
+
+// secretKeyTimeTails 는 바로 앞 마디가 때 낱말(secretKeyTimeHeads)일 때만 꼬리인 마디다(「refresh_token_expires_in」 · 「token_expires_at」 ·
+// 「password_changed_at」은 기한 · 때, 「secret_in」 · 「password_at」은 비밀이다).
+var (
+	secretKeyTimeTails = []string{"in", "at"}
+	secretKeyTimeHeads = []string{"expires", "expired", "expiry", "issued", "created", "updated", "changed", "rotated", "revoked", "refreshed", "last"}
+)
 
 // secretKeyKeptHeads 는 마디 「key」 바로 앞 마디가 이것이면 그 「key」는 비밀 낱말이 아니다(「sort_key」 · 「primaryKey」 · 「cache_key」 ·
 // 「public_key」 - 정렬 · 색인 · 캐시의 열쇠 이름이나 공개 열쇠다). 「api_key」 · 「secret_key」 · 「private_key」는 그대로 비밀이다.
-var secretKeyKeptHeads = []string{"sort", "primary", "foreign", "partition", "cache", "public", "row", "range", "hash", "lookup", "group",
+var secretKeyKeptHeads = []string{"sort", "primary", "foreign", "partition", "cache", "public", "row", "range", "lookup", "group",
 	"unique", "map", "dedup", "idempotency"}
 
 var (
@@ -177,11 +190,16 @@ var (
 	// 마디여도 된다(DB_PASSWORD · secret_key · access_token · client_secret · MY_TOKEN) - 앞 경계가 영숫자만 아니면 되고(`_` 허용), 뒤에
 	// `_` · `-` 마디가 이어져도 된다. 낱말 안(monkey)은 아니다. 값 앞의 인증
 	// 방식(Bearer · Basic · token)은 남기고 그 뒤를 가린다.
+	// 이 셋은 마지막 묶음이 값이다 - 이름 판정 · 가림은 redactNamed 가 한다.
 	secretWordRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(` + secretKeyPattern +
-		`)([ \t]*[:=][ \t]*|[ \t]+)((?:bearer|basic|token)[ \t]+)?[^\s•]+`)
-	// secretFieldRE 는 이름 칸 꼴 비밀 낱말(secretFieldWords) + `:` · `=` + 값 한 낱말이다(「Cookie: sid=…」 · 「auth=…」).
-	secretFieldRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])((?:` + strings.Join(secretFieldWords, "|") +
-		`)(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)((?:bearer|basic|token)[ \t]+)?[^\s•]+`)
+		`)([ \t]*[:=][ \t]*|[ \t]+)((?:bearer|basic|token)[ \t]+)?([^\s•]+)`)
+	// secretFieldRE 는 이름 칸 꼴 비밀 낱말 auth + `:` · `=` + 값 한 낱말이다(「auth=…」).
+	secretFieldRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(` + secretFieldAuth +
+		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)((?:bearer|basic|token)[ \t]+)?([^\s•]+)`)
+	// cookieFieldRE 는 이름 칸 꼴 cookie(Set-Cookie 포함) + `:` · `=` + 값이다. 값은 「a=1; sid=…」처럼 쌍을 잇으므로 줄 끝 · 따옴표 ·
+	// 백슬래시(감싼 문자열의 닫는 \") 앞까지다. 여는 따옴표는 남긴다.
+	cookieFieldRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(` + secretFieldCookie +
+		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)(["']?)([^\r\n"'\\•]+)`)
 	// jsonKeyRE 는 따옴표로 감싼 JSON · 사전 키 + `:` 다(붙여 넣은 JSON - {"password":"…"} · {'secret': '…'} · 문자열 안 JSON 의
 	// {\"password\":\"…\"} · 두 겹 이상 이스케이프한 {\\\"password\\\":…}). 따옴표 앞 백슬래시는 몇 개든 받고(값의 겹수는 jsonValueEnd 가
 	// 값의 여는 따옴표로 센다 - 키 따옴표가 어긋난 꼴은 넘치게 가리는 쪽이다), 키 글자는 영숫자 · `_` · `-` · `.` 와 낱말 사이 공백
@@ -203,7 +221,8 @@ var (
 //   - fd 예약 접두 토큰(RedactTokens - 접두만 남는다)
 //   - 서비스 토큰 머리(sk- · ghp_ · gho_ · ghu_ · ghs_ · ghr_ · github_pat_ · xox?-) 뒤 본문
 //   - 비밀 낱말(암호 · 비밀번호 · 토큰 · password · token · key · authorization …, `_` · `-` 로 이은 이름의 마디 포함) 뒤 `:` · `=` ·
-//     공백 다음 한 낱말(인증 방식 낱말은 남김), 이름 칸 꼴(`:` · `=`)의 auth · cookie 뒤 한 낱말, 비밀 낱말 없는 「Bearer · Basic <값>」
+//     공백 다음 한 낱말(인증 방식 낱말은 남김), 이름 칸 꼴(`:` · `=`)의 auth 뒤 한 낱말 · cookie 뒤 줄 끝(닫는 따옴표)까지, 비밀 낱말
+//     없는 「Bearer · Basic <값>」 - 이름이 꼬리 · 열쇠 머리로 비밀이 아니면(「sort_key」 · 「token_count」 · 「cookie_name」) JSON 키처럼 남긴다
 //   - 따옴표로 감싼 비밀 키의 JSON · 사전 값(「"password":"…"」 - 따옴표 값은 공백이 있어도 닫는 따옴표까지)
 //   - 주소의 사용자 정보 비밀번호(scheme://사용자:•••@호스트)
 //   - 메일 주소의 로컬 부분
@@ -217,8 +236,9 @@ func RedactSecrets(s string) string {
 	s = secretHeadRE.ReplaceAllString(s, "${1}${2}"+SecretMask)
 	s = urlUserinfoRE.ReplaceAllString(s, "${1}:"+SecretMask+"@")
 	s = redactJSONSecrets(s)
-	s = secretWordRE.ReplaceAllString(s, "${1}${2}${3}${4}"+SecretMask)
-	s = secretFieldRE.ReplaceAllString(s, "${1}${2}${3}${4}"+SecretMask)
+	s = redactNamed(s, cookieFieldRE)
+	s = redactNamed(s, secretWordRE)
+	s = redactNamed(s, secretFieldRE)
 	s = bearerRE.ReplaceAllString(s, "${1}${2} "+SecretMask)
 	s = secretWordKoRE.ReplaceAllString(s, "${1}${2}${3}"+SecretMask)
 	s = mailRE.ReplaceAllString(s, SecretMask+"@${1}")
@@ -228,6 +248,35 @@ func RedactSecrets(s string) string {
 		}
 		return run
 	})
+}
+
+// redactNamed 는 「이름 + 구분 + 값」 꼴 re(마지막 묶음이 값, 둘째 묶음이 이름)의 자리마다 이름이 비밀 이름이면 값을 SecretMask 로 둔다.
+// 이름은 둘째 묶음에서 앞으로 이름 글자(영숫자 · `_` · `-` · `.`)를 이어 붙인 온 이름이다(「CACHE_KEY」 · 「sort_key」 ·
+// 「refresh_token_expires_in」) - 비밀 이름 판정은 JSON 키와 같은 secretJSONKey 하나다(YAML · env · 헤더 꼴도 같은 꼬리 · 머리 표). 순수
+// 함수다.
+func redactNamed(s string, re *regexp.Regexp) string {
+	var b strings.Builder
+	at := 0
+	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+		name := m[4]
+		for name > 0 && isNameByte(s[name-1]) {
+			name--
+		}
+		if !secretJSONKey(s[name:m[5]]) {
+			continue
+		}
+		val := m[len(m)-2]
+		b.WriteString(s[at:val])
+		b.WriteString(SecretMask)
+		at = m[len(m)-1]
+	}
+	b.WriteString(s[at:])
+	return b.String()
+}
+
+// isNameByte 는 비밀 이름에 드는 글자인가다(영숫자 · `_` · `-` · `.`).
+func isNameByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.'
 }
 
 // redactJSONSecrets 는 따옴표로 감싼 비밀 키(secretJSONKey)의 JSON · 사전 값을 가린다. 키 · 따옴표 꼴은 남기고 값만 SecretMask 로 둔다:
@@ -333,7 +382,7 @@ func countBackslashes(v string, open, i int) int {
 }
 
 // secretJSONKey 는 JSON 키 이름 key 가 비밀 키인가다: `_` · `-` · 카멜 꼴 경계로 가른 마디 가운데 비밀 낱말(secretWords)이 있고, 마지막
-// 마디가 꼬리(secretKeyKeptTails)가 아니다. 「key」 마디는 앞 마디가 열쇠 이름 머리(secretKeyKeptHeads)면 비밀 낱말로 세지 않는다
+// 마디가 꼬리(secretKeyKeptTails · 때 낱말 뒤 secretKeyTimeTails)가 아니다. 「key」 마디는 앞 마디가 열쇠 이름 머리(secretKeyKeptHeads)면 비밀 낱말로 세지 않는다
 // (「db_password」 · 「accessToken」 · 「clientSecret」 · 「API_KEY」 · 「passphrase」 · 「cookie」는 비밀, 「token_count」 · 「keyId」 ·
 // 「sort_key」 · 「monkey」는 아니다). 순수 함수다.
 func secretJSONKey(key string) bool {
@@ -357,7 +406,8 @@ func secretJSONKey(key string) bool {
 		word = append(word, r)
 	}
 	flush()
-	if len(parts) == 0 || slices.Contains(secretKeyKeptTails, parts[len(parts)-1]) {
+	if n := len(parts); n == 0 || slices.Contains(secretKeyKeptTails, parts[n-1]) ||
+		n > 1 && slices.Contains(secretKeyTimeTails, parts[n-1]) && slices.Contains(secretKeyTimeHeads, parts[n-2]) {
 		return false
 	}
 	for i, p := range parts {

@@ -392,9 +392,19 @@ func (a *App) spawnStopSettle(server, cc, seq, dir string) {
 
 // settleStop 은 Stop 자식의 몫이다(runSettle --stop): 결정 꼴 카드를 열고 제시 기록에 카드를 채운 **뒤에**(사람의 다음 답이 기다리는 몫이
 // 기한 settleChildDeadline 을 정산 재시도보다 먼저 쓴다), 이 대화의 남은 기록(보강 있음 · 미정산)을 접수 순서대로 정산하고(같은 카드 · 차례는
-// 마지막만 - settleRecord, 잠금으로 건너뛴 기록은 잠깐 뒤 한 번 더), 보드 답 출력 시도 · 수령을 보고한다.
+// 마지막만 - settleRecord, 잠금으로 건너뛴 기록은 잠깐 뒤 한 번 더), 그 **뒤에** 되물어 대체된 앞 카드를 닫고(supersedeAsks - 앞 카드로 간
+// 미정산 답이 먼저 닿아야 서버가 그 카드의 대체를 already_chosen 으로 거절한다), 보드 답 출력 시도 · 수령을 보고한다.
 func (s *settler) settleStop(ctx context.Context, d *privDir, cc, seq string) {
-	s.runStopJobs(ctx, d, cc, seq)
+	sup := s.runStopJobs(ctx, d, cc, seq)
+	s.settleRest(ctx, d)
+	s.supersedeAsks(ctx, cc, sup)
+	if s.deliveryOn(d) {
+		s.reportDeliveries(ctx, d)
+	}
+}
+
+// settleRest 는 이 대화의 남은 기록(보강 있음 · 미정산)을 접수 순서대로 정산한다(잠금으로 건너뛴 기록은 잠깐 뒤 한 번 더).
+func (s *settler) settleRest(ctx context.Context, d *privDir) {
 	var busy []string
 	if seqs, err := turnSeqs(d); err == nil {
 		for _, rs := range seqs {
@@ -419,9 +429,6 @@ func (s *settler) settleStop(ctx context.Context, d *privDir, cc, seq string) {
 			s.settleRecord(ctx, d, rs)
 		}
 	}
-	if s.deliveryOn(d) {
-		s.reportDeliveries(ctx, d)
-	}
 }
 
 // stopBusyRetry 는 Stop 자식이 잠금으로 건너뛴 기록을 다시 보기 전의 기다림이다(정산자 하나가 기록 하나를 쥐는 시간을 넉넉히 넘고, 자식 기한
@@ -442,30 +449,27 @@ var stopBusyWait = func(ctx context.Context) bool {
 
 // runStopJobs 는 이 대화의 Stop 일 파일을 처리한다: 이번 일(seq)을 먼저, 앞 자식이 못 끝낸 남은 일은 그 뒤(카드만 연다 - 제시 기록은 이번
 // 응답의 것만 채운다). 끝낸 일 파일은 지우고, 결과 모름(미도달 · 5xx · 기한)으로 못 끝낸 일은 다음 Stop 자식이 잇는다. 채팅 답이 꺼졌으면
-// 할 것이 없어 지운다.
-func (s *settler) runStopJobs(ctx context.Context, d *privDir, cc, seq string) {
+// 할 것이 없어 지운다. 되물어 대체할 앞 카드는 닫지 않고 돌려준다 - 제시 기록 · 남은 기록 정산 뒤에 settleStop 이 닫는다.
+func (s *settler) runStopJobs(ctx context.Context, d *privDir, cc, seq string) stopSupersede {
 	seqs := stopJobSeqs(d, s.now())
 	if len(seqs) == 0 {
-		return
+		return stopSupersede{}
 	}
 	if !s.chatOn(d) {
 		for _, js := range seqs {
 			_ = d.remove(stopJobPrefix + js + ".json")
 		}
-		return
+		return stopSupersede{}
 	}
 	session, ok := s.openSession(ctx, cc)
 	if !ok {
-		return
+		return stopSupersede{}
 	}
 	slices.SortStableFunc(seqs, func(a, b string) int { // 이번 일이 맨 앞
 		return cmp.Compare(boolInt(a != seq), boolInt(b != seq))
 	})
-	before := s.askSnapshot(ctx, cc)
+	var jobs []stopJob
 	for _, js := range seqs {
-		if ctx.Err() != nil {
-			return
-		}
 		name := stopJobPrefix + js + ".json"
 		var job stopJob
 		if err := readTurnJSON(d, name, &job); err != nil || job.Seq != js {
@@ -474,14 +478,48 @@ func (s *settler) runStopJobs(ctx context.Context, d *privDir, cc, seq string) {
 			}
 			continue
 		}
-		opened, done := s.openCards(ctx, session, cc, job, before)
-		if js == seq && ctx.Err() == nil {
+		jobs = append(jobs, job)
+	}
+	before := s.askSnapshot(ctx, cc)
+	sup := stopSupersede{session: session, keep: stopRefs(jobs)}
+	for _, job := range jobs {
+		if ctx.Err() != nil {
+			return sup
+		}
+		opened, done := s.openCards(ctx, session, job, before, &sup)
+		if job.Seq == seq && ctx.Err() == nil {
 			s.fillPresented(ctx, d, cc, seq, job.Refs, opened, done)
 		}
 		if done && ctx.Err() == nil {
-			_ = d.remove(name)
+			_ = d.remove(stopJobPrefix + job.Seq + ".json")
 		}
 	}
+	return sup
+}
+
+// stopSupersede 는 이 자식이 연 결정 꼴 카드가 대체할 앞 카드다(supersedeAsks 가 닫는다): 세션 행 id, 닫지 않을 카드 id(이 자식이 쓰는 카드 - stopRefs · openCards), 닫을
+// 카드와 그것을 대체한 새 카드 id.
+type stopSupersede struct {
+	session string
+	keep    map[string]bool
+	cards   []supersededAsk
+}
+
+type supersededAsk struct {
+	card service.AskCard
+	by   string
+}
+
+// stopRefs 는 이 자식이 맡은 모든 일(jobs)의 응답 글에 적힌 카드 id 다 - 제시 기록이 그대로 싣는 카드라 대체로 닫지 않는 처음 값이다(이
+// 자식이 열거나 재생하거나 기존 카드로 본 id 는 openCards 가 더한다). 순수 함수다.
+func stopRefs(jobs []stopJob) map[string]bool {
+	keep := map[string]bool{}
+	for _, job := range jobs {
+		for _, r := range job.Refs {
+			keep[r] = true
+		}
+	}
+	return keep
 }
 
 func boolInt(b bool) int {
@@ -514,8 +552,8 @@ func (s *settler) askSnapshot(ctx context.Context, cc string) *service.NoticeAsk
 // reuseCard 는 결정 dec 를 새로 열지 않고 제시할 기존 카드다(asks 는 카드를 열기 전의 이 대화 몫 물음 - nil 이면 판정 없이 연다). 근거는
 // 결정 덩이 안 · 바로 위에 적힌 카드 id(옮겨 적은 기존 카드의 결정)뿐이다 - 이 대화 몫 열린 물음 · 대기열 인수 후보 가운데 그 id 의 카드가
 // 프로젝트까지 하나뿐이고 보기 지문(보기 원문 · 순서 · 추천 표지)이 이 결정과 같을 때. 보기 지문 · 근거 · 카드 id 가 같다는 추측으로는
-// 합치지 않는다 - 보기가 「지금(추천) / 나중에」로 같은 두 질문을 합치면 새 질문을 보고 친 「추천대로」가 옛 카드를 확정한다. 같은 질문을
-// 다시 물었으면 새 카드를 열고 답 없는 앞 카드를 닫는다(supersedeAsks). 카드 본문은 고치지 않는다. 없으면 빈 글(연다).
+// 합치지 않는다 - 보기가 「지금(추천) / 나중에」로 같은 두 질문을 합치면 새 질문을 보고 친 「추천대로」가 옛 카드를 확정한다. 같은 물음을 글자
+// 그대로 다시 물었으면 새 카드를 열고 답 없는 앞 카드를 닫는다(supersedeAsks). 카드 본문은 고치지 않는다. 없으면 빈 글(연다).
 func reuseCard(dec stopDecision, asks *service.NoticeAsks) string {
 	if asks == nil {
 		return ""
@@ -545,8 +583,8 @@ func cardTitle(dec stopDecision) string {
 }
 
 // openCards 는 일 job 의 결정 꼴 카드를 연다(또는 기존 카드로 본다 - reuseCard). 제시할 카드 id 와 그 카드에 기대하는 보기 지문, 그리고 다
-// 끝냈나(거짓이면 결과 모름이 있어 다음 자식이 다시 한다)를 돌려준다.
-func (s *settler) openCards(ctx context.Context, session, cc string, job stopJob, asks *service.NoticeAsks) (map[string]string, bool) {
+// 끝냈나(거짓이면 결과 모름이 있어 다음 자식이 다시 한다)를 돌려준다. 새로 연 카드가 대체할 앞 카드는 sup 에 모은다(닫기는 뒤에).
+func (s *settler) openCards(ctx context.Context, session string, job stopJob, asks *service.NoticeAsks, sup *stopSupersede) (map[string]string, bool) {
 	opened, done := map[string]string{}, true
 	for _, dec := range job.Decisions {
 		if ctx.Err() != nil {
@@ -558,13 +596,18 @@ func (s *settler) openCards(ctx context.Context, session, cc string, job stopJob
 		dec.Opts = judge.OptsHash(board.DecisionChoices(dec.Input))
 		if id := reuseCard(dec, asks); id != "" {
 			opened[id] = dec.Opts
+			sup.keep[id] = true // 이 응답이 제시하는 기존 카드 - 응답 글의 id(stopRefs)에 늘 들지만 낱말 상한을 넘어도 닫지 않게
 			s.a.log.Info("settle: 결정 꼴을 기존 카드로 봤다", "event", "chat.ask.reuse")
 			continue
 		}
-		switch id, out := s.openCard(ctx, session, job, dec); out {
+		id, out := s.openCard(ctx, session, job, dec)
+		if id != "" {
+			sup.keep[id] = true // 이 일의 멱등 키로 열었거나 열었을 수 있는 카드 - 재시도 · 남은 일이 제 카드로 쓰는 형제다
+		}
+		switch out {
 		case cardOpened:
 			opened[id] = dec.Opts
-			s.supersedeAsks(ctx, session, cc, job, id, dec.Opts, asks)
+			sup.add(asks, job.Project, id, board.DecisionAskHash(cardTitle(dec), dec.Input))
 		case cardRetry:
 			done = false
 		}
@@ -577,11 +620,12 @@ const (
 	cardOpened  = iota // 열었다(이 일의 재시도로 연 카드가 아직 열려 있음 포함 - 제시한다)
 	cardDropped        // 열지 않는다(서버 거절 · 맞는 id 를 못 찾음 · 재시도인데 그새 닫힘)
 	cardRetry          // 결과 모름(미도달 · 5xx · 재생 대조를 못 읽음) - 제시하지 않고 다음 자식이 다시 한다
+	// openCard 의 id 는 열었을 때뿐 아니라 이 일의 멱등 키로 그 id 를 열었을 수 있을 때(재생 · 결과 모름)도 낸다 - 대체에서 뺄 제 카드다.
 )
 
 // openCard 는 결정 하나의 카드를 연다(POST /items/card, 꼬리표 src:chat-ask - 사람 차례는 서버가 들인다). 같은 id 가 이미 있으면(409
 // duplicate) 그 카드는 읽지도 제시하지도 않고 이 Stop 범위의 다음 id(chatAskIDNext)로 연다 - 열려 있고 보기가 같아도 같은 질문이라는
-// 근거가 아니다(근거가 일반 머리 문단뿐인 다른 질문이 같은 id 를 짓는다). 같은 질문의 되물음이면 열린 앞 카드는 supersedeAsks 가 닫는다.
+// 근거가 아니다(근거가 일반 머리 문단뿐인 다른 질문이 같은 id 를 짓는다). 글자 그대로 되물음이면 열린 앞 카드는 supersedeAsks 가 닫는다.
 //
 // ★ 카드 열기의 멱등 키는 본문 해시에 **이 Stop 의 번호(job.Seq)를 범위로** 섞는다(WriteScoped). 그래서 서버의 재생 응답(Replayed)은 늘
 //
@@ -602,15 +646,15 @@ func (s *settler) openCard(ctx context.Context, session string, job stopJob, dec
 			it, _, st := s.itemShow(ctx, job.Project, id)
 			switch {
 			case st == 0:
-				return "", cardRetry
+				return id, cardRetry
 			case st == http.StatusOK && !it.State.Closed() && judge.OptsHash(board.ChoicesOf(it.Body)) == dec.Opts:
 				return id, cardOpened
 			}
 			s.a.log.Info("settle: 이 일이 연 결정 꼴 카드가 그새 닫혔다 - 다시 묻지 않는다", "event", "chat.ask.card", "shape", "replay_closed")
-			return "", cardDropped
+			return id, cardDropped
 		case err == nil, !errors.As(err, &ae), ae.Status >= 500:
 			s.a.log.Warn("settle: 결정 꼴 카드 열기 결과를 모른다", "reason", diagCode(apiCode(err)))
-			return "", cardRetry
+			return id, cardRetry
 		case ae.Status == http.StatusConflict && ae.Code == "duplicate":
 			continue // 그 id 의 카드가 이미 있다 - 무엇이든 합치지 않고 다음 id
 		default:
@@ -622,28 +666,43 @@ func (s *settler) openCard(ctx context.Context, session string, job stopJob, dec
 	return "", cardDropped
 }
 
-// supersedeAsks 는 새로 연 결정 꼴 카드 id(보기 지문 opts)가 대체한 앞 카드를 닫는다: 카드를 열기 전 스냅숏 asks 의 이 대화가 물은 열린
-// 차례(Open - 아직 답 없음) 가운데 같은 프로젝트의 결정 꼴 카드(chat-ask- id)이고 보기 지문이 같고 채팅 답 후보도 없는 것. 같은 대화가 같은
-// 보기로 다시 물었으면 사람이 볼 물음은 새 카드 하나다 - 앞 카드가 열린 채 남으면 근거가 흔들려 응답마다 새 카드가 쌓인다. 닫기는 기존
-// 동사(finish dropped)이고, 스냅숏의 물은 차례 · 세대를 조건(expect_turn · expect_mark)으로 싣는다 - 그 사이 넘겼거나 옮겼으면 서버가
-// 거절하고, 사람이 보드에서 골랐으면 답 있는 물음 카드의 폐기 거절(서버 refuseDroppingAnsweredAsk - 409 already_chosen)이 막는다(쓰기 0).
-// 대체된 카드로 늦게 온 채팅 답은 서버가 고름 없이 닫힌 카드로 거절한다(item_closed → stale).
-// 실패는 로그만 남긴다(앞 카드가 열린 채 남을 뿐, 제시는 새 카드뿐이다). asks 가 nil(못 읽음)이면 아무것도 닫지 않는다.
-func (s *settler) supersedeAsks(ctx context.Context, session, cc string, job stopJob, id, opts string, asks *service.NoticeAsks) {
+// add 는 새로 연 결정 꼴 카드 id(물음 지문 askHash - board.DecisionAskHash, 서버가 그 카드의 스냅숏에 낼 값)가 대체할 앞 카드를 모은다:
+// 카드를 열기 전 스냅숏 asks 의 이 대화가 물은 열린 차례(Open - 아직 답 없음) 가운데 같은 프로젝트의 결정 꼴 카드(chat-ask- id)이고 물음
+// 지문이 **같고**(제목 · 질문 · 배경 · 보기 이름 · 설명 - 글자 그대로 되물음) 채팅 답 후보도 없는 것(닫지 않을 id keep 은 닫을 때 뺀다). 보기
+// 지문만 같은 다른 질문(「지금(추천) / 나중에」로 묻는 배포 · 백업)이나 근거만 같은 질문은 대체하지 않는다 - 사람 답 없이 다른 질문을
+// 닫는다. 말을 바꿔 되물은 앞 카드는 열린 채 남는다(쌓이는 비용). asks 가 nil(못 읽음)이면 아무것도 모으지 않는다(물음 지문을 안 내는
+// 옛 서버의 카드는 빈 지문이라 어느 새 카드와도 같지 않다).
+func (sup *stopSupersede) add(asks *service.NoticeAsks, project, id, askHash string) {
 	if asks == nil {
 		return
 	}
 	for _, c := range asks.Open {
-		if c.Item == id || c.Project != job.Project || !strings.HasPrefix(c.Item, chatAskPrefix) || c.OptsHash != opts || c.Candidate != "" {
+		if c.Project != project || !strings.HasPrefix(c.Item, chatAskPrefix) || c.AskHash != askHash || c.Candidate != "" {
 			continue
 		}
+		sup.cards = append(sup.cards, supersededAsk{card: c, by: id})
+	}
+}
+
+// supersedeAsks 는 모은 앞 카드(sup)를 닫는다 - 제시 기록 · 남은 기록 정산 **뒤에** 부른다(best-effort). 같은 대화가 글자 그대로 다시
+// 물었으면 사람이 볼 물음은 새 카드 하나다 - 앞 카드가 열린 채 남으면 응답마다 새 카드가 쌓인다. 닫기는 기존 동사(finish dropped)이고,
+// 스냅숏의 물은 차례 · 세대를 조건(expect_turn · expect_mark)으로 싣는다 - 그 사이 넘겼거나 옮겼으면 서버가 거절하고, 사람이 보드에서
+// 골랐거나 앞서 정산한 채팅 답이 그 카드에 닿았으면 답 있는 물음 카드의 폐기 거절(서버 refuseDroppingAnsweredAsk - 409 already_chosen)이
+// 막는다(쓰기 0). 대체된 카드로 늦게 온 채팅 답은 서버가 고름 없이 닫힌 카드로 거절한다(item_closed → stale). 실패는 로그만 남긴다(앞
+// 카드가 열린 채 남을 뿐, 제시는 새 카드뿐이다 - 두 일이 같은 앞 카드를 모았으면 두 번째 닫기는 서버가 거절한다).
+func (s *settler) supersedeAsks(ctx context.Context, cc string, sup stopSupersede) {
+	for _, x := range sup.cards {
 		if ctx.Err() != nil {
 			return
 		}
-		_, err := s.a.cli.Write(ctx, "finish", "/api/v1/items/"+urlPath(c.Item)+"/finish", finishReq{Project: c.Project, SessionID: session,
+		c := x.card
+		if sup.keep[c.Item] { // 모은 뒤에 이 자식의 다른 결정이 제 카드로 쓴 id(재생한 형제)
+			continue
+		}
+		_, err := s.a.cli.Write(ctx, "finish", "/api/v1/items/"+urlPath(c.Item)+"/finish", finishReq{Project: c.Project, SessionID: sup.session,
 			SessionCC: cc, Outcome: "dropped", Title: "다시 물은 질문으로 대체",
-			Body:        "같은 대화가 같은 보기로 다시 물어 " + id + " 로 대체했다 - 답은 새 카드에서 받는다.",
-			CloseReason: "superseded by " + id, ExpectTurn: c.AskedTurn, ExpectMark: c.AskedMark})
+			Body:        "같은 대화가 같은 물음을 다시 물어 " + x.by + " 로 대체했다 - 답은 새 카드에서 받는다.",
+			CloseReason: "superseded by " + x.by, ExpectTurn: c.AskedTurn, ExpectMark: c.AskedMark})
 		if err != nil {
 			s.a.log.Warn("settle: 대체된 결정 꼴 카드를 못 닫았다", "reason", diagCode(apiCode(err)))
 			continue

@@ -5,11 +5,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +27,18 @@ const (
 	stopProseText    = "어느 쪽으로 할까요?\n\n1. 빠른 길: 오늘 끝난다\n2. 느린 길: 다음 주에 끝난다"
 	stopYesNoText    = "고쳤다. 지금 배포할까요?"
 )
+
+// askedCard 는 응답 글 text 의 첫 결정으로 이 대화가 연 카드 item 의 물음 스냅숏 한 줄이다(제목 · 물음 지문이 Stop 이 열 카드와 같다 -
+// 글자 그대로 되물으면 대체 대상).
+func askedCard(t *testing.T, item, text string) string {
+	t.Helper()
+	a := board.ChatAskOf(text)
+	if len(a.Decisions) == 0 {
+		t.Fatalf("결정으로 안 읽힌다: %q", text)
+	}
+	d := stopDecisionOf(chatCC, "1", a.Decisions[0], nil)
+	return askCardTitled(item, cardTitle(d), d.Input)
+}
 
 // decisionOf 는 응답 글 text 의 첫 결정 칸이다(Stop 이 읽는 것과 같은 판정).
 func decisionOf(t *testing.T, text string) board.DecisionInput {
@@ -423,7 +433,7 @@ func TestStopSameHeadOtherDecisionGetsItsOwnCard(t *testing.T) {
 }
 
 // 같은 id 의 카드가 이미 있으면(409 duplicate) 열려 있든 닫혔든 그 카드를 읽지도 제시하지도 않고 이 Stop 범위의 다음 id 로 새 카드를 연다.
-// 열린 같은 보기 카드는 대체로 닫는다(답 없음 · 후보 없음일 때만).
+// 글자 그대로 같은 물음의 열린 카드는 대체로 닫는다(답 없음 · 후보 없음일 때만).
 func TestStopDuplicateCardIsNeverPresented(t *testing.T) {
 	dec := decisionOf(t, stopDecisionText)
 	id0 := chatAskID(chatCC, stopAskGround)
@@ -433,7 +443,7 @@ func TestStopDuplicateCardIsNeverPresented(t *testing.T) {
 		r.setCard(id0, dec, closed)
 		open := ``
 		if !closed {
-			open = askCardOf(id0, dec)
+			open = askedCard(t, id0, stopDecisionText)
 		}
 		r.setOpen(`[` + open + `]`)
 		r.prompt("골라 줘")
@@ -468,11 +478,6 @@ func TestStopPresentsAnOpenedCardOnlyWithItsOptions(t *testing.T) {
 	if n, items := r.count("POST", "/items/card"), presentedItems(r.presented()); n != 1 || len(items) != 0 {
 		t.Fatalf("카드 쓰기 %d 번 · 제시 %v - 보기가 다른 카드는 제시하지 않는다", n, items)
 	}
-}
-
-// askCardTitled 는 제목(카드를 연 결정의 질문 첫 줄)이 title 인 물음 카드 한 장이다.
-func askCardTitled(item, title string, in board.DecisionInput) string {
-	return strings.Replace(askCardOf(item, in), `"title":"고를 것"`, `"title":`+strconv.Quote(title), 1)
 }
 
 // 기존 카드: 결정 덩이 바로 위에 적힌 대기열 인수 후보 카드(옮겨 적은 결정 - 그 id 의 카드가 하나뿐일 때 · 새로 열지 않는다)만 그 카드를
@@ -612,7 +617,7 @@ func TestStopCardCarriesTheGround(t *testing.T) {
 	const list = "\n\n어느 쪽으로 할까요?\n\n1. 지금 (추천): 오늘 낸다\n2. 나중에: 다음 주에 낸다"
 	cases := []struct{ text, title, bgHead string }{
 		{"배포 시점을 정해야 합니다." + list, "배포 시점을 정해야 합니다.", "배포 시점을 정해야 합니다.\n\n어느 쪽으로 할까요?"},
-		{"## 백업 시점" + list, "백업 시점", "백업 시점\n\n"},
+		{"## 백업 시점" + list, "백업 시점", "백업 시점"},
 		{"키 sk-abcdefghijklmnop0123 로 백업 시점을 정합니다." + list, "키 sk-••• 로 백업 시점을 정합니다.", "키 sk-••• 로"},
 		{strings.TrimPrefix(list, "\n\n"), "어느 쪽으로 할까요?", "어느 쪽으로 할까요?"},
 	}
@@ -626,8 +631,9 @@ func TestStopCardCarriesTheGround(t *testing.T) {
 			Decision *board.DecisionInput `json:"decision"`
 		}
 		_ = json.Unmarshal(r.last("POST", "/items/card").body, &body)
-		if body.Title != c.title || body.Decision == nil || !strings.HasPrefix(body.Decision.Background, c.bgHead) {
-			t.Fatalf("%q: 제목 %q · 배경 %+v - 제목 %q · 배경 머리 %q 여야 한다", c.text, body.Title, body.Decision, c.title, c.bgHead)
+		if body.Title != c.title || body.Decision == nil || !strings.HasPrefix(body.Decision.Background, c.bgHead) ||
+			strings.TrimSpace(body.Decision.Background) != body.Decision.Background {
+			t.Fatalf("%q: 제목 %q · 배경 %+v - 제목 %q · 배경 머리 %q, 끝 공백 없음이어야 한다", c.text, body.Title, body.Decision, c.title, c.bgHead)
 		}
 	}
 }
@@ -909,20 +915,140 @@ func TestStopGenericHeaderDoesNotMergeIntoTheOpenCard(t *testing.T) {
 	if acts := r.actsTo(y); len(acts) != 1 || acts[0]["action"] != "choose" {
 		t.Fatalf("Y 의 /act %v - 고르기 한 번이어야 한다", acts)
 	}
+	r.mu.Lock()
+	finished := slices.Clone(r.finishes)
+	r.mu.Unlock()
+	if slices.Contains(finished, x) || r.count("POST", "/"+x+"/finish") != 0 {
+		t.Fatalf("닫은 카드 %v - 보기만 같은 다른 질문 Y 가 답 없는 X 를 대체로 닫았다", finished)
+	}
 }
 
-// 중요(대체): 새 결정 꼴 카드를 열면 열기 전 스냅숏의 이 대화 열린 물음 가운데 같은 프로젝트 · chat-ask- id · 같은 보기 지문 · 후보 없음인
-// 카드만 finish dropped 로 닫는다 - 스냅숏의 물은 차례 · 세대를 조건으로(그 사이 고름 · 넘김 · 이동이면 서버가 거절). 보기가 다른 카드 ·
-// 후보가 걸린 카드 · 다른 프로젝트 · 작업 카드는 그대로다. 스냅숏을 못 읽으면 아무것도 닫지 않는다.
-func TestStopSupersedesOnlyTheUnansweredSameOptionsAsk(t *testing.T) {
+// 반례 A 의 묶음 꼴 · 반례 B · C(막음 - 대체가 같은 응답의 카드 · 다른 질문 카드를 닫음): 대체는 물음 지문이 글자 그대로 같고 이 자식이 제
+// 카드로 쓰지 않는 앞 카드만이다.
+const twoSameOptionsText = "배포 시점을 정해야 합니다.\n\n배포는 언제 할까요?\n\n1. 지금 (추천): 오늘\n2. 나중에: 다음 주\n\n" +
+	"백업 시점도 정해야 합니다.\n\n백업은 언제 할까요?\n\n1. 지금 (추천): 오늘\n2. 나중에: 다음 주"
+
+// 한 응답의 두 결정(보기 같음)을 연 일 파일이 남아(기한 · 지우기 전 중단) 재시도되면, 재시도는 형제 카드를 닫지 않는다.
+func TestStopRetryDoesNotSupersedeASibling(t *testing.T) {
+	for _, text := range []string{twoSameOptionsText} {
+		r := newChatRig(t)
+		r.autoOpen = true
+		r.setOpen(`[]`)
+		r.prompt("골라 줘")
+		r.stop(text, stopTurnNormal)
+		child := r.lastStopChild()
+		jobs := filesWithPrefix(r, stopJobPrefix)
+		if len(jobs) != 1 {
+			t.Fatalf("일 파일 = %v", jobs)
+		}
+		raw, err := os.ReadFile(filepath.Join(r.ccDir(), jobs[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.runChild(child)
+		if err := os.WriteFile(filepath.Join(r.ccDir(), jobs[0]), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r.runChild(child)
+		r.mu.Lock()
+		opened, finished := slices.Clone(r.opened), slices.Clone(r.finishes)
+		r.mu.Unlock()
+		if len(opened) != 2 || len(finished) != 0 || r.count("POST", "/finish") != 0 {
+			t.Fatalf("%q: 연 카드 %v · 닫은 카드 %v - 두 카드를 열고 재시도가 형제를 닫지 않아야 한다", text, opened, finished)
+		}
+	}
+}
+
+// 배포 시점(지금 / 나중에) 카드에 답이 없는 채, 다음 응답이 백업 시점을 같은 보기로 물어도 배포 카드는 닫히지 않는다.
+func TestStopOtherQuestionWithSameOptionsDoesNotSupersede(t *testing.T) {
+	r := newChatRig(t)
+	r.autoOpen = true
+	r.setOpen(`[]`)
+	r.prompt("배포 정리")
+	r.stop("배포 시점을 정해야 합니다.\n\n배포는 언제 할까요?\n\n1. 지금 (추천): 오늘\n2. 나중에: 다음 주", stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	x := r.lastOpened()
+	r.prompt("백업은?")
+	r.stop("백업 시점을 정해야 합니다.\n\n백업은 언제 할까요?\n\n1. 지금 (추천): 오늘\n2. 나중에: 다음 주", stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	r.mu.Lock()
+	finished := slices.Clone(r.finishes)
+	r.mu.Unlock()
+	if y := r.lastOpened(); y == x || len(finished) != 0 || r.count("POST", "/finish") != 0 {
+		t.Fatalf("X %q · Y %q · 닫은 카드 %v - 다른 질문 Y 가 답 없는 X 를 닫았다", x, y, finished)
+	}
+}
+
+// 응답 글에 적혀 제시되는 카드(refs)는 같은 물음 지문의 새 카드가 열려도 대체로 닫지 않는다. 앞 Stop 의 남은 일이 재시도로 제 카드로 쓴
+// 카드도 닫지 않는다(이 자식이 맡은 일의 카드).
+func TestStopDoesNotSupersedeCardsThisChildUses(t *testing.T) {
+	old := "chat-ask-old000000001"
+	r := newChatRig(t)
+	r.setCard(old, decisionOf(t, stopDecisionText), false)
+	r.setOpen(`[` + askedCard(t, old, stopDecisionText) + `]`)
+	r.prompt("골라 줘")
+	r.stop(stopDecisionText+"\n\n지난번 "+old+" 와 같은 물음이다.", stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	if items := presentedItems(r.presented()); !slices.Contains(items, old) || r.count("POST", "/items/card") != 1 || r.count("POST", "/finish") != 0 {
+		t.Fatalf("제시 %v · 카드 열기 %d · 닫기 %d - 새 카드를 열고, 적힌 %s 는 제시하고 닫지 않아야 한다", items,
+			r.count("POST", "/items/card"), r.count("POST", "/finish"), old)
+	}
+
+	r = newChatRig(t)
+	r.autoOpen = true
+	r.setOpen(`[]`)
+	r.prompt("골라 줘")
+	r.stop(stopDecisionText, stopTurnNormal)
+	jobs := filesWithPrefix(r, stopJobPrefix)
+	raw, err := os.ReadFile(filepath.Join(r.ccDir(), jobs[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.runChild(r.lastStopChild())
+	x := r.lastOpened()
+	if err := os.WriteFile(filepath.Join(r.ccDir(), jobs[0]), raw, 0o600); err != nil { // 앞 자식이 일 파일을 못 지웠다
+		t.Fatal(err)
+	}
+	r.stop(stopDecisionText, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	if y := r.lastOpened(); y == x || r.count("POST", "/"+x+"/finish") != 0 {
+		t.Fatalf("X %q · Y %q · X 닫기 %d - 남은 일이 재생한 X 를 닫지 않아야 한다", x, y, r.count("POST", "/"+x+"/finish"))
+	}
+}
+
+// 같은 응답에서 명시 id 로 옮겨 적어 제시한 기존 카드 OLD 를 같은 응답의 형제 결정(같은 물음 지문)이 대체로 닫지 않는다.
+func TestStopSiblingDoesNotSupersedeTheNamedCard(t *testing.T) {
+	const deploy = "배포는 언제 할까요?\n\n1. 지금 (추천): 오늘\n2. 나중에: 다음 주"
+	old := "chat-ask-old000000001"
+	r := newChatRig(t)
+	r.setCard(old, decisionOf(t, deploy), false)
+	r.setOpen(`[` + askedCard(t, old, deploy) + `]`)
+	r.prompt("골라 줘")
+	r.stop(old+" 의 결정을 옮겨 적는다.\n\n"+deploy+"\n\n같은 것을 다시 적는다.\n\n"+deploy, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	r.mu.Lock()
+	finished := slices.Clone(r.finishes)
+	r.mu.Unlock()
+	if items := presentedItems(r.presented()); !slices.Contains(items, old) || len(finished) != 0 || r.count("POST", "/finish") != 0 {
+		t.Fatalf("제시 %v · 닫은 카드 %v - 제시한 %s 를 형제 결정이 닫지 않아야 한다", items, finished, old)
+	}
+}
+
+// 중요(대체): 새 결정 꼴 카드를 열면 열기 전 스냅숏의 이 대화 열린 물음 가운데 같은 프로젝트 · chat-ask- id · 같은 물음 지문(제목 · 질문 ·
+// 배경 · 보기 - 글자 그대로 되물음) · 후보 없음인 카드만 finish dropped 로 닫는다 - 스냅숏의 물은 차례 · 세대를 조건으로(그 사이 고름 ·
+// 넘김 · 이동이면 서버가 거절). 보기가 다른 카드 · 보기만 같고 물음이 다른 카드 · 후보가 걸린 카드 · 다른 프로젝트 · 작업 카드는
+// 그대로다. 스냅숏을 못 읽으면 아무것도 닫지 않는다.
+func TestStopSupersedesOnlyTheUnansweredSameAsk(t *testing.T) {
 	dec := decisionOf(t, stopDecisionText)
 	other := decisionOf(t, "어느 쪽으로 할까요?\n\n1. A안 (추천): 빠르다\n2. B안: 느리다")
 	open := strings.Join([]string{
-		askCardOf("chat-ask-same00000001", dec),
+		askedCard(t, "chat-ask-same00000001", stopDecisionText),
 		askCardOf("chat-ask-other0000001", other),
-		withCandidate(askCardOf("chat-ask-cand00000001", dec), "c0000beef"),
-		askCardOf("fd-work-card", dec),
-		strings.Replace(askCardOf("chat-ask-proj00000001", dec), `"testproj"`, `"otherproj"`, 1),
+		askCardOf("chat-ask-optsonly0001", dec), // 보기 · 질문은 같고 제목이 다르다 - 물음 지문이 다르다
+		askedCard(t, "chat-ask-otherq000001", stopOtherQText),
+		withCandidate(askedCard(t, "chat-ask-cand00000001", stopDecisionText), "c0000beef"),
+		askedCard(t, "fd-work-card", stopDecisionText),
+		strings.Replace(askedCard(t, "chat-ask-proj00000001", stopDecisionText), `"testproj"`, `"otherproj"`, 1),
 	}, ",")
 	r := newChatRig(t)
 	r.setOpen(`[` + open + `]`)
@@ -946,7 +1072,7 @@ func TestStopSupersedesOnlyTheUnansweredSameOptionsAsk(t *testing.T) {
 	r = newChatRig(t)
 	r.prompt("골라 줘")
 	r.mu.Lock()
-	r.noticesQ = []string{"", noticesJSON(askCardOf("chat-ask-same00000001", dec), ``)} // 열기 전 스냅숏을 못 읽음
+	r.noticesQ = []string{"", noticesJSON(askedCard(t, "chat-ask-same00000001", stopDecisionText), ``)} // 열기 전 스냅숏을 못 읽음
 	r.mu.Unlock()
 	r.stop(stopDecisionText, stopTurnNormal)
 	r.runChild(r.lastStopChild())
@@ -955,10 +1081,11 @@ func TestStopSupersedesOnlyTheUnansweredSameOptionsAsk(t *testing.T) {
 	}
 }
 
-// 중요(대체된 카드의 늦은 답): X 를 보고 친 「추천대로」가 정산되기 전에 같은 질문을 다시 물어 X 가 대체로 닫히면, 그 답은 X 로 한 번 보내고
-// 서버의 고름 없이 닫힌 카드 거절(409 item_closed - 판정은 서비스 시험 TestSupersededAskRefusesTheLateAnswer)을 stale 로 닫는다. 새 카드 Y
-// 에는 쓰지 않는다(사람은 Y 를 보기 전에 쳤다).
-func TestStopLateAnswerToASupersededCardIsStale(t *testing.T) {
+// 중요(대체 전 정산): X 를 보고 친 「추천대로」가 정산되기 전에 같은 물음을 글자 그대로 다시 물어도, Stop 자식은 그 답을 먼저 X 로
+// 정산하고(/act 가 X 대체보다 앞) 그 뒤에 X 를 대체로 닫으려 한다 - 답이 닿은 X 는 서버가 already_chosen 으로 거절해 열린 채(고른 채)
+// 남는다. 사람의 답이 대체된 카드로 가 조용히 stale 로 사라지지 않는다. 새 카드 Y 에는 쓰지 않는다(사람은 Y 를 보기 전에 쳤다). 대체
+// 뒤에 온 늦은 답의 거절(409 item_closed → stale)은 서비스 시험 TestSupersededAskRefusesTheLateAnswer 가 잰다.
+func TestStopSettlesThePendingAnswerBeforeSuperseding(t *testing.T) {
 	r := newChatRig(t)
 	r.autoOpen = true
 	r.setOpen(`[]`)
@@ -968,20 +1095,57 @@ func TestStopLateAnswerToASupersededCardIsStale(t *testing.T) {
 	x := r.lastOpened()
 	r.prompt("추천대로") // 정산 자식은 아직 안 돈다
 	seq := r.lastSeq()
-	r.mu.Lock()
-	r.actQueue, r.actCode = []int{http.StatusConflict}, "item_closed"
-	r.mu.Unlock()
 	r.stop(stopDecisionText, stopTurnNormal)
-	r.runChild(r.lastStopChild()) // Y 를 열고 X 를 닫은 뒤 남은 기록을 정산한다
+	r.runChild(r.lastStopChild()) // Y 를 열고, 남은 기록을 정산한 뒤 X 대체를 시도한다
 	y := r.lastOpened()
 	r.mu.Lock()
-	finished := slices.Clone(r.finishes)
+	finished, reqs := slices.Clone(r.finishes), slices.Clone(r.reqs)
 	r.mu.Unlock()
-	if y == x || !slices.Equal(finished, []string{x}) {
-		t.Fatalf("X %q · Y %q · 닫은 카드 %v - Y 를 열고 X 를 닫아야 한다", x, y, finished)
+	actAt, finAt := -1, -1
+	for i, q := range reqs {
+		switch {
+		case actAt < 0 && strings.HasSuffix(q.path, "/items/"+x+"/act"):
+			actAt = i
+		case finAt < 0 && strings.HasSuffix(q.path, "/items/"+x+"/finish"):
+			finAt = i
+		}
 	}
-	if ax, ay := r.actsTo(x), r.actsTo(y); len(ax) != 1 || len(ay) != 0 || settledFor(r, seq).Result != settledStale {
-		t.Fatalf("늦은 답: X /act %v · Y /act %v · 정산 %+v - X 로 한 번, stale 이어야 한다", ax, ay, settledFor(r, seq))
+	if y == x || len(finished) != 0 || actAt < 0 || finAt < actAt {
+		t.Fatalf("X %q · Y %q · 닫은 카드 %v · X /act 자리 %d · X 닫기 자리 %d - 답을 X 로 먼저 보내고, 닫기는 그 뒤(거절)여야 한다", x, y,
+			finished, actAt, finAt)
+	}
+	if ax, ay := r.actsTo(x), r.actsTo(y); len(ax) != 1 || ax[0]["action"] != "choose" || len(ay) != 0 || settledFor(r, seq).Result != settledWritten {
+		t.Fatalf("미정산 답: X /act %v · Y /act %v · 정산 %+v - X 로 고르기 한 번, written 이어야 한다", ax, ay, settledFor(r, seq))
+	}
+}
+
+// 중요(제시 먼저): 대체 닫기는 제시 기록을 채운 뒤에 한다 - 닫기가 서 있는(기한을 먹는) 동안에도 제시 기록에는 새 카드가 이미 있다.
+func TestStopFillsPresentedBeforeSuperseding(t *testing.T) {
+	r := newChatRig(t)
+	r.autoOpen = true
+	r.setOpen(`[]`)
+	r.prompt("골라 줘")
+	r.stop(stopDecisionText, stopTurnNormal)
+	r.runChild(r.lastStopChild())
+	x := r.lastOpened()
+	r.stop(stopDecisionText, stopTurnNormal)
+	release := make(chan struct{})
+	r.mu.Lock()
+	r.gates, r.gateHit = map[string]chan struct{}{"POST /" + x + "/finish": release}, make(chan string, 4)
+	r.mu.Unlock()
+	done := make(chan struct{})
+	go func() { r.runChild(r.lastStopChild()); close(done) }()
+	select {
+	case <-r.gateHit:
+	case <-done:
+		t.Fatal("X 를 닫으려 하지 않았다")
+	}
+	y := r.lastOpened()
+	items := presentedItems(r.presented())
+	close(release)
+	<-done
+	if y == x || !slices.Equal(items, []string{y}) {
+		t.Fatalf("닫기가 선 동안 제시 %v - 새 카드 %s 가 이미 있어야 한다", items, y)
 	}
 }
 

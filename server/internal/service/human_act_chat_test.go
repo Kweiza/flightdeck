@@ -865,3 +865,28 @@ func TestSupersededAskRefusesTheLateAnswer(t *testing.T) {
 		t.Fatalf("고른 작업 카드의 폐기 = %v · 상태 %s - 닫혀야 한다", err, f.itemOf(t, "work").State)
 	}
 }
+
+// 채팅이 연 결정 꼴 카드(결정 칸 · src:chat-ask)의 물음 지문은 서버 스냅숏(NoticeAsks)과 클라이언트가 board.DecisionAskHash 로 미리 잰
+// 값이 같다 - 글자 그대로 되물은 앞 카드의 대체 판정(cmd/fd 의 Stop 자식)이 이 같음에 기댄다. 배경의 문단 나눔 · 끝 공백도 같게 잰다.
+func TestChatAskCardHashMatchesTheClient(t *testing.T) {
+	f := newAckFixture(t)
+	proj := f.id["proj"]
+	title := "배포 시점을 정해야 합니다."
+	in := board.DecisionInput{Question: "배포는 언제 할까요?", Background: title + "\n\n배포는 언제 할까요?  ",
+		Options:   []board.OptionInput{{Name: "지금", Body: "오늘 낸다"}, {Name: "나중에", Body: "다음 주에 낸다"}},
+		Recommend: board.RecommendInput{Name: "지금", Why: "오늘 낸다"}}
+	if _, err := f.s.AddItem(ownerDevice(), AddItemInput{Project: "p", SessionID: proj, ID: "chat-ask-hash0001", Title: title,
+		Labels: []string{board.SrcChatAsk}, Card: &board.CardFields{Decision: &in}}); err != nil {
+		t.Fatal(err)
+	}
+	f.beat(t, proj)
+	for _, c := range f.s.NoticeAsks(ownerDevice(), proj, "cc-p").Open {
+		if c.Item == "chat-ask-hash0001" {
+			if want := board.DecisionAskHash(title, in); c.AskHash != want || want == board.DecisionAskHash(title+" ", in) {
+				t.Fatalf("스냅숏 지문 %q, 클라이언트 지문 %q - 같아야 하고 제목이 바뀌면 달라야 한다", c.AskHash, want)
+			}
+			return
+		}
+	}
+	t.Fatal("채팅이 연 결정 꼴 카드가 이 대화의 열린 물음에 없다")
+}

@@ -396,7 +396,7 @@ func (lr *listReader) decisionAt(li int) (listDecision, bool) {
 	topic := lr.topicAbove(ctx, l.indent)
 	ground := askGround(in, topic, background)
 	if topic != "" { // 주제 문단은 카드 배경 앞머리에 싣는다 - 물음 줄이 「어느 쪽으로 할까요?」뿐이면 보드에서 무엇을 묻는지는 이 문단뿐이다
-		in.Background = topic + "\n\n" + background
+		in.Background = strings.TrimRightFunc(topic+"\n\n"+background, isSpace) // 배경이 비면 주제 문단만(끝 빈 줄 없이)
 	}
 	lines = append(append(lines, ctx...), lr.trailingAsk(end, question, opts)...)
 	return listDecision{in: in, ground: ground, lines: lines}, true

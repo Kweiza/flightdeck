@@ -35,42 +35,44 @@ type rigReq struct {
 }
 
 type chatRig struct {
-	t          *testing.T
-	srv        *httptest.Server
-	mu         sync.Mutex
-	reqs       []rigReq
-	hz         string
-	notices    string
-	actStatus  int
-	hzGate     chan struct{} // 있으면 /healthz 가 닫힐 때까지 선다
-	hzHit      chan struct{}
-	state      string
-	home       string
-	cwd        string
-	spawned    [][]string
-	attended   string
-	deliveries string
-	cards      map[string]bool          // 있는 카드 id(같은 id 는 409 duplicate)
-	cardBody   map[string]string        // 카드 본문(결정 칸으로 지은 것 - 카드 읽기가 낸다)
-	cardClosed map[string]bool          // 닫힌 카드
-	noticesQ   []string                 // 있으면 /notices 가 앞에서부터 하나씩 이 본문으로 답한다(빈 글은 503, 다 쓰면 notices)
-	transcript string                   // 있으면 UPS · Stop 페이로드의 transcript_path
-	actQueue   []int                    // 있으면 /act 가 앞에서부터 하나씩 이 상태로 답한다(다 쓰면 actStatus)
-	actCode    string                   // /act 거절 본문의 코드(비면 human_act_forbidden)
-	viewStatus int                      // 0 이 아니면 카드 읽기(GET /items/{id})가 이 상태로 거절한다
-	viewRev    int                      // 카드 읽기가 내는 개정(0 이면 4)
-	gates      map[string]chan struct{} // "메서드 경로꼬리" → 그 요청이 닫힐 때까지 선다(기록은 먼저 - 출시 관문 시험의 중단 끼움)
-	gateHit    chan string              // 선 요청의 "메서드 경로꼬리"
-	cardKeys   map[string]string        // 카드 열기의 멱등 키 → 처음 연 id(같은 키는 재생 - 실제 서버의 Idempotency-Replayed 와 같다)
-	actKeys    map[string]string        // /act 의 멱등 키 → 처음 받은 본문(같은 키 · 같은 바이트는 재생, 다른 바이트는 409 idempotency_conflict)
-	actWrites  int                      // 재생이 아닌 /act 처리 수(같은 키 재시도는 세지 않는다 - 서버가 「한 번 적힘」으로 보는 수)
-	forCC      string                   // notices asks 의 for_cc(비면 ok)
-	delStatus  int                      // 0 이 아니면 전달 보고가 이 상태로 거절한다(코드 delCode)
-	delCode    string
-	autoOpen   bool                           // 참이면 notices 의 열린 물음에 카드 열기로 연 카드(닫히지 않은 것)를 연 순서로 더한다
-	opened     []string                       // 카드 열기로 새로 연 id(연 순서)
-	openedDec  map[string]board.DecisionInput // 새로 연 카드의 결정 칸
-	finishes   []string                       // 닫기(POST /items/{id}/finish) 받은 카드 id(받은 순서)
+	t           *testing.T
+	srv         *httptest.Server
+	mu          sync.Mutex
+	reqs        []rigReq
+	hz          string
+	notices     string
+	actStatus   int
+	hzGate      chan struct{} // 있으면 /healthz 가 닫힐 때까지 선다
+	hzHit       chan struct{}
+	state       string
+	home        string
+	cwd         string
+	spawned     [][]string
+	attended    string
+	deliveries  string
+	cards       map[string]bool          // 있는 카드 id(같은 id 는 409 duplicate)
+	cardBody    map[string]string        // 카드 본문(결정 칸으로 지은 것 - 카드 읽기가 낸다)
+	cardClosed  map[string]bool          // 닫힌 카드
+	noticesQ    []string                 // 있으면 /notices 가 앞에서부터 하나씩 이 본문으로 답한다(빈 글은 503, 다 쓰면 notices)
+	transcript  string                   // 있으면 UPS · Stop 페이로드의 transcript_path
+	actQueue    []int                    // 있으면 /act 가 앞에서부터 하나씩 이 상태로 답한다(다 쓰면 actStatus)
+	actCode     string                   // /act 거절 본문의 코드(비면 human_act_forbidden)
+	viewStatus  int                      // 0 이 아니면 카드 읽기(GET /items/{id})가 이 상태로 거절한다
+	viewRev     int                      // 카드 읽기가 내는 개정(0 이면 4)
+	gates       map[string]chan struct{} // "메서드 경로꼬리" → 그 요청이 닫힐 때까지 선다(기록은 먼저 - 출시 관문 시험의 중단 끼움)
+	gateHit     chan string              // 선 요청의 "메서드 경로꼬리"
+	cardKeys    map[string]string        // 카드 열기의 멱등 키 → 처음 연 id(같은 키는 재생 - 실제 서버의 Idempotency-Replayed 와 같다)
+	actKeys     map[string]string        // /act 의 멱등 키 → 처음 받은 본문(같은 키 · 같은 바이트는 재생, 다른 바이트는 409 idempotency_conflict)
+	actWrites   int                      // 재생이 아닌 /act 처리 수(같은 키 재시도는 세지 않는다 - 서버가 「한 번 적힘」으로 보는 수)
+	forCC       string                   // notices asks 의 for_cc(비면 ok)
+	delStatus   int                      // 0 이 아니면 전달 보고가 이 상태로 거절한다(코드 delCode)
+	delCode     string
+	autoOpen    bool                           // 참이면 notices 의 열린 물음에 카드 열기로 연 카드(닫히지 않은 것)를 연 순서로 더한다
+	opened      []string                       // 카드 열기로 새로 연 id(연 순서)
+	openedDec   map[string]board.DecisionInput // 새로 연 카드의 결정 칸
+	openedTitle map[string]string              // 새로 연 카드의 제목
+	finishes    []string                       // 닫은(POST /items/{id}/finish 가 받아들인) 카드 id(받은 순서)
+	chosen      map[string]bool                // 고른 /act 가 받아들여진 카드 - 그 카드의 닫기는 실제 서버처럼 409 already_chosen
 }
 
 // rigSession 은 가짜 서버가 대화 cc 에 내는 세션 행 id 다 - 대화마다 다르다(이 대화 chatCC 는 S1). /act 는 본문의 session 이 그 session_cc 에
@@ -119,8 +121,14 @@ func (r *chatRig) setCardLocked(id, body string, closed bool) {
 	r.cardBody[id], r.cardClosed[id] = body, closed
 }
 
-// askCardOf 는 결정 칸 in 으로 지은 카드의 물음 스냅숏 한 줄이다(보기 · 지문 · 추천이 서버가 지을 값과 같다).
+// askCardOf 는 결정 칸 in 으로 지은 카드(제목 「고를 것」)의 물음 스냅숏 한 줄이다(보기 · 지문 · 추천이 서버가 지을 값과 같다).
 func askCardOf(item string, in board.DecisionInput) string {
+	return askCardTitled(item, "고를 것", in)
+}
+
+// askCardTitled 는 제목이 title 인 결정 칸 in 카드의 물음 스냅숏 한 줄이다 - 물음 지문(ask_hash)은 서버처럼 제목 · 지은 본문으로 잰다.
+func askCardTitled(item, title string, in board.DecisionInput) string {
+	body := board.Compose("", board.CardFields{Decision: &in})
 	opts := board.DecisionChoices(in)
 	rec := ""
 	for _, o := range opts {
@@ -129,8 +137,9 @@ func askCardOf(item string, in board.DecisionInput) string {
 		}
 	}
 	b, _ := json.Marshal(opts)
-	return fmt.Sprintf(`{"project":"testproj","item":%q,"title":"고를 것","asked_turn":10,"asked_mark":20,"opts_hash":%q,"options":%s,`+
-		`"recommend":%q,"view":{"rev":3,"column":"owner","human_state":"todo","turn":11}}`, item, judge.OptsHash(opts), b, rec)
+	return fmt.Sprintf(`{"project":"testproj","item":%q,"title":%q,"asked_turn":10,"asked_mark":20,"opts_hash":%q,"ask_hash":%q,"options":%s,`+
+		`"recommend":%q,"view":{"rev":3,"column":"owner","human_state":"todo","turn":11}}`, item, title, judge.OptsHash(opts),
+		board.AskHash(title, body, board.ChoicesOf(body)), b, rec)
 }
 
 // endpoint 는 이 rig 의 훅이 접수에 적는 서버 · 토큰 지문이다(설정의 서버 항목 주소, 토큰 없음).
@@ -158,7 +167,7 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		var extra []string
 		for _, id := range r.opened {
 			if !r.cardClosed[id] {
-				extra = append(extra, askCardOf(id, r.openedDec[id]))
+				extra = append(extra, askCardTitled(id, r.openedTitle[id], r.openedDec[id]))
 			}
 		}
 		if len(extra) > 0 {
@@ -228,6 +237,7 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		var in struct {
 			Session   string `json:"session"`
 			SessionCC string `json:"session_cc"`
+			Action    string `json:"action"`
 		}
 		_ = json.Unmarshal(body, &in)
 		key := q.Header.Get("Idempotency-Key")
@@ -248,6 +258,12 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 				r.actKeys[key] = string(body)
 			}
 			r.actWrites++
+			if r.chosen == nil {
+				r.chosen = map[string]bool{}
+			}
+			if in.Action == board.ActChoose {
+				r.chosen[strings.TrimSuffix(strings.TrimPrefix(q.URL.Path, "/api/v1/items/"), "/act")] = true
+			}
 		}
 		r.mu.Unlock()
 		w.WriteHeader(st)
@@ -259,6 +275,7 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	case p == "/api/v1/items/card":
 		var in struct {
 			ID       string               `json:"id"`
+			Title    string               `json:"title"`
 			Decision *board.DecisionInput `json:"decision"`
 		}
 		_ = json.Unmarshal(body, &in)
@@ -280,8 +297,9 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		}
 		if !dup {
 			if r.cardKeys == nil {
-				r.cardKeys, r.openedDec = map[string]string{}, map[string]board.DecisionInput{}
+				r.cardKeys, r.openedDec, r.openedTitle = map[string]string{}, map[string]board.DecisionInput{}, map[string]string{}
 			}
+			r.openedTitle[in.ID] = in.Title
 			r.cardKeys[q.Header.Get("Idempotency-Key")] = in.ID
 			r.opened = append(r.opened, in.ID)
 			if in.Decision != nil {
@@ -311,6 +329,12 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	case q.Method == http.MethodPost && strings.HasPrefix(p, "/api/v1/items/") && strings.HasSuffix(p, "/finish"):
 		id := strings.TrimSuffix(strings.TrimPrefix(p, "/api/v1/items/"), "/finish")
 		r.mu.Lock()
+		if r.chosen[id] {
+			r.mu.Unlock()
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"error":{"code":"already_chosen","message":"x"}}`)
+			return
+		}
 		r.finishes = append(r.finishes, id)
 		if r.cardClosed == nil {
 			r.cardBody, r.cardClosed = map[string]string{}, map[string]bool{}
