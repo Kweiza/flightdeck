@@ -15,7 +15,6 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
-	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
@@ -129,27 +128,6 @@ func lastIntake(d *privDir) (turnIntake, bool) {
 	return rec, true
 }
 
-// stopWork 는 대화 폴더에 자식이 할 일(보강 있는 미정산 기록 · 보고할 보드 답 출력 시도)이 있나다.
-func stopWork(d *privDir) bool {
-	names, err := d.names()
-	if err != nil {
-		return false
-	}
-	have := map[string]bool{}
-	for _, n := range names {
-		have[n] = true
-	}
-	for _, n := range names {
-		if id, ok := strings.CutSuffix(n, ".emit"); ok && deliveryIDShape(id) {
-			return true
-		}
-		if seq, ok := strings.CutSuffix(n, ".asks.json"); ok && turnSeqShape(seq) && have[seq+".in.json"] && !have[seq+".settled.json"] {
-			return true
-		}
-	}
-	return false
-}
-
 // mentionsAskCard 는 응답 글이 이 대화 몫 물음 카드 id 를 글자 그대로 담았나다: 마지막 보강 스냅숏의 열린 물음 · 대기열 카드, 또는 결정 꼴
 // 카드 id 머리(chat-ask-). 스냅숏은 낡았을 수 있다 - 놓치면 제시 기록에 그 카드가 빠질 뿐이다(일반 지시어 확정 0 - 안전 쪽).
 func mentionsAskCard(d *privDir, text string) bool {
@@ -186,12 +164,8 @@ func mentionsAskCard(d *privDir, text string) bool {
 // stopTurn 은 Stop 의 채팅 답 몫이다(로컬 파일 · 분리 자식뿐 - 출력 · 네트워크 없음). 보통 갈래에서 S4 로 막아야 하면 그 까닭을 돌려준다
 // (빈 글이면 막지 않는다).
 func (a *App) stopTurn(p HookPayload) string {
-	cc := a.ccSessionID(p.SessionID)
-	server := a.cli.Endpoint.Server
-	if !agentSupported || a.harness != model.HarnessClaude || !ccShape.MatchString(cc) || JudgeServerName(server) != nil {
-		return ""
-	}
-	if a.human().Verdict.Verdict == judge.HumanNo {
+	cc, server, ok := a.turnScope(p)
+	if !ok {
 		return ""
 	}
 	state := agentRoot(a.env, homeDir(a.env))
@@ -237,7 +211,7 @@ func (a *App) stopTurn(p HookPayload) string {
 	}
 	// 자식은 할 일이 있을 때만 띄운다(Stop 마다 프로세스를 늘리지 않는다): 남은 기록 · 출력 시도, 열 카드, 제시 기록에 채울 카드(응답이 이
 	// 대화 몫 물음 카드를 가리킴).
-	if !stopWork(d) && len(job.Decisions) == 0 && !mentionsAskCard(d, job.Text) {
+	if !convWork(d) && len(job.Decisions) == 0 && !mentionsAskCard(d, job.Text) {
 		return block
 	}
 	if job.Seq == "" {
@@ -314,7 +288,7 @@ func (s *settler) settleStop(ctx context.Context, d *privDir, cc, seq string) {
 			s.settleRecord(ctx, d, rs)
 		}
 	}
-	if s.caps.delivery() && !turnOff(d, "deliveries") {
+	if s.deliveryOn(d) {
 		s.reportDeliveries(ctx, d)
 	}
 	var job stopJob
@@ -322,7 +296,7 @@ func (s *settler) settleStop(ctx context.Context, d *privDir, cc, seq string) {
 		return
 	}
 	defer func() { _ = d.remove("s-" + seq + ".json") }()
-	if job.Text == "" || !s.caps.chat() || turnOff(d, "chat") {
+	if job.Text == "" || !s.chatOn(d) {
 		return
 	}
 	session, ok := s.openSession(ctx, cc)

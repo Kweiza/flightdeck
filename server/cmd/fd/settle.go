@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/board"
@@ -28,17 +29,24 @@ import (
 // ★ UPS 는 원장에 답 · 후보 · 전달을 쓰지 않는다. 쓰기는 모두 이 자식이다(`fd hook settle --background` - 새 세션이라 훅 부모가 SIGKILL 로
 //   죽어도 정산을 끝낸다, 한 기한 settleChildDeadline).
 // ★ 같은 기록은 몇 번 돌아도 한 번만 적힌다: 기록마다 O_EXCL 잠금, 끝나면 정산 결과 파일, 쓰기는 (대화, 접수 번호, 카드, 차례, 동작)의 같은
-//   멱등 키. 결과 모름(미도달 · 5xx)은 결과 파일 없이 두고 다음 정산자가 같은 키로 다시 보낸다.
+//   멱등 키 · **같은 바이트**(처음 보낸 본문을 .try 에 적고 재시도는 그것을 그대로 - 재시도마다 개정 · 열을 다시 읽으면 첫 시도가 커밋된
+//   뒤의 재시도가 idempotency_conflict 로 떨어졌다). 결과 모름(미도달 · 5xx · 응답을 못 읽음 · idempotency_conflict)은 결과 파일 없이 두고
+//   다음 정산자가 같은 키 · 같은 본문으로 다시 보낸다 - 시도 settleTriesMax 번 · 접수 뒤 settleRetryAge 까지, 넘으면 unknown 으로 닫는다.
 // ★ /act 의 기대값: 차례(view.turn) · 세대 · 보기 지문 · 후보 토큰은 **보강 스냅숏**(사람이 답한 물음)의 값, 개정 · 열 · 사람 상태는 **정산
 //   직전에 다시 읽은** 값이다 - 모델이 그 턴에 본문을 고치거나 열을 옮겨도 사람이 본 물음은 그대로다. 보기가 바뀌었으면 보기 지문이 거른다.
-// ★ 403 이면 그 대화의 채팅 답을 끈다(chat.off - 공용 토큰 배포는 늘 403 이다). 단 같은 키를 이미 한 번 보낸 기록(.try)의 403 은 「안
-//   써짐」이 아니다(첫 시도가 커밋된 뒤 /clear 로 대화 증명이 바뀐 재시도일 수 있다) - 결과 모름(unknown)으로 닫는다.
+// ★ /act 의 403 이면 그 대화의 채팅 답을 turnOffTTL 동안 끈다(chat.off - 공용 토큰 배포는 늘 403 이다). 정산 직전 카드 읽기(GET)의 403 은
+//   끄지 않는다(그 기록만 refused). 같은 동작을 이미 한 번 보낸 기록(.try 에 본문 있음)의 403 은 「안 써짐」이 아니다(첫 시도가 커밋된 뒤
+//   /clear 로 대화 증명이 바뀐 재시도일 수 있다) - 결과 모름(unknown)으로 닫는다.
+// ★ 같은 카드 · 같은 차례의 앞 답은 뒤 답이 확정(exact) · 정정(correct)이고 아직 미정산일 때만 덮는다(superseded). 후보 · 이미 정산된 뒤 답은
+//   덮지 않는다 - 그 순서는 서버가 순번으로 가른다(같은 대화의 늦은 순번 corrected · 앞선 순번 outran).
 
 const (
 	settleChildDeadline = 20 * time.Second // 분리 자식 한 번의 기한(프로세스 시작부터)
 	sweepAge            = 30 * time.Second // 훑기가 집는 미정산 기록의 나이(진행 중인 대화의 몫을 안 빼앗는다)
 	sweepMax            = 8                // 훑기 한 번에 정산하는 기록 수
 	sweepBudget         = 5 * time.Second  // 훑기 한 번의 상한
+	settleTriesMax      = 6                // 한 기록의 /act 시도 상한(결과 모름이 되풀이되면 unknown 으로 닫는다)
+	settleRetryAge      = 24 * time.Hour   // 결과 모름 재시도를 이어 가는 접수 뒤 나이(그 뒤의 물음은 대개 다른 차례다)
 )
 
 // 정산 결과(turnSettled.Result)다.
@@ -49,7 +57,7 @@ const (
 	settledStale      = "stale"      // 서버가 낡은 답으로 거절했다(409 - 차례 · 세대 · 보기 · 후보가 바뀜)
 	settledRefused    = "refused"    // 서버가 요청을 거절했다(400 · 404)
 	settledForbidden  = "forbidden"  // 서버가 이 대화의 채팅 답을 거절했다(403) - 그 대화의 채팅 답을 끈다
-	settledUnknown    = "unknown"    // 써졌는지 모른다(한 번 보낸 같은 키 재시도의 403)
+	settledUnknown    = "unknown"    // 써졌는지 모른다(한 번 보낸 같은 키 재시도의 403 · 시도 상한 · 나이 상한)
 	settledOff        = "off"        // 채팅 답이 꺼져 있다(UPS 때 표지가 없었거나 그 대화가 403 으로 꺼짐)
 	settledNoCap      = "nocap"      // 지금 서버가 결박 · 서버 몫 표지를 안 낸다(옛 서버로 내림)
 )
@@ -69,7 +77,16 @@ type turnSettled struct {
 	Seq     string          `json:"seq"`
 	Result  string          `json:"result"`
 	Targets []settledTarget `json:"targets,omitempty"`
+	Why     string          `json:"why,omitempty"`
 	At      time.Time       `json:"at"`
+}
+
+// turnTry 는 기록 하나의 보낸 시도다(<seq>.try): 시도 수와 동작(멱등 키)마다 처음 보낸 /act 본문. 본문이 있는 동작은 「한 번 보냈다」다.
+// 본문은 칸 값 그대로 두고 보낼 때마다 같은 형으로 직렬화한다 - 같은 값의 같은 형은 같은 바이트다(TestSettleRetrySendsTheSameBytes).
+type turnTry struct {
+	V      int               `json:"v"`
+	N      int               `json:"n"`
+	Bodies map[string]actReq `json:"bodies,omitempty"`
 }
 
 // settler 는 정산 한 벌의 재료다: 서버(그 이름의 접수 폴더 묶음)와 지금 능력 표지.
@@ -121,7 +138,7 @@ func (a *App) runSettle(ctx context.Context, args []string) int {
 		return 0
 	}
 	s.settleRecord(ctx, d, *seq)
-	if s.caps.delivery() {
+	if s.deliveryOn(d) {
 		s.reportDeliveries(ctx, d)
 	}
 	s.sweep(ctx, *cc+"/"+*seq)
@@ -141,6 +158,12 @@ func (s *settler) loadCaps(ctx context.Context) bool {
 		root.close()
 	}
 	return true
+}
+
+// chatOn · deliveryOn 은 지금 서버 표지와 그 대화의 꺼짐 표지로 채팅 답 쓰기 · 보드 답 보고를 하는가다(UPS 자식 · Stop 자식의 한 판정).
+func (s *settler) chatOn(d *privDir) bool { return s.caps.chat() && !turnOff(d, "chat", s.now()) }
+func (s *settler) deliveryOn(d *privDir) bool {
+	return s.caps.delivery() && !turnOff(d, "deliveries", s.now())
 }
 
 // settleRecord 는 대화 폴더 d 의 접수 seq 하나를 정산한다(잠금 · 결과 파일 · 같은 멱등 키 - 몇 번 불러도 한 번만 적힌다). 결과를 돌려준다
@@ -166,9 +189,12 @@ func (s *settler) settleRecord(ctx context.Context, d *privDir, seq string) stri
 	if out.Result == "" {
 		return ""
 	}
-	out.V, out.Seq, out.At = turnRecordV, seq, s.now().UTC()
-	if err := writeTurnJSON(d, seq+".settled.json", out); err != nil {
+	if err := writeSettled(d, seq, out, s.now()); err != nil {
 		s.a.log.Warn("settle: 정산 결과를 못 적었다", "error", err.Error())
+		return ""
+	}
+	if err := openIndexDrop(s.state, s.server, rec.CC, seq); err != nil {
+		s.a.log.Debug("settle: 정산 색인에서 못 뺐다(다음 훑기가 결과 파일을 보고 뺀다)", "reason", "index_write")
 	}
 	s.noteConflicts(d, seq, out)
 	return out.Result
@@ -213,29 +239,57 @@ func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en tur
 	switch {
 	case len(acts) == 0:
 		return turnSettled{Result: settledNone}
-	case !en.Chat || turnOff(d, "chat"):
+	case !en.Chat || turnOff(d, "chat", s.now()):
 		return turnSettled{Result: settledOff}
 	case !s.caps.chat():
 		return turnSettled{Result: settledNoCap}
 	case supersededBy(d, rec.Seq, en.Match) != "":
 		return turnSettled{Result: settledSuperseded}
 	}
-	_, statErr := d.stat(rec.Seq + ".try")
-	tried := statErr == nil
-	if !tried {
-		if err := writeTurnJSON(d, rec.Seq+".try", map[string]any{"at": s.now().UTC()}); err != nil {
-			return turnSettled{} // 보냈다는 표지를 못 남기면 보내지 않는다(403 을 가를 근거가 없다)
-		}
+	var try turnTry
+	if err := readTurnJSON(d, rec.Seq+".try", &try); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return turnSettled{Result: settledUnknown, Why: "try_unreadable"} // 보낸 본문을 모르면 같은 바이트로 못 보낸다 - 다시 안 보낸다
+	}
+	if try.N >= settleTriesMax || (try.N > 0 && s.now().Sub(turnSeqTime(rec.Seq)) > settleRetryAge) {
+		return turnSettled{Result: settledUnknown, Why: "tries"}
+	}
+	try.V, try.N = turnRecordV, try.N+1
+	if try.Bodies == nil {
+		try.Bodies = map[string]actReq{}
+	}
+	if err := writeTurnJSON(d, rec.Seq+".try", try); err != nil {
+		return turnSettled{} // 시도를 못 세면 보내지 않는다(상한 · 403 을 가를 근거가 없다)
 	}
 	out := turnSettled{Result: settledWritten}
 	for _, act := range acts {
-		r, status := s.postAct(ctx, rec, en, act)
+		key := actKey(rec.CC, rec.Seq, act)
+		r := settledTarget{Project: act.t.Project, Item: act.t.Item, Action: act.action}
+		body, sent := try.Bodies[key]
+		if !sent {
+			var status int
+			var built bool
+			if body, built, status = s.actBody(ctx, rec, en, act, &r); !built {
+				out.Targets = append(out.Targets, r)
+				if status == 0 || status >= 500 {
+					return turnSettled{} // 카드를 못 읽음(결과 모름) - 다음 정산자가 다시
+				}
+				if out.Result == settledWritten {
+					out.Result = settledRefused // 카드 읽기의 4xx(403 포함)는 이 기록만 거절이다 - 기능을 끄지 않는다
+				}
+				continue
+			}
+			try.Bodies[key] = body
+			if err := writeTurnJSON(d, rec.Seq+".try", try); err != nil {
+				return turnSettled{} // 본문을 못 적으면 보내지 않는다(재시도가 같은 바이트를 못 낸다)
+			}
+		}
+		status := s.postAct(ctx, act.t.Item, body, key, &r)
 		out.Targets = append(out.Targets, r)
 		switch {
 		case status == 0 || status >= 500:
-			return turnSettled{} // 결과 모름 - 같은 키로 다음 정산자가 다시 보낸다
+			return turnSettled{} // 결과 모름 - 같은 키 · 같은 본문으로 다음 정산자가 다시 보낸다
 		case status == http.StatusForbidden:
-			if tried {
+			if sent {
 				out.Result = settledUnknown
 				continue
 			}
@@ -250,19 +304,26 @@ func (s *settler) decide(ctx context.Context, d *privDir, rec turnIntake, en tur
 	return out
 }
 
-// supersededBy 는 이 대화에 접수 seq 보다 늦은, 같은 카드 · 같은 차례를 가리킨 답(확정 · 정정 · 후보) 기록이 있으면 그 번호다(마지막만 적는다 -
-// 「A로 해」 뒤 「아니 B로 해」면 B 만). 같은 대화 안의 순서는 접수 번호로 확실하다.
+// supersededBy 는 이 대화에 접수 seq 보다 늦은 **미정산** 기록 가운데 같은 카드 · 같은 차례를 확정(exact) · 정정(correct)으로 가리킨 것이
+// 있으면 그 번호다(마지막만 적는다 - 「A로 해」 뒤 「아니 B로 해」면 B 만). 후보는 덮지 않는다(앞 확정이 순간 장애로 밀렸을 때 다음
+// 프롬프트의 후보가 그것을 지우면 안 된다), 이미 정산된 뒤 기록도 안 본다(실패로 끝났을 수 있다 - 그 순서는 서버가 순번으로 가른다).
+// 읽는 보강은 미정산 · 더 늦은 것뿐이다(폴더 이름 한 번 + 그 수만큼).
 func supersededBy(d *privDir, seq string, m judge.ChatMatch) string {
-	seqs, err := turnSeqs(d)
+	names, err := d.names()
 	if err != nil {
 		return ""
 	}
-	for _, later := range seqs {
-		if later <= seq {
+	have := map[string]bool{}
+	for _, n := range names {
+		have[n] = true
+	}
+	for _, n := range names {
+		later, ok := strings.CutSuffix(n, ".asks.json")
+		if !ok || !turnSeqShape(later) || later <= seq || have[later+".settled.json"] {
 			continue
 		}
 		var en turnEnrich
-		if readTurnJSON(d, later+".asks.json", &en) != nil || len(actsOf(en.Match)) == 0 {
+		if readTurnJSON(d, n, &en) != nil || (en.Match.Kind != judge.MatchExact && en.Match.Kind != judge.MatchCorrect) || len(actsOf(en.Match)) == 0 {
 			continue
 		}
 		for _, a := range m.Targets {
@@ -326,18 +387,18 @@ func actKey(cc, seq string, act chatAct) string {
 	return "fd-chat-" + hex.EncodeToString(h.Sum(nil))[:32]
 }
 
-// postAct 는 대상 하나의 사람 동작을 보낸다. status 0 은 결과 모름(미도달 · 응답을 못 읽음)이다.
-func (s *settler) postAct(ctx context.Context, rec turnIntake, en turnEnrich, act chatAct) (settledTarget, int) {
-	r := settledTarget{Project: act.t.Project, Item: act.t.Item, Action: act.action}
+// actBody 는 대상 하나에 처음 보낼 /act 본문이다(스냅숏의 차례 · 세대 · 보기 지문 + 지금 다시 읽은 개정 · 열 · 사람 상태). 못 지으면
+// 거짓과 그 상태(0 이면 결과 모름), 까닭은 r.Code.
+func (s *settler) actBody(ctx context.Context, rec turnIntake, en turnEnrich, act chatAct, r *settledTarget) (actReq, bool, int) {
 	card, ok := snapshotCard(en.Asks, act.t.Project, act.t.Item)
 	if !ok {
 		r.Code = "not_in_snapshot"
-		return r, http.StatusBadRequest
+		return actReq{}, false, http.StatusBadRequest
 	}
 	view, status := s.itemView(ctx, act.t.Project, act.t.Item)
 	if view == nil {
 		r.Code = "view_unread"
-		return r, status
+		return actReq{}, false, status
 	}
 	turn, mark := card.View.Turn, act.t.AskedMark
 	body := actReq{Project: act.t.Project, Action: act.action, ExpectedRev: &view.Rev, ExpectedColumn: &view.Column,
@@ -345,21 +406,30 @@ func (s *settler) postAct(ctx context.Context, rec turnIntake, en turnEnrich, ac
 		Interp: act.interp, Quote: judge.QuoteSnippet(rec.Text, en.Match.Span, judge.QuoteRunes), Session: en.Session,
 		SessionCC: en.SessionCC, Seq: turnSeqNum(rec.Seq), ExpectMark: &mark, OptsHash: act.t.OptsHash, Candidate: act.candidate,
 		TakeQueue: act.t.Queue && act.action != board.ActCandidate}
-	raw, _, err := s.a.cli.do(ctx, http.MethodPost, "/api/v1/items/"+urlPath(act.t.Item)+"/act", body, actKey(rec.CC, rec.Seq, act))
+	return body, true, http.StatusOK
+}
+
+// postAct 는 대상 하나의 사람 동작 본문(처음 지은 값 그대로)을 보낸다. status 0 은 결과 모름(미도달 · 응답을 못 읽음 · 같은 키의
+// 다른 본문으로 읽힌 idempotency_conflict - 써졌는지 모른다, 다시 읽는다)이다.
+func (s *settler) postAct(ctx context.Context, item string, body actReq, key string, r *settledTarget) int {
+	raw, _, err := s.a.cli.do(ctx, http.MethodPost, "/api/v1/items/"+urlPath(item)+"/act", body, key)
 	if err == nil {
 		var res service.HumanActResult
 		if json.Unmarshal(raw, &res) != nil {
-			return r, 0
+			return 0
 		}
 		r.Outcome = res.Outcome
-		return r, http.StatusOK
+		return http.StatusOK
 	}
 	var ae *APIError
 	if !errors.As(err, &ae) {
-		return r, 0
+		return 0
 	}
 	r.Code = diagCode(ae.Code)
-	return r, ae.Status
+	if ae.Status == http.StatusConflict && ae.Code == "idempotency_conflict" {
+		return 0
+	}
+	return ae.Status
 }
 
 // itemView 는 정산 직전에 다시 읽은 카드 표지다(GET /api/v1/items/{id} 의 view - 개정 · 열 · 사람 상태의 기대값). 못 읽으면 nil 과 그 상태
@@ -395,8 +465,9 @@ func (s *settler) noteConflicts(d *privDir, seq string, out turnSettled) {
 	}
 }
 
-// sweep 은 이 기기 · 이 서버의 모든 대화 폴더에서 밀린 기록(보강 있음 · 미정산 · 접수 뒤 sweepAge 넘음)을 정산한다 - 대화를 가리지 않는다
-// (답하고 창을 닫은 대화도 다음 사람 활동이 잇는다). 한 번에 sweepMax 개 · sweepBudget 안. skip 은 이미 정산한 「cc/seq」 다.
+// sweep 은 이 기기 · 이 서버의 정산 색인(open.json)에서 밀린 기록(접수 뒤 sweepAge 넘음)을 정산한다 - 대화를 가리지 않는다(답하고 창을 닫은
+// 대화도 다음 사람 활동이 잇는다). 읽는 것은 색인 하나와 고른 기록뿐이다(폴더를 다 훑지 않는다). 한 번에 sweepMax 개 · sweepBudget 안.
+// 결과 파일이 있거나 기록이 없어진 줄은 색인에서 뺀다. 그다음 잠잠한 대화 폴더를 가지치기한다(pruneIdle). skip 은 이미 정산한 「cc/seq」 다.
 func (s *settler) sweep(ctx context.Context, skip string) {
 	ctx, cancel := context.WithTimeout(ctx, sweepBudget)
 	defer cancel()
@@ -405,36 +476,33 @@ func (s *settler) sweep(ctx context.Context, skip string) {
 		return
 	}
 	defer root.close()
-	names, err := root.names()
-	if err != nil {
-		return
-	}
-	done := 0
-	now := s.now()
-	for _, cc := range names {
-		if !ccShape.MatchString(cc) || done >= sweepMax || ctx.Err() != nil {
+	done, now := 0, s.now()
+	for _, o := range readOpenIndex(root) {
+		if done >= sweepMax || ctx.Err() != nil {
+			break
+		}
+		if o.CC+"/"+o.Seq == skip || now.Sub(turnSeqTime(o.Seq)) < sweepAge {
 			continue
 		}
-		d, err := checkDirAt(root, cc)
+		d, err := checkDirAt(root, o.CC)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				_ = openIndexDrop(s.state, s.server, o.CC, o.Seq)
+			}
 			continue
 		}
-		seqs, _ := turnSeqs(d)
-		for _, seq := range seqs {
-			if done >= sweepMax || ctx.Err() != nil || cc+"/"+seq == skip || now.Sub(time.Unix(0, turnSeqNum(seq))) < sweepAge {
-				continue
-			}
-			if _, err := d.stat(seq + ".settled.json"); err == nil {
-				continue
-			}
-			if _, err := d.stat(seq + ".asks.json"); err != nil {
-				continue
-			}
-			if s.settleRecord(ctx, d, seq) != "" {
-				done++
-			}
+		_, inErr := d.stat(o.Seq + ".in.json")
+		_, stErr := d.stat(o.Seq + ".settled.json")
+		switch {
+		case errors.Is(inErr, os.ErrNotExist) || stErr == nil:
+			_ = openIndexDrop(s.state, s.server, o.CC, o.Seq)
+		case s.settleRecord(ctx, d, o.Seq) != "":
+			done++
 		}
 		d.close()
+	}
+	if ctx.Err() == nil {
+		pruneIdle(root, now)
 	}
 }
 

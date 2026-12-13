@@ -45,4 +45,6 @@ func renameAt(d *privDir, from, to string) error { return os.Rename(d.join(from)
 
 func removeAt(d *privDir, name string) error { return os.Remove(d.join(name)) }
 
+func removeDirAt(d *privDir, name string) error { return os.Remove(d.join(name)) }
+
 func linkAt(d *privDir, from, to string) error { return os.Link(d.join(from), d.join(to)) }

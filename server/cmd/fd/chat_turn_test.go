@@ -51,6 +51,10 @@ type chatRig struct {
 	deliveries string
 	cards      map[string]bool // 열린 카드 id(같은 id 는 409 duplicate)
 	transcript string          // 있으면 UPS · Stop 페이로드의 transcript_path
+	actQueue   []int           // 있으면 /act 가 앞에서부터 하나씩 이 상태로 답한다(다 쓰면 actStatus)
+	actCode    string          // /act 거절 본문의 코드(비면 human_act_forbidden)
+	viewStatus int             // 0 이 아니면 카드 읽기(GET /items/{id})가 이 상태로 거절한다
+	viewRev    int             // 카드 읽기가 내는 개정(0 이면 4)
 }
 
 func newChatRig(t *testing.T) *chatRig {
@@ -82,11 +86,24 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	r.mu.Lock()
 	r.reqs = append(r.reqs, rigReq{q.Method, q.URL.Path, q.Header.Get("Idempotency-Key"), body})
 	hz, notices, st, gate := r.hz, strings.Replace(r.notices, "DELIV", r.deliveries, 1), r.actStatus, r.hzGate
+	if strings.HasSuffix(q.URL.Path, "/act") && len(r.actQueue) > 0 {
+		st, r.actQueue = r.actQueue[0], r.actQueue[1:]
+	}
+	code, vst, vrev := r.actCode, r.viewStatus, r.viewRev
 	r.mu.Unlock()
+	if code == "" {
+		code = "human_act_forbidden"
+	}
+	if vrev == 0 {
+		vrev = 4
+	}
 	w.Header().Set("Content-Type", "application/json")
 	switch p := q.URL.Path; {
 	case p == "/healthz":
-		r.hzHit <- struct{}{}
+		select { // 받는 쪽이 없는 시험에서 묶이지 않게(버퍼가 차면 버린다)
+		case r.hzHit <- struct{}{}:
+		default:
+		}
 		if gate != nil {
 			<-gate
 		}
@@ -103,7 +120,7 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 		if st == http.StatusOK {
 			fmt.Fprint(w, `{"action":"choose","outcome":"chosen"}`)
 		} else {
-			fmt.Fprint(w, `{"error":{"code":"human_act_forbidden","message":"x"}}`)
+			fmt.Fprintf(w, `{"error":{"code":%q,"message":"x"}}`, code)
 		}
 	case p == "/api/v1/items/card":
 		var in struct {
@@ -129,7 +146,12 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	case strings.HasPrefix(p, "/api/v1/deliveries/"):
 		fmt.Fprint(w, `{"delivery":{"id":"x","state":"emitted"},"unchanged":false}`)
 	case strings.HasPrefix(p, "/api/v1/items/"):
-		fmt.Fprint(w, `{"item":{},"view":{"rev":4,"column":"owner","human_state":"todo","turn":11}}`)
+		if vst != 0 {
+			w.WriteHeader(vst)
+			fmt.Fprint(w, `{"error":{"code":"forbidden","message":"x"}}`)
+			return
+		}
+		fmt.Fprintf(w, `{"item":{},"view":{"rev":%d,"column":"owner","human_state":"todo","turn":11}}`, vrev)
 	default:
 		http.NotFound(w, q)
 	}
@@ -436,11 +458,14 @@ func TestForbiddenTurnsChatAnswersOff(t *testing.T) {
 		t.Fatalf("꺼진 대화에 확인 줄을 냈다: %q", out)
 	}
 
+	// 첫 시도는 결과 모름(503 - 본문은 .try 에 남는다), 같은 키 재시도가 403 이면 unknown 이다.
 	r2 := newChatRig(t)
 	r2.prompt("q1 A안")
 	seq := strings.TrimSuffix(r2.files(".in.json")[0], ".in.json")
-	if err := os.WriteFile(filepath.Join(r2.ccDir(), seq+".try"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
+	r2.actStatus = http.StatusServiceUnavailable
+	r2.settleLast()
+	if got := r2.files(".settled.json"); len(got) != 0 {
+		t.Fatalf("결과 모름이 정산됐다: %v", got)
 	}
 	r2.actStatus = http.StatusForbidden
 	r2.settleLast()
@@ -485,7 +510,7 @@ func TestFindDeliveryMarkers(t *testing.T) {
 	if err := os.WriteFile(p, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := findDeliveryMarkers(p, 0, []string{"0123456789ab", "fedcba987654"})
+	got, err := findDeliveryMarkers(t.Context(), p, 0, []string{"0123456789ab", "fedcba987654"})
 	if err != nil || got["0123456789ab"] || !got["fedcba987654"] {
 		t.Fatalf("찾은 표지 = %v (%v)", got, err)
 	}

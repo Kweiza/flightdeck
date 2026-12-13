@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -11,50 +12,94 @@ import (
 )
 
 // UserPromptSubmit 의 채팅 답 몫 - 원문 접수(네트워크 전) → 능력 표지 → 프롬프트 앞부분(prompt 신호에) → notices 뒤 보강 · 판정 · 주입 줄
-// (확인 줄 · 보드 답) → 분리 자식(정산). 이 훅이 원장에 쓰는 것은 prompt 신호 하나다 - 답 확정 · 후보 · 전달 보고는 모두 자식이다.
+// (확인 줄 · 보드 답) → 분리 자식(정산 - 할 일이 있을 때만). 이 훅이 원장에 쓰는 것은 prompt 신호 하나다 - 답 확정 · 후보 · 전달 보고는
+// 모두 자식이다. 로컬 정산(쓸 것 없음 none · 꺼짐 off)은 이 훅이 바로 적는다(자식을 안 띄운다).
 //
-// ★ 접수는 사람 손 「예」 · 「모름」 세션 모두에서 한다(원문은 로컬에만). -p · SDK 작업자(사람 손 아니오) · claude 밖 하네스는 접수하지 않는다.
-// ★ 사람 출처에만 거는 것: 판정 · 확인 줄의 「다음 프롬프트」 셈 · 프롬프트 앞부분(사람 손 「예」만). 모든 출처에 거는 것: 보드 답 주입 ·
-//   내놓은 확인 줄 다시 싣기(기상 턴이 「한 번」을 먹지 않게).
-// ★ 새 기능은 서버 능력 표지가 선 것만 켠다(chatCaps - 섞인 판). 403 으로 꺼진 대화(chat.off · deliveries.off)는 그 기능을 안 켠다.
+// ★ 접수는 fd 프로젝트가 묶인 실행(turnScope)의 사람 손 「예」 · 「모름」 세션에서 한다(원문은 가려서 로컬에만). -p · SDK 작업자(사람 손
+//   아니오) · claude 밖 하네스 · 프로젝트를 못 푼 실행은 접수하지 않는다.
+// ★ 캐시된 능력 표지 · 꺼짐 표지가 채팅 답 꺼짐을 말하면 원문을 안 남긴다(접수는 번호 · 해시만 + settled off), 보드 답 전달까지 꺼졌으면
+//   접수 자체를 안 한다. 캐시가 없어 /healthz 로 안 꺼짐은 그 뒤에 원문을 지우고 off 로 닫는다(stripIfOff).
+// ★ 사람 출처에만 거는 것: 판정 · 확인 줄의 「다음 프롬프트」 셈(접수 때 거둔다 - 서버가 끊겨도) · 프롬프트 앞부분(사람 손 「예」만).
+//   모든 출처에 거는 것: 보드 답 주입 · 내놓은 확인 줄 다시 싣기(기상 턴이 「한 번」을 먹지 않게).
+// ★ 새 기능은 서버 능력 표지가 선 것만 켠다(chatCaps - 섞인 판). 403 으로 꺼진 대화(chat.off · deliveries.off)는 turnOffTTL 동안 그 기능을
+//   안 켠다.
 
-// chatTurn 은 이번 프롬프트의 접수와 그 재료다. nil 이면 접수하지 않은 훅이다(메서드는 nil 에서 아무것도 안 한다).
+// chatTurn 은 이번 프롬프트의 접수와 그 재료다. nil 이면 접수하지 않은 훅이다(메서드는 nil 에서 아무것도 안 한다). confirm 은 접수 때
+// 읽은 내놓은 확인 줄이다(사람 출처면 접수가 파일을 거두고, 판정은 이 값으로 「예」를 잰다).
 type chatTurn struct {
-	d      *privDir
-	rec    turnIntake
-	prompt string
-	caps   chatCaps
-	capsOK bool
+	d       *privDir
+	rec     turnIntake
+	prompt  string
+	caps    chatCaps
+	capsOK  bool
+	cached  bool // 능력 표지를 접수 전에 캐시에서 읽었다(꺼짐이면 접수가 이미 원문 없이 썼다)
+	confirm turnConfirm
+	now     time.Time // 접수 시각(꺼짐 표지의 수명을 잰다)
 }
 
-// intakePrompt 는 이번 프롬프트를 접수한다(로컬 파일뿐 - 네트워크 전). 접수할 훅이 아니거나 디스크가 실패하면 nil(로그 한 줄).
-func (a *App) intakePrompt(p HookPayload) *chatTurn {
-	cc := a.ccSessionID(p.SessionID)
-	server := a.cli.Endpoint.Server
+// turnScope 는 채팅 답 로컬 기록(접수 · 제시 · 질문 표지)을 남길 훅인가와 그 대화 · 서버다: 유닉스 · claude 하네스 · 대화 id 꼴 · 이름
+// 있는 서버 · **fd 프로젝트가 묶임**(프로젝트 좌표를 풀었고 저장소 묶기가 요청을 거절하지 않음 - 로컬 판정, 네트워크 전) · 사람 손
+// 아니오가 아님. UPS(intakePrompt)와 Stop(stopTurn)이 이 한 판정을 쓴다.
+func (a *App) turnScope(p HookPayload) (cc, server string, ok bool) {
+	cc, server = a.ccSessionID(p.SessionID), a.cli.Endpoint.Server
 	if !agentSupported || a.harness != model.HarnessClaude || !ccShape.MatchString(cc) || JudgeServerName(server) != nil {
+		return "", "", false
+	}
+	if strings.TrimSpace(a.proj.ID) == "" || a.cli.Endpoint.Refuse != "" {
+		return "", "", false
+	}
+	if a.human().Verdict.Verdict == judge.HumanNo {
+		return "", "", false
+	}
+	return cc, server, true
+}
+
+// intakePrompt 는 이번 프롬프트를 접수한다(로컬 파일뿐 - 네트워크 전). 접수할 훅이 아니거나, 아는 표지로 두 기능이 다 꺼졌거나, 디스크가
+// 실패하면 nil(로그 한 줄). 접수한 뒤 이 대화 폴더를 가지치기한다(pruneConv - 폴더 하나 · 지우기 상한).
+func (a *App) intakePrompt(p HookPayload) *chatTurn {
+	cc, server, ok := a.turnScope(p)
+	if !ok {
 		return nil
 	}
-	human := a.human().Verdict.Verdict
-	if human == judge.HumanNo {
-		return nil
-	}
-	origin := judge.PromptOrigin(p.Prompt, judge.OriginHint{Received: true, Human: human})
-	d, err := turnDir(agentRoot(a.env, homeDir(a.env)), server, cc)
+	state, now := agentRoot(a.env, homeDir(a.env)), a.now()
+	d, err := turnDir(state, server, cc)
 	if err != nil {
 		a.log.Warn("원문 접수 폴더를 못 열었다", "reason", "intake_dir")
 		return nil
 	}
-	rec := newIntake(p.Prompt, cc, server, a.now(), origin, human, p.TranscriptPath)
-	if rec.Seq, err = writeIntake(d, rec); err != nil {
+	c := &chatTurn{d: d, prompt: p.Prompt, now: now}
+	if root, err := turnRoot(state, server); err == nil {
+		c.caps, c.capsOK = readCaps(root, now)
+		c.cached = c.capsOK
+		root.close()
+	}
+	chatKnownOff := (c.capsOK && !c.caps.chat()) || turnOff(d, "chat", now)
+	if chatKnownOff && ((c.capsOK && !c.caps.delivery()) || turnOff(d, "deliveries", now)) {
+		d.close()
+		return nil
+	}
+	human := a.human().Verdict.Verdict
+	origin := judge.PromptOrigin(p.Prompt, judge.OriginHint{Received: true, Human: human})
+	c.rec = newIntake(p.Prompt, cc, server, now, origin, human, p.TranscriptPath)
+	if chatKnownOff {
+		c.rec.Text, c.rec.Truncated, c.rec.NoText = "", false, true
+	}
+	if c.rec.Seq, err = writeIntake(d, c.rec); err != nil {
 		d.close()
 		a.log.Warn("원문을 접수하지 못했다", "reason", "intake_write")
 		return nil
 	}
-	// 질문 표지는 다음 사람 출처 프롬프트가 내용과 무관하게 지운다(기상 턴 · 모르는 출처는 안 지운다 - stop_turn.go).
+	if chatKnownOff {
+		settleLocal(d, c.rec.Seq, settledOff, now)
+	}
+	c.confirm = readConfirm(d)
+	// 질문 표지 · 확인 줄은 다음 사람 출처 프롬프트가 내용 · 서버 상태와 무관하게 거둔다(기상 턴 · 모르는 출처는 안 거둔다 - stop_turn.go).
 	if origin == judge.OriginHuman {
 		_ = d.remove(askMarkFile)
+		_ = d.remove("confirm.json")
 	}
-	return &chatTurn{d: d, rec: rec, prompt: p.Prompt}
+	pruneConv(d, now)
+	return c
 }
 
 func (c *chatTurn) close() {
@@ -63,9 +108,10 @@ func (c *chatTurn) close() {
 	}
 }
 
-// loadCaps 는 서버 능력 표지다: 캐시(수명 capsTTL) 또는 /healthz(훅 예산 안). 못 읽으면 새 기능을 다 끈다.
+// loadCaps 는 서버 능력 표지다: 캐시(수명 capsTTL - 접수가 이미 읽었다) 또는 /healthz(하위 기한 capsProbe - prompt 신호의 몫을 남긴다).
+// 못 읽으면 새 기능을 다 끈다.
 func (c *chatTurn) loadCaps(ctx context.Context, a *App) {
-	if c == nil {
+	if c == nil || c.capsOK {
 		return
 	}
 	root, err := turnRoot(agentRoot(a.env, homeDir(a.env)), c.rec.Server)
@@ -73,10 +119,9 @@ func (c *chatTurn) loadCaps(ctx context.Context, a *App) {
 		return
 	}
 	defer root.close()
-	if c.caps, c.capsOK = readCaps(root, a.now()); c.capsOK {
-		return
-	}
-	h, err := a.cli.Healthz(ctx)
+	pctx, cancel := context.WithTimeout(ctx, capsProbe)
+	defer cancel()
+	h, err := a.cli.Healthz(pctx)
 	if err != nil {
 		return
 	}
@@ -84,12 +129,32 @@ func (c *chatTurn) loadCaps(ctx context.Context, a *App) {
 	_ = writeTurnJSON(root, "caps.json", c.caps)
 }
 
+// stripIfOff 는 /healthz 로 새로 읽은 표지가 채팅 답 꺼짐이면 이번 접수의 원문을 지우고 off 로 닫는다(정산할 일이 없는 기록에 원문 사본을
+// 안 남긴다). 캐시로 이미 안 꺼짐은 접수가 처리했다(원문 없이 씀). 표지를 못 읽었으면(capsOK 거짓 - 서버 끊김) 그대로 둔다 - 꺼짐이
+// 아니라 모름이다.
+func (c *chatTurn) stripIfOff(a *App) {
+	if c == nil || c.cached || !c.capsOK || c.chatOn() {
+		return
+	}
+	c.rec.Text, c.rec.Truncated, c.rec.NoText = "", false, true
+	release, ok := lockTurn(c.d, c.rec.Seq, a.now())
+	if !ok {
+		return
+	}
+	defer release()
+	if err := writeTurnJSON(c.d, c.rec.Seq+".in.json", c.rec); err != nil {
+		a.log.Warn("꺼진 대화의 원문을 지우지 못했다", "reason", "intake_strip")
+		return
+	}
+	writeSettled(c.d, c.rec.Seq, turnSettled{Result: settledOff}, a.now())
+}
+
 // chatOn · deliveryOn 은 이 대화에서 채팅 답 정산 · 보드 답 전달을 켜는가다.
 func (c *chatTurn) chatOn() bool {
-	return c != nil && c.capsOK && c.caps.chat() && !turnOff(c.d, "chat")
+	return c != nil && c.capsOK && c.caps.chat() && !c.rec.NoText && !turnOff(c.d, "chat", c.now)
 }
 func (c *chatTurn) deliveryOn() bool {
-	return c != nil && c.capsOK && c.caps.delivery() && !turnOff(c.d, "deliveries")
+	return c != nil && c.capsOK && c.caps.delivery() && !turnOff(c.d, "deliveries", c.now)
 }
 
 // wantsAsks 는 notices 에 이 대화 몫 물음을 함께 물을 것인가다.
@@ -117,7 +182,8 @@ type chatPlan struct {
 	enriched bool
 }
 
-// plan 은 보강 · 판정 · 주입 줄을 짓는다. asks 가 없으면(캐시 응답 · 옛 서버 · 대화를 안 물음) 아무것도 안 한다.
+// plan 은 보강 · 판정 · 주입 줄을 짓는다. asks 가 없으면(캐시 응답 · 옛 서버 · 대화를 안 물음) 아무것도 안 한다. 판정이 원장에 쓸 것이
+// 없으면 그 자리에서 none 으로 닫고(자식 없음), 있으면 정산 색인에 올린다(훑기가 이것만 읽는다).
 func (c *chatTurn) plan(a *App, session string, asks *service.NoticeAsks) chatPlan {
 	pl := chatPlan{c: c}
 	if c == nil || asks == nil {
@@ -125,12 +191,11 @@ func (c *chatTurn) plan(a *App, session string, asks *service.NoticeAsks) chatPl
 	}
 	en := turnEnrich{V: turnRecordV, Seq: c.rec.Seq, Session: session, SessionCC: c.rec.CC, Asks: asks, Chat: c.chatOn()}
 	if en.Chat {
-		confirm := readConfirm(c.d)
 		pr, prSeq := presentedFor(c.d, c.rec.Seq)
-		en.Presented, en.Pending = prSeq, confirm.Cands
+		en.Presented, en.Pending = prSeq, c.confirm.Cands
 		en.Match = judge.MatchChatAnswer(judge.ChatPrompt{Text: c.rec.Text, Truncated: c.rec.Truncated, Origin: c.rec.Origin,
-			Human: c.rec.Human, CC: c.rec.CC, Seq: c.rec.Seq, Pending: confirm.Cands}, service.ChatAsksOf(asks), pr)
-		pl.lines = append(pl.lines, c.confirmStep(a, en.Match, confirm)...)
+			Human: c.rec.Human, CC: c.rec.CC, Seq: c.rec.Seq, Pending: c.confirm.Cands}, service.ChatAsksOf(asks), pr)
+		pl.lines = append(pl.lines, c.confirmStep(a, en.Match)...)
 	}
 	if c.deliveryOn() {
 		for _, d := range asks.Deliveries {
@@ -147,19 +212,28 @@ func (c *chatTurn) plan(a *App, session string, asks *service.NoticeAsks) chatPl
 		a.log.Warn("접수를 보강하지 못했다", "reason", "enrich_write")
 	} else {
 		pl.enriched = true
+		switch {
+		case !en.Chat:
+			settleLocal(c.d, c.rec.Seq, settledOff, a.now())
+		case len(actsOf(en.Match)) == 0:
+			settleLocal(c.d, c.rec.Seq, settledNone, a.now())
+		default:
+			if err := openIndexAdd(agentRoot(a.env, homeDir(a.env)), c.rec.Server, c.rec.CC, c.rec.Seq); err != nil {
+				a.log.Warn("정산 색인에 못 올렸다", "reason", "index_write")
+			}
+		}
 	}
 	pl.en = en
 	return pl
 }
 
-// confirmStep 은 확인 줄의 몫이다: 사람 출처 프롬프트면 내놓았던 확인 줄을 거두고(그 프롬프트가 「다음 프롬프트」다), 이번 판정이 후보면
-// 새 확인 줄을 같은 UPS 에 싣는다. 하네스 · 모르는 출처면 내놓은 확인 줄을 그대로 다시 싣는다.
-func (c *chatTurn) confirmStep(a *App, m judge.ChatMatch, prev turnConfirm) []string {
+// confirmStep 은 확인 줄의 몫이다: 사람 출처 프롬프트면(내놓았던 확인 줄은 접수가 이미 거뒀다 - 그 프롬프트가 「다음 프롬프트」다) 이번
+// 판정이 후보일 때 새 확인 줄을 같은 UPS 에 싣는다. 하네스 · 모르는 출처면 내놓은 확인 줄을 그대로 다시 싣는다.
+func (c *chatTurn) confirmStep(a *App, m judge.ChatMatch) []string {
 	if c.rec.Origin != judge.OriginHuman {
-		return prev.Lines
+		return c.confirm.Lines
 	}
 	if m.Kind != judge.MatchCandidate || m.Token == "" {
-		_ = c.d.remove("confirm.json")
 		return nil
 	}
 	next := turnConfirm{V: turnRecordV, Seq: c.rec.Seq, Cands: []judge.PendingCandidate{{Token: m.Token, Targets: m.Targets}},
@@ -217,9 +291,13 @@ func (pl chatPlan) commitEmits(a *App) {
 	}
 }
 
-// spawn 은 보강을 적었으면 정산 자식을 띄운다(이번 접수의 곧바른 정산 · 보드 답 보고 · 기기 훑기).
+// spawn 은 할 일이 있을 때만 정산 자식을 띄운다: 이 대화에 정산할 기록 · 보고할 출력 시도가 있거나(convWork - 이번 접수 포함), 정산 색인에
+// 훑을 때가 된 기록이 있을 때(openIndexDue). 할 것 없는 프롬프트마다 프로세스를 늘리지 않는다.
 func (pl chatPlan) spawn(a *App, cwd string) {
 	if pl.c == nil || !pl.enriched {
+		return
+	}
+	if !convWork(pl.c.d) && !openIndexDue(agentRoot(a.env, homeDir(a.env)), pl.c.rec.Server, a.now()) {
 		return
 	}
 	a.spawnSettle(pl.c.rec.Server, pl.c.rec.CC, pl.c.rec.Seq, cwd)

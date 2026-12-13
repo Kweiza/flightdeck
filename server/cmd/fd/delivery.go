@@ -105,15 +105,23 @@ func recordEmits(d *privDir, ds []service.AskDelivery, rec turnIntake, en turnEn
 const markerScanMax = 16 << 20
 
 // findDeliveryMarkers 는 대화 기록 path 의 from 바이트 뒤 주입 기록(attachment.type hook_additional_context)에서 ids 의 수령 표지를 찾는다.
-// 표지는 글자 경계까지 맞아야 한다(#d<id> 뒤가 16진 글자가 아님). 못 읽으면 오류다(수령 아님).
-func findDeliveryMarkers(path string, from int64, ids []string) (map[string]bool, error) {
-	f, err := os.Open(path)
+// 표지는 글자 경계까지 맞아야 한다(#d<id> 뒤가 16진 글자가 아님). 못 읽으면 오류다(수령 아님). 정규 파일만 연다(Lstat 로 재고 막히지 않는
+// 열기 뒤 같은 파일인지 다시 잰다 - FIFO · 장치면 자식이 멈춘다), 읽는 동안 ctx 를 본다.
+func findDeliveryMarkers(ctx context.Context, path string, from int64, ids []string) (map[string]bool, error) {
+	lfi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !lfi.Mode().IsRegular() {
+		return nil, errors.New("대화 기록이 정규 파일이 아니다")
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|nonblockOpenFlag, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return nil, errors.New("대화 기록이 정규 파일이 아니다")
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(lfi, fi) {
+		return nil, errors.New("대화 기록이 잰 뒤 바뀌었다")
 	}
 	if from > 0 {
 		if _, err := f.Seek(from, io.SeekStart); err != nil {
@@ -124,6 +132,9 @@ func findDeliveryMarkers(path string, from int64, ids []string) (map[string]bool
 	sc := bufio.NewScanner(io.LimitReader(f, markerScanMax))
 	sc.Buffer(make([]byte, 64<<10), 8<<20)
 	for sc.Scan() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		line := sc.Bytes()
 		if !strings.Contains(string(line), "hook_additional_context") || !strings.Contains(string(line), "#d") {
 			continue
@@ -180,8 +191,8 @@ type deliveryReport struct {
 }
 
 // reportDeliveries 는 대화 폴더 d 의 출력 시도 기록을 원장에 보고한다: 보고 안 한 출력 시도마다 emitted(요청마다 따로 멱등 키), 그다음
-// 대화 기록에 표지가 보이면 received(receipt transcript). 끝난 줄(받음 · 닫힘 · 덮임 · 없음)이면 그 기록을 지운다. 403 이면 그 대화의
-// 전달을 끈다(deliveries.off). 미도달 · 5xx 는 기록을 그대로 두고 다음 자식이 잇는다.
+// 대화 기록에 표지가 보이면 received(receipt transcript). 끝난 줄(받음 · 닫힘 · 덮임 · 없음)이면 그 기록을 지운다. 전달 보고(POST)의
+// 403 이면 그 대화의 전달을 turnOffTTL 동안 끈다(deliveries.off). 미도달 · 5xx 는 기록을 그대로 두고 다음 자식이 잇는다.
 func (s *settler) reportDeliveries(ctx context.Context, d *privDir) {
 	names, err := d.names()
 	if err != nil {
@@ -226,7 +237,7 @@ func (s *settler) reportDelivery(ctx context.Context, d *privDir, id string) {
 	if e.Transcript == "" {
 		return
 	}
-	found, err := findDeliveryMarkers(e.Transcript, e.From, []string{id})
+	found, err := findDeliveryMarkers(ctx, e.Transcript, e.From, []string{id})
 	if err != nil || !found[id] {
 		return
 	}

@@ -22,23 +22,27 @@ import (
 // 채팅 답의 로컬 기록 - 사람이 친 프롬프트 원문을 이 기기에만 남기고(접수), 그 프롬프트가 본 이 대화 몫 물음을 덧붙이고(보강), 직전 응답이
 // 사람에게 내놓은 것(제시)을 적는다. 정산(settle.go)은 이 기록만 읽어 원장에 쓴다.
 //
-//	<상태>/turns/<서버 이름>/<cc>/<seq>.in.json      접수(UserPromptSubmit, 네트워크 전) - 원문 2,000룬 · 해시 · 출처 · 사람 손
+//	<상태>/turns/<서버 이름>/<cc>/<seq>.in.json      접수(UserPromptSubmit, 네트워크 전) - **가린** 원문 2,000룬 · 해시 · 출처 · 사람 손
 //	<상태>/turns/<서버 이름>/<cc>/<seq>.asks.json    보강(UserPromptSubmit, notices 뒤) - 물음 스냅숏 · 제시 · 판정 · 그 UPS 의 출력
-//	<상태>/turns/<서버 이름>/<cc>/<seq>.settled.json 정산 결과(분리 자식 · Stop · SessionStart 훑기)
-//	<상태>/turns/<서버 이름>/<cc>/<seq>.lock · .try  정산 잠금(O_EXCL) · 쓰기를 한 번 보냈다는 표지(같은 키 재시도의 403 을 가른다)
+//	<상태>/turns/<서버 이름>/<cc>/<seq>.settled.json 정산 결과(UPS 의 로컬 정산 none · off, 분리 자식 · Stop · 훑기, 가지치기의 expired)
+//	<상태>/turns/<서버 이름>/<cc>/<seq>.lock         정산 잠금(O_EXCL, 소유 토큰 - 내 것일 때만 놓는다)
+//	<상태>/turns/<서버 이름>/<cc>/<seq>.try          보낸 시도 수와 동작마다 처음 보낸 /act 본문(같은 키 재시도는 같은 바이트 - settle.go)
 //	<상태>/turns/<서버 이름>/<cc>/p-<seq>.json       제시 기록(Stop 이 쓰고 그 자식이 카드를 채운다 - stop_turn.go)
 //	<상태>/turns/<서버 이름>/<cc>/s-<seq>.json       Stop 이 자식에게 넘긴 일(연 결정 · 응답 글 - 자식이 끝에 지운다)
 //	<상태>/turns/<서버 이름>/<cc>/<seq>.s4           그 접수의 사람 턴에서 S4 로 이미 한 번 막았다(O_EXCL)
 //	<상태>/turns/<서버 이름>/<cc>/ask.json           질문 표지(계측 - 덮어씀, 다음 사람 출처 프롬프트가 지운다)
-//	<상태>/turns/<서버 이름>/<cc>/confirm.json       아직 확정 안 된 확인 줄(다음 사람 출처 프롬프트까지 매 UPS 에 싣는다)
+//	<상태>/turns/<서버 이름>/<cc>/confirm.json       아직 확정 안 된 확인 줄(다음 사람 출처 프롬프트가 거둔다 - 서버 상태와 무관하게)
 //	<상태>/turns/<서버 이름>/<cc>/n-<seq>.json       정산이 대화에 알릴 한 줄(엇갈림 - 다음 UPS 가 한 번 싣고 지운다)
 //	<상태>/turns/<서버 이름>/<cc>/<id>.emit          보드 답 출력 시도(delivery.go)
-//	<상태>/turns/<서버 이름>/<cc>/chat.off · deliveries.off  서버가 403 으로 거절해 그 대화에서 끈 기능
+//	<상태>/turns/<서버 이름>/<cc>/chat.off · deliveries.off  서버가 403 으로 거절해 그 대화에서 끈 기능(turnOffTTL 동안 - 지나면 다시 잰다)
 //	<상태>/turns/<서버 이름>/caps.json               서버 능력 표지 캐시(chatCaps)
+//	<상태>/turns/<서버 이름>/open.json               정산할 기록 색인(훑기는 이것만 읽는다 - turnkeep.go)
 //
 // ★ 폴더는 0700 · 파일은 0600, 마디마다 심볼릭을 안 따라간다(privDir - 받는 곳 파일과 같은 한 벌). 쓰기는 임시 파일 → fsync → rename(접수는
 //   link - 같은 이름이 있으면 서지 않는다).
-// ★ 원문은 이 기기 밖으로 안 나간다. 원장에는 가린 뒤 자른 60자(judge.QuoteSnippet)만 간다.
+// ★ 원문은 이 기기 밖으로 안 나간다. 원장에는 가린 뒤 자른 60자(judge.QuoteSnippet)만 간다. 디스크에도 가린 원문만 쓴다(intakeText).
+// ★ 접수는 fd 프로젝트가 묶인 실행에서만(turnScope), 채팅 답이 꺼진 것을 알면 원문 없이(꺼짐 표지 off 와 함께), 두 기능이 다 꺼진 것을
+//   알면 아예 안 한다. 남는 기록은 가지치기(turnkeep.go)가 정산된 것 최근 turnKeepSettled 개 · 미정산 turnKeepAge 로 묶는다.
 
 const (
 	turnsDirName  = "turns"
@@ -47,14 +51,18 @@ const (
 	turnLockStale = 2 * time.Minute // 정산 잠금이 이보다 오래면 죽은 정산자의 것으로 본다
 	turnLockWait  = 200 * time.Millisecond
 	capsTTL       = 10 * time.Minute // 능력 표지 캐시의 수명
-	turnRecordV   = 1
+	capsProbe     = time.Second      // UPS 가 능력 표지를 새로 물을 때의 하위 기한(prompt 신호 몫을 남긴다)
+	// turnOffTTL 은 403 으로 끈 기능(chat.off · deliveries.off)이 꺼진 채 머무는 시간이다. 지나면 다음 쓰기가 다시 잰다(해제 길 - 서버가
+	// 토큰을 바꿨거나 권한을 고쳤으면 그때 켜진다). 공용 토큰 배포는 한 시간에 /act 403 한 번을 더 받는다 - 원장 변화 0 이다.
+	turnOffTTL  = time.Hour
+	turnRecordV = 1
 )
 
 // turnRand 는 접수 번호의 무작위 몫이다(시험이 겹치는 값을 넣어 O_EXCL 을 잰다).
 var turnRand io.Reader = rand.Reader
 
-// turnIntake 는 접수 기록이다. Text 는 원문(2,000룬 이하면 그대로, 넘으면 **가린 뒤** 앞 2,000룬 + Truncated - 자른 뒤 가리면 경계에 걸친
-// 비밀의 앞부분이 가림을 피한다), SHA256 · Runes 는 전체 원문의 것이다. Origin · Human 은 접수 때의 출처 · 사람 손 판정, Transcript ·
+// turnIntake 는 접수 기록이다. Text 는 가린 원문(넘으면 앞 2,000룬 + Truncated - intakeText), NoText 면 채팅 답이 꺼져 원문을 안 남겼다
+// (Text 가 빔), SHA256 · Runes 는 전체 원문의 것이다. Origin · Human 은 접수 때의 출처 · 사람 손 판정, Transcript ·
 // TranscriptSize 는 그 대화 기록 자리와 접수 때의 크기(수령 표지는 그 뒤에서 찾는다)다.
 type turnIntake struct {
 	V              int                `json:"v"`
@@ -64,6 +72,7 @@ type turnIntake struct {
 	At             time.Time          `json:"at"`
 	Text           string             `json:"text"`
 	Truncated      bool               `json:"truncated"`
+	NoText         bool               `json:"no_text,omitempty"`
 	SHA256         string             `json:"sha256"`
 	Runes          int                `json:"runes"`
 	Origin         judge.Origin       `json:"origin"`
@@ -156,16 +165,14 @@ func turnDir(state, server, cc string) (*privDir, error) {
 	return root.sub(cc)
 }
 
-// intakeText 는 접수가 남길 원문이다: 상한 안이면 그대로, 넘으면 전체를 가린 뒤 앞 turnTextRunes 룬(가림 → 자름).
+// intakeText 는 접수가 남길 원문이다: 늘 전체를 가린 뒤(auth.RedactSecrets) 상한 turnTextRunes 룬을 넘으면 앞을 자른다(가림 → 자름 - 자른 뒤
+// 가리면 경계에 걸친 비밀의 앞부분이 가림을 피한다). 짧은 프롬프트도 가린다 - 「password: …」 한 줄도 디스크에 원값으로 안 남긴다.
 func intakeText(prompt string) (text string, truncated bool) {
-	if utf8.RuneCountInString(prompt) <= turnTextRunes {
-		return prompt, false
-	}
 	r := []rune(auth.RedactSecrets(prompt))
-	if len(r) > turnTextRunes {
-		r = r[:turnTextRunes]
+	if len(r) <= turnTextRunes {
+		return string(r), false
 	}
-	return string(r), true
+	return string(r[:turnTextRunes]), true
 }
 
 // newIntake 는 프롬프트 하나의 접수 기록이다(번호는 writeIntake 가 정한다).
@@ -281,10 +288,16 @@ func readConfirm(d *privDir) turnConfirm {
 	return c
 }
 
-// turnOff 는 그 대화에서 기능(chat · deliveries)이 꺼졌나다(서버 403 - 정산이 적는다).
-func turnOff(d *privDir, feature string) bool {
-	_, err := d.stat(feature + ".off")
-	return err == nil
+// turnOff 는 그 대화에서 기능(chat · deliveries)이 꺼져 있나다(서버 403 - 정산이 적는다). 끈 지 turnOffTTL 이 지났으면 꺼짐이 아니다
+// (해제 길 - 다음 쓰기가 다시 잰다). 못 읽는 표지는 꺼짐으로 본다(닫힌 쪽).
+func turnOff(d *privDir, feature string, now time.Time) bool {
+	var off struct {
+		At time.Time `json:"at"`
+	}
+	if err := readTurnJSON(d, feature+".off", &off); err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	return !off.At.IsZero() && now.Sub(off.At) < turnOffTTL
 }
 
 // setTurnOff 는 그 대화에서 기능을 끈다(까닭은 코드 한 토막만).
@@ -292,16 +305,22 @@ func setTurnOff(d *privDir, feature, why string, at time.Time) error {
 	return writeTurnJSON(d, feature+".off", map[string]any{"why": why, "at": at.UTC()})
 }
 
-// lockTurn 은 접수 seq 의 정산 잠금을 O_EXCL 로 쥔다. 남이 쥐었으면 거짓이다(오래된 잠금은 죽은 정산자의 것이라 한 번 걷고 다시 잰다).
-// 놓기는 돌려준 함수다.
+// lockTurn 은 접수 seq 의 정산 잠금을 O_EXCL 로 쥔다(내용은 이 쥠의 무작위 토큰 - link 로 놓아 내용째 원자로 선다). 남이 쥐었으면 거짓이다.
+// 오래된 잠금(turnLockStale)은 죽은 정산자의 것이라 한 번 걷고 다시 잰다. 놓기는 돌려준 함수다 - 잠금이 아직 내 토큰일 때만 지운다.
+//
+// ★ 걷기 · 놓기는 「이름을 무작위 자리로 옮기고 → 옮긴 것의 내용을 잰다 → 아니면 되돌린다」다(takeLock). 「재고 → 지우기」는 그 사이 남이
+// 새로 쥔 잠금을 지운다(두 정산자가 같은 낡은 잠금을 걷으면 늦은 쪽이 앞 쪽의 새 잠금을 지웠다).
 func lockTurn(d *privDir, seq string, now time.Time) (func(), bool) {
 	name := seq + ".lock"
+	var tok [8]byte
+	if _, err := io.ReadFull(rand.Reader, tok[:]); err != nil {
+		return nil, false
+	}
+	mine := []byte(fmt.Sprintf("%s %d %s\n", hex.EncodeToString(tok[:]), os.Getpid(), now.UTC().Format(time.RFC3339Nano)))
 	for try := 0; try < 2; try++ {
-		f, err := d.open(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		err := d.writeExclusive(name, mine)
 		if err == nil {
-			fmt.Fprintf(f, "%d %s\n", os.Getpid(), now.UTC().Format(time.RFC3339Nano))
-			f.Close()
-			return func() { _ = d.remove(name) }, true
+			return func() { takeLock(d, name, mine) }, true
 		}
 		if !errors.Is(err, os.ErrExist) || try > 0 {
 			return nil, false
@@ -310,9 +329,33 @@ func lockTurn(d *privDir, seq string, now time.Time) (func(), bool) {
 		if serr != nil || now.Sub(fi.ModTime()) < turnLockStale {
 			return nil, false
 		}
-		_ = d.remove(name)
+		old, rerr := d.read(name, 256)
+		if rerr != nil || !takeLock(d, name, old) {
+			return nil, false
+		}
 	}
 	return nil, false
+}
+
+// takeLock 은 잠금 name 의 내용이 want 일 때만 지운다: 무작위 자리로 옮겨(rename - 한 쪽만 선다) 옮긴 것을 재고, 다르면(그 사이 남이 새로
+// 쥠) 제자리로 되돌린다(link - 그 사이 또 새 잠금이 섰으면 덮지 않는다). 지웠으면 참이다.
+func takeLock(d *privDir, name string, want []byte) bool {
+	var raw [6]byte
+	if _, err := io.ReadFull(rand.Reader, raw[:]); err != nil {
+		return false
+	}
+	grave := name + ".gone-" + hex.EncodeToString(raw[:])
+	if renameAt(d, name, grave) != nil {
+		return false
+	}
+	got, err := d.read(grave, 256)
+	if err == nil && string(got) == string(want) {
+		_ = d.remove(grave)
+		return true
+	}
+	_ = linkAt(d, grave, name)
+	_ = d.remove(grave)
+	return false
 }
 
 // chatCaps 는 채팅 답 · 보드 답 전달에 쓰는 서버 능력 표지다(/healthz 의 같은 이름 칸). At 은 잰 때(캐시 수명 capsTTL).

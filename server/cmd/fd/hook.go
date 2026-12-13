@@ -263,7 +263,16 @@ var HookNames = []string{
 }
 
 // runHook 은 훅 하나를 처리한다. **항상 0 을 돌려준다.**
-func (a *App) runHook(ctx context.Context, event string, stdin io.Reader, out io.Writer) int {
+//
+// ★ 패닉도 0 이다(로그 한 줄 - 훅 이름과 값의 꼴만). Go 런타임의 패닉 종료는 exit 2 이고, 하네스는 UserPromptSubmit 의 exit 2 를 「막음」으로
+// 읽어 사람이 친 프롬프트를 지운다 - 훅의 결함이 사람 입력을 먹으면 안 된다.
+func (a *App) runHook(ctx context.Context, event string, stdin io.Reader, out io.Writer) (code int) {
+	defer func() {
+		if v := recover(); v != nil {
+			a.log.Error("훅이 패닉으로 멈췄다 - 0 으로 끝낸다", "mode", clip(event, 40), "reason", "panic", "error", clip(fmt.Sprint(v), 200))
+			code = 0
+		}
+	}()
 	raw, rerr := io.ReadAll(io.LimitReader(stdin, 4<<20))
 	if rerr != nil {
 		a.log.Error("훅 stdin 읽기 실패", "error", rerr.Error(), "mode", event)
@@ -633,6 +642,7 @@ func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) 
 	ct := a.intakePrompt(p)
 	defer ct.close()
 	ct.loadCaps(ctx, a)
+	ct.stripIfOff(a)
 	sess, fresh := a.beatFromHook(ctx, p, model.SignalPrompt, nil, ct.promptHead())
 	if sess == "" {
 		return

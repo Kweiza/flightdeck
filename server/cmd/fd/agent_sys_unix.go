@@ -125,6 +125,15 @@ func removeAt(d *privDir, name string) error {
 	return nil
 }
 
+// removeDirAt 은 d 안의 빈 폴더 name 을 걷는다(비었을 때만 - 안에 무엇이 있으면 서지 않는다).
+func removeDirAt(d *privDir, name string) error {
+	err := dirAt(d, func(fd int) error { return unix.Unlinkat(fd, name, unix.AT_REMOVEDIR) })
+	if err != nil {
+		return &os.PathError{Op: "rmdir", Path: d.join(name), Err: err}
+	}
+	return nil
+}
+
 // linkAt 은 d 안에서 from 을 to 로도 잇는다(한 폴더 안의 원자 만들기 - to 가 있으면 EEXIST, 덮지 않는다).
 func linkAt(d *privDir, from, to string) error {
 	err := dirAt(d, func(fd int) error { return unix.Linkat(fd, from, fd, to, 0) })
