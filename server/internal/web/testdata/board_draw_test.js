@@ -1629,6 +1629,27 @@ test("채팅 답: 엇갈림 줄의 [정정]은 correct 로 늦은 답을 싣고,
   assert.equal(body.candidate, undefined);
 });
 
+test("채팅 답: 채팅 확정으로 닫힌 카드의 엇갈림에도 [정정]이 서고, 여럿 고름 늦은 답은 choices 로 싣는다 - 알림 글은 제어 문자를 걷는다", () => {
+  const b = detail();
+  const g = stubIO(b);
+  const v = detailV();
+  v.card = { ...v.card, state: "done", column: "done", decision: undefined, choices: ["가", "나", "다"] };
+  v.view = { ...v.view, column: "done", human_state: "", acted: true, chosen: "가" };
+  v.answers = { candidate: null, conflict: { kept: "가", kept_via: "chat", late: "나, 다", late_via: "chat", quote: "아니 나랑 다", at: NOW } };
+  b.S.detail = v;
+  b.D("renderDetail")(v);
+  const fix = one(b.$("detail-act"), '[data-write="correct"] button.wbtn');
+  assert.equal(fix.textContent, "「나, 다」 로 정정");
+  fix.click();
+  const [path, body] = g.__posts[0];
+  assert.equal(path, "ui/act");
+  assert.equal(body.action, "correct");
+  assert.equal(JSON.stringify(body.choices), JSON.stringify(["나", "다"]));
+  assert.equal(body.choice, undefined);
+  b.D("say")("「나\u0007\u200b다」 로 정정했다.", false);
+  assert.equal(b.$("detail-notice").textContent, "「나 다」 로 정정했다.");
+});
+
 test("세션 줄의 대화 표지: 질문 대기 · 미연결 · 소유자 지시 · 사람 손이 글로 붙고 원문 제어 문자는 걷힌다", () => {
   const b = boot(LANG);
   const f = { found: true, state: "active", session_id: "s1", machine_name: "m1", signals: {},

@@ -81,6 +81,8 @@ type askMark struct {
 	// Endpoint 는 표지를 남긴 실행의 서버 · 토큰 지문이다(endpointPrint). 올리기(reportMarks)는 같은 지문의 실행만 한다. 옛 판의 표지에는
 	// 없다(올리지 않는다).
 	Endpoint string `json:"endpoint,omitempty"`
+	// Human 은 표지를 남긴 실행의 사람 손 판정이다(markAsk 가 채운다). 올리기는 「예」만 한다(markShown). 옛 판의 표지에는 없다(올리지 않는다).
+	Human judge.HumanVerdict `json:"human,omitempty"`
 }
 
 // Stop 갈래 이름(표지 · 로그).
@@ -380,9 +382,9 @@ func s4Line(why string) string {
 		"예/아니오 질문이거나 고를 것이 없으면 그대로 끝내도 된다(다시 막지 않는다)."
 }
 
-// markAsk 는 질문 표지를 덮어쓴다(대화당 하나). 보드 세션 줄로는 정산 자식이 올린다(reportMarks - 이 실행의 지문을 싣는다).
+// markAsk 는 질문 표지를 덮어쓴다(대화당 하나). 보드 세션 줄로는 정산 자식이 올린다(reportMarks - 이 실행의 지문 · 사람 손 판정을 싣는다).
 func (a *App) markAsk(d *privDir, m askMark) {
-	m.Endpoint = endpointPrint(a.cli.Endpoint)
+	m.Endpoint, m.Human = endpointPrint(a.cli.Endpoint), a.human().Verdict.Verdict
 	if err := writeTurnJSON(d, askMarkFile, m); err != nil {
 		a.log.Warn("stop: 질문 표지를 못 적었다", "reason", "mark_write")
 		return
@@ -691,7 +693,8 @@ func (sup *stopSupersede) add(asks *service.NoticeAsks, project, id string, dec 
 // collect 는 새 카드 id 가 대체할 앞 카드를 모으는 한 자리다(채팅 결정 꼴 카드 add · 질문 도구 카드 askqSupersede): 스냅숏 asks 의 이 대화가
 // 물은 열린 차례(Open - 아직 답 없음) 가운데 같은 프로젝트 · 같은 출처 머리(prefix - 카드 id 머리)이고, 채팅 답 후보가 없고, 서버가 낸 물음
 // 지문이 새 카드의 지문(hashAs - 앞 카드 지문의 판으로 지은 것)과 글자 그대로 같은 카드. asks 가 nil 이면 아무것도 모으지 않는다. 닫지 않을
-// id(keep)는 닫을 때 뺀다(supersedeAsks).
+// id(keep)는 닫을 때 뺀다(supersedeAsks). 앞 카드의 물은 차례가 새 카드보다 앞인지는 닫기 직전 스냅숏에서 잰다(stillSuperseded) - 채팅 결정
+// 꼴 카드는 여는 앞의 스냅숏으로 모으므로 여기서는 새 카드의 차례를 모른다.
 func (sup *stopSupersede) collect(asks *service.NoticeAsks, project, prefix, id string, hashAs func(seen string) string) {
 	if asks == nil {
 		return
@@ -708,12 +711,17 @@ func (sup *stopSupersede) collect(asks *service.NoticeAsks, project, prefix, id 
 // stillSuperseded 는 모은 앞 카드 c 가 닫기 직전 스냅숏 now 에서도 대체할 카드인가다: 이 대화 몫 열린 물음(Open)에 같은 카드(프로젝트 ·
 // id)가 같은 물은 차례 · 세대 · 물음 지문으로 있고 채팅 답 후보가 없을 때. 남은 기록 정산(settleRest)이 그 카드에 후보를 적었거나(미룬
 // 「응」) 골라 닫았으면 · 다시 물었으면 · 스냅숏을 못 읽었으면(now 가 nil) · 열린 물음 상한에 잘려 안 보이면 닫지 않는다(안 보임 ≠ 없음 -
-// 열린 채 남을 뿐이다). 순수 함수다.
-func stillSuperseded(now *service.NoticeAsks, c service.AskCard) bool {
+// 열린 채 남을 뿐이다). 그리고 대체하는 새 카드 by 가 같은 스냅숏의 열린 물음에 보이고 그 물은 차례가 c 의 물은 차례보다 **뒤**일 때만이다
+// (물은 차례는 원장의 진입 기록 id - 묻은 차례 순서다): 늦게 돈 옛 호출의 자식(앞서 연 카드의 정산 · 결과 모름 재시도)이 더 새로 물은 카드를
+// 닫는 역순을 막는다. 새 카드가 안 보이면(상한 · 그새 닫힘) 순서를 모르니 닫지 않는다. 순수 함수다.
+func stillSuperseded(now *service.NoticeAsks, c service.AskCard, by string) bool {
 	if now == nil {
 		return false
 	}
-	return slices.ContainsFunc(now.Open, func(n service.AskCard) bool {
+	newer := slices.ContainsFunc(now.Open, func(n service.AskCard) bool {
+		return n.Project == c.Project && n.Item == by && n.AskedTurn > c.AskedTurn
+	})
+	return newer && slices.ContainsFunc(now.Open, func(n service.AskCard) bool {
 		return n.Project == c.Project && n.Item == c.Item && n.AskedTurn == c.AskedTurn && n.AskedMark == c.AskedMark &&
 			n.AskHash == c.AskHash && n.Candidate == ""
 	})
@@ -740,7 +748,7 @@ func (s *settler) supersedeAsks(ctx context.Context, cc string, sup stopSupersed
 		if sup.keep[c.Item] { // 모은 뒤에 이 자식의 다른 결정이 제 카드로 쓴 id(재생한 형제)
 			continue
 		}
-		if !stillSuperseded(now, c) {
+		if !stillSuperseded(now, c, x.by) {
 			s.a.log.Info("settle: 대체할 앞 카드가 그새 답을 받았거나 안 보여 닫지 않는다", "event", "chat.ask.superseded", "shape", "kept")
 			continue
 		}

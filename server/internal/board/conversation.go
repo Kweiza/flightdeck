@@ -89,12 +89,14 @@ type ConvEvent struct {
 // 읽은 것 전부)로 세션 줄의 표지를 짓는다. unlinkedFull 은 미확인을 상한까지 꽉 채워 읽었나다(그러면 More). 순수 함수다. 그릴 것이 없으면
 // nil 이다.
 //
-// ★ 질문 표지는 마지막 질문 표지 사건이 지움(cleared)이 아니고, 그 뒤(사건 번호가 더 큰) 최근 소유자 지시가 없을 때만 그린다 - 다음 사람
-// 출처 프롬프트가 오면 내용과 무관하게 저절로 지운다(지움 표지가 늦거나 빠져도). 하네스 출처 프롬프트(기상 턴)는 지시를 남기지 않으므로 안 지운다.
+// ★ 질문 표지는 마지막 질문 표지 사건이 지움(cleared)이 아니고, 그 질문 **뒤에** 친 최근 소유자 지시가 없을 때만 그린다 - 다음 사람 출처
+// 프롬프트가 오면 내용과 무관하게 저절로 지운다(지움 표지가 늦거나 빠져도). 하네스 출처 프롬프트(기상 턴)는 지시를 남기지 않으므로 안 지운다.
+// 「뒤」는 그 대화의 접수 순번(Seq - 같은 기기 시계의 나노초)으로 잰다(askAnswered): 표지는 정산 자식이 늦게 올리므로 사건 번호는 올린 차례일 뿐
+// 질문 · 지시의 차례가 아니다(질문 → 사람 답 → 표지 올림이면 표지의 사건 번호가 지시보다 크다). 순번을 모르는 옛 표지(Seq 0)만 사건 번호로 잰다.
 func ConversationOf(evs []ConvEvent, unlinkedFull bool) *ProgressConversation {
 	var out ProgressConversation
 	var mark *ConvEvent
-	var lastHead int64
+	var lastHead, headSeq int64
 	seen := map[int64]bool{}
 	for i := range evs {
 		e := evs[i]
@@ -104,9 +106,7 @@ func ConversationOf(evs []ConvEvent, unlinkedFull bool) *ProgressConversation {
 				mark = &evs[i]
 			}
 		case ConvKindHead:
-			if e.ID > lastHead {
-				lastHead = e.ID
-			}
+			lastHead, headSeq = max(lastHead, e.ID), max(headSeq, e.Seq)
 			if len(out.Heads) < ConvHeadsMax && e.Head != "" {
 				out.Heads = append(out.Heads, ConvHead{Head: e.Head, At: e.At})
 			}
@@ -127,7 +127,7 @@ func ConversationOf(evs []ConvEvent, unlinkedFull bool) *ProgressConversation {
 	if out.Unlinked != nil {
 		out.Unlinked.More = unlinkedFull
 	}
-	if mark != nil && mark.Shape != AskCleared && mark.ID > lastHead {
+	if mark != nil && mark.Shape != AskCleared && !askAnswered(*mark, lastHead, headSeq) {
 		out.AskMark = &ConvAskMark{Shape: mark.Shape, Head: mark.Head, At: mark.At}
 	}
 	if out.AskMark == nil && out.Unlinked == nil && len(out.Heads) == 0 && out.Human == nil {
@@ -137,4 +137,13 @@ func ConversationOf(evs []ConvEvent, unlinkedFull bool) *ProgressConversation {
 		out.Heads = []ConvHead{}
 	}
 	return &out
+}
+
+// askAnswered 는 질문 표지 mark 뒤에 최근 소유자 지시가 왔나다 - lastHead · headSeq 는 읽은 지시들의 가장 큰 사건 번호 · 접수 순번이다. 표지에
+// 순번이 있으면 순번으로(지시의 순번이 더 크면 답이 온 것), 없으면(옛 표지 · Seq 0) 사건 번호로 잰다. 순수 함수다.
+func askAnswered(mark ConvEvent, lastHead, headSeq int64) bool {
+	if mark.Seq > 0 {
+		return headSeq > mark.Seq
+	}
+	return lastHead > mark.ID
 }

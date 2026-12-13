@@ -21,7 +21,8 @@ import (
 //   - 질문 표지(ask.json - Stop 의 예/아니오 · 산문 질문, 질문 도구 Pre 의 예/아니오 질문). 대화마다 하나라 다른 표지로 덮이면 새것을 올리고,
 //     파일이 없어지면(다음 사람 출처 프롬프트가 지움 · Post 가 제 표지를 지움) 지움(cleared)을 올린다.
 //   - 연결할 카드 미확인(u-<번호>.json - 정산 · 만료가 남긴 것). 번호마다 한 번.
-//   - 사람 손 판정(마지막 접수의 human · human_via). 바뀔 때만.
+//   - 사람 손 판정(마지막 접수의 human · human_via). 바뀔 때만 - 멱등 키에 그 접수 번호를 싣는다(예 → 아니오 → 예로 돌아온 판정이 첫 「예」
+//     요청의 재생으로 삼켜져 서버에 「아니오」가 남지 않게).
 //
 // ★ 새 훅 경로를 두지 않는다: 표지를 쓰는 자리(markAsk · writeUnlinked · intakePrompt)는 로컬 파일만 쓰고, 올리기는 그 대화의 정산 자식
 //   (UPS · Stop · 질문 도구 - runSettle)이 끝에 이 함수 하나로 한다. 훅은 올릴 것이 있을 때 자식을 띄울지만 잰다(marksPending).
@@ -29,8 +30,10 @@ import (
 //   둘이어도 화면은 마지막 것 · 접수 번호로 겹침 없이 세므로 무해하다. 요청은 표지마다 고정 멱등 키라 결과 모름 뒤 재시도는 첫 응답을 받는다.
 // ★ 같은 지문(endpointPrint)의 실행만 올린다 - FD_URL · FD_TOKEN 을 덮은 셸의 자식이 남의 표지를 다른 서버로 보내지 않게. 지문이 없는 옛 판
 //   표지는 올리지 않는다.
-// ★ 대기 턴 · 재진입 Stop 의 질문 표지는 올리지 않는다(markShown - 정밀도 · 재현 합격선 전, 계측만). 그런 표지가 덮어쓴 동안은 서버의 앞
-//   표지를 그대로 둔다(지우지도 않는다).
+// ★ 대기 턴 · 재진입 Stop 의 질문 표지는 올리지 않는다(markShown - 정밀도 · 재현 합격선 전, 계측만). 사람 손이 「예」가 아닌 대화의 표지도
+//   올리지 않는다 - 카드와 같은 문턱이다(모름 · 아니오 대화의 질문은 사람이 볼 물음인지 모르고, 그 대화의 프롬프트는 출처를 못 가려 로컬
+//   표지를 거두지 못하며 서버의 뒤 지시도 남지 않는다 - 올리면 보드에 끝없이 남는다). 그런 표지가 덮어쓴 동안은 서버의 앞 표지를 그대로
+//   둔다(지우지도 않는다).
 // ★ 자기 대화만 올린다(세션은 그 대화로 연다 - settler.openSession). 다른 대화의 표지(훑기가 남긴 만료 표지)는 그 대화의 다음 자식이 올린다.
 
 // marksSentFile 은 올린 상태 파일이다(대화 폴더 - turnKeepAge 뒤 가지치기).
@@ -43,7 +46,7 @@ const marksLock = "marks"
 const marksUnlinkedMax = 8
 
 // marksSent 는 올린 상태다. Ask 는 올린 질문 표지의 번호(빈 글 = 올린 표지 없음 · 지움을 올렸다), Unlinked 는 올린 미확인 표지 번호,
-// Human 은 올린 사람 손 판정(verdict/via)이다.
+// Human 은 올린 사람 손 판정(verdict/via)이다(접수 번호는 싣지 않는다 - 판정이 바뀔 때만 올린다).
 type marksSent struct {
 	V        int      `json:"v"`
 	Ask      string   `json:"ask,omitempty"`
@@ -57,14 +60,31 @@ type markWork struct {
 	clear    bool
 	unlinked []unlinkedMark
 	human    string // verdict/via
+	humanSeq string // 그 판정을 낸 접수 번호(멱등 키)
 }
 
 func (w markWork) empty() bool {
 	return w.ask == nil && !w.clear && len(w.unlinked) == 0 && w.human == ""
 }
 
-// markShown 은 질문 표지를 보드에 올리는가다: 보통 턴 Stop 과 질문 도구의 표지만(대기 턴 · 재진입은 계측만).
-func markShown(m askMark) bool { return m.Turn == stopTurnNormal || m.Turn == askqTurn }
+// markShown 은 질문 표지를 보드에 올리는가다: 사람 손이 「예」인 대화의 보통 턴 Stop 과 질문 도구의 표지만(대기 턴 · 재진입 · 모름 · 아니오는
+// 계측만).
+func markShown(m askMark) bool {
+	return (m.Turn == stopTurnNormal || m.Turn == askqTurn) && m.Human == judge.HumanYes
+}
+
+// markOrder 는 서버에 싣는 질문 표지의 순번이다(board.ConversationOf 가 뒤 지시의 접수 순번과 맞대 답이 왔나를 잰다): 번호가 접수 번호 꼴이면
+// 그 시각 몫, 아니면(질문 도구 표지 - 번호 자리가 tool_use_id) 표지를 남긴 때의 나노초다. 둘 다 이 기기 시계의 나노초라 지시의 순번과 같은
+// 축이다. 둘 다 없으면 0(서버가 사건 번호로 잰다).
+func markOrder(m askMark) int64 {
+	if n := turnSeqNum(m.Seq); n > 0 {
+		return n
+	}
+	if n := m.At.UnixNano(); !m.At.IsZero() && n > 0 {
+		return n
+	}
+	return 0
+}
 
 // humanKey 는 사람 손 판정의 올린 상태 열쇠다.
 func humanKey(v judge.HumanVerdict, via string) string { return string(v) + "/" + via }
@@ -102,7 +122,7 @@ func planMarks(d *privDir, st marksSent, endpoint string) markWork {
 	}
 	if rec, ok := lastIntake(d); ok && rec.Endpoint == endpoint && rec.HumanVia != "" && rec.Human != "" {
 		if k := humanKey(rec.Human, rec.HumanVia); k != st.Human {
-			w.human = k
+			w.human, w.humanSeq = k, rec.Seq
 		}
 	}
 	return w
@@ -171,7 +191,7 @@ func (s *settler) reportMarks(ctx context.Context, d *privDir, cc string) {
 	}
 	switch {
 	case w.ask != nil:
-		if !send(service.MarkKindAsk, "ask-"+w.ask.Seq, markField{Seq: turnSeqNum(w.ask.Seq), Shape: string(w.ask.Shape), Head: w.ask.Head}) {
+		if !send(service.MarkKindAsk, "ask-"+w.ask.Seq, markField{Seq: markOrder(*w.ask), Shape: string(w.ask.Shape), Head: w.ask.Head}) {
 			return
 		}
 		st.Ask = w.ask.Seq
@@ -198,7 +218,7 @@ func (s *settler) reportMarks(ctx context.Context, d *privDir, cc string) {
 	}
 	if w.human != "" {
 		verdict, via, _ := strings.Cut(w.human, "/")
-		if !send(service.MarkKindHuman, "human-"+w.human, markField{Verdict: verdict, Via: via}) {
+		if !send(service.MarkKindHuman, "human-"+w.humanSeq+"-"+w.human, markField{Verdict: verdict, Via: via}) {
 			return
 		}
 		st.Human = w.human

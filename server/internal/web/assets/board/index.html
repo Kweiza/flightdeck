@@ -1441,16 +1441,34 @@ var FDPure = (function () {
   // 싣는다. 폐기도 표지(view)와 같은 스냅숏의 선점을 싣으므로 그 스냅숏을 못 읽었으면(view 없음) 달지 않는다. 부모 묶기 · 떼기는 닫힌 카드에도
   // 단다 - 서버(judge.PlanParent)가 상태로 관계를 막지 않는다(끝난 카드의 후속도 자식이다). 화면이 서버에 없는 규칙을 더 짓지 않는다. 넘기기는
   // 열린 물은 차례 카드(card.receiver 의 state)에만, 다시 읽는 중이 아닐 때 단다 - 기대값은 표지가 아니라 후보 읽기의 receiver 다.
-  // [이대로 확정](candidate)은 고르기와 같은 때(고를 수 있는 차례)에 지금 후보의 값이 고를 수 있는 보기일 때만, [정정](correct)은 이미 고른
-  // 차례(view.chosen)에 엇갈린 늦은 답이 고를 수 있는 다른 보기일 때만 단다 - 후보 · 엇갈림이 없는 카드에는 단추가 없다.
+  // [이대로 확정](candidate)은 고르기와 같은 때(고를 수 있는 차례)에 지금 후보의 값이 고를 수 있는 보기(여럿 고름이면 보기 묶음 - pickedOf)일
+  // 때만 단다. [정정](correct)은 이미 고른 차례(view.chosen)에 엇갈린 늦은 답이 고를 수 있는 다른 보기일 때 단다 - 닫힌 카드에도(채팅 답으로
+  // 확정돼 닫힌 카드의 엇갈림이 바로 그 자리다): 서버(judgeAnswer)가 닫힘보다 이 차례의 고름을 먼저 가르므로 화면이 열림 규칙을 더 짓지
+  // 않는다. 다시 읽는 중이면 막는다. 후보 · 엇갈림이 없는 카드에는 단추가 없다.
   function slotsOf(d) {
     var open = d.card.state !== "done" && d.card.state !== "dropped", live = open && !!d.view && !d.stale;
     var a = d.answers || {}, picks = choicesOf(d.card), cand = a.candidate, late = a.conflict && a.conflict.late;
     return { move: live, assignee: open, act: live && canAct(d.view), choose: live && canAct(d.view), comment: true, stale: open && !!d.stale,
              drop: live, parent: !!d.view && !d.stale, handoff: open && !d.stale && !!d.card.receiver && !!d.card.receiver.state,
-             candidate: live && canAct(d.view) && !!cand && !!cand.token && picks.indexOf(cand.choice) >= 0,
-             correct: live && !!d.view.chosen && !!late && late !== d.view.chosen && picks.indexOf(late) >= 0 };
+             candidate: live && canAct(d.view) && !!cand && !!cand.token && !!pickedOf(cand.choice, picks),
+             correct: !!d.view && !d.stale && !!d.view.chosen && !!late && late !== d.view.chosen && !!pickedOf(late, picks) };
   }
+
+  // CHOICE_SEP 은 여럿 고른 보기를 한 글로 이은 가름이다(서버 board.ChoiceSep - 후보 · 엇갈림 · 고른 값이 이 꼴이다).
+  var CHOICE_SEP = ", ";
+  // pickedOf 는 원장의 답 값 v(보기 하나 또는 CHOICE_SEP 으로 이은 보기 묶음 - board.ChoiceKey)를 고르기 칸으로 바꾼 것이다: 보기 하나면
+  // { choice }, 묶음이면 { choices }(보기마다 picks 안 · 겹침 없음 · 둘 이상). 보기 이름 자체에 가름이 들었으면 통째 일치를 먼저 본다.
+  // 고를 수 없는 값이면 null 이다.
+  function pickedOf(v, picks) {
+    if (typeof v !== "string" || !v) return null;
+    if (picks.indexOf(v) >= 0) return { choice: v };
+    var parts = v.split(CHOICE_SEP);
+    if (parts.length < 2) return null;
+    for (var i = 0; i < parts.length; i++) if (picks.indexOf(parts[i]) < 0 || parts.indexOf(parts[i]) !== i) return null;
+    return { choices: parts };
+  }
+  // pickedText 는 고르기 칸 p(pickedOf · 보드 고르기의 { choice })를 알림에 쓸 한 글로 잇는다(원장이 잇는 꼴과 같다).
+  function pickedText(p) { return !p ? "" : p.choices ? p.choices.join(CHOICE_SEP) : String(p.choice == null ? "" : p.choice); }
 
   // choicesOf 는 고르기 단추를 달 보기 값이다. 결정 묶음이면 선택: 줄과 짝지은 보기(o.choice)만 - 짝 없는 보기의 이름은 서버가
   // bad_choice 로 거절한다(글로만 그린다). 결정 묶음이 없으면 선택: 줄의 보기 그대로다(Python 보드와 같다).
@@ -3756,13 +3774,14 @@ var FDPure = (function () {
 
   // ---- 대화 표지 · 채팅 답 ----
   // plainText 는 원장의 원문 조각(질문 · 지시 · 인용 머리)을 화면 한 줄 글로 접는다: C0(줄바꿈 · 탭 포함) · DEL · C1 제어 문자와 글 방향 제어
-  // 문자를 공백으로 걷고 공백을 접는다. 그리는 쪽은 늘 텍스트 노드다(add · el) - 이 함수는 글을 읽히게 할 뿐 HTML 막이가 아니다.
-  var CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+  // 문자(아랍 글자 표지 U+061C · 폭 없는 문자 U+200B-200D 포함)를 공백으로 걷고 공백을 접는다 - BOM(U+FEFF)은 JS 의 \s 가 공백으로 접는다.
+  // 그리는 쪽은 늘 텍스트 노드다(add · el) - 이 함수는 글을 읽히게 할 뿐 HTML 막이가 아니다.
+  var CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
   function plainText(s) { return String(s == null ? "" : s).replace(CTRL_RE, " ").replace(/\s+/g, " ").trim(); }
   // quoted 는 원문 조각을 「」 로 감싼 글이다(빈 조각이면 빈 글).
   function quoted(s) { var t = plainText(s); return t ? "「" + t + "」" : ""; }
   var ASK_SHAPES = { yesno: "질문 대기(예/아니오)", prose: "질문 대기(산문)" };
-  var HUMAN_LINES = { yes: "사람 손 판정: 예", no: "사람 손 판정: 아니오" };
+  var HUMAN_LINES = { yes: "사람 손 판정: 예", no: "사람 손 판정: 아니오", unknown: "사람 손 판정: 모름" };
   // convLines 는 세션 줄 아래 대화 표지 줄들 [{t, cls}] 이다(진행 화면 sessLine - 서버 session.conversation): 질문 대기(마지막 사람 지시 뒤에 남은
   // 질문만 - 서버가 가린다) · 연결할 카드 미확인 N건 · 최근 소유자 지시(최대 3) · 사람 손 판정(작게). 표지가 없으면 빈 목록이다.
   function convLines(c, now) {
@@ -3812,13 +3831,20 @@ var FDPure = (function () {
     return out;
   }
   // candidateBody 는 [이대로 확정]의 고르기 칸이다 - 보드 고르기와 같은 관문(/ui/act choose)에 후보 토큰을 싣는다(서버가 지금 후보와 맞대 낡았으면
-  // candidate_stale 로 거절한다). 후보가 없으면 null.
+  // candidate_stale 로 거절한다). 여럿 고름 카드의 후보는 choices 로 싣는다(pickedOf). 후보가 없거나 고를 수 없는 값이면 null.
   function candidateBody(v) {
-    var c = v.answers && v.answers.candidate;
-    return c ? { choice: c.choice, candidate: c.token } : null;
+    var c = v.answers && v.answers.candidate, p = c && pickedOf(c.choice, choicesOf(v.card));
+    if (!p) return null;
+    p.candidate = c.token;
+    return p;
+  }
+  // correctBody 는 [정정]의 고르기 칸이다(늦은 답 - 여럿 고름이면 choices). 엇갈림이 없거나 고를 수 없는 값이면 null.
+  function correctBody(v) {
+    var x = v.answers && v.answers.conflict;
+    return x ? pickedOf(x.late, choicesOf(v.card)) : null;
   }
 
-  return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, plainText: plainText, convLines: convLines, deliveryChip: deliveryChip, answerLines: answerLines, candidateBody: candidateBody,
+  return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, plainText: plainText, convLines: convLines, deliveryChip: deliveryChip, answerLines: answerLines, candidateBody: candidateBody, correctBody: correctBody, pickedOf: pickedOf, pickedText: pickedText,
            safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
            UNIT: UNIT, ago: ago, since: since, focusSig: focusSig, focusPick: focusPick, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, slotOf: slotOf, cardView: cardView, cardWhen: cardWhen,
            cardChips: cardChips, CARD_CHIPS: CARD_CHIPS, labelChip: labelChip, colOn: colOn, PHONE_MAX: PHONE_MAX, themeChoice: themeChoice, themeOf: themeOf, assigneeNote: assigneeNote, ownerFirst: ownerFirst, waitCell: waitCell, liveNow: liveNow, nextAction: nextAction,
@@ -6583,7 +6609,9 @@ var FDPure = (function () {
   }
 
   // say 는 쓰기의 알림이다 - 상세가 열려 있으면 상세 안에(폰에서는 상세가 화면을 덮는다), 아니면 머리 아래에.
+  // say 는 쓰기 결과 한 줄이다 - 글에 원장 원문(고른 보기 · 후보 · 서버 사유)이 섞이므로 제어 문자를 걷는다(P.plainText - 그리기는 텍스트 노드).
   function say(text, bad) {
+    text = P.plainText(text);
     var d = $("detail");
     if (d.hidden) { showNotice(text, bad, "write"); return; }
     var n = clear($("detail-notice"));
@@ -6651,7 +6679,7 @@ var FDPure = (function () {
           if (P.nextView(d.view, r.body.view, "") === "adopt") { d.view = r.body.view; renderDetail(d); } // 응답의 표지가 곧 다음 기대값이다
           else staleDetail(d); // 그사이 본문이 고쳐졌다 - 새 본문을 읽을 때까지 상태 단추를 막는다
         }
-        var told = action === "choose" || action === "correct" ? P.chooseSay(r.body, extra.choice, okText) : { text: okText, bad: false }; // 고른 차례의 200 엇갈림 · 같음 · 정정
+        var told = action === "choose" || action === "correct" ? P.chooseSay(r.body, P.pickedText(extra), okText) : { text: okText, bad: false }; // 고른 차례의 200 엇갈림 · 같음 · 정정
         say(told.text, told.bad);
         R.reload(); // 판단 목록 · 칸반 자리는 한 번 다시 읽는다
         return;
@@ -6972,12 +7000,12 @@ var FDPure = (function () {
   // candidateEl 은 채팅 후보 줄의 [이대로 확정]이다 - 보드 고르기와 같은 관문(act choose)에 후보 토큰을 싣는다(P.candidateBody).
   function candidateEl(v) {
     var b = P.candidateBody(v);
-    return el("div", "wbar", noRepeat(wbtn("이대로 확정", function () { act(v, "choose", b, "채팅 후보 「" + b.choice + "」 로 확정했다 - 조정자 차례로 돌아갔다."); }, "primary")));
+    return el("div", "wbar", noRepeat(wbtn("이대로 확정", function () { act(v, "choose", b, "채팅 후보 「" + P.pickedText(b) + "」 로 확정했다 - 조정자 차례로 돌아갔다."); }, "primary")));
   }
   // correctEl 은 답 엇갈림 줄의 [정정]이다 - 확정 값을 늦은 답으로 바꾼다(act correct - 새 차례 진입과 그 차례의 고르기).
   function correctEl(v) {
-    var late = v.answers.conflict.late;
-    return el("div", "wbar", wbtn("「" + P.plainText(late) + "」 로 정정", function () { act(v, "correct", { choice: late }, "「" + late + "」 로 정정했다."); }));
+    var late = v.answers.conflict.late, b = P.correctBody(v);
+    return el("div", "wbar", wbtn("「" + P.plainText(late) + "」 로 정정", function () { act(v, "correct", b, "「" + late + "」 로 정정했다."); }));
   }
   // actEl 은 행동 묶음의 단추 줄이다: 했어 · 댓글 쓰기(아래 댓글 칸으로). 강조 단추는 하나 - 사람: 카드면 했어가 강조, 결정 · 선택 카드는 고르기가
   // 곧 끝이라 했어를 「고르지 않고 돌려보내기」 글 단추로 낮춘다.

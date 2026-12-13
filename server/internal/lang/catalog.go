@@ -1664,6 +1664,7 @@ var jsCatalog = [][2]string{
 	{`"사람 손 판정: "`, `"Human at the keyboard: "`},
 	{`"사람 손 판정: 예"`, `"Human at the keyboard: yes"`},
 	{`"사람 손 판정: 아니오"`, `"Human at the keyboard: no"`},
+	{`"사람 손 판정: 모름"`, `"Human at the keyboard: unknown"`},
 	{`"연결할 카드 미확인 N건"`, `"N replies not linked to a card"`},
 	{`"연결할 카드 미확인 N건 넘게"`, `"Over N replies not linked to a card"`},
 	{`"이대로 확정"`, `"Confirm as is"`},

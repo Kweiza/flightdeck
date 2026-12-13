@@ -1062,6 +1062,7 @@ func TestStopSupersedesOnlyTheUnansweredSameAsk(t *testing.T) {
 	}, ",")
 	r := newChatRig(t)
 	r.setOpen(`[` + open + `]`)
+	r.autoOpen = true // 연 카드가 닫기 직전 스냅숏에 보인다(물은 차례가 앞 카드보다 뒤 - stillSuperseded)
 	r.prompt("골라 줘")
 	r.stop(stopDecisionText, stopTurnNormal)
 	r.runChild(r.lastStopChild())
@@ -1219,6 +1220,40 @@ func TestStopDoesNotSupersedeACardThatGotACandidate(t *testing.T) {
 	}
 }
 
+// 앞 카드의 물은 차례가 새 카드보다 뒤면(늦게 돈 옛 호출의 자식이 연 카드 - 더 새로 물은 카드가 이미 있다) 닫지 않는다: 순서는 물은 차례로
+// 잰다. 새 카드가 닫기 직전 스냅숏에 안 보여도 순서를 모르니 닫지 않는다.
+func TestStopSupersedesOnlyAnEarlierAskedTurn(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		turn     string
+		autoOpen bool
+		want     int
+	}{
+		{"앞 카드가 먼저 물음", `"asked_turn":10`, true, 1},
+		{"앞 카드가 나중에 물음", `"asked_turn":1000`, true, 0},
+		{"새 카드가 안 보임", `"asked_turn":10`, false, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			same := strings.Replace(askedCard(t, "chat-ask-same00000001", stopDecisionText), `"asked_turn":10`, c.turn, 1)
+			r := newChatRig(t)
+			r.autoOpen = c.autoOpen
+			r.prompt("골라 줘")
+			r.mu.Lock()
+			r.noticesQ = []string{noticesJSON(same, ``)}
+			r.notices = noticesJSON(same, ``)
+			r.mu.Unlock()
+			r.stop(stopDecisionText, stopTurnNormal)
+			r.runChild(r.lastStopChild())
+			if r.count("POST", "/items/card") != 1 {
+				t.Fatalf("카드 열기 %d 번 - 시험 전제는 1", r.count("POST", "/items/card"))
+			}
+			if n := r.count("POST", "/chat-ask-same00000001/finish"); n != c.want {
+				t.Fatalf("앞 카드 닫기 %d 번, want %d", n, c.want)
+			}
+		})
+	}
+}
+
 // 대체 직전 다시 읽은 스냅숏이 앞 카드를 대체할 수 없다고 말하면(못 읽음 · 다시 물어 차례가 바뀜 · 후보 · 안 보임) 닫기를 보내지 않는다.
 // 열기 전 스냅숏은 첫 notices 하나(noticesQ)이고, 그 뒤 읽기는 r.notices 다.
 func TestStopRereadsTheSnapshotBeforeSuperseding(t *testing.T) {
@@ -1238,6 +1273,7 @@ func TestStopRereadsTheSnapshotBeforeSuperseding(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newChatRig(t)
+			r.autoOpen = true
 			r.prompt("골라 줘")
 			r.mu.Lock()
 			r.noticesQ = []string{noticesJSON(same, ``)}
@@ -1300,6 +1336,7 @@ func TestStopSupersedeMatchesTheServersAskHashVersion(t *testing.T) {
 	}, ",")
 	r := newChatRig(t)
 	r.setOpen(`[` + open + `]`)
+	r.autoOpen = true
 	r.prompt("골라 줘")
 	r.stop(stopDecisionText, stopTurnNormal)
 	r.runChild(r.lastStopChild())

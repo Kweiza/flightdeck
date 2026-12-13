@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/board"
@@ -16,7 +18,7 @@ import (
 // ★ 표지마다 그 순간 세션 행의 대화(cc)를 싣는다. 읽기는 세션 행의 **지금** cc 의 것만 본다 - 재개는 같은 cc 라 이어지고, /clear 뒤의 새
 // 대화는 앞 대화의 표지를 안 물려받는다.
 // ★ 읽기는 증분 045 의 부분 색인 event_session_mark_by_session 을 (세션, 종류) 범위의 끝 몇 행으로 탄다 - 세션 박동이 쌓인 세션 색인을
-// 거꾸로 거르지 않는다.
+// 거꾸로 거르지 않는다. 종류는 문장에 글자로 박는다(sessionMarksSQL).
 const (
 	EventSessionAskMark  = board.ConvKindAskMark
 	EventSessionUnlinked = board.ConvKindUnlinked
@@ -55,60 +57,79 @@ func (t *Tx) RecordSessionMark(project, session string, m SessionMark, at time.T
 	return t.insertEvent(at, project, session, m.Kind, string(body))
 }
 
-// sessionMarkSQL 은 세션 · 종류 · 대화의 끝 행들이다(event_session_mark_by_session 의 (session_id, kind) 범위를 id 거꾸로 - cc 는 범위 안
-// 거름). sessionMarkSinceSQL 은 거기에 시각 하한을 더한 것이다(연결할 카드 미확인의 창).
-const (
-	sessionMarkSQL = `SELECT id, at, payload FROM event
-	WHERE session_id = ? AND kind = ? AND (payload::json ->> 'cc') = ? ORDER BY id DESC LIMIT ?`
-	sessionMarkSinceSQL = `SELECT id, at, payload FROM event
-	WHERE session_id = ? AND kind = ? AND (payload::json ->> 'cc') = ? AND at >= ? ORDER BY id DESC LIMIT ?`
-)
+// sessionMarksSQL 은 세션 묶음(첫 둘째 자리표시 - 세션 id 와 그 세션 행의 지금 대화를 같은 순서로) 각각의 대화 표지 끝 행들이다: 질문 표지 ·
+// 사람 손은 마지막 하나, 최근 소유자 지시는 셋째 자리표시 개, 연결할 카드 미확인은 시각 하한(넷째) 뒤 다섯째 자리표시 개. 묶음 전체가 문장
+// 하나다(세션 × 종류마다 문장을 내지 않는다).
+//
+// ★ 종류는 갈래마다 **글자 그대로** 박는다(kind = $n 이 아니다). 일반 계획(서버가 prepared 문을 여섯 번째 실행부터 바꿀 수 있는 계획)은
+// 매개변수의 값을 모르니 kind = $n 으로는 부분 색인 event_session_mark_by_session(증분 045)의 조건을 증명하지 못해 그 색인을 못 탄다 - 023 과
+// 같은 까닭이다. 갈래마다 (session_id, kind) 범위를 id 거꾸로 읽고 LIMIT 에서 멈춘다(cc · 시각은 범위 안 거름). 계획 시험이
+// planSessionMarkBySession 으로 잠근다.
+const sessionMarksSQL = `SELECT c.sid, m.id, m.kind, m.at, m.payload FROM unnest(?::text[], ?::text[]) AS c(sid, cc)
+	CROSS JOIN LATERAL (
+		(SELECT id, kind, at, payload FROM event WHERE session_id = c.sid AND kind = 'session.ask_mark' AND (payload::json ->> 'cc') = c.cc
+			ORDER BY id DESC LIMIT 1)
+		UNION ALL
+		(SELECT id, kind, at, payload FROM event WHERE session_id = c.sid AND kind = 'session.human' AND (payload::json ->> 'cc') = c.cc
+			ORDER BY id DESC LIMIT 1)
+		UNION ALL
+		(SELECT id, kind, at, payload FROM event WHERE session_id = c.sid AND kind = 'session.prompt_head' AND (payload::json ->> 'cc') = c.cc
+			ORDER BY id DESC LIMIT ?)
+		UNION ALL
+		(SELECT id, kind, at, payload FROM event WHERE session_id = c.sid AND kind = 'session.unlinked' AND (payload::json ->> 'cc') = c.cc
+			AND at >= ? ORDER BY id DESC LIMIT ?)
+	) m`
+
+// sessionMarkBatch 는 sessionMarksSQL 한 번에 싣는 세션 수다(배열 자리표시라 문장 길이와 무관하다 - 한 응답의 행 수를 묶는다).
+const sessionMarkBatch = 200
 
 // SessionConv 는 대화 표지를 읽을 세션과 그 세션 행의 지금 대화다.
 type SessionConv struct{ Session, CC string }
 
 // SessionMarksOf 는 세션마다 지금 대화의 표지를 짓는다(board.ConversationOf). now 는 미확인 창의 끝이다. 표지가 없는 세션은 맵에 없다.
 // 대화를 모르는(cc 빈) 세션은 읽지 않는다. 읽기 오류는 오류다(화면은 「못 읽음」 - 「표지 없음」이 아니다). 사건 payload 를 못 읽은 행은
-// 그 행만 건너뛴다(한 줄의 망가짐이 줄 전체를 지우지 않게).
+// 그 행만 건너뛴다(한 줄의 망가짐이 줄 전체를 지우지 않게). 같은 세션이 두 번 오면 한 번만 읽는다.
 func (s *Store) SessionMarksOf(ctx context.Context, convs []SessionConv, now time.Time) (map[string]*board.ProgressConversation, error) {
-	out := map[string]*board.ProgressConversation{}
 	since := fmtTime(now.Add(-board.ConvUnlinkedWindow))
+	var sids, ccs []string
+	seen := map[string]bool{}
 	for _, c := range convs {
-		if c.Session == "" || c.CC == "" {
+		if c.Session == "" || c.CC == "" || seen[c.Session] {
 			continue
 		}
-		var evs []board.ConvEvent
-		full := false
-		for _, q := range []struct {
-			kind  string
-			limit int
-		}{{EventSessionAskMark, 1}, {EventSessionHuman, 1}, {EventSessionPromptHead, board.ConvHeadsMax}, {EventSessionUnlinked, board.ConvUnlinkedMax}} {
-			query, args := sessionMarkSQL, []any{c.Session, q.kind, c.CC, q.limit}
-			if q.kind == EventSessionUnlinked {
-				query, args = sessionMarkSinceSQL, []any{c.Session, q.kind, c.CC, since, q.limit}
+		seen[c.Session] = true
+		sids, ccs = append(sids, c.Session), append(ccs, c.CC)
+	}
+	evs := map[string][]board.ConvEvent{}
+	unlinked := map[string]int{}
+	for len(sids) > 0 {
+		n := min(len(sids), sessionMarkBatch)
+		args := []any{sids[:n:n], ccs[:n:n], board.ConvHeadsMax, since, board.ConvUnlinkedMax}
+		sids, ccs = sids[n:], ccs[n:]
+		err := eachRow(ctx, s.db, sessionMarksSQL, args, "대화 표지", func(rs *rowSet) error {
+			var id int64
+			var sid, kind, at, payload string
+			if err := rs.Scan(&sid, &id, &kind, &at, &payload); err != nil {
+				return err
 			}
-			n := 0
-			err := eachRow(ctx, s.db, query, args, "대화 표지", func(rs *rowSet) error {
-				var id int64
-				var at, payload string
-				if err := rs.Scan(&id, &at, &payload); err != nil {
-					return err
-				}
-				n++
-				if e, ok := convEventOf(id, q.kind, at, payload); ok {
-					evs = append(evs, e)
-				}
-				return nil
-			})
-			if err != nil {
-				return nil, err
+			if kind == EventSessionUnlinked {
+				unlinked[sid]++
 			}
-			if q.kind == EventSessionUnlinked && n >= q.limit {
-				full = true
+			if e, ok := convEventOf(id, kind, at, payload); ok {
+				evs[sid] = append(evs[sid], e)
 			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		if conv := board.ConversationOf(evs, full); conv != nil {
-			out[c.Session] = conv
+	}
+	out := map[string]*board.ProgressConversation{}
+	for sid := range seen {
+		// 갈래 순서 · 갈래 안 순서를 행 순서에 기대지 않는다(UNION ALL 의 출력 순서는 약속이 아니다) - 사건 번호 거꾸로 늘어놓는다.
+		slices.SortFunc(evs[sid], func(a, b board.ConvEvent) int { return cmp.Compare(b.ID, a.ID) })
+		if conv := board.ConversationOf(evs[sid], unlinked[sid] >= board.ConvUnlinkedMax); conv != nil {
+			out[sid] = conv
 		}
 	}
 	return out, nil

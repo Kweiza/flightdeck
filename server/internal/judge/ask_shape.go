@@ -263,11 +263,14 @@ var (
 	noOptionWords  = []string{"아니오", "아니요", "아니", "아뇨", "노", "no", "nope"}
 )
 
-// optionHead 는 보기 이름의 머리 낱말이다: 소문자로 접고 첫 가름(공백 · 쉼표 · 여는 괄호) 앞, 끝 문장부호를 뗀 것. 가름을 좁게 둔다 - 빗금 ·
-// 줄표 · 마침표 · 콜론은 낱말 안의 글자다(「N/A」 · 「No-cache mode」 · 「Okay-ish」는 예/아니오 낱말이 아니다).
+// optionHead 는 보기 이름의 머리 낱말이다: 소문자로 접고 첫 가름(공백 · 쉼표 · 콜론 · 세미콜론 · 여는 괄호 - 전각 포함) 앞, 끝 문장부호를 뗀
+// 것(「Yes: proceed」 · 「네: 진행」 · 「아니오，중단」의 머리는 yes · 네 · 아니오). 가름을 좁게 둔다 - 빗금 · 줄표 · 마침표는 낱말 안의 글자다
+// (「N/A」 · 「No-cache mode」 · 「Okay-ish」는 예/아니오 낱말이 아니다).
 func optionHead(label string) string {
 	l := strings.ToLower(strings.TrimSpace(label))
-	if i := strings.IndexFunc(l, func(r rune) bool { return unicode.IsSpace(r) || r == ',' || r == '(' || r == '（' }); i >= 0 {
+	if i := strings.IndexFunc(l, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(",，:：;；(（", r)
+	}); i >= 0 {
 		l = l[:i]
 	}
 	return strings.TrimRight(l, ".!?。！？")

@@ -39,6 +39,13 @@ func TestYesNoOptions(t *testing.T) {
 		{[]string{"y", "No"}, false},
 		{[]string{"Yes", "n"}, false},
 		{[]string{"No. Cancel", "Yes (default)"}, true},
+		// 콜론 · 세미콜론 · 전각 쉼표 꼴(Q1 퇴행 반례) - 한 글자 낱말 제외는 그대로다.
+		{[]string{"Yes: proceed", "No: cancel"}, true},
+		{[]string{"네: 진행", "아니오: 중단"}, true},
+		{[]string{"예：진행", "아니요；중단"}, true},
+		{[]string{"네，진행", "아니오，중단"}, true},
+		{[]string{"Yes; go", "No; stop"}, true},
+		{[]string{"Y: axis", "N: axis"}, false},
 	}
 	for _, c := range cases {
 		if got := YesNoOptions(c.labels); got != c.want {

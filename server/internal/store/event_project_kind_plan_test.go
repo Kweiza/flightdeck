@@ -64,6 +64,10 @@ const (
 	// planConflictByItem: event 를 event_answer_conflict_by_item(증분 045 - kind 'item.answer_conflict' 부분 색인)의 (project, 항목, id 하한)
 	// 범위 끝으로만 읽는다. 상세의 「답 엇갈림」 읽기(answerConflictSQL)다.
 	planConflictByItem
+	// planSessionMarkBySession: event 를 event_session_mark_by_session(증분 045 - 대화 표지 넷의 부분 색인)의 (세션, 종류 글자) 범위로만 읽고
+	// id 순서를 인덱스에서 받는다(정렬 단계가 없다 - 갈래마다 LIMIT 에서 멈춘다). 세션 묶음의 대화 표지 읽기(sessionMarksSQL)다. 세션은 묶음
+	// 열(c.sid)이라 Index Cond 에 $n 이 안 남는다 - 일반 계획 표지는 그 대신 종류가 글자인지로 본다(kind = $n 이면 이 색인을 못 탄다).
+	planSessionMarkBySession
 )
 
 // eventPlanStatement 는 잴 문장 하나다. pgArgs 는 EXECUTE 에 넣는 SQL 상수 목록이다. built 는 실행 중에 잇는 문장이다 - 소스에
@@ -91,6 +95,8 @@ var eventPlanStatements = []eventPlanStatement{
 	{"지금 후보(CurrentCandidate)", currentCandidateSQL, "'p03', 'i63', 1", planCandidateByItem, false},
 	{"재확인 순번(LastReaffirmSeq)", lastReaffirmSQL, "'p03', 'i63', 1, 'm1', 'cc1'", planReaffirmByItem, false},
 	{"답 엇갈림(AnswerFactsOf)", answerConflictSQL, "'p03', 'i63', 1", planConflictByItem, false},
+	{"대화 표지(SessionMarksOf)", sessionMarksSQL, "ARRAY['s3','s4'], ARRAY['cc0','cc1'], 3, " + planWindowStart + ", 32", planSessionMarkBySession, false},
+	{"세션 사건(ListSessionEvents)", listSessionEventsSQL, "'s3', 'session.beat', 'session.beat', " + planWindowStart, planWindow, false},
 	{"물은 차례 일괄(askedTurnsIn)", askedTurnsSQL, "ARRAY['i63','i64'], 'p03', 'p03', 'p03'", planAskedTurnByItem, false},
 	{"마지막 사람 차례 진입 · 동작(칸반 turn_at · back_at)", lastHumanTurnsSQL, "ARRAY['i63','i64'], 'p03', 'p03'", planHumanTurnByItem, false},
 	{"AckReach", ackReachSQL, "chr(31), 'p03'" + strings.Repeat(", "+planWindowStart, 4), planProjectKindOrWindow, false},
@@ -134,6 +140,12 @@ const seedProjectKindEventsPG = `
 	INSERT INTO event(at, project, kind, payload) VALUES
 	       ('2026-01-01T00:00:00.000000Z', 'p03', 'session.beat', 'JSON 이 아니다'),
 	       ('2026-01-01T00:00:00.000000Z', 'p03', 'session.beat', '{"item":"\u0000"}');
+	INSERT INTO event(at, project, session_id, kind, payload)
+	SELECT to_char(timestamp '2026-01-01' + i * interval '41 second', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+	       'p' || lpad((i % 20)::text, 2, '0'), 's' || (i % 900),
+	       (ARRAY['session.ask_mark', 'session.unlinked', 'session.human', 'session.prompt_head'])[1 + i % 4],
+	       '{"cc":"cc' || (i % 3) || '","seq":' || i || '}'
+	FROM generate_series(1, 4000) AS i;
 	ANALYZE event;`
 
 // planNode 는 EXPLAIN (FORMAT JSON) 의 계획 마디 하나다(쓰는 칸만).
@@ -185,7 +197,7 @@ func pgPlanFault(root planNode, want eventPlan) string {
 	for _, n := range idx {
 		generic = generic || strings.Contains(n.IndexCond, "$")
 	}
-	if len(idx) > 0 && !generic {
+	if len(idx) > 0 && !generic && want != planSessionMarkBySession {
 		bad = append(bad, "잰 계획이 일반 계획이 아니다(Index Cond 에 $n 이 없다) - plan_cache_mode 가 안 걸렸다")
 	}
 	switch want {
@@ -215,6 +227,19 @@ func pgPlanFault(root planNode, want eventPlan) string {
 			if why := itemRangeFault(n, want); why != "" {
 				bad = append(bad, why)
 			}
+		}
+		if sorted {
+			bad = append(bad, "id 순서를 인덱스에서 안 받고 다시 정렬한다 - LIMIT 에서 못 멈춘다")
+		}
+	case planSessionMarkBySession:
+		for _, n := range idx {
+			if n.Index != "event_session_mark_by_session" || !strings.Contains(n.IndexCond, "(session_id = c.sid)") ||
+				!strings.Contains(n.IndexCond, "(kind = 'session.") {
+				bad = append(bad, n.Type+" "+n.Index+" 가 (세션, 종류 글자) 범위가 아니다: "+n.IndexCond)
+			}
+		}
+		if len(idx) != 4 {
+			bad = append(bad, "대화 표지 갈래 넷이 저마다 색인 범위를 타지 않는다: "+strconv.Itoa(len(idx))+" 마디")
 		}
 		if sorted {
 			bad = append(bad, "id 순서를 인덱스에서 안 받고 다시 정렬한다 - LIMIT 에서 못 멈춘다")
@@ -352,6 +377,16 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 				IndexCond: "((project = $2) AND (kind = 'item.human_turn'::text) AND (((payload)::json ->> 'item'::text) = t.item))"},
 			{Type: "Index Scan", Index: "event_asker_handoff_by_item",
 				IndexCond: "((project = $4) AND (((payload)::json ->> 'item'::text) = t.item) AND (id > GREATEST(COALESCE(e.id, 0))))"}}},
+		planSessionMarkBySession: {Type: "Nested Loop", Plans: []planNode{{Type: "Function Scan"}, {Type: "Append", Plans: []planNode{
+			{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_session_mark_by_session",
+				IndexCond: "((session_id = c.sid) AND (kind = 'session.ask_mark'::text))"}}},
+			{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_session_mark_by_session",
+				IndexCond: "((session_id = c.sid) AND (kind = 'session.human'::text))"}}},
+			{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_session_mark_by_session",
+				IndexCond: "((session_id = c.sid) AND (kind = 'session.prompt_head'::text))"}}},
+			{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_session_mark_by_session",
+				IndexCond: "((session_id = c.sid) AND (kind = 'session.unlinked'::text))"}}},
+		}}}},
 		planClaimHistory: {Type: "Sort", Plans: []planNode{heap(planNode{Type: "BitmapOr", Plans: []planNode{
 			pk("((project = $1) AND (kind = ANY ('{item.claim,item.finish}'::text[])))"),
 			pk("((project IS NULL) AND (kind = ANY ('{claim.reclaim,web.claim.reclaim}'::text[])))"),
@@ -419,6 +454,12 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 		{"일괄의 넘기기를 표 훑기로", planNode{Type: "Nested Loop", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
 			IndexCond: "((project = $2) AND (kind = 'item.human_turn'::text) AND (((payload)::json ->> 'item'::text) = t.item))"},
 			{Type: "Seq Scan", Relation: "event"}}}, planAskedTurnByItem},
+		{"대화 표지를 세션 색인으로(종류 매개변수)", planNode{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_by_session",
+			IndexCond: "(session_id = $1)"}}}, planSessionMarkBySession},
+		{"대화 표지를 종류 색인으로", planNode{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_by_kind",
+			IndexCond: "(kind = 'session.ask_mark'::text)"}}}, planSessionMarkBySession},
+		{"대화 표지 범위에 종류가 없음", planNode{Type: "Limit", Plans: []planNode{{Type: "Index Scan Backward", Index: "event_session_mark_by_session",
+			IndexCond: "(session_id = c.sid)"}}}, planSessionMarkBySession},
 		{"항목 범위를 다시 정렬", planNode{Type: "Sort", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
 			IndexCond: "((project = $1) AND (kind = 'item.human_act'::text) AND (((payload)::json ->> 'item'::text) = $2))"}}},
 			planHumanTurnByItem},
@@ -429,17 +470,21 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 	}
 }
 
-// eventProjectKindShape 는 「event 를 읽으며 project 를 자리표로 거르고 kind 로 거른다」인 문장 조각을 알아본다. 순서 · LIMIT 은 안
-// 본다 - LIMIT 없는 문장(재생산율의 추가 셈 · 집계)도 같은 범위를 탄다.
+// eventProjectKindShape 는 「event 를 읽으며 project 를 자리표로 거르거나 session_id 를 자리표 · 묶음 열(c.sid 같은 별칭.열)로 거르고,
+// kind 로 거른다」인 문장 조각을 알아본다. 순서 · LIMIT 은 안 본다 - LIMIT 없는 문장(재생산율의 추가 셈 · 집계)도 같은 범위를 탄다.
+// session_id 갈래는 세션 범위 부분 색인(045 의 event_session_mark_by_session)을 타야 하는 문장이다 - kind = ? 로 쓰면 일반 계획이 그 색인을
+// 못 탄다(023 과 같은 까닭).
 var eventProjectKindShape = []*regexp.Regexp{
 	regexp.MustCompile(`(?is)\bFROM\s+event\b`),
-	regexp.MustCompile(`(?is)\bproject\s*=\s*\?`),
+	regexp.MustCompile(`(?is)\bproject\s*=\s*\?|\bsession_id\s*=\s*(\?|[a-z_]\w*\.[a-z_]\w*)`),
 	regexp.MustCompile(`(?is)\bkind\s*(=|IN\b)`),
 }
 
-// eventPlanSites 는 그 꼴의 문장 조각이 상수가 아닌 자리에 있어도 되는 함수와 그 까닭이다.
+// eventPlanSites 는 그 꼴의 문장 조각이 목록의 상수가 아니어도 되는 함수와 그 까닭이다(실행 중에 잇는 문장 · 부분 색인 대상이 아닌 문장).
 var eventPlanSites = map[site]string{
 	{"conversation.go", "convFinishesSQL"}: "IN 목록을 실행 중에 잇는다 - eventPlanStatements 가 이 함수로 길이 둘을 잰다",
+	{"session.go", "CloseSessionWhoseWorktreeIsGone"}: "세션 하나의 닫기 조건(NOT EXISTS)이 그 세션 행(session.id)의 닫기 사건 종류를 본다 - " +
+		"부분 색인 대상 종류가 아니고 세션 범위(event_by_session)를 탄다",
 }
 
 // TestEventPlanStatementsAreListed 는 store 의 Go 소스에서 그 꼴의 문장 조각이 eventPlanStatements 의 상수이거나 eventPlanSites 의

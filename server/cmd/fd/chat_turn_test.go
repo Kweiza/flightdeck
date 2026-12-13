@@ -174,9 +174,11 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	}
 	if q.URL.Path == "/api/v1/notices" && r.autoOpen && notices != "" {
 		var extra []string
-		for _, id := range r.opened {
+		for i, id := range r.opened {
 			if !r.cardClosed[id] {
-				card := askCardComposed(id, r.openedTitle[id], r.openedFree[id], r.openedDec[id])
+				// 물은 차례는 연 순서다(원장의 진입 기록 id 처럼 - 손으로 실은 앞 카드의 10 보다 뒤). 대체는 이 순서로 앞 카드만 닫는다.
+				card := strings.Replace(askCardComposed(id, r.openedTitle[id], r.openedFree[id], r.openedDec[id]), `"asked_turn":10,`,
+					`"asked_turn":`+strconv.Itoa(100+i)+`,`, 1)
 				if tok := r.cands[id]; tok != "" {
 					card = withCandidate(card, tok)
 				}

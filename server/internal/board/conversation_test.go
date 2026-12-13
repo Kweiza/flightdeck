@@ -26,6 +26,21 @@ func TestConversationOfAskMarkClearsOnLaterHead(t *testing.T) {
 	}
 }
 
+// TestConversationOfAskMarkComparesSeqNotUploadOrder 는 순번이 있는 질문 표지를 접수 순번으로 지시와 맞대는지 잠근다: 정산 자식이 표지를 사람의
+// 답 뒤에 올려 사건 번호가 지시보다 커도 그 지시가 질문 뒤에 친 것(순번이 더 큼)이면 지우고, 사건 번호가 작아도 질문 앞 지시면 안 지운다.
+func TestConversationOfAskMarkComparesSeqNotUploadOrder(t *testing.T) {
+	ask := ConvEvent{ID: 9, Kind: ConvKindAskMark, Seq: 2000, Shape: AskShapeYesNo, Head: "할까?"}
+	if c := ConversationOf([]ConvEvent{ask, {ID: 7, Kind: ConvKindHead, Seq: 3000, Head: "응"}}, false); c == nil || c.AskMark != nil {
+		t.Fatalf("질문 뒤에 친 지시(늦게 올린 표지)가 질문을 안 지웠다: %+v", c)
+	}
+	if c := ConversationOf([]ConvEvent{{ID: 12, Kind: ConvKindHead, Seq: 1000, Head: "앞 지시"}, ask}, false); c == nil || c.AskMark == nil {
+		t.Fatalf("질문 앞 지시(사건 번호만 큼)가 질문을 지웠다: %+v", c)
+	}
+	if c := ConversationOf([]ConvEvent{ask, {ID: 12, Kind: ConvKindHead, Seq: 2000, Head: "같은 때"}}, false); c == nil || c.AskMark == nil {
+		t.Fatalf("순번이 같은 지시는 뒤가 아니다: %+v", c)
+	}
+}
+
 // TestConversationOfCountsUnlinkedOncePerSeq 는 미확인을 번호마다 한 번 세고, 상한까지 읽었으면 More, 지시 상한 · 빈 지시를 잠근다.
 func TestConversationOfCountsUnlinkedOncePerSeq(t *testing.T) {
 	evs := []ConvEvent{

@@ -146,13 +146,20 @@ type askqItemState struct {
 	Outcome string  `json:"outcome,omitempty"`
 }
 
-// askqState 는 처리 상태다(자식만 쓴다). Swept 는 이 호출의 카드가 같은 질문을 물은 앞 카드의 대체를 한 번 해 봤나다(best-effort - 한 번).
+// askqState 는 처리 상태다(자식만 쓴다). Swept 는 이 호출의 카드가 같은 질문을 물은 앞 카드의 대체를 해 봤나다(스냅숏을 읽고 닫기를 부름 -
+// best-effort, 닫기 실패는 다시 안 한다). SweepMiss 는 대체 스냅숏을 못 읽은 횟수다 - askqSweepTries 에 닿기 전까지는 카드를 다 열었어도 할 일
+// (askqWork)로 남아 다음 자식이 다시 한다.
 type askqState struct {
-	V     int             `json:"v"`
-	Items []askqItemState `json:"items"`
-	Done  bool            `json:"done,omitempty"`
-	Swept bool            `json:"swept,omitempty"`
+	V         int             `json:"v"`
+	Items     []askqItemState `json:"items"`
+	Done      bool            `json:"done,omitempty"`
+	Swept     bool            `json:"swept,omitempty"`
+	SweepMiss int             `json:"sweep_miss,omitempty"`
 }
+
+// askqSweepTries 는 대체 스냅숏을 못 읽었을 때 해 보는 횟수다(처음 한 번 + 다음 자식 한 번). 그 뒤는 놓는다 - 대체는 best-effort 이고, 끝없이
+// 할 일로 남기면 매 Stop 이 자식을 띄운다.
+const askqSweepTries = 2
 
 // 질문 하나의 끝 까닭(askqItemState.Result).
 const (
@@ -440,8 +447,8 @@ func (a *App) askqAnswers(d *privDir, rec *askqRecord, in askqPayload, now time.
 }
 
 // askqPending 는 이 대화에 남은 질문 도구 일(카드를 열 기록인데 할 일이 남음 - 기록이 turnScrapAge 안, askqWork)의 tool_use_id 다(번호
-// 순). Stop 자식이 잇는다(Pre · Post 자식이 결과 모름으로 놓은 일). 카드를 다 열었고 답이 없는 기록(Esc 취소)은 할 일이 아니다 - 매 Stop 이
-// 자식을 띄우지 않는다.
+// 순). Stop 자식이 잇는다(Pre · Post 자식이 결과 모름으로 놓은 일). 카드를 다 열었고 답이 없는 기록(Esc 취소)은 대체를 마쳤으면(또는 그
+// 스냅숏을 askqSweepTries 번 못 읽었으면) 할 일이 아니다 - 매 Stop 이 자식을 띄우지 않는다.
 func askqPending(d *privDir, now time.Time) []string {
 	names, err := d.names()
 	if err != nil {
@@ -475,8 +482,11 @@ func askqPending(d *privDir, now time.Time) []string {
 }
 
 // askqWork 는 기록 rec 에 처리 상태 st 로 보아 할 일이 남았나다: 끝나지 않은 질문 가운데 카드를 아직 못 열었거나(결과 모름) 답이 있는
-// 것. 순수 함수다.
+// 것, 또는 카드를 열었는데 앞 카드 대체를 아직 못 한 것(스냅숏을 못 읽음 - askqSweepTries 까지). 순수 함수다.
 func askqWork(rec askqRecord, st askqState) bool {
+	if !st.Swept && st.SweepMiss < askqSweepTries && slices.ContainsFunc(st.Items, func(is askqItemState) bool { return is.Card != "" }) {
+		return true
+	}
 	for i, it := range rec.Questions {
 		var is askqItemState
 		if i < len(st.Items) {
@@ -611,8 +621,10 @@ func (s *settler) runAskq(ctx context.Context, d *privDir, cc, id string, l *tur
 			return
 		}
 	}
-	if !st.Swept && ctx.Err() == nil && slices.ContainsFunc(st.Items, func(is askqItemState) bool { return is.Card != "" }) {
-		st.Swept = s.askqSupersede(ctx, d, cc, session, rec, st)
+	if !st.Swept && st.SweepMiss < askqSweepTries && ctx.Err() == nil && slices.ContainsFunc(st.Items, func(is askqItemState) bool { return is.Card != "" }) {
+		if st.Swept = s.askqSupersede(ctx, d, cc, session, rec, st); !st.Swept {
+			st.SweepMiss++ // 스냅숏을 못 읽었다 - 할 일로 남아(askqWork) 다음 자식이 한 번 더 한다
+		}
 	}
 	st.Done = !slices.ContainsFunc(st.Items, func(is askqItemState) bool { return !is.Done })
 	if save() && st.Done {

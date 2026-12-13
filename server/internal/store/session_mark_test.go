@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -88,6 +89,39 @@ func TestSessionMarksOfReadsOnlyTheCurrentConversation(t *testing.T) {
 	got, _ = s.SessionMarksOf(ctx, []SessionConv{{Session: sess.ID, CC: "cc-1"}}, now)
 	if c := got[sess.ID]; c == nil || c.AskMark != nil {
 		t.Fatalf("지움 표지가 질문을 거두지 않았다: %+v", c)
+	}
+}
+
+// TestSessionMarksOfReadsSessionsInOneBatch 는 세션 여럿을 한 번에 읽어도 표지가 제 세션 · 제 대화로만 가고, 최근 소유자 지시는 늦은 것부터
+// 상한 개이며, 같은 세션이 두 번 와도 한 번만 세는지 잠근다.
+func TestSessionMarksOfReadsSessionsInOneBatch(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	seed(t, s, "p")
+	a, _, err := s.OpenSession(ctx, "p", "m1", "/w/A", "cc-a", "", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := s.OpenSession(ctx, "p", "m1", "/w/B", "cc-b", "", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	for i := int64(1); i <= board.ConvHeadsMax+2; i++ {
+		headTx(t, s, a.ID, "cc-a", i, "지시 "+strconv.FormatInt(i, 10), now)
+	}
+	markTx(t, s, b.ID, SessionMark{Kind: EventSessionAskMark, CC: "cc-b", Seq: 1, Shape: board.AskShapeYesNo, Head: "B 질문"}, now)
+	markTx(t, s, b.ID, SessionMark{Kind: EventSessionUnlinked, CC: "cc-b", Seq: 2, Head: "B 미확인", Why: "bare_named"}, now)
+	got, err := s.SessionMarksOf(ctx, []SessionConv{{Session: a.ID, CC: "cc-a"}, {Session: b.ID, CC: "cc-b"}, {Session: a.ID, CC: "cc-a"}}, now)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("두 세션 = %+v, %v", got, err)
+	}
+	ca, cb := got[a.ID], got[b.ID]
+	if ca.AskMark != nil || ca.Unlinked != nil || len(ca.Heads) != board.ConvHeadsMax || ca.Heads[0].Head != "지시 5" || ca.Heads[2].Head != "지시 3" {
+		t.Fatalf("A 의 표지 = %+v", ca)
+	}
+	if cb.AskMark == nil || cb.AskMark.Head != "B 질문" || cb.Unlinked == nil || cb.Unlinked.Count != 1 || len(cb.Heads) != 0 {
+		t.Fatalf("B 의 표지 = %+v", cb)
 	}
 }
 

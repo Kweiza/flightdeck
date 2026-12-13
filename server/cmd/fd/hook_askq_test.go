@@ -553,6 +553,59 @@ func TestAskToolSupersedesTheCancelledSameQuestion(t *testing.T) {
 	}
 }
 
+// 카드를 연 뒤 대체 스냅숏을 못 읽었으면(Swept 거짓) Esc 길(답 없음)에서도 남은 일로 한 번 더 남아, 다음 자식이 앞 카드를 대체로 닫는다.
+// 두 번 다 못 읽으면 놓는다(매 Stop 이 자식을 띄우지 않게).
+func TestAskToolRetriesTheMissedSupersedeOnce(t *testing.T) {
+	r := newAskqRig(t)
+	qs := []map[string]any{askqQ("배포 방식을 고르세요", false, "빠른 길", "느린 길")}
+	r.askq("toolu_first", qs, nil)
+	r.runChild(r.askqChildren()[0])
+	first := askToolID(chatCC, "toolu_first", 0)
+	r.askq("toolu_second", qs, nil) // Esc 뒤 같은 질문 - 대체 스냅숏이 503
+	kid := r.askqChildren()[1]
+	r.mu.Lock()
+	r.noticesQ = []string{""}
+	r.mu.Unlock()
+	r.runChild(kid)
+	d, err := turnDir(r.state, agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	if st := r.askqState("toolu_second"); st.Items[0].Card == "" || st.Swept || st.SweepMiss != 1 || len(r.finishes) != 0 {
+		t.Fatalf("스냅숏 실패 뒤 상태 %+v · 닫음 %v", st, r.finishes)
+	}
+	if got := askqPending(d, time.Now()); !slices.Equal(got, []string{"toolu_second"}) {
+		t.Fatalf("대체를 못 한 기록이 남은 일이 아니다: %v", got)
+	}
+	r.runChild(kid)
+	if !slices.Equal(r.finishes, []string{first}) || !r.askqState("toolu_second").Swept {
+		t.Fatalf("다시 한 대체가 닫은 카드 %v (기대 [%s])", r.finishes, first)
+	}
+	if got := askqPending(d, time.Now()); len(got) != 0 {
+		t.Fatalf("대체를 마친 기록이 남은 일 %v 다", got)
+	}
+	// 두 번 다 못 읽으면 놓는다.
+	r2 := newAskqRig(t)
+	r2.askq("toolu_x", qs, nil)
+	r2.mu.Lock()
+	r2.noticesQ = []string{"", ""}
+	r2.mu.Unlock()
+	r2.runChild(r2.askqChildren()[0])
+	r2.runChild(r2.askqChildren()[0])
+	d2, err := turnDir(r2.state, agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d2.close()
+	if st := r2.askqState("toolu_x"); st.Swept || st.SweepMiss != askqSweepTries {
+		t.Fatalf("두 번 못 읽은 상태 %+v", st)
+	}
+	if got := askqPending(d2, time.Now()); len(got) != 0 {
+		t.Fatalf("두 번 못 읽은 기록이 아직 남은 일 %v 다", got)
+	}
+}
+
 // 카드를 다 열고 답이 없는 기록(Esc 취소)은 남은 일이 아니다 - 매 Stop 이 자식을 띄우지 않는다. 카드를 못 연 기록은 남은 일이다.
 func TestAskqPendingSkipsOpenedUnansweredCards(t *testing.T) {
 	r := newAskqRig(t)

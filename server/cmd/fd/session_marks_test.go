@@ -109,6 +109,52 @@ func TestMarksSkipWaitTurnQuestions(t *testing.T) {
 	}
 }
 
+// 사람 손이 「예」가 아닌 대화(모름 · 아니오)의 질문 표지는 올리지 않는다 - 카드와 같은 문턱이다(그 대화의 프롬프트는 로컬 표지를 못 거두고
+// 서버의 뒤 지시도 안 남아 보드에 끝없이 남는다). 같은 대화가 「예」로 돌아온 뒤의 질문은 올린다.
+func TestMarksOnlyFromHumanYesConversations(t *testing.T) {
+	for _, attended := range []string{"", "0"} {
+		t.Run("attended="+attended, func(t *testing.T) {
+			r := newMarksRig(t)
+			r.attended = attended
+			r.prompt("시작해")
+			ran := r.runAll(0)
+			r.stop(stopYesNoText, stopTurnNormal)
+			ran = r.runAll(ran)
+			if m, ok := r.mark(); !ok || m.Human == "yes" {
+				t.Fatalf("로컬 표지(계측)는 남고 판정이 실려야 한다: %+v %v", m, ok)
+			}
+			if asks := r.markPosts(service.MarkKindAsk); len(asks) != 0 {
+				t.Fatalf("사람 손 %q 대화의 질문 표지를 올렸다: %+v", attended, asks)
+			}
+			r.attended = "1"
+			r.stop(stopYesNoText, stopTurnNormal)
+			r.runAll(ran)
+			if asks := r.markPosts(service.MarkKindAsk); len(asks) != 1 || asks[0].body.Mark.Shape != board.AskShapeYesNo {
+				t.Fatalf("「예」 대화의 질문 표지 = %+v", asks)
+			}
+		})
+	}
+}
+
+// 사람 손 판정이 예 → 예 아님 → 예로 돌아오면 세 번 다 올라가고 멱등 키가 서로 다르다 - 키가 판정 글만이면 셋째 요청이 첫 요청의 재생으로
+// 삼켜져 서버에는 앞 판정이 남는다.
+func TestHumanMarkKeyFollowsTheIntake(t *testing.T) {
+	r := newMarksRig(t)
+	ran := 0
+	for _, attended := range []string{"1", "0", "1"} {
+		r.attended = attended
+		r.prompt("다음")
+		ran = r.runAll(ran)
+	}
+	hs := r.markPosts(service.MarkKindHuman)
+	if len(hs) != 3 || hs[0].body.Mark.Verdict != "yes" || hs[1].body.Mark.Verdict == "yes" || hs[2].body.Mark.Verdict != "yes" {
+		t.Fatalf("사람 손 표지 = %+v", hs)
+	}
+	if hs[0].key == hs[2].key || hs[0].key == hs[1].key || hs[1].key == hs[2].key {
+		t.Fatalf("판정이 돌아온 표지의 멱등 키가 앞 요청과 같다: %q %q %q", hs[0].key, hs[1].key, hs[2].key)
+	}
+}
+
 // 다른 지문(FD_URL · FD_TOKEN 을 덮은 셸)이 남긴 표지는 올리지 않는다.
 func TestMarksFromAnotherEndpointStayLocal(t *testing.T) {
 	r := newMarksRig(t)
@@ -218,8 +264,8 @@ func TestMarksFromTheAskTool(t *testing.T) {
 	}
 	r.runChild(kids[0])
 	asks := r.markPosts(service.MarkKindAsk)
-	if len(asks) != 1 || asks[0].body.Mark.Shape != board.AskShapeYesNo || asks[0].body.Mark.Head == "" {
-		t.Fatalf("질문 도구 표지 = %+v", asks)
+	if len(asks) != 1 || asks[0].body.Mark.Shape != board.AskShapeYesNo || asks[0].body.Mark.Head == "" || asks[0].body.Mark.Seq <= 0 {
+		t.Fatalf("질문 도구 표지 = %+v (순번은 표지를 남긴 때 - 서버가 뒤 지시의 순번과 맞댄다)", asks)
 	}
 	r.askq(askqID, qs, map[string]string{"지금 배포할까요?": "Yes, proceed"})
 	kids = r.askqChildren()

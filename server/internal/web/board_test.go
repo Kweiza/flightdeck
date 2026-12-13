@@ -544,7 +544,7 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 			"if (g.back.length) add(box, backFold(g.back, cx, names));", "cx = cardCtx(v)"},
 		"clearBoard": {"\n    paintStrip(null);\n", `$("mine-view").hidden = true;`},
 		// 고르기의 200 은 outcome(엇갈림 · 같음)으로 알린다 - okText 를 그대로 성공으로 알리지 않는다(P.chooseSay).
-		"act":  {`var told = action === "choose" || action === "correct" ? P.chooseSay(r.body, extra.choice, okText) : { text: okText, bad: false };`, "say(told.text, told.bad);"},
+		"act":  {`var told = action === "choose" || action === "correct" ? P.chooseSay(r.body, P.pickedText(extra), okText) : { text: okText, bad: false };`, "say(told.text, told.bad);"},
 		"init": {"\n    wireMenus();\n", `stripPick(b.getAttribute("data-strip"));`, "setInterval(tickWaits, 60000);"},
 		// 띠 누름 한 규칙(P.stripTarget): 고정 탭을 연 뒤(adoptAddress 가 옛 열을 비운다) 눌린 열 · 갈 자리를 둔다 - 순서는 아래 따로 잰다.
 		"stripPick":    {"var a = P.stripPress(key, S, S.phone);", "if (a.tab !== null) applyTab(P.FIXED_TABS[a.tab]);", "S.stripCol = a.stripCol;", "S.stripGo = a.go;"},

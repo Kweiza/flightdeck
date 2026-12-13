@@ -297,11 +297,7 @@ func (s *Store) ListEvents(ctx context.Context, kind string, since time.Time, li
 // 실제로 돈 랜딩 왕복 횟수이고, 한 왕복마다 세션의 쓰기 호출(land → report·leave·finish)이나
 // 사람의 회수가 든다 — 저절로 늘어나는 축이 아니다.
 func (s *Store) ListSessionEvents(ctx context.Context, sessionID, kind string, since time.Time) ([]model.Event, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, at, project, session_id, kind, payload FROM event
-		WHERE session_id = ? AND (? = '' OR kind = ?) AND at >= ?
-		ORDER BY at ASC, id ASC`,
-		sessionID, kind, kind, fmtTime(since))
+	rows, err := s.db.QueryContext(ctx, listSessionEventsSQL, sessionID, kind, kind, fmtTime(since))
 	if err != nil {
 		return nil, fmt.Errorf("세션 이벤트 조회 실패(session_id=%q kind=%q): %w",
 			clip(sessionID, 64), clip(kind, 64), err)
@@ -746,3 +742,10 @@ func (s *Store) CountEvents(ctx context.Context, kind string, since time.Time) (
 	}
 	return n, nil
 }
+
+// listSessionEventsSQL 은 세션 하나의 사건을 시각 하한부터 읽는다(종류는 빈 글이면 전부). event_by_session(session_id, at) 의 창 범위를 탄다 -
+// 종류는 범위 안 거름이다(계획 시험이 planWindow 로 잠근다).
+const listSessionEventsSQL = `
+		SELECT id, at, project, session_id, kind, payload FROM event
+		WHERE session_id = ? AND (? = '' OR kind = ?) AND at >= ?
+		ORDER BY at ASC, id ASC`

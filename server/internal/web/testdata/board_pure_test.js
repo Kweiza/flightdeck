@@ -3949,6 +3949,47 @@ test("채팅 답 줄 · 단추 자리: 후보는 [이대로 확정], 엇갈림�
   assert.match(ld[0].t, /^전달 미확인: 보드 답을 받을 대화에 3번 출력했지만 받았다는 기록이 없다 · 마지막 /);
 });
 
+test("pickedOf: 보기 하나는 choice, ChoiceSep 으로 이은 묶음은 choices, 고를 수 없으면 null - 이름에 가름이 든 보기는 통째 먼저", () => {
+  const picks = ["A", "B", "C", "D, E"];
+  assert.deepEqual(J(P.pickedOf("B", picks)), { choice: "B" });
+  assert.deepEqual(J(P.pickedOf("A, C", picks)), { choices: ["A", "C"] });
+  assert.deepEqual(J(P.pickedOf("D, E", picks)), { choice: "D, E" });
+  assert.equal(P.pickedOf("A, Z", picks), null); // 묶음 안 하나라도 보기가 아니면
+  assert.equal(P.pickedOf("A, A", picks), null); // 겹친 보기
+  assert.equal(P.pickedOf("Z", picks), null);
+  assert.equal(P.pickedOf("", picks), null);
+  assert.equal(P.pickedOf(null, picks), null);
+  assert.equal(P.pickedOf("A,C", picks), null); // 가름 꼴이 아니면 한 이름 - 보기가 아니다
+  assert.equal(P.pickedText({ choices: ["A", "C"] }), "A, C");
+  assert.equal(P.pickedText({ choice: "B" }), "B");
+  assert.equal(P.pickedText(null), "");
+});
+
+test("여럿 고름 후보는 choices 로 단추를 달고, [정정]은 닫힌 카드(채팅 확정으로 닫힘)에도 단다 - 열림 판정은 서버 몫", () => {
+  const card = { state: "open", choices: ["A", "B", "C"] };
+  const todo = { rev: 1, column: "owner", human_state: "todo", acted: false, turn: 7 };
+  const cand = { token: "c0123abcd", choice: "A, C", quote: "A랑 C", at: "2026-01-01T00:00:00Z" };
+  const d = (c, view, answers, extra) => ({ card: c, view, stale: false, answers, ...extra });
+  assert.equal(P.slotsOf(d(card, todo, { candidate: cand })).candidate, true);
+  assert.deepEqual(J(P.candidateBody(d(card, todo, { candidate: cand }))), { choices: ["A", "C"], candidate: "c0123abcd" });
+  assert.equal(P.slotsOf(d(card, todo, { candidate: { ...cand, choice: "A, Q" } })).candidate, false);
+  assert.equal(P.candidateBody(d(card, todo, { candidate: { ...cand, choice: "A, Q" } })), null);
+  const chosen = { rev: 2, column: "done", human_state: "", acted: true, chosen: "A", turn: 7 };
+  const x = { kept: "A", kept_via: "chat", late: "B, C", late_via: "chat", quote: "아니 B랑 C", at: "2026-01-01T00:00:00Z" };
+  for (const state of ["done", "dropped", "open"]) {
+    assert.equal(P.slotsOf(d({ ...card, state }, chosen, { conflict: x })).correct, true, state);
+  }
+  assert.deepEqual(J(P.correctBody(d({ ...card, state: "done" }, chosen, { conflict: x }))), { choices: ["B", "C"] });
+  assert.equal(P.slotsOf(d({ ...card, state: "done" }, chosen, { conflict: x }, { stale: true })).correct, false); // 다시 읽는 중
+  assert.equal(P.slotsOf(d({ ...card, state: "done" }, null, { conflict: x })).correct, false); // 표지 없음
+  assert.equal(P.slotsOf(d({ ...card, state: "done" }, chosen, { conflict: x })).candidate, false); // 후보는 열린 차례만
+});
+
+test("사람 손 「모름」은 한국어 글이고, plainText 는 아랍 글자 표지 · 폭 없는 문자 · BOM 도 걷는다", () => {
+  assert.equal(J(P.convLines({ human: { verdict: "unknown", via: "unobserved" } }, "2026-01-01T00:00:00Z"))[0].t, "사람 손 판정: 모름 · via unobserved");
+  assert.equal(P.plainText("a\u061cb\u200bc\u200cd\u200de\ufefff"), "a b c d e f");
+});
+
 test("후보가 낡았으면(candidate_stale) 표지가 같아도 다시 읽고, 정정 응답은 정정 글", () => {
   const seen = { rev: 3, column: "owner", turn: 1 };
   assert.equal(P.nextView(seen, { rev: 3, column: "owner" }, "candidate_stale"), "reload");
