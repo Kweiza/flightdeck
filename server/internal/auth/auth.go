@@ -202,10 +202,11 @@ var (
 		`(?:[_-][A-Za-z0-9]+)*)([ \t]*[:=][ \t]*)(["']?)([^\r\n"'\\•]+)`)
 	// jsonKeyRE 는 따옴표로 감싼 JSON · 사전 키 + `:` 다(붙여 넣은 JSON - {"password":"…"} · {'secret': '…'} · 문자열 안 JSON 의
 	// {\"password\":\"…\"} · 두 겹 이상 이스케이프한 {\\\"password\\\":…}). 따옴표 앞 백슬래시는 몇 개든 받고(값의 겹수는 jsonValueEnd 가
-	// 값의 여는 따옴표로 센다 - 키 따옴표가 어긋난 꼴은 넘치게 가리는 쪽이다), 키 글자는 영숫자 · `_` · `-` · `.` 와 낱말 사이 공백
-	// 하나씩이다(「spring.datasource.password」 · 「db password」). 비밀 키인지는 secretJSONKey 가, 값의 끝은 jsonValueEnd 가 가른다. 키 길이에 상한을 두지 않는다 - 상한을 넘는 긴
-	// 키(「…_password」)의 값이 가림을 피했다(RE2 라 길이와 무관하게 선형이다).
-	jsonKeyRE = regexp.MustCompile(`\\*["']([A-Za-z0-9_.\-]+(?: [A-Za-z0-9_.\-]+)*)\\*["'][ \t]*:[ \t]*`)
+	// 값의 여는 따옴표로 센다 - 키 따옴표가 어긋난 꼴은 넘치게 가리는 쪽이다), 키 글자는 영숫자 · `_` · `-` · `.` 와 낱말 사이 공백 · 탭
+	// (몇 칸이든)이다(「spring.datasource.password」 · 「db password」 · 「db  password」). 따옴표 안 앞뒤 공백 · 탭은 키 밖이다(「" password "」 -
+	// 이름은 다듬은 것으로 잰다). 비밀 키인지는 secretJSONKey 가, 값의 끝은 jsonValueEnd 가 가른다. 키 길이에 상한을 두지 않는다 - 상한을
+	// 넘는 긴 키(「…_password」)의 값이 가림을 피했다(RE2 라 길이와 무관하게 선형이다).
+	jsonKeyRE = regexp.MustCompile(`\\*["'][ \t]*([A-Za-z0-9_.\-]+(?:[ \t]+[A-Za-z0-9_.\-]+)*)[ \t]*\\*["'][ \t]*:[ \t]*`)
 	// bearerRE 는 비밀 낱말 없이 쓴 인증 머리 값(「Bearer <값>」)이다.
 	bearerRE = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(bearer|basic)[ \t]+[^\s•]+`)
 	// urlUserinfoRE 는 주소의 사용자 정보 비밀번호(scheme://사용자:비밀번호@호스트)다. 사용자 이름 · 호스트는 남긴다.
@@ -347,6 +348,8 @@ func jsonValueEnd(v string) (string, string, int, bool) {
 // quotedValueEnd 는 v[:open+1] 이 여는 따옴표 q(앞 백슬래시 open 개 - 겹수 d)인 값의 끝이다. 따옴표 q 마다 바로 앞 백슬래시 수 n 을 한 겹씩
 // 푼다: 겹수 d 에 닿기 전에 n 이 짝수가 되면 그 따옴표는 이 값을 감싼 바깥 문자열을 닫는다(값은 그 백슬래시 앞까지 - 닫는 꼴 없이). d 겹을
 // 다 푼 뒤 n 이 짝수면 이 값을 닫고(앞 백슬래시는 값 안의 이스케이프한 백슬래시다 - 가림에 든다), 홀수면 값 안에서 이스케이프한 따옴표다.
+// 닫는 꼴은 원문에서 그 따옴표와 겹수 d 의 이스케이프(백슬래시 2^d-1 개)다 - 여는 꼴을 되쓰면 여는 따옴표 앞 백슬래시가 짝수(겹수 0 인데
+// 백슬래시가 있는 꼴)일 때 닫는 쪽에 없던 백슬래시가 생겨 구조가 바뀐다.
 // 한 칸씩 건너뛰면 「\\\"」(안쪽의 \")에서 값을 닫아 뒤 글자가 드러났다. 줄은 넘지 않는다(안 닫혔으면 줄 끝까지 - 모자라게보다 넘치게).
 // 순수 함수다.
 func quotedValueEnd(v string, open int, q byte, d int) (string, string, int, bool) {
@@ -365,7 +368,8 @@ func quotedValueEnd(v string, open int, q byte, d int) (string, string, int, boo
 				n = (n - 1) / 2
 			}
 			if n%2 == 0 {
-				return opener, opener, i + 1, true
+				w := 1<<d - 1 // 닫는 따옴표 자신의 이스케이프(겹수 d) - 그 앞 백슬래시는 값 안이다
+				return opener, v[i-w : i+1], i + 1, true
 			}
 		}
 	}
@@ -397,7 +401,7 @@ func secretJSONKey(key string) bool {
 	rs := []rune(key)
 	for i, r := range rs {
 		switch {
-		case r == '_' || r == '-' || r == '.' || r == ' ':
+		case r == '_' || r == '-' || r == '.' || r == ' ' || r == '\t':
 			flush()
 			continue
 		case i > 0 && unicode.IsUpper(r) && (unicode.IsLower(rs[i-1]) || unicode.IsDigit(rs[i-1])):

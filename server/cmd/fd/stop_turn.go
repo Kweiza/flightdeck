@@ -398,7 +398,7 @@ func (s *settler) settleStop(ctx context.Context, d *privDir, cc, seq string) {
 	sup := s.runStopJobs(ctx, d, cc, seq)
 	s.settleRest(ctx, d)
 	s.supersedeAsks(ctx, cc, sup)
-	if s.deliveryOn(d) {
+	if s.deliveryOn() {
 		s.reportDeliveries(ctx, d)
 	}
 }

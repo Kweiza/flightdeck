@@ -192,13 +192,38 @@ func DecisionOf(body string, choices []string) *Decision {
 	return d
 }
 
-// AskHash 는 사람이 본 물음의 지문이다(카드 제목 title · 본문 body · 선택: 줄의 보기 choices): 제목과, 결정 꼴이면 그 질문 · 배경 · 보기마다
-// 이름 · 설명, 결정 꼴이 아니면 자유 본문(Parts 의 free - 끝의 규약 줄을 뺀 본문, 선택: 줄 포함). 순수 함수다. 보기 지문(judge.OptsHash -
-// 보기 이름만)이 못 가르는 바뀜 - 선택 이름 · 차례는 그대로인데 질문이나 보기 설명이 바뀐 카드 - 을 채팅 답 정산이 가르는 대조값이다(사람이
-// 옛 물음에 한 답이 새 물음에 적히지 않게). 결정 꼴 카드는 추천 절 · 결정 꼴 밖 본문(줄 칸 · 메모)을 넣지 않는다 - 물음을 바꾸지 않는 본문
-// 고치기로 답이 낡지 않게. 결정 꼴이 아닌 카드는 물음이 자유 본문에 있다 - 제목만 넣으면 고친 질문에 옛 답이 적힌다. 끝의 규약 줄(사람 ·
-// 커밋 · 미리보기 · 링크 - 작업자 · 후속이 덧붙이는 줄)은 그 카드에서도 뺀다(가를 수 없는 본문은 통째로). 원소마다 길이를 앞에 붙인 같은 지문(judge.OptsHash)을 쓴다.
+// AskHash 는 사람이 본 물음의 지문이다(카드 제목 title · 본문 body · 선택: 줄의 보기 choices): 판 표지(askHashVersion + 「:」) 뒤에 이 판의
+// 지문(askHashV1)을 붙인다. 순수 함수다. 보기 지문(judge.OptsHash - 보기 이름만)이 못 가르는 바뀜 - 선택 이름 · 차례는 그대로인데 질문이나
+// 보기 설명이 바뀐 카드 - 을 채팅 답 정산이 가르는 대조값이다(사람이 옛 물음에 한 답이 새 물음에 적히지 않게). 지문을 짓는 규칙을 바꾸면
+// 판을 올리고 옛 판 함수를 askHashFuncs 에 남긴다 - 판올림 순간 옛 서버가 낸 지문을 싣고 정산하는 답이 「물음이 바뀌었다」로 떨어지지 않게
+// 대조는 본 지문의 판으로 다시 짓는다(AskHashAs).
 func AskHash(title, body string, choices []string) string {
+	return askHashVersion + ":" + askHashV1(title, body, choices)
+}
+
+// askHashVersion 은 지금 서버가 내는 물음 지문의 판이다.
+const askHashVersion = "a1"
+
+// askHashFuncs 는 판 표지마다 그 판의 물음 지문 함수다(지금 판과, 판올림 뒤 받아들이는 옛 판).
+var askHashFuncs = map[string]func(title, body string, choices []string) string{askHashVersion: askHashV1}
+
+// AskHashAs 는 지금 물음(title · body · choices)의 지문을 본 지문 seen 의 판으로 짓는다 - 대조 쪽(/act 의 ask_hash)이 쓴다. 순수 함수다.
+// seen 의 판을 모르면(표지 없음 · 모르는 판) 지금 판으로 짓는다 - 본 지문과 다르니 「물음이 바뀌었다」로 닫힌다.
+func AskHashAs(seen, title, body string, choices []string) string {
+	if v, _, ok := strings.Cut(seen, ":"); ok {
+		if f := askHashFuncs[v]; f != nil {
+			return v + ":" + f(title, body, choices)
+		}
+	}
+	return AskHash(title, body, choices)
+}
+
+// askHashV1 은 물음 지문 판 a1 이다: 제목과, 결정 꼴이면 그 질문 · 배경 · 보기마다 이름 · 설명, 결정 꼴이 아니면 자유 본문(askFreeText -
+// Parts 의 free 에서 첨부 줄을 뺀 것, 선택: 줄 포함). 결정 꼴 카드는 추천 절 · 결정 꼴 밖 본문(줄 칸 · 메모)을 넣지 않는다 - 물음을 바꾸지
+// 않는 본문 고치기로 답이 낡지 않게. 결정 꼴이 아닌 카드는 물음이 자유 본문에 있다 - 제목만 넣으면 고친 질문에 옛 답이 적힌다. 끝의 규약
+// 줄(사람 · 커밋 · 미리보기 · 링크 - 작업자 · 후속이 덧붙이는 줄)은 그 카드에서도 뺀다(가를 수 없는 본문은 통째로). 원소마다 길이를 앞에
+// 붙인 같은 지문(judge.OptsHash)을 쓴다.
+func askHashV1(title, body string, choices []string) string {
 	parts := []string{title}
 	if d := DecisionOf(body, choices); d != nil {
 		parts = append(parts, d.Question, d.Background)
@@ -206,11 +231,35 @@ func AskHash(title, body string, choices []string) string {
 			parts = append(parts, o.Name, o.Body)
 		}
 	} else if free, _, _, ok := Parts(body); ok {
-		parts = append(parts, free)
+		parts = append(parts, askFreeText(free))
 	} else {
 		parts = append(parts, body) // 가를 수 없는 본문(손 꼴 결정 덩이) - 통째로(낡음으로 거절하는 쪽이 옛 답을 적는 쪽보다 안전하다)
 	}
 	return judge.OptsHash(parts)
+}
+
+// askFreeText 는 결정 꼴이 아닌 카드의 물음 지문에 넣을 자유 본문이다: free 에서 코드 덩이 밖의 첨부 줄(그림 · 영상 · 파일 - att: 참조 ·
+// 로컬 경로 · 주소 · 못 올림 줄 모두)을 자리와 무관하게 뺀다. 첨부는 채팅에서 답한 사람이 본 물음이 아니고(보드만 그린다), 기기 쪽 첨부
+// 바꾸기 · backfill 이 물음을 안 바꾸고 그 줄을 고쳐 쓴다 - 넣으면 그사이 한 답이 「물음이 바뀌었다」로 떨어진다. 그 밖의 줄(빈 줄 경계 없이
+// 자유 글에 붙은 사람 · 링크 줄 포함)은 그대로 둔다 - 물음 글일 수 있고, 모자라게 대조해 옛 답을 적는 쪽보다 낡음으로 거절하는 쪽이 안전하다.
+func askFreeText(free string) string {
+	bl := scanLines(free)
+	drop := make([]bool, len(bl.spans))
+	for _, d := range bl.dirs {
+		if isMediaKey(d.key) {
+			for i := d.first; i <= d.last; i++ {
+				drop[i] = true
+			}
+		}
+	}
+	var b strings.Builder
+	for i := range bl.spans {
+		if !drop[i] {
+			b.WriteString(bl.text(i))
+			b.WriteByte('\n')
+		}
+	}
+	return strings.TrimRightFunc(b.String(), isSpace)
 }
 
 // RecommendedChoice 는 보기 choices(본문 선택: 줄의 원문) 가운데 추천 보기의 원문이다. 순수 함수다. 결정 꼴이 있으면 그 묶음에서 추천으로

@@ -51,7 +51,7 @@ import (
 
 const (
 	settleChildDeadline = 20 * time.Second // 분리 자식 한 번의 기한(프로세스 시작부터)
-	sweepMax            = 8                // 훑기 한 번에 정산하는 기록 수
+	sweepMax            = 8                // 훑기 한 번에 정산하는 기록 수 · 보내는 전달 보고 줄 수(따로 센다)
 	sweepBudget         = 5 * time.Second  // 훑기 한 번의 상한
 	settleTriesMax      = 6                // 한 기록의 /act 시도 상한(결과 모름이 되풀이되면 unknown 으로 닫는다)
 	settleRetryAge      = 24 * time.Hour   // 결과 모름 재시도를 이어 가는 접수 뒤 나이(그 뒤의 물음은 대개 다른 차례다)
@@ -161,7 +161,7 @@ func (a *App) runSettle(ctx context.Context, args []string) int {
 		return 0
 	}
 	s.settleRecord(ctx, d, *seq)
-	if s.deliveryOn(d) {
+	if s.deliveryOn() {
 		s.reportDeliveries(ctx, d)
 	}
 	s.sweep(ctx, *cc+"/"+*seq)
@@ -191,11 +191,10 @@ func (s *settler) loadCaps(ctx context.Context) bool {
 	return true
 }
 
-// chatOn · deliveryOn 은 지금 서버 표지와 그 대화의 꺼짐 표지로 채팅 답 쓰기 · 보드 답 보고를 하는가다(UPS 자식 · Stop 자식의 한 판정).
+// chatOn 은 지금 서버 표지와 그 대화의 꺼짐 표지로 채팅 답 쓰기를 하는가, deliveryOn 은 지금 서버 표지로 보드 답 보고를 하는가다(UPS
+// 자식 · Stop 자식의 한 판정). 보드 답 보고는 대화마다 끄지 않는다 - 403 은 그 기록만 지운다(reportDeliveries).
 func (s *settler) chatOn(d *privDir) bool { return s.caps.chat() && !turnOff(d, "chat", s.now()) }
-func (s *settler) deliveryOn(d *privDir) bool {
-	return s.caps.delivery() && !turnOff(d, "deliveries", s.now())
-}
+func (s *settler) deliveryOn() bool       { return s.caps.delivery() }
 
 // settleRecord 는 대화 폴더 d 의 접수 seq 하나를 정산한다(잠금 · 결과 파일 · 같은 멱등 키 - 몇 번 불러도 한 번만 적힌다). 결과를 돌려준다
 // (빈 글이면 이번에 정산하지 않았다 - 남이 쥠 · 이미 끝남 · 아직 어린 보강 없는 기록 · 결과 모름).
@@ -657,8 +656,10 @@ func (s *settler) noteConflicts(d *privDir, seq string, out turnSettled) {
 
 // sweep 은 이 기기 · 이 서버의 정산 색인(open.json)에서 밀린 기록(접수 뒤 sweepAge 넘음 - 보강 없는 기록 포함)을 정산한다 - 대화를 가리지
 // 않는다(답하고 창을 닫은 대화도 다음 사람 활동 · 다음 SessionStart 가 잇는다). 읽는 것은 색인 하나와 고른 기록뿐이다(폴더를 다 훑지
-// 않는다). 한 번에 sweepMax 개 · sweepBudget 안. 결과 파일이 있거나 기록이 없어진 줄은 색인에서 빼고, turnKeepAge 를 넘은 줄은 닫는다
-// (expireRecord - 「연결할 카드 미확인」 표지 뒤 지움). 그다음 잠잠한 대화 폴더를 가지치기한다(pruneIdle). skip 은 이미 정산한 「cc/seq」 다.
+// 않는다). 한 번에 sweepBudget 안, 정산한 기록 sweepMax 개 · 실제로 보낸 전달 보고 줄 sweepMax 개 - 둘은 예산을 따로 센다(결과 모름 ·
+// 거절이 되풀이되는 출력 시도 줄이 색인 앞에 서도 그 뒤 밀린 답의 정산을 굶기지 않는다). 결과 파일이 있거나 기록이 없어진 줄은 색인에서
+// 빼고, turnKeepAge 를 넘은 줄은 닫는다(expireRecord - 「연결할 카드 미확인」 표지 뒤 지움). 그다음 잠잠한 대화 폴더를 가지치기한다
+// (pruneIdle). skip 은 이미 정산한 「cc/seq」 다.
 func (s *settler) sweep(ctx context.Context, skip string) {
 	ctx, cancel := context.WithTimeout(ctx, sweepBudget)
 	defer cancel()
@@ -667,12 +668,15 @@ func (s *settler) sweep(ctx context.Context, skip string) {
 		return
 	}
 	defer root.close()
-	done, now := 0, s.now()
+	done, sent, now := 0, 0, s.now()
 	indexed := readOpenIndex(root)
 	work := append(indexed, rescanFolders(root, indexed, now)...)
 	for _, o := range work {
-		if done >= sweepMax || ctx.Err() != nil {
+		if done >= sweepMax && sent >= sweepMax || ctx.Err() != nil {
 			break
+		}
+		if o.Emit != "" && sent >= sweepMax || o.Emit == "" && done >= sweepMax {
+			continue
 		}
 		if o.CC+"/"+o.Seq == skip && o.Emit == "" || now.Sub(turnSeqTime(o.Seq)) < sweepAge {
 			continue
@@ -689,7 +693,7 @@ func (s *settler) sweep(ctx context.Context, skip string) {
 		}
 		if o.Emit != "" {
 			if s.sweepEmit(ctx, d, o) {
-				done++
+				sent++
 			}
 			d.close()
 			continue
@@ -714,8 +718,9 @@ func (s *settler) sweep(ctx context.Context, skip string) {
 }
 
 // sweepEmit 은 훑기의 출력 시도 줄 o 하나를 보고한다(전달 보고가 켜졌을 때). .emit 이 없어졌으면(보고가 끝남 · 가지치기) 줄을 빼고, 수명을
-// 넘었으면(emitExpired - 처음 실은 접수부터 turnKeepAge) 꺼졌어도 기록과 줄을 뺀다. 실제로 전달 보고를 보냈을 때만 참이다(훑기 상한
-// sweepMax 에 든다) - 다 보고하고 수령 표지만 기다리는 줄 · 지문이 다른 줄 · 꺼진 대화의 줄이 상한을 먹으면 그 뒤 밀린 접수가 영영 안 닿는다.
+// 넘었으면(emitExpired - 처음 실은 접수부터 turnKeepAge) 꺼졌어도 기록과 줄을 뺀다. 실제로 전달 보고를 보냈을 때만 참이다(훑기의 전달
+// 보고 상한에 든다) - 다 보고하고 수령 표지만 기다리는 줄 · 지문이 다른 줄 · 표지가 꺼진 서버의 줄이 상한을 먹으면 그 뒤 출력 시도 줄이
+// 영영 안 닿는다.
 func (s *settler) sweepEmit(ctx context.Context, d *privDir, o openRef) bool {
 	var e emitRecord
 	switch err := readTurnJSON(d, o.Emit+".emit", &e); {
@@ -727,7 +732,7 @@ func (s *settler) sweepEmit(ctx context.Context, d *privDir, o openRef) bool {
 		_ = openIndexDropEmit(s.state, s.server, o.CC, o.Emit)
 		return false
 	}
-	if !s.deliveryOn(d) {
+	if !s.deliveryOn() {
 		return false
 	}
 	sent := s.reportDelivery(ctx, d, o.Emit)

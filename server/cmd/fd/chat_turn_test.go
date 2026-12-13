@@ -65,7 +65,7 @@ type chatRig struct {
 	actKeys     map[string]string        // /act 의 멱등 키 → 처음 받은 본문(같은 키 · 같은 바이트는 재생, 다른 바이트는 409 idempotency_conflict)
 	actWrites   int                      // 재생이 아닌 /act 처리 수(같은 키 재시도는 세지 않는다 - 서버가 「한 번 적힘」으로 보는 수)
 	forCC       string                   // notices asks 의 for_cc(비면 ok)
-	delStatus   int                      // 0 이 아니면 전달 보고가 이 상태로 거절한다(코드 delCode)
+	delStatus   int                      // 0 이 아니면 전달 보고가 이 상태로 거절한다(코드 delCode). 0 이면 본문의 session_id 가 그 session_cc 의 rigSession 이 아닐 때 403
 	delCode     string
 	autoOpen    bool                           // 참이면 notices 의 열린 물음에 카드 열기로 연 카드(닫히지 않은 것)를 연 순서로 더한다
 	opened      []string                       // 카드 열기로 새로 연 id(연 순서)
@@ -317,9 +317,14 @@ func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	case strings.HasSuffix(p, "/prescriptions"):
 		fmt.Fprint(w, `{"shown":[],"folded":0}`)
 	case strings.HasPrefix(p, "/api/v1/deliveries/"):
+		var in deliveryReport
+		_ = json.Unmarshal(body, &in)
 		r.mu.Lock()
 		dst, dcode := r.delStatus, r.delCode
 		r.mu.Unlock()
+		if dst == 0 && in.SessionID != rigSession(in.SessionCC) {
+			dst, dcode = http.StatusForbidden, "delivery_forbidden" // 증명이 안 선다(그 대화의 지금 세션 행이 아니다 - /clear 뒤 resume)
+		}
 		if dst != 0 {
 			w.WriteHeader(dst)
 			fmt.Fprintf(w, `{"error":{"code":%q,"message":"x"}}`, dcode)

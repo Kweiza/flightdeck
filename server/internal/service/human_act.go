@@ -365,7 +365,7 @@ func judgeHumanAct(in HumanActInput, now board.View, acted string) error {
 // answerNow 는 차례의 답을 다루는 동작(고르기 · 정정 · 후보)이 잠금 아래에서 다시 읽은 재료다. 모두 같은 Tx 의 값이다.
 //   - View · Turn: 지금 표지와 그 세대(humanActView). Closed: 카드가 닫혔나.
 //   - Mark: 카드의 마지막 물은 차례의 세대(store 의 LastAskedTurn - 닫힌 카드도). OptsHash: 지금 본문 보기의 지문. AskHash: 지금 물음의
-//     지문(board.AskHash - notices asks 가 내는 것과 같은 함수).
+//     지문을 요청이 본 지문의 판으로 지은 것(board.AskHashAs - notices asks 가 낸 판의 함수, 모르는 판이면 지금 판).
 //   - Candidate: 그 차례의 지금 후보 토큰(요청이 토큰을 실었을 때만 읽는다 - 아니면 빈 글).
 //   - Writer: 채팅 답을 쓴 대화(증명이 선 세션 행의 기계와 요청의 cc - 보드면 빈 값). Now: 잠금을 얻은 뒤의 지금(정정 창 대조).
 //   - Reaffirmed: 이 차례에 Writer 가 같은 값을 다시 말한 재확인 기록의 가장 큰 순번(store 의 LastReaffirmSeq - 채팅 답이 고른 차례에 닿았을
@@ -716,7 +716,7 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 	options := board.ChoicesOf(cur.Body)
 	key := board.ChoiceKey(in.picked(), options)
 	an := answerNow{View: view, Turn: turn, Closed: cur.State.Closed(), OptsHash: judge.OptsHash(options),
-		AskHash: board.AskHash(cur.Title, cur.Body, options), Writer: az.chat.writer, Now: s.now()}
+		AskHash: board.AskHashAs(in.AskHash, cur.Title, cur.Body, options), Writer: az.chat.writer, Now: s.now()}
 	if in.ExpectMark != nil || in.Action == board.ActCandidate {
 		open, err := t.LastAskedTurn(cur.Project, cur.ID)
 		if err != nil {

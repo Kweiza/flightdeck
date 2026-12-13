@@ -415,67 +415,100 @@ func indexFirst(t *testing.T, r *chatRig, refs []openRef, seq string) {
 	}
 }
 
-// 훑기 상한 sweepMax 는 실제 네트워크 보고만 센다: 다 보고하고 수령 표지만 기다리는(보낼 것 없는) 출력 시도 기록이 상한보다 많이 색인 앞에
-// 서도 그 뒤 밀린 접수가 같은 훑기에서 정산된다. 바뀐 것이 없는 출력 시도 기록은 다시 쓰지 않는다(수정 시각이 그대로 - 다시 쓰면 묵은
-// 기록 · 잠잠한 대화 폴더의 가지치기를 피한다).
+// 훑기의 상한은 실제 네트워크 보고만 센다: 보낼 것 없는 출력 시도 기록 - 다 보고하고 수령 표지만 기다리는 줄, 실은 실행과 서버 · 토큰
+// 지문이 다른 줄 - 이 상한보다 많이 색인 앞에 서도 그 뒤 밀린 접수가 정산되고, 그 뒤 보낼 것 있는 출력 시도 줄도 같은 훑기에서 보고된다.
+// 바뀐 것이 없는 출력 시도 기록은 다시 쓰지 않는다(수정 시각이 그대로 - 다시 쓰면 묵은 기록 · 잠잠한 대화 폴더의 가지치기를 피한다).
 func TestStuckEmitsDoNotStarveTheSweep(t *testing.T) {
-	r := newChatRig(t)
-	r.transcript = filepath.Join(t.TempDir(), "t.jsonl")
-	if err := os.WriteFile(r.transcript, []byte(`{"type":"user"}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	seq := agedAnswer(t, r)
-	var refs []openRef
-	old := time.Now().Add(-time.Hour)
-	for i := 0; i < sweepMax+2; i++ {
-		refs = append(refs, plantEmit(t, r, fmt.Sprintf("%012x", i+1), time.Now().Add(-time.Hour), true))
-		_ = os.Chtimes(filepath.Join(r.ccDir(), refs[i].Emit+".emit"), old, old)
-	}
-	indexFirst(t, r, refs, seq)
-	r.sweepHere()
-	if n := r.count("POST", "/act"); n != 1 || readSettled(t, r.ccDir(), seq).Result != settledWritten {
-		t.Fatalf("막힌 출력 시도 %d 개 뒤 접수의 /act %d 번 · 정산 %+v - 보낼 것 없는 줄이 훑기 상한을 먹었다", len(refs), n,
-			readSettled(t, r.ccDir(), seq))
-	}
-	if n := r.deliveryReports(); n != 0 {
-		t.Fatalf("보낼 것 없는 출력 시도에 전달 보고 %d 번", n)
-	}
-	for _, o := range refs {
-		if fi, err := os.Stat(filepath.Join(r.ccDir(), o.Emit+".emit")); err != nil || !fi.ModTime().Equal(old) {
-			t.Fatalf("바뀐 것 없는 출력 시도 %s 를 다시 썼다(%v)", o.Emit, err)
-		}
-	}
-}
-
-// 출력 시도 보고의 403 · 404 는 시도 · 나이 상한이 있다: 거절이 되풀이되는 출력 시도 기록이 훑기 상한만큼 색인 앞에 서도 그 뒤 밀린 접수가
-// 정산된다 - 404 는 emitRefuseMax 번 뒤 기록을 지우고, 403 은 그 대화의 전달을 꺼 다음 훑기가 그 줄을 보내지 않는다(상한에 안 든다).
-func TestRefusedEmitsAreCapped(t *testing.T) {
-	for _, st := range []int{http.StatusForbidden, http.StatusNotFound} {
-		t.Run(fmt.Sprint(st), func(t *testing.T) {
+	for _, form := range []string{"marker", "endpoint"} {
+		t.Run(form, func(t *testing.T) {
 			r := newChatRig(t)
+			r.transcript = filepath.Join(t.TempDir(), "t.jsonl")
+			if err := os.WriteFile(r.transcript, []byte(`{"type":"user"}`+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			seq := agedAnswer(t, r)
 			var refs []openRef
-			for i := 0; i < sweepMax; i++ {
-				refs = append(refs, plantEmit(t, r, fmt.Sprintf("%012x", i+1), time.Now().Add(-time.Hour), false))
+			old := time.Now().Add(-time.Hour)
+			for i := 0; i < sweepMax+2; i++ {
+				id := fmt.Sprintf("%012x", i+1)
+				refs = append(refs, plantEmit(t, r, id, time.Now().Add(-time.Hour), form == "marker"))
+				if form == "endpoint" {
+					d, err := turnDir(r.state, agentTestServer, chatCC)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var e emitRecord
+					_ = readTurnJSON(d, id+".emit", &e)
+					e.Endpoint = "0000000000000000" // 다른 서버 · 토큰으로 실은 줄
+					_ = writeTurnJSON(d, id+".emit", e)
+					d.close()
+				}
+				_ = os.Chtimes(filepath.Join(r.ccDir(), id+".emit"), old, old)
 			}
-			indexFirst(t, r, refs, seq)
-			r.delStatus, r.delCode = st, "x"
-			for i := 0; i < emitRefuseMax+1 && r.count("POST", "/act") == 0; i++ {
-				_ = os.Remove(filepath.Join(r.ccDir(), "deliveries.off")) // 끔 TTL 이 지난 뒤의 훑기
-				r.sweepHere()
+			live := plantEmit(t, r, "0123456789ab", time.Now().Add(-time.Hour), false)
+			indexFirst(t, r, append(refs, live), seq)
+			r.sweepHere()
+			if n := r.count("POST", "/act"); n != 1 || readSettled(t, r.ccDir(), seq).Result != settledWritten {
+				t.Fatalf("막힌 출력 시도 %d 개 뒤 접수의 /act %d 번 · 정산 %+v - 보낼 것 없는 줄이 훑기 상한을 먹었다", len(refs), n,
+					readSettled(t, r.ccDir(), seq))
 			}
-			if n := r.count("POST", "/act"); n != 1 {
-				t.Fatalf("거절되는 출력 시도 %d 개 뒤 접수의 /act %d 번(전달 보고 %d 번)", len(refs), n, r.count("POST", "/emitted"))
+			if n := r.count("POST", "/emitted"); n != 1 || !strings.Contains(r.last("POST", "/emitted").path, live.Emit) {
+				t.Fatalf("막힌 출력 시도 %d 개 뒤 보낼 줄의 전달 보고 %d 번 - 보낼 것 없는 줄이 전달 보고 상한을 먹었다", len(refs), n)
 			}
-			if got := r.files(".emit"); st == http.StatusNotFound && len(got) != 0 {
-				t.Fatalf("404 상한 뒤에도 출력 시도 기록 %v", got)
+			for _, o := range refs {
+				if fi, err := os.Stat(filepath.Join(r.ccDir(), o.Emit+".emit")); err != nil || !fi.ModTime().Equal(old) {
+					t.Fatalf("바뀐 것 없는 출력 시도 %s 를 다시 썼다(%v)", o.Emit, err)
+				}
 			}
 		})
 	}
 }
 
-// 출력 시도 보고의 403 · 404 는 서버 · 토큰 지문이 같으면 남의 대화 훑기와 그 대화의 자식이 같은 판정이다(보내는 바이트가 같다): 한 번의
-// 거절로는 기록을 지우지 않고(시도 상한 전), 403 이면 그 대화의 전달을 끈다. 첫 실은 접수가 settleRetryAge 를 넘었으면 거절 한 번에 지운다.
+// 훑기는 접수 정산과 전달 보고의 예산을 따로 센다: 거절(403 · 404) · 결과 모름(5xx · 라우트 없는 404)이 되풀이되는 출력 시도 줄이 상한보다
+// 많이 색인 앞에 서도 그 뒤 밀린 접수가 같은 훑기에서 정산된다. 전달 보고는 한 훑기에 sweepMax 줄까지다.
+func TestFailingEmitsDoNotStarveTheSweep(t *testing.T) {
+	for _, c := range []struct {
+		st   int
+		code string
+	}{{http.StatusForbidden, "delivery_forbidden"}, {http.StatusNotFound, "not_found"}, {http.StatusInternalServerError, "internal"}} {
+		t.Run(fmt.Sprint(c.st), func(t *testing.T) {
+			r := newChatRig(t)
+			seq := agedAnswer(t, r)
+			var refs []openRef
+			for i := 0; i < sweepMax+2; i++ {
+				refs = append(refs, plantEmit(t, r, fmt.Sprintf("%012x", i+1), time.Now().Add(-time.Hour), false))
+			}
+			indexFirst(t, r, refs, seq)
+			r.delStatus, r.delCode = c.st, c.code
+			r.sweepHere()
+			if n := r.count("POST", "/act"); n != 1 || readSettled(t, r.ccDir(), seq).Result != settledWritten {
+				t.Fatalf("%d 를 받는 출력 시도 %d 개 뒤 접수의 /act %d 번 - 전달 보고가 접수 정산의 예산을 먹었다", c.st, len(refs), n)
+			}
+			if n := r.count("POST", "/emitted"); n != sweepMax {
+				t.Fatalf("한 훑기의 전달 보고 %d 번, want %d(전달 보고 예산)", n, sweepMax)
+			}
+		})
+	}
+}
+
+// 전달 보고의 404(그 대화에 없는 줄)는 세 번째에 기록을 지운다(emitRefuseMax - 훑기마다 한 번이라 몇 분 안이다). 그 앞에는 기록을 둔다.
+func TestEmitRefuseMaxIsThree(t *testing.T) {
+	r := newChatRig(t)
+	refs := []openRef{plantEmit(t, r, "0123456789ab", time.Now().Add(-time.Hour), false)}
+	indexFirst(t, r, refs, refs[0].Seq)
+	r.delStatus, r.delCode = http.StatusNotFound, "not_found"
+	for i := 1; i <= 3; i++ {
+		r.sweepHere()
+		_, err := os.Stat(filepath.Join(r.ccDir(), "0123456789ab.emit"))
+		if gone := err != nil; gone != (i == 3) || r.count("POST", "/emitted") != i {
+			t.Fatalf("404 %d 번째 뒤 기록 지움 = %v(보고 %d 번) - 세 번째에만 지운다", i, gone, r.count("POST", "/emitted"))
+		}
+	}
+}
+
+// 출력 시도 보고의 403 · 404 는 서버 · 토큰 지문이 같으면 남의 대화 훑기와 그 대화의 자식이 같은 판정이다(보내는 바이트가 같다): 403 은 그
+// 기록만 지우고, 404 는 한 번으로는 지우지 않는다(시도 상한 전). 어느 쪽도 그 대화의 전달을 끄지 않는다. 첫 실은 접수가 settleRetryAge 를
+// 넘었으면 404 한 번에 지운다.
 func TestDeliveryRefusalIsTheSameForAnyConversation(t *testing.T) {
 	for _, st := range []int{http.StatusForbidden, http.StatusNotFound} {
 		for _, foreign := range []bool{false, true} {
@@ -496,11 +529,11 @@ func TestDeliveryRefusalIsTheSameForAnyConversation(t *testing.T) {
 				if r.count("POST", "/emitted") != 1 {
 					t.Fatalf("출력 시도 보고 %d 번", r.count("POST", "/emitted"))
 				}
-				if _, err := os.Stat(filepath.Join(r.ccDir(), "0123456789ab.emit")); err != nil {
-					t.Fatalf("거절 한 번(%d)에 출력 시도 기록을 지웠다", st)
+				if _, err := os.Stat(filepath.Join(r.ccDir(), "0123456789ab.emit")); (err == nil) != (st == http.StatusNotFound) {
+					t.Fatalf("거절 한 번(%d) 뒤 기록 남음 = %v - 403 은 지우고 404 는 둔다", st, err == nil)
 				}
-				if _, err := os.Stat(filepath.Join(r.ccDir(), "deliveries.off")); (err == nil) != (st == http.StatusForbidden) {
-					t.Fatalf("%d 뒤 그 대화의 전달 끔 = %v - 403 일 때만 끈다", st, err == nil)
+				if _, err := os.Stat(filepath.Join(r.ccDir(), "deliveries.off")); err == nil {
+					t.Fatalf("%d 가 그 대화의 전달을 껐다", st)
 				}
 			})
 		}
@@ -512,6 +545,113 @@ func TestDeliveryRefusalIsTheSameForAnyConversation(t *testing.T) {
 	r.sweepHere()
 	if _, err := os.Stat(filepath.Join(r.ccDir(), "0123456789ab.emit")); err == nil || r.count("POST", "/emitted") != 1 {
 		t.Fatalf("나이 상한을 넘은 출력 시도의 404 뒤 기록이 남았다(보고 %d 번)", r.count("POST", "/emitted"))
+	}
+}
+
+// 반례(/clear 뒤 resume): 대화 X 가 다른 세션 행에서 산다 - 지난 세션으로 적힌 X 의 출력 시도 기록은 보고가 403(증명 안 섬)을 받는다. 그
+// 403 은 그 기록만 지운다: X 의 다음 UPS 는 보드 답을 그대로 싣고 기록을 지금 세션으로 다시 적고, 그 보고는 받아들여진다.
+func TestForbiddenEmitKeepsTheConversationDelivering(t *testing.T) {
+	r := newChatRig(t)
+	r.deliveries = `[{"id":"0123456789ab","project":"testproj","item":"q9","title":"t","choice":"예","state":"pending","chosen_at":"2026-01-01T00:00:00Z","closes":true}]`
+	refs := []openRef{plantEmit(t, r, "0123456789ab", time.Now().Add(-time.Hour), false)}
+	d, err := turnDir(r.state, agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e emitRecord
+	if err := readTurnJSON(d, "0123456789ab.emit", &e); err != nil {
+		t.Fatal(err)
+	}
+	e.Session = "S-before-clear" // 지난 세션 행 - 대화는 지금 rigSession(chatCC) 에서 산다
+	if err := writeTurnJSON(d, "0123456789ab.emit", e); err != nil {
+		t.Fatal(err)
+	}
+	d.close()
+	indexFirst(t, r, refs, refs[0].Seq)
+	r.sweepHere()
+	if n := r.count("POST", "/emitted"); n != 1 {
+		t.Fatalf("지난 세션 기록의 보고 %d 번", n)
+	}
+	out := r.prompt("다음")
+	if !strings.Contains(out, deliveryMarker("0123456789ab")) {
+		t.Fatalf("지난 세션 기록의 403 뒤 그 대화의 UPS 가 보드 답을 안 실었다: %q", out)
+	}
+	d, err = turnDir(r.state, agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	if err := readTurnJSON(d, "0123456789ab.emit", &e); err != nil || e.Session != rigSession(chatCC) {
+		t.Fatalf("출력 시도 기록이 지금 세션으로 다시 적히지 않았다: %+v (%v)", e, err)
+	}
+	r.settleLast()
+	if n := r.count("POST", "/emitted"); n != 2 {
+		t.Fatalf("지금 세션으로 다시 적은 기록의 보고 %d 번(누적), want 2", n)
+	}
+	if !strings.Contains(string(r.last("POST", "/emitted").body), `"session_id":"`+rigSession(chatCC)+`"`) {
+		t.Fatalf("다시 적은 기록의 보고 본문 %s", r.last("POST", "/emitted").body)
+	}
+}
+
+// 403 의 지우기는 폴더 잠금 아래 다시 읽은 기록의 대화가 거절받은 대화와 같을 때만이다 - 그사이 UPS 가 지금 세션으로 고쳐 쓴 기록은 남긴다.
+func TestForbiddenEmitSparesARewrittenRecord(t *testing.T) {
+	r := newChatRig(t)
+	plantEmit(t, r, "0123456789ab", time.Now().Add(-time.Hour), false)
+	d, err := turnDir(r.state, agentTestServer, chatCC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	var e emitRecord
+	if err := readTurnJSON(d, "0123456789ab.emit", &e); err != nil {
+		t.Fatal(err)
+	}
+	stale := e
+	stale.Session = "S-before-clear"
+	rigSettler(r).dropRefusedEmit(d, "0123456789ab", stale)
+	if _, err := os.Stat(filepath.Join(r.ccDir(), "0123456789ab.emit")); err != nil {
+		t.Fatal("거절받은 대화와 다른(고쳐 쓴) 기록을 지웠다")
+	}
+	rigSettler(r).dropRefusedEmit(d, "0123456789ab", e)
+	if _, err := os.Stat(filepath.Join(r.ccDir(), "0123456789ab.emit")); err == nil {
+		t.Fatal("거절받은 대화 그대로인 기록을 안 지웠다")
+	}
+}
+
+// 라우트가 없다는 404(no_route · 코드 없는 평문 404)는 그 줄이 없다는 거절이 아니다: 기록 · 거절 수를 그대로 두고, 능력 표지 캐시를 지우며,
+// 이번 실행의 남은 줄은 보내지 않는다.
+func TestNoRouteEmitIsNotARefusal(t *testing.T) {
+	for _, c := range []struct{ code, run string }{{"no_route", "sweep"}, {"", "sweep"}, {"no_route", "own"}} {
+		t.Run(c.code+"-"+c.run, func(t *testing.T) {
+			r := newChatRig(t)
+			refs := []openRef{plantEmit(t, r, "0123456789ab", time.Now().Add(-time.Hour), false),
+				plantEmit(t, r, "0123456789ac", time.Now().Add(-time.Hour), false)}
+			indexFirst(t, r, refs, refs[0].Seq)
+			r.delStatus, r.delCode = http.StatusNotFound, c.code
+			if c.run == "own" { // 그 대화의 자식(reportDeliveries - 폴더의 모든 출력 시도)
+				r.runChild([]string{"hook", "settle", "--background", "--server", agentTestServer, "--cc", chatCC,
+					"--seq", fmt.Sprintf("%019d-%08x", time.Now().UnixNano(), 9), "--harness", "claude"})
+			} else {
+				r.sweepHere()
+			}
+			if n := r.count("POST", "/emitted"); n != 1 {
+				t.Fatalf("라우트 없는 404 뒤 같은 실행의 전달 보고 %d 번, want 1", n)
+			}
+			d, err := turnDir(r.state, agentTestServer, chatCC)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.close()
+			for _, ref := range refs {
+				var e emitRecord
+				if err := readTurnJSON(d, ref.Emit+".emit", &e); err != nil || e.Refused != 0 {
+					t.Fatalf("라우트 없는 404 가 기록 %s 를 거절로 셌다: %+v (%v)", ref.Emit, e, err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(r.state, turnsDirName, agentTestServer, "caps.json")); err == nil {
+				t.Fatal("라우트 없는 404 뒤 능력 표지 캐시가 남았다")
+			}
+		})
 	}
 }
 
@@ -532,20 +672,16 @@ func TestEmitLifetimeIsTheFirstSeq(t *testing.T) {
 			t.Fatalf("지운 출력 시도의 색인 줄이 남았다: %v", o)
 		}
 	}
-	// 전달이 꺼진 대화(403 끔)의 수명 넘은 줄도 훑기가 지운다 - 보고를 안 하는 동안에도 나이는 간다.
+	// 서버 표지가 전달을 끈 동안의 수명 넘은 줄도 훑기가 지운다 - 보고를 안 하는 동안에도 나이는 간다.
 	refs = []openRef{plantEmit(t, r, "00000000000c", time.Now().Add(-turnKeepAge-time.Hour), false)}
 	indexFirst(t, r, refs, refs[0].Seq)
-	d0, err := turnDir(r.state, agentTestServer, chatCC)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = setTurnOff(d0, "deliveries", "403 x", time.Now())
-	d0.close()
+	hz := r.hz
+	r.hz = `{"ok":true,"asks":true,"act_binding":true,"chat_answers":true,"act_ask_hash":true}`
 	r.sweepHere()
-	if _, err := os.Stat(filepath.Join(r.ccDir(), "00000000000c.emit")); err == nil {
-		t.Fatal("전달이 꺼진 대화의 수명 넘은 출력 시도를 훑기가 안 지웠다")
+	r.hz = hz
+	if _, err := os.Stat(filepath.Join(r.ccDir(), "00000000000c.emit")); err == nil || r.deliveryReports() != 0 {
+		t.Fatalf("표지가 전달을 끈 서버에서 수명 넘은 출력 시도를 훑기가 안 지웠다(보고 %d 번)", r.deliveryReports())
 	}
-	_ = os.Remove(filepath.Join(r.ccDir(), "deliveries.off"))
 	// 그 대화 자식의 보고(reportDeliveries)도 수명 넘은 기록은 보내지 않고 지운다.
 	plantEmit(t, r, "00000000000d", time.Now().Add(-turnKeepAge-time.Hour), false)
 	r.runChild([]string{"hook", "settle", "--background", "--server", agentTestServer, "--cc", chatCC,

@@ -39,7 +39,7 @@ import (
 //	<상태>/turns/<서버 이름>/<cc>/nc-<seq>.json      미룬 답이 후보로 정산된 확인 줄(그 창의 다음 사람 출처 UPS 가 확인 줄로 내놓고 지운다)
 //	<상태>/turns/<서버 이름>/<cc>/u-<seq>.json       「연결할 카드 미확인」 표지(보강 없는 답 · 7일 넘은 미정산 - settle_bare.go)
 //	<상태>/turns/<서버 이름>/<cc>/<id>.emit          보드 답 출력 시도(delivery.go)
-//	<상태>/turns/<서버 이름>/<cc>/chat.off · deliveries.off  서버가 403 으로 거절해 그 대화에서 끈 기능(turnOffTTL 동안 - 지나면 다시 잰다)
+//	<상태>/turns/<서버 이름>/<cc>/chat.off           서버가 /act 를 403 으로 거절해 그 대화에서 끈 채팅 답(turnOffTTL 동안 - 지나면 다시 잰다)
 //	<상태>/turns/<서버 이름>/caps.json               서버 능력 표지 캐시(chatCaps)
 //	<상태>/turns/<서버 이름>/open.json               정산할 기록 색인(사람 출처 접수 때 올리고 정산하면 뺀다 - 훑기는 이것만 읽는다,
 //	                                                 turnkeep.go)
@@ -61,7 +61,7 @@ const (
 	turnLockWait  = 200 * time.Millisecond
 	capsTTL       = 10 * time.Minute // 능력 표지 캐시의 수명
 	capsProbe     = time.Second      // UPS 가 능력 표지를 새로 물을 때의 하위 기한(prompt 신호 몫을 남긴다)
-	// turnOffTTL 은 403 으로 끈 기능(chat.off · deliveries.off)이 꺼진 채 머무는 시간이다. 지나면 다음 쓰기가 다시 잰다(해제 길 - 서버가
+	// turnOffTTL 은 403 으로 끈 기능(chat.off)이 꺼진 채 머무는 시간이다. 지나면 다음 쓰기가 다시 잰다(해제 길 - 서버가
 	// 토큰을 바꿨거나 권한을 고쳤으면 그때 켜진다). 공용 토큰 배포는 한 시간에 /act 403 한 번을 더 받는다 - 원장 변화 0 이다.
 	turnOffTTL  = time.Hour
 	turnRecordV = 1
@@ -429,7 +429,7 @@ var turnWindowOf = func(a *App) string {
 	return "w" + hex.EncodeToString(sum[:])[:16]
 }
 
-// turnOff 는 그 대화에서 기능(chat · deliveries)이 꺼져 있나다(서버 403 - 정산이 적는다). 끈 지 turnOffTTL 이 지났으면 꺼짐이 아니다
+// turnOff 는 그 대화에서 기능(chat)이 꺼져 있나다(서버 403 - 정산이 적는다). 끈 지 turnOffTTL 이 지났으면 꺼짐이 아니다
 // (해제 길 - 다음 쓰기가 다시 잰다). 못 읽는 표지는 꺼짐으로 본다(닫힌 쪽).
 func turnOff(d *privDir, feature string, now time.Time) bool {
 	var off struct {

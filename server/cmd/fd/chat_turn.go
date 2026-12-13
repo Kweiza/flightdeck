@@ -23,8 +23,8 @@ import (
 //   접수 자체를 안 한다. 캐시가 없어 /healthz 로 안 꺼짐은 그 뒤에 원문을 지우고 off 로 닫는다(stripIfOff).
 // ★ 사람 출처에만 거는 것: 판정 · 확인 줄의 「다음 프롬프트」 셈(접수 때 거둔다 - 서버가 끊겨도) · 프롬프트 앞부분(사람 손 「예」만).
 //   모든 출처에 거는 것: 보드 답 주입 · 내놓은 확인 줄 다시 싣기(기상 턴이 「한 번」을 먹지 않게).
-// ★ 새 기능은 서버 능력 표지가 선 것만 켠다(chatCaps - 섞인 판). 403 으로 꺼진 대화(chat.off · deliveries.off)는 turnOffTTL 동안 그 기능을
-//   안 켠다.
+// ★ 새 기능은 서버 능력 표지가 선 것만 켠다(chatCaps - 섞인 판). /act 의 403 으로 꺼진 대화(chat.off)는 turnOffTTL 동안 채팅 답을 안
+//   켠다. 보드 답 전달은 대화마다 끄지 않는다(전달 보고의 403 은 그 기록만 지운다 - delivery.go reportDeliveries).
 
 // chatTurn 은 이번 프롬프트의 접수와 그 재료다. nil 이면 접수하지 않은 훅이다(메서드는 nil 에서 아무것도 안 한다). confirm 은 접수 때
 // 읽은 내놓은 확인 줄이다(사람 출처면 접수가 파일을 거두고, 판정은 이 값으로 「예」를 잰다).
@@ -77,7 +77,7 @@ func (a *App) intakePrompt(p HookPayload) *chatTurn {
 		root.close()
 	}
 	chatKnownOff := (c.capsOK && !c.caps.chat()) || turnOff(d, "chat", now)
-	if chatKnownOff && ((c.capsOK && !c.caps.delivery()) || turnOff(d, "deliveries", now)) {
+	if chatKnownOff && c.capsOK && !c.caps.delivery() {
 		d.close()
 		return nil
 	}
@@ -210,7 +210,7 @@ func (c *chatTurn) chatOn() bool {
 	return c != nil && c.capsOK && c.caps.chat() && !c.rec.NoText && !turnOff(c.d, "chat", c.now)
 }
 func (c *chatTurn) deliveryOn() bool {
-	return c != nil && c.capsOK && c.caps.delivery() && !turnOff(c.d, "deliveries", c.now)
+	return c != nil && c.capsOK && c.caps.delivery()
 }
 
 // wantsAsks 는 notices 에 이 대화 몫 물음을 함께 물을 것인가다.
