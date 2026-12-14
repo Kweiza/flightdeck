@@ -3,9 +3,12 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -64,5 +67,39 @@ func TestSessionStartSaysClaimsUnread(t *testing.T) {
 	en := lang.English.Text(strings.SplitN(out[strings.Index(out, "내 선점"):], "\n", 2)[0])
 	if !strings.HasPrefix(en, "My claims: unread") || lang.HasHangul(en) {
 		t.Errorf("영어 판 = %q", en)
+	}
+}
+
+// /clear 뒤 배너: 서버가 새로 준 응답의 predecessor_claims 만 줄로 낸다(넘겨받을 칠 명령). 칸 없는 응답(옛 서버 · 새 방문이 아닌 띄움)은 줄이
+// 없고, 캐시 갈래(서버 미도달)는 캐시에 칸이 있어도 줄을 안 낸다 - 지금 띄움의 판정이 아니다.
+func TestSessionStartBannerShowsPredecessorClaimsFromAFreshReply(t *testing.T) {
+	r := newWcredRig(t)
+	cred := newCred(t)
+	withPreds := func(visit int) string {
+		b, _ := json.Marshal(map[string]any{"session": map[string]any{"id": "s-1"}, "project": map[string]any{"id": "testproj"}, "visit": visit,
+			"predecessor_claims": []map[string]any{{"project": "testproj", "item": "it-1", "label": "it-1", "card": "01HPREVCARD"}}})
+		return string(b)
+	}
+	r.reply = func(n int, _ map[string]any) (int, string) {
+		if n == 0 {
+			return http.StatusCreated, credReply(cred, 1)
+		}
+		return http.StatusCreated, withPreds(1 + n)
+	}
+	out0, _ := r.launch("cc-a", "startup")
+	if strings.Contains(out0, "이 창의 앞 대화") {
+		t.Fatalf("칸 없는 응답에 줄이 섰다:\n%s", out0)
+	}
+	out, _ := r.launch("cc-b", "clear")
+	want := "`" + judge.TakeCommand("testproj", "it-1") + "`"
+	if !strings.Contains(out, "이 창의 앞 대화(/clear · 재개 전)가 쥔 선점 1건") || !strings.Contains(out, want) {
+		t.Fatalf("/clear 뒤 배너에 넘겨받기 줄이 없다(%s):\n%s", want, out)
+	}
+	r.mu.Lock()
+	r.down = true
+	r.mu.Unlock()
+	cached, _ := r.launch("cc-b", "resume")
+	if !strings.Contains(cached, "캐시") || strings.Contains(cached, "이 창의 앞 대화") {
+		t.Fatalf("캐시 갈래가 앞 대화 줄을 냈다:\n%s", cached)
 	}
 }

@@ -165,6 +165,19 @@ func TakeVerdict(f TakeFacts) (ok bool, why string) {
 	return true, ""
 }
 
+// TakeNotPredecessor 는 넘겨받기 거절 사유 why 가 「그 선점은 이 창의 앞 대화 것이 아니다」인가다 - 쥔 카드가 이 계정 · 기기 것이 아니거나
+// (other_device), 쥔 대화가 이 창을 떠난 뒤 다른 창 · 창을 증명 못 한 띄움에서 다시 열렸다(other_window · holder_relaunched). /clear 뒤
+// 배너(service 의 predecessorClaims)는 이 선점을 말하지 않는다 - 다른 기기 · 다른 계정의 선점을 알리지 않고, 다른 곳에서 다시 열린 대화는
+// 이 창의 앞 대화가 아니다. 그 밖의 거절(다른 창에 아직 열림 · 떠난 뒤 신호 …)은 이 창의 앞 대화가 맞으니 배너가 넘겨받기 대신 그 사유와
+// 처방(TakeRefusal)을 낸다. 순수 함수다.
+func TakeNotPredecessor(why string) bool {
+	switch why {
+	case TakeOtherDevice, TakeOtherWindow, TakeHolderRelaunched:
+		return true
+	}
+	return false
+}
+
 // 요청 쪽 앞 관문의 사유 코드다(쓰기 경로의 A1 · A3 - TakeVerdict 재료 앞). nothing_to_take 는 넘겨받을 선점이 없는 거절이다(409 의 코드 자체).
 const (
 	TakeNotDevice   = "not_device"

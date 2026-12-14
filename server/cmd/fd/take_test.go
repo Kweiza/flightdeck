@@ -23,6 +23,8 @@ import (
 	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 	"github.com/kweiza/flightdeck/internal/window"
 )
 
@@ -77,7 +79,11 @@ func TestTakeCommandRoundTripsThroughThePickParser(t *testing.T) {
 		return cmd
 	}
 	for _, c := range []struct{ project, item string }{{"p q", "it-s"}, {"한글", "a/b"}, {"it's", "x-1"}} {
-		for _, cmd := range []string{judge.TakeCommand(c.project, c.item), takeOf(judge.PriorConversationClaimAdvice(c.project, c.item))} {
+		banner := mcpsrv.PredecessorClaimsLines([]service.PredecessorClaim{{ConversationClaim: store.ConversationClaim{Project: c.project,
+			Item: c.item, Label: c.item, Card: "card"}}})
+		_, rest, _ := strings.Cut(banner, "`")
+		bannerCmd, _, _ := strings.Cut(rest, "`")
+		for _, cmd := range []string{judge.TakeCommand(c.project, c.item), takeOf(judge.PriorConversationClaimAdvice(c.project, c.item)), bannerCmd} {
 			w := shellWords(t, cmd)
 			if len(w) < 1 || w[0] != "pick" {
 				t.Fatalf("머리가 다르다: %q", w)

@@ -91,3 +91,18 @@ func TestStaleVisitGuidanceNamesTheWayOutWhenItRepeats(t *testing.T) {
 		}
 	}
 }
+
+// 배너가 말하지 않는 거절은 「이 창의 앞 대화 것이 아님」 셋뿐이다 - 다른 거절(다른 창에 아직 열림 · 떠난 뒤 신호 · 쥔 대화의 창 기록 없음 …)은
+// 이 창의 앞 대화가 맞으니 사유와 처방으로 싣는다. 넘겨받기가 서는 것(빈 사유)도 싣는다.
+func TestTakeNotPredecessor(t *testing.T) {
+	for _, why := range []string{TakeOtherDevice, TakeOtherWindow, TakeHolderRelaunched} {
+		if !TakeNotPredecessor(why) {
+			t.Errorf("%s 를 배너가 말한다", why)
+		}
+	}
+	for _, why := range []string{"", TakeHolderOpenElsewhere, TakeHolderSignaled, TakeHolderCurrent, TakeHolderUnseen, TakeNoWindow, TakeStaleVisit} {
+		if TakeNotPredecessor(why) {
+			t.Errorf("%q 를 배너가 숨긴다", why)
+		}
+	}
+}

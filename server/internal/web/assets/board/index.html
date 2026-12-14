@@ -3214,12 +3214,13 @@ var FDPure = (function () {
   // periodRefused 는 답 r 이 기간 거절(400 bad_period - 원장을 읽기 전)인가다 - 그러면 타임라인 대신 거절 글과 [기본 기간]을 보인다.
   function periodRefused(r) { return !!r && r.status === 400 && !!(r.body && r.body.error) && r.body.error.code === "bad_period"; }
 
-  // 판단 종류 · 사람 동작 · 구간 끝 종류의 글이다(점 칩 · 막대 title).
+  // 판단 종류 · 사람 동작 · 구간 끝 종류의 글이다(점 칩 · 막대 title). 구간 끝 claim.take 는 같은 창의 다음 대화가 넘겨받은 끝이다(사건은 사람 회수와
+  // 같은 claim.reclaim 이고 서버 접기가 via take 를 끝 종류로 가른다 - store.ClaimTakeEndKind).
   var JUDGMENT_SHORT = { decision: "결정", handoff: "넘김", blocked: "막힘", ask: "물음", now: "지금", rejected: "기각", "not-done": "안 함",
     verified: "확인", draft: "초안" };
   var ACT_SHORT = { choose: "고름", done: "했어", move: "옮김", note: "댓글" };
-  var END_KINDS = { "item.finish": "마무리", "claim.reclaim": "회수", "web.claim.reclaim": "화면 회수", "claim.leave": "놓음", "web.item.drop": "폐기",
-    "item.claim": "앞 반납 기록 없이 다음 선점" }; // item.claim 끝은 이상 신호다 - 놓기 · 마무리 · 회수 없이 다른 세션이 선점했다
+  var END_KINDS = { "item.finish": "마무리", "claim.reclaim": "회수", "claim.take": "넘겨받음", "web.claim.reclaim": "화면 회수", "claim.leave": "놓음",
+    "web.item.drop": "폐기", "item.claim": "앞 반납 기록 없이 다음 선점" }; // item.claim 끝은 이상 신호다 - 놓기 · 마무리 · 회수 없이 다른 세션이 선점했다
   // openBarText 는 열린 막대(창 끝까지 닫히지 않은 구간)의 글이다: 실시간 창이면 지금도 쥐고 있고, 끝을 준 지난 창이면 그 뒤는 이 창이 모른다.
   function openBarText(live) { return live ? "지금도 쥐고 있다" : "기간 끝까지 쥐었다(그 뒤는 이 창 밖)"; }
   // pointLabel 은 점 칩의 글이다: 랜딩 · 사람 동작(고름 · 했어 · 옮김 · 댓글) · 판단 종류(결정 · 넘김 …). 모르는 종류는 그 이름 그대로.

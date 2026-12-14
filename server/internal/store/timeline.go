@@ -23,7 +23,7 @@ import (
 //	                   다른 회차가 쥐었으면 그 구간을 닫고 새로 연다 - 앞 반납 기록 없이
 //	                   다음 선점이 온 것이라 정상 길에는 없다: 선점은 산 선점을 덮지 않는다. 이상 신호로 그린다)
 //	item.finish        닫는다(반납 - payload holder 에 끝낸 선점의 회차가 있으면 그 회차의 구간만, 없는 옛 행은 열린 구간을)
-//	claim.reclaim      닫는다(사람의 회수 - 옛 행은 project 가 NULL)
+//	claim.reclaim      닫는다(사람의 회수 - 옛 행은 project 가 NULL. 넘겨받기(payload via take)도 이 종류다 - 끝 글만 ClaimTakeEndKind)
 //	web.claim.reclaim  닫는다(옛 웹 회수 - 옛 행은 project 가 NULL)
 //	claim.leave        닫는다(놓기 - payload items 배열, 서비스가 같은 Tx 에서 ForceReleaseClaim). **제 구간만** 닫는다(아래 step) -
 //	                   「제」는 payload holders 의 그 항목 값(놓은 선점의 회차 ClaimRound - 쥔 카드 · 취득 시각. 같은 대화의 형제 카드가
@@ -41,6 +41,12 @@ var claimNullProjectKinds = []string{"claim.reclaim", "web.claim.reclaim"}
 
 const claimStartKind = "item.claim"
 const claimLeaveKind = "claim.leave"
+const claimReclaimKind = "claim.reclaim"
+
+// ClaimTakeEndKind 는 넘겨받기(claim.reclaim 의 via take - Tx.LogClaimTake)가 닫은 구간의 끝 종류다(ClaimSpan.EndKind - 표시 전용). 사건
+// 종류는 사람 회수와 같은 claim.reclaim 이라 접기 규칙은 같고, 끝 글만 가른다 - 보드 타임라인이 같은 창의 다음 대화가 넘겨받은 끝을 「회수」로
+// 그리지 않게.
+const ClaimTakeEndKind = "claim.take"
 
 const claimFinishKind = "item.finish"
 
@@ -165,7 +171,7 @@ func newClaimFold(keep map[string]bool) *claimFold {
 func (f *claimFold) step(e claimEvent) error {
 	items, err := claimEventItems(e.Kind, e.Payload)
 	var rounds map[string]ClaimRound
-	start := ""
+	start, endKind := "", e.Kind
 	if err == nil {
 		switch e.Kind {
 		case claimLeaveKind:
@@ -174,6 +180,11 @@ func (f *claimFold) step(e claimEvent) error {
 			rounds, err = finishRound(e.Payload, items)
 		case claimStartKind:
 			start, _, err = payloadTopString(e.Payload, ClaimRoundAtKey)
+		case claimReclaimKind:
+			var via string
+			if via, _, err = payloadTopString(e.Payload, "via"); via == ClaimTakeVia {
+				endKind = ClaimTakeEndKind
+			}
 		}
 	}
 	if err != nil {
@@ -206,7 +217,7 @@ func (f *claimFold) step(e claimEvent) error {
 		}
 		if held {
 			end := e.At
-			cur.End, cur.EndKind = &end, e.Kind
+			cur.End, cur.EndKind = &end, endKind
 			f.done = append(f.done, cur)
 			f.release(cur)
 		}

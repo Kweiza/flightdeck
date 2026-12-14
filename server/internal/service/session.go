@@ -77,6 +77,10 @@ type SessionResult struct {
 	// 연산의 주인 판정과 같은 함수). 대화가 워크트리를 옮기면 카드가 갈리지만 선점의 주인은 대화라, 이 카드에서 finish · leave 할 수 있다.
 	// Claims(이 카드의 선점 - fd close · 종료 훅 닫기 가드의 재료)와 따로 둔다. 못 읽었으면 칸이 없고 Failures 에 conversation-claims 가 남는다.
 	ConversationClaims []store.ConversationClaim `json:"conversation_claims,omitempty"`
+	// PredecessorClaims 는 이번 띄움이 그 창의 새 방문을 증명해 열었을 때(/clear · 다른 대화의 재개 - compact · 증명 못 한 띄움은 아니다), 같은
+	// 창의 앞 방문 대화들의 카드(같은 계정 · 같은 기기)가 쥔 선점과 그 넘겨받기 판정이다(predecessorClaims - 표시 전용, 판정은 넘겨받기 쓰기와
+	// 같은 judge.TakeVerdict). 없거나 못 읽었으면 칸이 없다(못 읽었으면 Failures 에 predecessor-claims).
+	PredecessorClaims []PredecessorClaim `json:"predecessor_claims,omitempty"`
 	// Workspace 는 이 프로젝트가 속한 워크스페이스의 명부다. 워크스페이스가 아니면
 	// 제로값이고, 그때 이 축을 읽는 자리가 전부 지금까지와 같이 돈다(judge.Roster.Active).
 	Workspace judge.Roster `json:"workspace,omitzero"`
@@ -479,6 +483,15 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	if cerr != nil {
 		d.fail("conversation-claims", cerr)
 	}
+	// 이 창의 앞 방문 대화가 쥔 선점도 표시 몫이다(커밋 뒤 읽기 스냅숏 - 쓰기 0). 증명된 새 방문을 연 띄움만 본다. 새 증표를 받은 띄움은 그
+	// 창의 첫 방문이라 앞 방문이 없다.
+	var preds []PredecessorClaim
+	if entry.Fresh && entry.Cred == "" {
+		var perr error
+		if preds, perr = s.predecessorClaims(ctx, sess, store.LaunchWindow{Window: in.Window, Cred: in.WindowCred}, entry.Visit); perr != nil {
+			d.fail("predecessor-claims", perr)
+		}
+	}
 
 	// ★ **명부 갱신은 커밋 뒤다.** SetWorkspaceSHA 가 project 행을 UPDATE 하므로 그 행이
 	//   이미 있어야 하고(자동 등록이 위 트랜잭션 안이다), 무엇보다 이 축이 실패해도
@@ -500,7 +513,7 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 
 	res = SessionResult{
 		Session: sess, Created: created, Project: proj,
-		Branch: branch, HeadSHA: head, Claims: claims, ConversationClaims: convClaims,
+		Branch: branch, HeadSHA: head, Claims: claims, ConversationClaims: convClaims, PredecessorClaims: preds,
 		Workspace: roster, WorkspaceDetail: wsDetail,
 		WindowCred: entry.Cred, Visit: entry.Visit,
 		Derived: d.result(now),

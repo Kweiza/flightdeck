@@ -82,6 +82,13 @@ var catalog = [][2]string{
 		"A human reclaim (reclaim only when that card has ended or stayed quiet outside the window for long - do not release a live card's claims or queue rows by reclaiming): `{1}`."},
 	{"앞 대화의 선점은 이 대화의 것이 아니다 - 이어서 하려면 넘겨받는다: {} · 넘겨받기가 거절되면 그 거절의 처방을 따른다. {$}",
 		"The earlier conversation's claims are not this conversation's - to continue one, take it over: {1} · if the take-over is refused, follow that refusal's prescription. {2}"},
+	// /clear 뒤 SessionStart 배너의 앞 대화 선점 머리(mcpsrv.PredecessorClaimsLines) - 줄마다의 칠 명령은 한글이 없고, 거절 줄의 사유 · 처방은
+	// 서버 거절 글(judge.TakeRefusal)과 같은 원문이다.
+	{"이 창의 앞 대화(/clear · 재개 전)가 쥔 선점 {n}건 - 이어 맡으려면 넘겨받는다(안 맡으면 그대로 둔다):",
+		"{1} claim(s) held by this window's earlier conversation (before /clear · resume) - to continue one, take it over (otherwise leave it as is):"},
+	{"이 창의 앞 대화(/clear · 재개 전)가 쥔 선점 가운데 넘겨받을 수 없는 것 {n}건:",
+		"{1} claim(s) held by this window's earlier conversation cannot be taken over:"},
+	{"  외 {n}건 - 보드(`fd board`)에서 본다", "  {1} more - see the board (`fd board`)"},
 	// 넘겨받기(pick --take)의 클라이언트 줄 - 성공의 넘겨받은 카드(mcpsrv.renderTakenFrom · 서버의 성공 사유), 보내기 전의 거절(cmd/fd 의
 	// takeNoProof · takeRouteFailure · judge.TakeOneItem), 처방(judge.ReclaimLine). 긴 꼴(칸이 많은 것)을 먼저 옮긴다.
 	{"넘겨받음: 이 창의 앞 대화가 쥔 선점을 넘겨받았다 - 카드 {w} · 워크트리 {} · 대화 …{$}",
@@ -934,6 +941,7 @@ var jsCatalog = [][2]string{
 	{`"N장"`, `"N cards"`},
 	{`"N장을 넘겼다"`, `"Handed off N cards"`},
 	{`"그사이 바뀌어 넘기지 않았다 - 지금 값으로 다시 그렸다. 확인 창을 다시 보고 눌러라: "`, `"Changed in the meantime, not handed off - redrawn with the current values. Review the confirmation again and press: "`},
+	{`"넘겨받음"`, `"Taken over"`},
 	{`"넘기기 확인"`, `"Confirm handoff"`},
 	{`"넘기기"`, `"Hand off"`},
 	{`"넘길 대화 고르기"`, `"Choose a conversation to hand off to"`},

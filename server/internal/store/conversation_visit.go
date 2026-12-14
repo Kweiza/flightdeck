@@ -25,10 +25,12 @@ type LaunchWindow struct {
 }
 
 // WindowEntry 는 띄움 하나를 창 · 방문에 적은 결과다. Cred 는 이번에 새로 발급한 증표 원값(응답에 한 번만 싣는다 - 원장에는 지문만), Visit 은
-// 증명된 이번 방문의 순번이다(증명 못 한 띄움 · 적지 않은 열기는 둘 다 영값).
+// 증명된 이번 방문의 순번이다(증명 못 한 띄움 · 적지 않은 열기는 둘 다 영값). Fresh 는 이 띄움이 그 창의 새 방문을 열었나다(/clear · 다른
+// 대화의 재개 · 떠났다 돌아옴 - compact · 같은 대화 재개는 방문을 이으므로 거짓). 앞 방문 대화의 선점 배너(service 의 predecessorClaims)가 이것을 본다.
 type WindowEntry struct {
 	Cred  string
 	Visit int64
+	Fresh bool
 }
 
 // windowPruneAge 는 창 · 폐기된 창의 방문 · 증명 안 된 방문을 지우는 나이(touched_at · revoked_at · entered_at 기준 - 정리 전용 시각)다.
@@ -137,11 +139,11 @@ func (t *Tx) EnterWindow(sessionID string, w LaunchWindow, at time.Time) (Window
 			return WindowEntry{}, fmt.Errorf("창 행 고치기 실패: %w", err)
 		}
 	}
-	visit, err := t.enterProven(machine, w.Window, cc, at)
+	visit, fresh, err := t.enterProven(machine, w.Window, cc, at)
 	if err != nil {
 		return WindowEntry{}, err
 	}
-	out.Visit = visit
+	out.Visit, out.Fresh = visit, fresh
 	return out, nil
 }
 
@@ -170,34 +172,35 @@ func (t *Tx) unprovenVisit(machine, cc string, seq int64, at time.Time) error {
 	return nil
 }
 
-// enterProven 은 증명된 창 window 의 방문을 대화 cc 로 잇거나 새로 연다(EnterWindow 의 마지막 갈래). 돌려주는 것은 그 방문의 순번이다.
-func (t *Tx) enterProven(machine, window, cc string, at time.Time) (int64, error) {
+// enterProven 은 증명된 창 window 의 방문을 대화 cc 로 잇거나 새로 연다(EnterWindow 의 마지막 갈래). 돌려주는 것은 그 방문의 순번과 새로
+// 열었나(fresh)다.
+func (t *Tx) enterProven(machine, window, cc string, at time.Time) (seq int64, fresh bool, err error) {
 	cur, err := t.openVisit(machine, window)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	latest, err := t.latestVisit(machine, cc)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if cur != nil && cur.CC == cc && latest != nil && latest.Seq == cur.Seq {
-		return cur.Seq, nil
+		return cur.Seq, false, nil
 	}
 	n, err := t.clockNext()
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if cur != nil {
 		if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_visit SET left_seq = ?, left_at = ? WHERE machine_id = ? AND entered_seq = ?`,
 			n, fmtTime(at), machine, cur.Seq); err != nil {
-			return 0, fmt.Errorf("앞 방문 닫기 실패: %w", err)
+			return 0, false, fmt.Errorf("앞 방문 닫기 실패: %w", err)
 		}
 	}
 	if _, err := t.tx.ExecContext(t.ctx, `INSERT INTO conversation_visit(machine_id, entered_seq, window_id, cc_session_id, entered_at)
 		VALUES (?, ?, ?, ?, ?)`, machine, n, window, cc, fmtTime(at)); err != nil {
-		return 0, fmt.Errorf("방문 기록 실패: %w", err)
+		return 0, false, fmt.Errorf("방문 기록 실패: %w", err)
 	}
-	return n, nil
+	return n, true, nil
 }
 
 // 방문 읽기 문장이다. 모두 색인을 탄다(conversation_visit_open · conversation_visit_by_cc · conversation_visit_by_window) - 전역 쓰기

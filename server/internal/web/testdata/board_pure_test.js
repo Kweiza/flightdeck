@@ -2847,6 +2847,8 @@ test("줄 묶기: 카드 줄(서버 차례 · 일 없는 카드는 셈) · 세�
   assert.deepEqual([P.pointLabel(v.points[0]), P.pointLabel(v.points[1]), P.pointLabel(v.points[2]), P.pointLabel({ kind: "judgment", judgment_kind: "새종류" })],
     ["결정", "랜딩", "댓글", "새종류"]);
   assert.equal(P.endKindText("claim.leave"), "놓음");
+  assert.equal(P.endKindText("claim.take"), "넘겨받음"); // 같은 창의 다음 대화가 넘겨받은 끝 - 사람 회수와 가른다
+  assert.equal(P.endKindText("claim.reclaim"), "회수");
   assert.equal(P.endKindText("item.claim"), "앞 반납 기록 없이 다음 선점"); // 정상 넘겨받기가 아니라 이상 신호
   assert.equal(P.openBarText(true), "지금도 쥐고 있다");
   assert.equal(P.openBarText(false), "기간 끝까지 쥐었다(그 뒤는 이 창 밖)");

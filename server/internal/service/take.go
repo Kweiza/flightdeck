@@ -395,3 +395,55 @@ func (s *Service) markTakeable(ctx context.Context, t *store.Tx, in PickInput, h
 	held.Takeable, _ = judge.TakeVerdict(f)
 	return err
 }
+
+// PredecessorClaim 은 이 창의 앞 방문 대화가 쥔 선점 하나와 그 넘겨받기 판정이다(SessionResult.PredecessorClaims). Refused 가 비면 넘겨받기가
+// 선다(칠 명령 judge.TakeCommand), 아니면 그 거절 사유 코드다(줄은 judge.TakeRefusal 의 사유 · 처방 - 사람 회수 길을 싣는다).
+type PredecessorClaim struct {
+	store.ConversationClaim
+	Refused string `json:"refused,omitempty"`
+}
+
+// predecessorClaims 는 카드 sess 가 창 w 의 방문 visit 으로 막 들어온 지금, 그 창의 앞 방문 대화들의 카드가 쥔 선점마다 넘겨받기 판정이다
+// (표시 전용 - 읽기 스냅숏이라 쓰기 0, 넘겨받기 쓰기는 잠금 안에서 다시 잰다). 판정은 넘겨받기 쓰기와 같은 함수다: 요청 쪽 A1 · A3
+// (judge.TakeWriter - 기기 토큰 · 이 카드의 원장 대화), 재료 store.Tx.TakeFacts, 판정 judge.TakeVerdict. 요청 쪽(창 증명 · 지금 방문)이 서지
+// 않으면 아무것도 내지 않는다(넘겨받을 길이 없다). 이 창의 앞 대화가 아닌 선점(judge.TakeNotPredecessor - 다른 기기 · 다른 계정 · 다른 곳에서
+// 다시 열린 대화)은 말하지 않는다. 범위 관문(A4 - 대상 프로젝트)은 재지 않는다 - 칠 명령이 대상 프로젝트를 싣고, 넘겨받기 쓰기가 잰다.
+func (s *Service) predecessorClaims(ctx context.Context, sess model.Session, w store.LaunchWindow, visit int64) ([]PredecessorClaim, error) {
+	p := principalOf(ctx)
+	card := judge.CardSession{ID: sess.ID, Machine: sess.MachineID, CC: sess.CCSessionID}
+	if judge.TakeWriter(p.Kind == auth.KindDevice, judge.WriterOf(card, true, sess.CCSessionID)) != "" {
+		return nil, nil
+	}
+	var out []PredecessorClaim
+	err := s.st.ReadSnapTx(ctx, func(t *store.Tx) error {
+		cs, err := t.WindowPredecessorClaims(sess.ID, w.Window, visit)
+		if err != nil || len(cs) == 0 {
+			return err
+		}
+		why := map[string]string{} // 쥔 카드 → 판정(빈 글이면 선다) - 판정 재료는 카드마다 같다
+		for _, c := range cs {
+			v, seen := why[c.Card]
+			if !seen {
+				f, err := t.TakeFacts(store.TakeInput{Requester: sess.ID, Holder: c.Card, Window: w, Visit: visit})
+				if err != nil {
+					return err
+				}
+				if judge.TakeRequester(f) != "" {
+					out = nil
+					return nil
+				}
+				_, v = judge.TakeVerdict(f)
+				why[c.Card] = v
+			}
+			if judge.TakeNotPredecessor(v) {
+				continue
+			}
+			out = append(out, PredecessorClaim{ConversationClaim: c, Refused: v})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

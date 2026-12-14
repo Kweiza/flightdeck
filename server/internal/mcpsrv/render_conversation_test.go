@@ -337,3 +337,46 @@ func TestRefusalRenderCarriesTheResponseOnlyNote(t *testing.T) {
 		t.Fatalf("같은 프로세스 MCP 의 선점 거절:\n%s", out)
 	}
 }
+
+// /clear 뒤 배너의 앞 대화 선점 줄: 넘겨받기가 선 것은 칠 명령(judge.TakeCommand - 대상 프로젝트를 싣는다)을, 거절될 것은 넘겨받기 명령 없이
+// 그 사유와 처방(사람 회수는 조건이 붙은 한 줄)을 낸다. 칸이 없으면 줄이 없다. 갈래마다 상한을 넘으면 「외 n건」이다. 머리줄은 영어로 옮겨진다.
+func TestPredecessorClaimsLines(t *testing.T) {
+	if got := PredecessorClaimsLines(nil); got != "" {
+		t.Fatalf("칸 없음 = %q", got)
+	}
+	c := func(project, item, label, refused string) service.PredecessorClaim {
+		return service.PredecessorClaim{ConversationClaim: store.ConversationClaim{Project: project, Item: item, Label: label,
+			Card: "01HCARDAAAAAA", Worktree: "wt-h"}, Refused: refused}
+	}
+	out := PredecessorClaimsLines([]service.PredecessorClaim{c("p", "a", "a", ""), c("q", "b", "q/b", ""),
+		c("p", "e", "e", judge.TakeHolderOpenElsewhere)})
+	lines := strings.Split(out, "\n")
+	if len(lines) != 5 || !strings.Contains(lines[0], "2건") || !strings.Contains(lines[3], "1건") {
+		t.Fatalf("줄 꼴:\n%s", out)
+	}
+	for i, it := range []struct{ project, item, label string }{{"p", "a", "a"}, {"q", "b", "q/b"}} {
+		want := "`" + judge.TakeCommand(it.project, it.item) + "`"
+		if l := lines[1+i]; !strings.Contains(l, want) || !strings.HasPrefix(l, "  "+it.label+"(01HCARDA… · wt-h): ") {
+			t.Fatalf("넘겨받기 줄 %q - %s 가 없다", l, want)
+		}
+	}
+	refused := lines[4]
+	reason, _ := judge.TakeRefusal(judge.TakeHolderOpenElsewhere, "p", "e")
+	if strings.Contains(refused, "--take") || !strings.Contains(refused, reason) || !strings.Contains(refused, judge.ReclaimCommand("p", "e")) ||
+		judge.ReclaimUnconditioned(refused, "") != "" {
+		t.Fatalf("거절 줄 %q", refused)
+	}
+	var many []service.PredecessorClaim
+	for i := 0; i < PredecessorClaimsMax+3; i++ {
+		many = append(many, c("p", "x", "x", ""))
+	}
+	ls := strings.Split(PredecessorClaimsLines(many), "\n")
+	if len(ls) != PredecessorClaimsMax+2 || !strings.Contains(ls[len(ls)-1], "외 3건") {
+		t.Fatalf("상한 줄 %q", ls)
+	}
+	for _, l := range []string{lines[0], lines[3], ls[len(ls)-1]} {
+		if en := lang.English.Text(l); lang.HasHangul(en) {
+			t.Errorf("영어에 한글이 남았다: %q", en)
+		}
+	}
+}

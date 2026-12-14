@@ -277,6 +277,36 @@ func TestClaimFoldLeaveClosesOnlyItsOwnSpan(t *testing.T) {
 	}
 }
 
+// 넘겨받기(claim.reclaim 의 via take)가 닫은 구간의 끝 종류는 claim.take 다 - 사람 회수(via 없음)와 접기는 같고 끝 글만 가른다(보드 타임라인
+// 「넘겨받음」). via 가 다른 값 · 글이 아니면 회수 그대로다.
+func TestClaimFoldMarksTakeEndsApartFromReclaim(t *testing.T) {
+	t0 := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	fold := newClaimFold(nil)
+	for _, e := range []claimEvent{
+		{1, at(0), "item.claim", "H", "", `{"item":"a"}`},
+		{2, at(1), "claim.reclaim", "R", "", `{"item":"a","via":"` + ClaimTakeVia + `","tx":"committed"}`},
+		{3, at(1), "item.claim", "R", "", `{"item":"a"}`},
+		{4, at(2), "claim.reclaim", "", "", `{"item":"a"}`},
+		{5, at(3), "item.claim", "X", "", `{"item":"a"}`},
+		{6, at(4), "claim.reclaim", "", "", `{"item":"a","via":"other"}`},
+		{7, at(5), "item.claim", "Y", "", `{"item":"a"}`},
+		{8, at(6), "claim.reclaim", "", "", `{"item":"a","via":1}`},
+	} {
+		if err := fold.step(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	for _, sp := range fold.spans() {
+		got = append(got, fmt.Sprintf("%s %s", sp.SessionID, sp.EndKind))
+	}
+	want := []string{"H " + ClaimTakeEndKind, "R claim.reclaim", "X claim.reclaim", "Y claim.reclaim"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("끝 종류 %q(기대 %q)", got, want)
+	}
+}
+
 // 같은 원장의 이벤트 열에서 ClaimHolderAt(시각 하나)과 Timeline 의 구간(기간)이 **모든 경계 시각에서** 같은 점유자를 낸다 - 이력(seed)과
 // 창을 잇는 자리도 잰다(창 시작을 열 가운데 둔 좁은 창). 놓기 · 폐기 · project 가 NULL 인 옛 회수 · 남의 프로젝트 행을 섞는다.
 func TestTimelineSpansAgreeWithClaimHolderAt(t *testing.T) {
