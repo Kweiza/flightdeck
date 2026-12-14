@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/window"
 )
@@ -98,6 +99,7 @@ func TestTheReadOnlyProofPrefersTheNewName(t *testing.T) {
 	old.Space = ""
 	const url = "https://fd.example"
 	scope := credScope(url)
+	launched := time.Now().Add(-time.Hour) // 이 창이 뜬 시각 - 옛 이름 파일은 그 뒤에 쓰였다
 	writeOld := func(h window.Host, scope string) string {
 		t.Helper()
 		cred := newCred(t)
@@ -109,31 +111,48 @@ func TestTheReadOnlyProofPrefersTheNewName(t *testing.T) {
 		return cred
 	}
 	oldCred := writeOld(window.Host{}, scope)
-	if win, f := windowProofReadAt(state, k, scope); win != windowIDOf(old) || f.Cred != oldCred || f.visitOf("cc-o") != 4 {
+	if win, f := windowProofReadAt(state, k, scope, launched); win != windowIDOf(old) || f.Cred != oldCred || f.visitOf("cc-o") != 4 {
 		t.Fatalf("옛 이름만 있을 때 = %q %+v", win, f)
+	}
+	// 이 창이 뜨기 전에 쓰인 옛 이름 파일(앞 부팅의 같은 pid · 틱 - linux)은 받지 않는다. 여유(legacyProofSlack) 안쪽은 받는다.
+	oldPath := filepath.Join(state, wcredDirName, old.FileName())
+	for _, c := range []struct {
+		age  time.Duration
+		want bool
+	}{{time.Hour + 2*legacyProofSlack, false}, {time.Hour + legacyProofSlack/2, true}} {
+		at := time.Now().Add(-c.age)
+		if err := os.Chtimes(oldPath, at, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, f := windowProofReadAt(state, k, scope, launched); (f.Cred == oldCred) != c.want {
+			t.Fatalf("창이 뜬 시각보다 %v 앞에 쓰인 옛 이름 파일 = %+v, 받음 %v 이어야", c.age-time.Hour, f, c.want)
+		}
+	}
+	if win, f := windowProofReadAt(state, k, scope, time.Time{}); win != windowIDOf(k) || f.Cred != "" {
+		t.Fatalf("창이 뜬 시각을 모르는데 옛 이름으로 물러났다: %q %+v", win, f)
 	}
 	app := newApp(envOf(map[string]string{"FD_STATE_DIR": state, "HOME": env["HOME"], "FD_URL": url}), quietLogger(), t.TempDir(), nil)
 	if win, cred := app.windowProof(k); win != windowIDOf(k) || cred != "" {
 		t.Fatalf("쓰는 쪽이 옛 이름으로 물러났다: %q %q", win, cred)
 	}
 	writeOld(window.Host{}, credScope("https://other.example"))
-	if win, f := windowProofReadAt(state, k, scope); win != windowIDOf(k) || f.Cred != "" {
+	if win, f := windowProofReadAt(state, k, scope, launched); win != windowIDOf(k) || f.Cred != "" {
 		t.Fatalf("다른 서버의 옛 증표를 실었다: %q %+v", win, f)
 	}
 	writeOld(hostA, scope) // 판별자가 실린 옛 이름(옛 판은 이 칸을 안 쓴다) - 옛 판 파일이 아니다
-	if _, f := windowProofReadAt(state, k, scope); f.Cred != "" {
+	if _, f := windowProofReadAt(state, k, scope, launched); f.Cred != "" {
 		t.Fatalf("판별자 있는 옛 이름 파일로 증명했다: %+v", f)
 	}
 	writeOld(window.Host{}, scope)
 	plantWcred(t, state, k, url, []wcredVisit{{CC: "cc-n", Visit: 9}}, hostA)
 	nf, _, _ := readWcredIn(state, k)
-	if win, f := windowProofReadAt(state, k, scope); win != windowIDOf(k) || f.Cred != nf.Cred {
+	if win, f := windowProofReadAt(state, k, scope, launched); win != windowIDOf(k) || f.Cred != nf.Cred {
 		t.Fatalf("새 이름이 있는데 = %q %+v", win, f)
 	}
 	if err := os.WriteFile(filepath.Join(state, wcredDirName, k.FileName()), []byte("{깨짐"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, f := windowProofReadAt(state, k, scope); f.Cred != "" {
+	if _, f := windowProofReadAt(state, k, scope, launched); f.Cred != "" {
 		t.Fatalf("못 읽는 새 이름 파일을 두고 옛 이름으로 물러났다: %+v", f)
 	}
 }

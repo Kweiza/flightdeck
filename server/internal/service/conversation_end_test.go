@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -353,5 +355,36 @@ func TestHolderEndOfRaisesATransactionFailure(t *testing.T) {
 	}
 	if !errors.Is(got, context.Canceled) {
 		t.Fatalf("오류가 ctx 끝을 안 품었다: %v", got)
+	}
+}
+
+// 서비스 층도 끝 보고 결과의 계약을 지킨다: 원장 결과(store.EndResult)의 칸마다 같은 이름의 응답 칸이 있고, 그 칸 하나만 참인 원장 결과는 그
+// 칸 하나만 참인 응답(JSON 에도 그 칸이 참)이 된다. 원장에 칸이 늘면 응답이 그 칸을 잃지 않는지 여기서 잰다.
+func TestEndResultCarriesEveryLedgerFlag(t *testing.T) {
+	st := reflect.TypeOf(store.EndResult{})
+	rt := reflect.TypeOf(ConversationEndResult{})
+	if st.NumField() != rt.NumField() || st.NumField() < 4 {
+		t.Fatalf("원장 칸 %d · 응답 칸 %d", st.NumField(), rt.NumField())
+	}
+	for i := range st.NumField() {
+		name := st.Field(i).Name
+		f, ok := rt.FieldByName(name)
+		if !ok {
+			t.Fatalf("응답에 %s 칸이 없다", name)
+		}
+		var in store.EndResult
+		reflect.ValueOf(&in).Elem().Field(i).SetBool(true)
+		out := reflect.ValueOf(endResultOf(in))
+		for j := range rt.NumField() {
+			if got := out.Field(j).Bool(); got != (rt.Field(j).Name == name) {
+				t.Fatalf("원장 %s 만 참인데 응답 %s = %v", name, rt.Field(j).Name, got)
+			}
+		}
+		raw, _ := json.Marshal(endResultOf(in))
+		var m map[string]any
+		tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if json.Unmarshal(raw, &m) != nil || m[tag] != true {
+			t.Fatalf("원장 %s 만 참인데 JSON %s", name, raw)
+		}
 	}
 }

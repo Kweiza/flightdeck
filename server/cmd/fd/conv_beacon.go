@@ -121,11 +121,16 @@ func (a *App) touchConvBeacon(cc string) (k window.Key, prev window.ConvBeacon, 
 		a.log.Debug("대화 비콘에 적을 판별자를 못 지었다", "reason", "host_unreadable")
 		return k, prev, found
 	}
+	// 값이 같으면 쓰지 않는다 - 다만 판별자의 ID 가 빈 비콘은 ID 를 한 번 읽어 채운다(대화 하나로 쭉 쓰이는 창은 비콘을 다시 쓸 일이 없어,
+	// 첫 쓰기에서 못 읽은 ID 가 재부팅 뒤 「ID 모름 = 남의 것」으로 굳는다). ID 가 찬 비콘은 읽지 않으니 정상 창의 비용은 늘지 않는다.
 	next := window.ConvBeaconOf(k, h, cc)
-	if found && prev == next {
+	if found && prev == next && !needsHostID(next.Host) {
 		return k, prev, found
 	}
 	next.Host = a.withHostID(next.Host)
+	if found && prev == next {
+		return k, prev, found // ID 를 이번에도 못 읽었다 - 쓸 것이 없다
+	}
 	buf, err := json.Marshal(next)
 	if err == nil {
 		err = d.writeAtomic(name, buf)
@@ -252,7 +257,7 @@ func (a *App) pruneConvBeacons() {
 	boot, _ := convBootOf()
 	// 기억이 없는 프로세스라 시작 자리는 무작위다 - 지금 pid 표가 아닌 창이 읽기 상한보다 많아도 띄움을 거듭하면 모두 읽힌다.
 	sc := scanConvWindows(root, a.machine, &hostProbe{cur: boot, id: a.hostID},
-		func(_ string, newest func() time.Time) bool { return now.Sub(newest()) > convRetireAge }, convPruneMax, rand.Int())
+		func(_ string, newest func() time.Time) bool { return now.Sub(newest()) > convRetireAge }, convPruneMax, convPruneStart())
 	for _, w := range sc.ended {
 		retireConvWindowAt(root, w.Key, a.log)
 	}
@@ -513,6 +518,13 @@ func convWindowDead(k window.Key) bool {
 // convLaunchedOf 는 가지치기가 쓰는 프로세스 시작 시각 읽기다(window.LaunchedOf). 시험이 바꿔 끼운다(일시 실패).
 var convLaunchedOf = window.LaunchedOf
 
+// convPruneStart 는 가지치기 훑기의 시작 자리다(기억이 없는 프로세스라 무작위 - scanConvWindows 의 start). 시험이 바꿔 끼운다.
+var convPruneStart = rand.Int
+
+// convLaunchedAt 은 창 좌표의 시작 시각 글을 벽시계 시각으로 옮긴다(window.LaunchedAt - 옛 이름 증표 물러섬의 수정 시각 맞대기). 시험이 바꿔
+// 끼운다.
+var convLaunchedAt = window.LaunchedAt
+
 // convBootOf · convHostIDOf 는 창 파일을 적고 훑는 쪽의 호스트 판별자 읽기다(window.BootOf - 부팅 · pid 이름공간, window.HostIDOf - 부팅을
 // 넘는 ID). 시험이 바꿔 끼운다(다른 호스트 · 앞 부팅 · 못 읽음).
 var (
@@ -539,21 +551,34 @@ func (a *App) hostID() string {
 	return a.hostIDVal
 }
 
-// withHostID 는 창 파일에 적을 판별자 h 의 ID 가 비었으면 이 프로세스의 ID(hostID)로 채운 것이다. 판별자의 부팅 · 이름공간은 처음 쓸 때
-// 굳지만 ID 는 좌표(pid 표)의 재료가 아니라 채워도 좌표가 그대로다 - 첫 쓰기에서 ID 를 못 읽은 창(로그인 직후 부하로 ioreg 가 늦음 ·
-// machine-id 가 늦게 생김)이 재부팅 뒤 「ID 모름 = 남의 것」으로 영영 남지 않게, 그 파일을 어차피 다시 쓸 때 채운다(쓰기가 없는 훅은 ID 를
-// 다시 읽지 않는다 - 비용이 늘지 않는다). 이미 있는 ID 는 바꾸지 않는다.
-func (a *App) withHostID(h window.Host) window.Host {
-	if h.Marked() && strings.TrimSpace(h.ID) == "" {
-		h.ID = a.hostID()
+// knownHostID 는 이 프로세스가 이미 읽은 hostID 다(안 읽었으면 빈 글 - 읽지 않는다). 폴더 잠금 안처럼 외부 명령을 띄우면 안 되는 자리가 쓴다.
+func (a *App) knownHostID() string { return a.hostIDVal }
+
+// needsHostID 는 창 파일의 판별자 h 가 ID 를 채워야 하는가다(부팅 판별자는 있고 ID 가 빔). 순수 함수다.
+func needsHostID(h window.Host) bool { return h.Marked() && strings.TrimSpace(h.ID) == "" }
+
+// withHostID 는 창 파일에 적을 판별자 h 의 ID 가 비었으면 이 프로세스의 ID(hostID)로 채운 것이다(hostWithID).
+func (a *App) withHostID(h window.Host) window.Host { return hostWithID(h, a.hostID) }
+
+// hostWithID 는 판별자 h 의 ID 가 비었으면 id() 로 채운 것이다. 판별자의 부팅 · 이름공간은 처음 쓸 때 굳지만 ID 는 좌표(pid 표)의 재료가
+// 아니라 채워도 좌표가 그대로다 - 첫 쓰기에서 ID 를 못 읽은 창(로그인 직후 부하로 ioreg 가 늦음 · machine-id 가 늦게 생김)이 재부팅 뒤 「ID
+// 모름 = 남의 것」으로 영영 남지 않게 채운다. 이미 있는 ID 는 바꾸지 않고, 채울 것이 없으면 id 를 부르지 않는다.
+func hostWithID(h window.Host, id func() string) window.Host {
+	if needsHostID(h) {
+		h.ID = id()
 	}
 	return h
 }
 
-// windowHostFor 는 좌표 k 의 창 파일에 적을 호스트 판별자다. 그 창의 앞 파일 판별자 prev 의 pid 표가 k 의 것이면 그것 그대로다(판별자는
-// 처음 쓸 때 정하고 바꾸지 않는다 - 그래서 ID 는 창마다 한 번 읽고, 빈 ID 는 쓸 때 withHostID 가 채운다). 아니면 지금 부팅 판별자 + ID(hostID)이고, 그 pid 표가 k 의 것이
-// 아니면(부팅 판별자를 못 읽음) 영값이다 - 부르는 쪽은 쓰지 않는다. 판별자를 못 읽은 일시 실패에 앞 값을 이어 쓰지 않는다.
+// windowHostFor 는 좌표 k 의 창 파일에 적을 호스트 판별자다(windowHostWith - ID 는 hostID).
 func (a *App) windowHostFor(k window.Key, prev window.Host) window.Host {
+	return windowHostWith(k, prev, a.hostID)
+}
+
+// windowHostWith 는 좌표 k 의 창 파일에 적을 호스트 판별자다. 그 창의 앞 파일 판별자 prev 의 pid 표가 k 의 것이면 그것 그대로다(판별자는
+// 처음 쓸 때 정하고 바꾸지 않는다 - 그래서 ID 는 창마다 한 번 읽고, 빈 ID 는 hostWithID 가 채운다). 아니면 지금 부팅 판별자 + ID(id())이고,
+// 그 pid 표가 k 의 것이 아니면(부팅 판별자를 못 읽음) 영값이다 - 부르는 쪽은 쓰지 않는다. 판별자를 못 읽은 일시 실패에 앞 값을 이어 쓰지 않는다.
+func windowHostWith(k window.Key, prev window.Host, id func() string) window.Host {
 	if k.Space == "" {
 		return window.Host{}
 	}
@@ -564,7 +589,7 @@ func (a *App) windowHostFor(k window.Key, prev window.Host) window.Host {
 	if err != nil || h.Space() != k.Space {
 		return window.Host{}
 	}
-	h.ID = a.hostID()
+	h.ID = id()
 	return h
 }
 

@@ -107,7 +107,13 @@ func (s *Service) ConversationEnded(ctx context.Context, in ConversationEndInput
 	if err != nil {
 		return ConversationEndResult{}, err
 	}
-	return ConversationEndResult{Marked: out.Marked, Duplicate: out.Duplicate, Stale: out.Stale, NoVisit: out.NoVisit}, nil
+	return endResultOf(out), nil
+}
+
+// endResultOf 는 원장의 끝 보고 결과를 응답 꼴로 옮긴다 - 칸마다 그대로다(원장의 계약 「성공이면 marked · duplicate · no_visit 가운데 하나가
+// 참」이 응답까지 간다, TestEndResultCarriesEveryLedgerFlag). 순수 함수다.
+func endResultOf(out store.EndResult) ConversationEndResult {
+	return ConversationEndResult{Marked: out.Marked, Duplicate: out.Duplicate, Stale: out.Stale, NoVisit: out.NoVisit}
 }
 
 // holderEndObs 는 쥔 대화의 끝 관측 계측이다(판정 재료가 아니다). End 는 그 대화의 최신 방문의 끝 갈래(judge.EndViewOf - 관측이 없으면

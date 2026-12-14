@@ -24,8 +24,10 @@ import (
 // ★ 증표 · 방문은 대화 비콘 파일에 칸을 더하지 않는다. 옛 판 훅이 그 파일을 다시 쓰면 모르는 칸이 사라진다 - 판정 재료는 옛 판이 안 쓰는
 //   별도 파일이다. 호스트 판별자(window.Host)만은 두 파일 모두에 싣는다: 그 pid 표(Host.Space)가 좌표의 넷째 축이라 파일 이름에 붙고, 옛 판
 //   fd 는 넷째 조각이 붙은 이름을 내용의 좌표와 안 맞는 파일로 보아 읽지도 다시 쓰지도 않는다. 판별자의 부팅 · 이름공간은 파일을 처음 쓸 때
-//   정하고 그 뒤 바꾸지 않으며(nextWcred), 빈 ID 만 뒤 쓰기에서 채운다(withHostID - 좌표 그대로). 이름이 같은 파일의 판별자가 이 창과 다르면
-//   그 파일의 증표를 싣지 않고, 남의 것(foreignWindowFile)은 덮어쓰지 않으며 손상은 새로 짓는다.
+//   정하고 그 뒤 바꾸지 않으며(nextWcred), 빈 ID 만 뒤에 채운다(hostWithID - 좌표 그대로, ID 가 빈 동안은 바뀐 것 없는 응답에서도). 이름이 같은 파일의 판별자가 이 창과 다르면
+//   그 파일의 증표를 싣지 않고, 남의 것(foreignWindowFile)은 덮어쓰지 않는다. 손상 파일을 새로 짓는 것은 대화 비콘에서만 실제로 닿는다 - 증표
+//   파일이 손상이면 세션 열기가 창 식별 · 증표를 둘 다 빼고(windowProof) 서버는 증명 안 된 띄움에 증표를 다시 내지 않으니, 새로 지을 증표가
+//   오지 않는다. 원값을 잃은 창은 어차피 다시 증명할 길이 없어 그 창은 증명을 잃는다(창 수명 동안 손상 파일이 남는다).
 // ★ 쓰는 곳은 SessionStart 훅 하나이고 서버에서 **새로 받은** 응답으로만 쓴다(캐시 갈래는 안 쓴다). 응답 캐시에는 증표를 지운 뒤 넣는다
 //   (sessionCacheBody) - 원값은 이 파일 밖 어디에도(캐시 · 로그 · 오류 · 아웃박스 · 파일 이름) 남지 않는다.
 // ★ 읽는 것은 이 창 좌표의 파일 하나다. 내용의 좌표 · 창 식별이 이 창과 다르면(남의 창 · 손상) 안 읽은 것으로 본다. 증표는 발급한 서버
@@ -50,6 +52,9 @@ const (
 	// sessionRetryBudget 은 창 식별을 실은 세션 열기의 결과를 모를 때(보낸 뒤 응답을 잃음) 같은 키로 한 번 더 묻는 기한의 상한이다.
 	// 훅의 남은 몫이 더 짧으면 그것이다(hookBudgetAt).
 	sessionRetryBudget = 2 * time.Second
+	// legacyProofSlack 은 옛 이름 증표 파일의 수정 시각을 창이 뜬 시각과 맞댈 때의 여유다(windowProofReadAt): linux 의 벽시계 시작 시각은
+	// 초 단위 부팅 시각 + 틱이고 시계 조정에 함께 밀린다. 앞 부팅 파일이 이 여유로 들어오려면 이번 부팅 + 그 틱의 1분 안쪽 직전에 쓰였어야 한다.
+	legacyProofSlack = time.Minute
 )
 
 // wcredFile 은 창 증표 파일 하나다. 좌표 칸은 파일 이름과 같은 값이어야 읽힌 것이다.
@@ -224,7 +229,10 @@ func windowProofAt(root string, k window.Key, scope string) (win string, f wcred
 // 한 자리, 가지치기 규칙 그대로). 같은 pid · 시작 시각의 다른 pid 이름공간 창이 옛 이름을 함께 쓰는 위험은 옛 판 파일에만 있고 옛 판에도
 // 있던 것이다 - 옛 판 창이 사라지고 30일 가지치기가 돌면 끝난다.
 // ★ 새 이름 파일이 있으면(못 읽어도) 옛 이름으로 물러나지 않는다 - 새 판 훅이 이 창을 맡은 뒤에는 그 파일만이 이 창의 증표다.
-func windowProofReadAt(root string, k window.Key, scope string) (win string, f wcredFile) {
+// ★ 옛 이름 파일은 수정 시각이 이 창(하네스 프로세스)이 뜬 시각 launched 뒤일 때만 받는다(legacyProofSlack 여유) - 그 프로세스가 산 동안 쓰인
+// 파일만이다. linux 의 시작 시각은 부팅 뒤 틱이라 앞 부팅의 옛 판 창(가지치기 30일까지 남음)이 같은 pid · 틱이면 이름이 겹치는데, 그 파일은
+// 이번 부팅 전에 쓰였으니 빠진다. launched 가 영값(시작 시각을 벽시계로 못 옮김)이면 물러서지 않는다.
+func windowProofReadAt(root string, k window.Key, scope string, launched time.Time) (win string, f wcredFile) {
 	if !k.Valid() || k.Space == "" {
 		return windowProofAt(root, k, scope)
 	}
@@ -233,11 +241,25 @@ func windowProofReadAt(root string, k window.Key, scope string) (win string, f w
 	}
 	old := k
 	old.Space = ""
+	if launched.IsZero() || !wcredWrittenSince(root, old, launched.Add(-legacyProofSlack)) {
+		return windowIDOf(k), wcredFile{}
+	}
 	// 옛 이름 파일은 판별자가 없어야 읽힌다(readWcredAt 의 좌표 대조 - 판별자가 있으면 그 pid 표가 좌표에 붙어 옛 좌표와 안 맞는다).
 	if ow, of := windowProofAt(root, old, scope); of.Cred != "" {
 		return ow, of
 	}
 	return windowIDOf(k), wcredFile{}
+}
+
+// wcredWrittenSince 는 상태 폴더 root 의 좌표 k 증표 파일이 있고 그 수정 시각이 since 뒤(같음 포함)인가다. 못 읽으면 거짓이다.
+func wcredWrittenSince(root string, k window.Key, since time.Time) bool {
+	d, err := openPrivDirExisting(root, wcredDirName)
+	if err != nil {
+		return false
+	}
+	defer d.close()
+	fi, err := d.stat(k.FileName())
+	return err == nil && !fi.ModTime().Before(since)
 }
 
 // visitOf 는 파일의 방문 목록에서 대화 cc 의 마지막 방문 순번이다(없으면 0). 순수 함수다. 목록은 그 증표 아래의 것뿐이다(증표가 바뀌면
@@ -297,9 +319,12 @@ func nextWcred(prev wcredFile, ok bool, k window.Key, h window.Host, scope, cred
 
 // keepWindowCred 는 서버에서 **새로 받은** 세션 열기 응답 res 의 증표 · 방문을 좌표 k 의 증표 파일에 적는다(대화 cc). 폴더 잠금 아래
 // 다시 읽고-고쳐-쓴다. 그 이름의 파일이 있는데 이 창의 것으로 안 읽히면 남의 것(foreignWindowFile - 판별자의 pid 표가 다름 · 새 판의 꼴 · 못
-// 읽음)은 덮어쓰지 않고, 손상(꼴이 깨짐 · 좌표나 식별이 안 맞음)은 새로 짓는다 - 이름에 이 창의 pid 표가 든 파일은 같은 프로세스의 것이라 남의
-// 것일 수 없다. 적을 때 판별자의 ID 가 비었으면 채운다(withHostID - 좌표는 그대로). 실패는 로그(Debug)만이다 -
-// 세션을 막지 않는다(그 창은 다음 띄움에서 증명에 실패해 닫힌 쪽이 된다). 로그에는 증표를 싣지 않는다.
+// 읽음)은 덮어쓰지 않고, 손상(꼴이 깨짐 · 좌표나 식별이 안 맞음)은 새 증표가 오면 새로 짓는다 - 이름에 이 창의 pid 표가 든 파일은 같은
+// 프로세스의 것이라 남의 것일 수 없다. 다만 실제 흐름에서는 새 증표가 오지 않는다(손상 파일이면 windowProof 가 둘 다 빼고 서버는 증명 안 된
+// 띄움에 증표를 내지 않는다 - 파일 머리 ★). 적을 때 판별자의 ID 가 비었으면 채운다(withHostID - 좌표는 그대로). ID 읽기(darwin 은 외부 명령)는
+// 폴더 잠금 **밖에서** 먼저 하고 잠금 안에서는 읽어 둔 값만 쓴다 - 잠금을 쥔 채 외부 명령을 기다리면 같은 때 다른 창의 증표 쓰기가 잠금
+// 기한(wcredLockBudget)을 넘겨 방문을 잃는다. 실패는 로그(Debug)만이다 - 세션을 막지 않는다(그 창은 다음 띄움에서 증명에 실패해 닫힌 쪽이
+// 된다). 로그에는 증표를 싣지 않는다.
 func (a *App) keepWindowCred(k window.Key, scope, cc string, res service.SessionResult) {
 	if !k.Valid() || (res.WindowCred == "" && res.Visit == 0) {
 		return
@@ -310,6 +335,10 @@ func (a *App) keepWindowCred(k window.Key, scope, cc string, res service.Session
 		return
 	}
 	defer d.close()
+	if pre, _, ok := readWcredAt(d, k); !ok || strings.TrimSpace(pre.Host.ID) == "" {
+		a.hostID() // 잠금 밖에서 한 번 읽어 둔다(새로 짓거나 빈 ID 를 채울 때만 쓰인다)
+	}
+	id := a.knownHostID
 	err = withDirLock(d, wcredLockBudget, func() error {
 		prev, found, ok := readWcredAt(d, k)
 		if found && !ok {
@@ -322,13 +351,15 @@ func (a *App) keepWindowCred(k window.Key, scope, cc string, res service.Session
 		}
 		h := prev.Host
 		if !ok {
-			h = a.windowHostFor(k, window.Host{})
+			h = windowHostWith(k, window.Host{}, id)
 		}
 		next, write := nextWcred(prev, ok, k, h, scope, res.WindowCred, cc, res.Visit)
-		if !write {
+		// 바뀐 것이 없어도(같은 방문 - compact · 같은 대화 재개) 이 창의 파일에 ID 가 비었고 지금 읽혔으면 채운다(좌표 그대로).
+		filled := hostWithID(next.Host, id)
+		if !write && (!ok || filled == prev.Host) {
 			return nil
 		}
-		next.Host = a.withHostID(next.Host)
+		next.Host = filled
 		buf, err := json.Marshal(next)
 		if err != nil {
 			return err

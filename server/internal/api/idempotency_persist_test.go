@@ -196,6 +196,8 @@ type memBacking struct {
 	mu    sync.Mutex
 	recs  map[string]store.IdemRecord
 	onGet func(key string)
+	// subTaken 은 서브 프로젝트 개정 원장에 남은 키 지문이다(SubprojectIdemTaken).
+	subTaken map[string]bool
 }
 
 func newMemBacking() *memBacking { return &memBacking{recs: map[string]store.IdemRecord{}} }
@@ -221,7 +223,11 @@ func (b *memBacking) PutIdemRecord(_ context.Context, r store.IdemRecord, _ time
 	return nil
 }
 
-func (b *memBacking) SubprojectIdemTaken(context.Context, string) (bool, error) { return false, nil }
+func (b *memBacking) SubprojectIdemTaken(_ context.Context, keyDigest string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.subTaken[keyDigest], nil
+}
 
 func (b *memBacking) size() int {
 	b.mu.Lock()
@@ -446,6 +452,13 @@ func TestPersistedRecordIsReplayedOnlyWhenTheRuleStillKeepsIt(t *testing.T) {
 			}
 			delete(mem.recs, BoardIdemKey("k"))
 		}
+		// 개정 원장 확인도 건너뛰지 않는다: 같은 키가 서브 프로젝트 쓰기에 쓰였으면 재생하지 않는 기록은 충돌이고, 재생하는 기록은 그대로 재생이다.
+		mem.subTaken = map[string]bool{idemKeyDigest("k"): true}
+		if _, replay, m, err := newIdemStoreOn(mem).begin(ctx, "k", "fp", idemRouteOf(PersistVerdict{Persist: true}, replayAsIs)); err != nil ||
+			replay != c.wantReplay || (m != nil && m.Conflict) == c.wantReplay || (!c.wantReplay && !strings.Contains(m.Reason, "서브 프로젝트")) {
+			t.Errorf("%s: 개정 원장에 같은 키 = replay %v match %+v err %v", c.name, replay, m, err)
+		}
+		mem.subTaken = nil
 		// 다른 지문은 기록이 무엇이든 충돌이다(재생 판정과 무관하다).
 		if _, replay, m, err := newIdemStoreOn(mem).begin(ctx, "k", "fp-other", idemRouteOf(PersistVerdict{Persist: true}, replayAsIs)); err != nil || replay || m == nil || !m.Conflict {
 			t.Errorf("%s: 다른 지문 = replay %v match %+v err %v", c.name, replay, m, err)

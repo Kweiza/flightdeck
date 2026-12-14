@@ -186,6 +186,31 @@ func TestCacheTidiesIdleScopesAndStaleTemps(t *testing.T) {
 	}
 }
 
+// 30일 판정의 전제: Put 은 칸이 이미 있어도(같은 경로를 다시 보관) 범위 폴더의 수정 시각을 고친다 - 쓰이는 범위는 다른 범위의 프로세스가
+// 정리할 때 늘 젊다.
+func TestPutRefreshesTheScopeDirAge(t *testing.T) {
+	root := t.TempDir()
+	s := (&Cache{dir: root}).For("http://127.0.0.1:1", "fdd_x")
+	now := time.Now()
+	if err := s.Put("/p", []byte(`{"n":1}`), now); err != nil {
+		t.Fatal(err)
+	}
+	old := now.Add(-cacheScopeIdle - time.Hour)
+	if err := os.Chtimes(s.dir(), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put("/p", []byte(`{"n":2}`), now); err != nil {
+		t.Fatal(err)
+	}
+	other := (&Cache{dir: root}).For("http://127.0.0.1:2", "fdd_y")
+	if errs := other.c.tidyAt(other.scope, time.Now()); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if e, err := s.Get("/p"); err != nil || string(e.Body) != `{"n":2}` {
+		t.Fatalf("다시 보관한 범위가 다른 범위의 정리에 지워졌다: %+v %v", e, err)
+	}
+}
+
 // 정리 실패는 Put 의 실패가 아니다 - 이번 칸을 보관했으면 Put 은 성공이고, 정리 실패는 따로 로그 한 줄이다.
 func TestCacheTidyFailureIsNotAPutFailure(t *testing.T) {
 	if os.Geteuid() == 0 {
