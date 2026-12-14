@@ -62,7 +62,7 @@ const takeReleaseReason = "take: 같은 창의 다음 방문이 넘겨받았다"
 type TakeRefusedError struct {
 	Why, Project, Item string
 	// end 는 이 주체의 계정 · 기기 카드가 쥔 선점이 쥔 쪽 판정(judge.TakeVerdict)에서 거절됐을 때 그 순간 쥔 대화의 끝 관측이다(계측 전용 -
-	// item.claim.fail 의 holder_end · holder_elsewhere_* · take_if_end_closed, 응답에는 안 싣는다). 요청 쪽 · 빈 항목 거절과 남의 계정 · 기기
+	// item.claim.fail 의 holder_end · holder_elsewhere_* · take_if_end_closed, 응답에는 끝 관측 한 줄만 - Message). 요청 쪽 · 빈 항목 거절과 남의 계정 · 기기
 	// 카드의 거절(other_device)이면 nil 이다 - 쥔 대화를 보기 전이거나, 남의 기기 대화의 끝을 요청자의 사건에 싣지 않는다.
 	end *takeEndMeasure
 }
@@ -104,8 +104,20 @@ func (e *TakeRefusedError) Code() string {
 	return CodeTakeRefused
 }
 
-// Message 는 거절 한 줄이다.
+// Message 는 거절 한 줄이다. 이 주체의 계정 · 기기 카드가 쥔 선점이 쥔 쪽 판정에서 거절됐으면 쥔 대화의 끝 관측 한 줄을 덧붙인다(표시 전용 -
+// judge.EndLine, 사유 · 처방 · current 는 그대로다).
 func (e *TakeRefusedError) Message() string {
+	m := e.reason()
+	if e.end != nil {
+		if line := judge.EndLine(judge.EndView{How: e.end.Obs.End, At: e.end.Obs.At}); line != "" {
+			m += ". " + line
+		}
+	}
+	return m
+}
+
+// reason 은 끝 관측 없는 거절 글이다(Error - 실패 사건의 글은 이것이다).
+func (e *TakeRefusedError) reason() string {
 	reason, _ := judge.TakeRefusal(e.Why, e.Project, e.Item)
 	return "항목 " + judge.ClipRunes(e.Item, 64) + " 넘겨받기 거절: " + reason
 }
@@ -119,7 +131,7 @@ func (e *TakeRefusedError) Guidance() string {
 // Current 는 409 본문의 current 다.
 func (e *TakeRefusedError) Current() any { return map[string]string{"why": e.Why} }
 
-func (e *TakeRefusedError) Error() string { return "take 거절(" + e.Why + "): " + e.Message() }
+func (e *TakeRefusedError) Error() string { return "take 거절(" + e.Why + "): " + e.reason() }
 
 func takeRefused(why string, in TakeInput) error {
 	return &TakeRefusedError{Why: why, Project: in.Project, Item: in.ItemID}

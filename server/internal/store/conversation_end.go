@@ -172,13 +172,62 @@ func (t *Tx) logEndMeasure(machine string, r EndReport, event map[string]any) er
 	return t.insertCommittedEvent("conversation.ended", event)
 }
 
-// HolderEndFacts 는 카드 holder 의 대화(그 카드 행의 기계 · 지금 cc)의 끝 관측과 창 후계 재료다 - 계측 전용(사람 회수의 claim.reclaim payload ·
-// 넘겨받기 거절의 item.claim.fail). 판정 재료가 아니다(넘겨받기 · 회수는 이것을 안 읽는다).
-type HolderEndFacts struct {
-	// Latest 는 그 대화의 최신 방문(없으면 nil - 창 기록 없음), LeftAt 은 그 방문이 닫혔을 때의 떠남 시각, Marks 는 그 방문의 끝 표지다.
+// HolderEndSeen 은 카드 holder 를 쥔 대화의 끝 관측 재료다(표시 · 계측 전용 - 판정 재료가 아니다). Card 는 그 카드 행(계정 · 기계 · 지금
+// cc)이고 Found 가 거짓이면 카드가 없다. Latest 는 그 대화의 최신 방문(없으면 nil - 창 기록 없음), LeftAt 은 그 방문이 닫혔을 때의 떠남 시각,
+// Marks 는 그 방문의 끝 표지다. Shown 이 거짓이면 보는 쪽이 그 카드를 못 봐서(judge.EndViewer.Sees) 방문을 읽지 않았다.
+type HolderEndSeen struct {
+	Card   judge.OwnerCard
+	Found  bool
+	Shown  bool
 	Latest *judge.Visit
 	LeftAt time.Time
 	Marks  []judge.VisitEnd
+}
+
+// View 는 이 재료의 끝 관측 칸이다(judge.EndViewOf - 최신 방문만).
+func (s HolderEndSeen) View() judge.EndView { return judge.EndViewOf(s.Latest, s.LeftAt, s.Marks) }
+
+// HolderEndSeen 은 카드 holder 의 HolderEndSeen 을 이 Tx 에서 읽는다. 기계 · 계정은 카드 행의 것이다(그 카드를 연 기기 토큰이 정한 서버 값).
+// sees 가 그 카드를 거절하면(남의 계정 · 남의 기기) 카드 행만 읽고 방문 · 끝 표지는 읽지 않는다. 카드가 없거나 대화가 없으면 방문이 없다
+// (영값 - 끝 보고 없음). 읽기만 한다.
+func (t *Tx) HolderEndSeen(holder string, sees func(judge.OwnerCard) bool) (HolderEndSeen, error) {
+	var out HolderEndSeen
+	card, ok, err := ownerCardIn(t.ctx, t.tx, holder)
+	if err != nil || !ok {
+		return out, err
+	}
+	out.Card, out.Found = card, true
+	if !sees(card) {
+		return out, nil
+	}
+	out.Shown = true
+	if card.Machine == "" || card.CC == "" {
+		return out, nil
+	}
+	if out.Latest, err = t.latestVisit(card.Machine, card.CC); err != nil || out.Latest == nil {
+		return out, err
+	}
+	hv := out.Latest
+	if out.Marks, err = t.visitEnds(card.Machine, hv.Seq); err != nil {
+		return out, err
+	}
+	if !hv.Open() {
+		var left sql.NullString
+		if err := t.tx.QueryRowContext(t.ctx, visitLeftAtQuery, card.Machine, hv.Seq).Scan(&left); err != nil {
+			return out, fmt.Errorf("방문 떠남 시각 읽기 실패: %w", err)
+		}
+		if left.Valid {
+			out.LeftAt, _ = parseTime(left.String)
+		}
+	}
+	return out, nil
+}
+
+// HolderEndFacts 는 카드 holder 의 대화(그 카드 행의 기계 · 지금 cc)의 끝 관측과 창 후계 재료다 - 계측 전용(사람 회수의 claim.reclaim payload ·
+// 넘겨받기 거절의 item.claim.fail). 판정 재료가 아니다(넘겨받기 · 회수는 이것을 안 읽는다).
+type HolderEndFacts struct {
+	// HolderEndSeen 은 그 대화의 최신 방문 · 떠남 시각 · 끝 표지다(Latest 가 nil 이면 창 기록 없음).
+	HolderEndSeen
 	// Successor 는 Latest 의 창의 지금 열린 방문을 요청 쪽으로 세운 넘겨받기 재료다(judge.WindowSuccessor). nil 이면 모름(최신 방문이 없거나
 	// 창을 증명 못 한 띄움이다).
 	Successor *judge.TakeFacts
@@ -190,27 +239,11 @@ type HolderEndFacts struct {
 // 행의 기계는 그 카드를 연 기기 토큰이 정한 서버 값이다). 카드가 없거나 대화가 없으면 영값(모름)이다. 읽기만 한다.
 func (t *Tx) HolderEndFacts(holder string) (HolderEndFacts, error) {
 	var out HolderEndFacts
-	conv, ok, err := t.sessionConversation(holder)
-	if err != nil || !ok || conv.Machine == "" || conv.CC == "" {
+	var err error
+	if out.HolderEndSeen, err = t.HolderEndSeen(holder, func(judge.OwnerCard) bool { return true }); err != nil || out.Latest == nil {
 		return out, err
 	}
-	machine, cc := conv.Machine, conv.CC
-	if out.Latest, err = t.latestVisit(machine, cc); err != nil || out.Latest == nil {
-		return out, err
-	}
-	hv := out.Latest
-	if out.Marks, err = t.visitEnds(machine, hv.Seq); err != nil {
-		return out, err
-	}
-	if !hv.Open() {
-		var left sql.NullString
-		if err := t.tx.QueryRowContext(t.ctx, visitLeftAtQuery, machine, hv.Seq).Scan(&left); err != nil {
-			return out, fmt.Errorf("방문 떠남 시각 읽기 실패: %w", err)
-		}
-		if left.Valid {
-			out.LeftAt, _ = parseTime(left.String)
-		}
-	}
+	machine, cc, hv := out.Card.Machine, out.Card.CC, out.Latest
 	if err := t.tx.QueryRowContext(t.ctx, elsewhereEndedQuery, machine, cc, hv.Seq).Scan(&out.ElsewhereOpen, &out.ElsewhereSessionEnd); err != nil {
 		return out, fmt.Errorf("다른 곳에 열린 방문의 끝 읽기 실패: %w", err)
 	}

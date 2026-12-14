@@ -252,6 +252,10 @@ type BoardView struct {
 	// 없어서, 창 밖까지 파생하면 세션 수만큼 터진다.
 	// 표시 계층이 이 사실을 말해야 한다: 이 줄은 "무엇이 잠겼나"만 답하고 파생 축은 모른다.
 	OutsideClaims []model.SessionView `json:"outside_claims,omitempty"`
+	// HolderEnds 는 선점을 든 카드(Sessions · OutsideClaims)의 세션 id → 그 카드를 쥔 대화의 끝 관측이다(표시 전용 - judge.EndView). 요청
+	// 주체의 계정 · 기기 범위(judge.EndViewer.Sees) 안 카드만 키가 있다 - 범위 밖 카드와 볼 수 없는 주체(공용 토큰 · 무인증)에는 칸이 없다.
+	// 못 읽었으면 칸이 없고 파생 실패(holder-end)가 남는다. 옛 서버 응답에도 없다(그때 줄이 안 나갈 뿐 판정은 같다).
+	HolderEnds map[string]judge.EndView `json:"holder_ends,omitempty"`
 	// Workspace 는 이 프로젝트가 속한 워크스페이스의 명부다. 제로값이면 단일 레포다.
 	// **배너 한 줄(「워크스페이스 N 멤버」)이 이 값에서 나오고, 그 줄은 옵션과 무관하게
 	// 언제나 나간다** — 없는 것을 없다고 말하는 것과, 있는 것을 안 보여 주면서 말도 안
@@ -402,6 +406,7 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 		view.OldestOutside = out.Oldest
 		view.OutsideClaims = out.Claimed
 	}
+	view.HolderEnds = s.holderEnds(ctx, claimHolders(view), d)
 
 	if opt.IncludeQueue {
 		// ★ 열린 항목과 그 표지(개정 번호 · 열)를 한 스냅숏으로 읽는다(store.OpenSnapshot) - 칸반 목록의 끌어 옮기기가 표지를 그대로
@@ -978,4 +983,18 @@ func (s *Service) liveOverlapSessions(ctx context.Context, proj model.Project, s
 		sib = s.siblingLive(ctx, r, proj.ID, s.cut(now, 0), d)
 	}
 	return LiveSessionsOf(cards, sib), selfCCOf(cards, self), nil
+}
+
+// claimHolders 는 보드가 선점 줄로 내는 카드(창 안 카드 · 창 밖 선점)의 세션 id 다 - 끝 관측(holderEnds)을 읽을 카드다.
+func claimHolders(v BoardView) []string {
+	var out []string
+	for _, c := range v.Sessions {
+		if len(c.View.Claims) > 0 {
+			out = append(out, c.View.Session.ID)
+		}
+	}
+	for _, o := range v.OutsideClaims {
+		out = append(out, o.Session.ID)
+	}
+	return out
 }

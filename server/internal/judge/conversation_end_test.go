@@ -141,3 +141,66 @@ func TestEndMeasureAdmit(t *testing.T) {
 		t.Fatal("넘침 뒤에 적었다")
 	}
 }
+
+// 끝 관측 칸은 최신 방문의 관측(ConversationEnded)이고, 관측이 없으면 none 이다.
+func TestEndViewOf(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if got := EndViewOf(nil, t0, []VisitEnd{{How: EndSessionEnd, Seq: 5, At: t0}}); got != (EndView{How: EndNone}) {
+		t.Fatalf("창 기록 없음 = %+v", got)
+	}
+	open := &Visit{Seq: 10, Window: "w1", CC: "h"}
+	if got := EndViewOf(open, time.Time{}, nil); got != (EndView{How: EndNone}) {
+		t.Fatalf("열린 방문 = %+v", got)
+	}
+	if got := EndViewOf(open, time.Time{}, []VisitEnd{{How: EndProcessGone, Seq: 12, At: t0}}); got != (EndView{How: EndProcessGone, At: t0}) {
+		t.Fatalf("표지 = %+v", got)
+	}
+	if got := EndViewOf(&Visit{Seq: 10, LeftSeq: 11}, t0, nil); got != (EndView{How: EndWindowLeft, At: t0}) {
+		t.Fatalf("창 떠남 = %+v", got)
+	}
+}
+
+// 끝 관측을 볼 범위: 같은 계정이고, 기기 토큰이면 같은 기기다(화면 세션은 그 계정의 기기 전부). 계정이 비면 아무것도 못 본다.
+func TestEndViewerSees(t *testing.T) {
+	card := func(account, machine string) OwnerCard {
+		return OwnerCard{CardSession: CardSession{ID: "s", Machine: machine, CC: "c"}, Account: account}
+	}
+	dev := EndViewer{Account: "a", Machine: "m"}
+	web := EndViewer{Account: "a", AnyMachine: true}
+	for name, tc := range map[string]struct {
+		v    EndViewer
+		c    OwnerCard
+		want bool
+	}{
+		"기기 · 같은 계정 · 같은 기기":    {dev, card("a", "m"), true},
+		"기기 · 같은 계정 · 다른 기기":    {dev, card("a", "m2"), false},
+		"기기 · 다른 계정 · 같은 기기 id": {dev, card("b", "m"), false},
+		"화면 · 같은 계정 · 다른 기기":    {web, card("a", "m2"), true},
+		"화면 · 다른 계정":            {web, card("b", "m"), false},
+		"계정 없는 카드":              {web, card("", "m"), false},
+		"계정 없는 주체":              {EndViewer{Machine: "m", AnyMachine: true}, card("", "m"), false},
+		"기계 없는 기기 주체":           {EndViewer{Account: "a"}, card("a", ""), false},
+	} {
+		if got := tc.v.Sees(tc.c); got != tc.want {
+			t.Fatalf("%s = %v", name, got)
+		}
+	}
+}
+
+// 끝 관측 한 줄: 보고된 끝 · 창 떠남은 시각(있으면)과 「선점은 그대로다」, 없음 · 못 읽음은 그 말, 모르는 갈래는 빈 글이다.
+func TestEndLine(t *testing.T) {
+	at := time.Date(2026, 12, 1, 3, 4, 0, 0, time.FixedZone("KST", 9*3600))
+	for e, want := range map[EndView]string{
+		{How: EndSessionEnd, At: at}:  "쥔 대화는 2026-11-30 18:04Z에 끝났다고 보고됐다(SessionEnd) · 선점은 그대로다",
+		{How: EndProcessGone, At: at}: "쥔 대화는 2026-11-30 18:04Z에 끝났다고 보고됐다(프로세스 사라짐) · 선점은 그대로다",
+		{How: EndSessionEnd}:          "쥔 대화는 끝났다고 보고됐다(SessionEnd) · 선점은 그대로다",
+		{How: EndWindowLeft, At: at}:  "쥔 대화는 2026-11-30 18:04Z에 그 창을 떠났다(같은 창에 다음 대화) · 선점은 그대로다",
+		{How: EndNone}:                "쥔 대화의 끝 보고 없음",
+		{How: EndUnread}:              "쥔 대화의 끝 관측을 못 읽었다",
+		{How: "zzz"}:                  "",
+	} {
+		if got := EndLine(e); got != want {
+			t.Fatalf("EndLine(%+v) = %q, want %q", e, got, want)
+		}
+	}
+}

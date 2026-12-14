@@ -532,7 +532,7 @@ func RenderBoard(v service.BoardView, opt BoardRenderOptions) string {
 	ranked := rankCards(v, claimed, opt.Self, now)
 	blocks := make([]string, 0, len(ranked))
 	for _, c := range ranked {
-		blocks = append(blocks, boardCard(c, now, pathLimit, opt.Detail, v.Asks, v.Blocked))
+		blocks = append(blocks, boardCard(c, now, pathLimit, opt.Detail, v.Asks, v.Blocked, holderEndTail(v.HolderEnds, c.View.Session.ID)))
 	}
 
 	var foot []string
@@ -548,8 +548,8 @@ func RenderBoard(v service.BoardView, opt BoardRenderOptions) string {
 	// git 호출 2~5회가 세션 수만큼 터진다). 그 사실을 줄머리가 말한다.
 	for _, ov := range v.OutsideClaims {
 		_, act := activityOf(ov.Signals, now)
-		foot = append(foot, fmt.Sprintf("창 밖 선점 · %s %s · %s · 파생 안 읽음",
-			ShortID(ov.Session.ID), strings.Join(ov.Claims, ", "), act))
+		foot = append(foot, fmt.Sprintf("창 밖 선점 · %s %s · %s · 파생 안 읽음%s",
+			ShortID(ov.Session.ID), strings.Join(ov.Claims, ", "), act, holderEndTail(v.HolderEnds, ov.Session.ID)))
 	}
 	// ★ 회수 손잡이는 창 밖 선점이 **있을 때만** 낸다(상시 점등은 판별력 0 — 설계 §4).
 	// 표시만으로는 재고가 안 돈다: 실측(2026-08-07)에서 무신호 9~24.5h 세션 4곳이
@@ -942,7 +942,20 @@ func lastSignal(c service.SessionCard, now time.Time) time.Time {
 // boardCard 는 세션 하나의 블록이다.
 //
 // asks·blocked 는 보드 전체의 사건 목록이다 — 이 카드는 그중 자기 세션 것만 걸러 싣는다.
-func boardCard(c service.SessionCard, now time.Time, pathLimit int, detail bool, asks, blocked []model.Judgment) string {
+// holderEndTail 은 선점 줄 끝에 붙일 쥔 대화의 끝 관측 꼬리(" · " + judge.EndLine)다. 칸이 없으면(요청 주체의 계정 · 기기 범위 밖 카드 · 못 읽음 ·
+// 옛 서버) 빈 글이다 - 줄 수를 늘리지 않는다(카드 예산). 표시 전용이다(회수 손잡이 · 판정은 그대로).
+func holderEndTail(ends map[string]judge.EndView, session string) string {
+	e, ok := ends[session]
+	if !ok {
+		return ""
+	}
+	if line := judge.EndLine(e); line != "" {
+		return " · " + line
+	}
+	return ""
+}
+
+func boardCard(c service.SessionCard, now time.Time, pathLimit int, detail bool, asks, blocked []model.Judgment, endTail string) string {
 	v := c.View
 	mark := " "
 	switch {
@@ -984,7 +997,7 @@ func boardCard(c service.SessionCard, now time.Time, pathLimit int, detail bool,
 	// 줄고, boardCardFloor 가 예산을 이기는 갈래로 밀려 기본 출력이 상한을 넘는다
 	// (실측: 3줄로 늘렸더니 24세션 기본 보드가 1208토큰이 됐다).
 	lines := []string{
-		fmt.Sprintf("%s%s %s · %s", mark, ShortID(v.Session.ID), claims, act),
+		fmt.Sprintf("%s%s %s · %s%s", mark, ShortID(v.Session.ID), claims, act, endTail),
 		fmt.Sprintf("   %s · %s · %s · %s · %s · %s",
 			label, v.Session.HarnessLabel(), branch, state,
 			formatPaths(v.Paths, pathLimit), FormatSignals(v.Signals, now)),

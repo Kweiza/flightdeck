@@ -115,6 +115,9 @@ type ClaimHeldError struct {
 	// Takeable 은 이 거절을 받은 pick 이 창 증표를 실었고 넘겨받기 판정이 서는가다(표시 전용 - 처방에 `fd pick <id> --take` 한 줄을
 	// 덧붙인다, judge.TakeAdvice). 판정은 넘겨받기 경로(POST …/take)가 잠금 안에서 다시 한다.
 	Takeable bool
+	// End 는 쥔 카드의 대화의 끝 관측이다(표시 전용 - 응답 글에만 한 줄 덧붙인다, judge.EndLine). 요청 주체의 계정 · 기기 범위 밖 카드면 nil
+	// 이다(service.heldEndOf). 거절 · 처방(Guidance)은 이것과 무관하게 같다(D2 - 끝이 보여도 선점은 그대로다). Error() 에는 안 싣는다.
+	End *judge.EndView
 }
 
 func (e *ClaimHeldError) Error() string {
@@ -129,6 +132,11 @@ func (e *ClaimHeldError) Message() string {
 	m := fmt.Sprintf("항목 %s 는 세션 %s 가 쥐고 있다(%s부터). %s", e.ItemID, e.Holder, e.At.UTC().Format("2006-01-02 15:04Z"), e.Reason)
 	if note := judge.HeldWorktreeNote(e.HolderWorktree); note != "" {
 		m += " " + note
+	}
+	if e.End != nil {
+		if line := judge.EndLine(*e.End); line != "" {
+			m += " " + line + "."
+		}
 	}
 	return m
 }

@@ -752,6 +752,24 @@ test("진행 현황 · 선점 · 레인: 계정 묶음 · 세션 줄 · 선점 �
   assert.deepEqual(texts(panel(u.$("progress"), "레인"), ".empty.bad-text"), ["레인 - 못 읽었다(아래 「못 읽은 축」).", "쥐어진 자원 - 못 읽었다(아래 「못 읽은 축」)."]);
 });
 
+test("선점 · 회수: 쥔 대화의 끝 관측은 신호 줄 아래 보조 줄 하나, 칸이 없으면(남의 계정 카드 · 옛 서버) 줄이 없고 회수 단추는 그대로다", () => {
+  const sess = progV().claims[0].session;
+  const claim = (end) => Object.assign({ item: "k1", title: "선점 카드", holder: "s1", since: AGO10, session: sess, close_declared: { Done: 0, Dropped: 0 } },
+    end === undefined ? {} : { holder_end: end });
+  const endNotes = (b) => all(panel(b.$("progress"), "선점 · 회수"), ".prow > .note");
+  const ended = progress(progV({ claims: [claim({ how: "session_end", at: AGO10 })] }));
+  const n = endNotes(ended);
+  assert.equal(n.length, 1);
+  assert.equal(n[0].textContent, "쥔 대화는 10분 전에 끝났다고 보고됐다(SessionEnd) · 선점은 그대로다");
+  assert.equal(n[0].previousSibling.className, "line", "신호 줄 바로 아래다");
+  assert.equal(one(panel(ended.$("progress"), "선점 · 회수"), ".wbar button.wbtn").textContent, "회수");
+  const none = endNotes(progress(progV({ claims: [claim({ how: "none" })] })));
+  assert.deepEqual(none.map((e) => e.textContent), ["쥔 대화의 끝 보고 없음"]);
+  const unread = endNotes(progress(progV({ claims: [claim({ how: "unread" })] })));
+  assert.ok(unread[0].classList.contains("bad-text"));
+  assert.equal(endNotes(progress(progV({ claims: [claim()] }))).length, 0);
+});
+
 test("판단 줄(진행 판단 · 기록): 상태 칸 · 쓴 사람 · 정정됨 · 걸린 카드(이 프로젝트만 누름) · 「자세히」의 시각 · 표면 · 세션 · 판단 id", () => {
   const b = progress();
   const p = panel(b.$("progress"), "판단 · 기록");

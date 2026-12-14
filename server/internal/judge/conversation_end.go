@@ -137,3 +137,65 @@ func TakeIfEndClosed(f TakeFacts, elsewhereOpen, elsewhereSessionEnd int) string
 	}
 	return EndClosedNo
 }
+
+// 쥔 대화의 끝 관측을 보이는 자리(보드 카드 · 선점 거절 · 사람 회수 화면 - DESIGN 「끝은 표시다」)의 갈래 가운데 끝 갈래가 아닌 둘이다:
+// 그 대화의 최신 방문에 끝이 관측되지 않음 · 그 관측을 못 읽음(「없음」으로 접지 않는다).
+const (
+	EndNone   = "none"
+	EndUnread = "unread"
+)
+
+// EndView 는 쥔 대화의 끝 관측 한 칸이다(표시 전용 - 판정 재료가 아니다). How 는 끝 갈래(EndSessionEnd · EndProcessGone · EndWindowLeft) ·
+// EndNone · EndUnread 가운데 하나, At 은 끝 갈래일 때 그 관측의 시각(모르면 영값)이다.
+type EndView struct {
+	How string    `json:"how"`
+	At  time.Time `json:"at,omitzero"`
+}
+
+// EndViewOf 는 대화의 최신 방문 hv 의 끝 관측 칸이다(ConversationEnded - 최신 방문만, 먼저 적힌 것). 관측이 없으면 EndNone 이다. 순수 함수다.
+func EndViewOf(hv *Visit, leftAt time.Time, marks []VisitEnd) EndView {
+	if e, ok := ConversationEnded(hv, leftAt, marks); ok {
+		return EndView{How: e.How, At: e.At}
+	}
+	return EndView{How: EndNone}
+}
+
+// EndViewer 는 끝 관측을 볼 주체의 범위다: 기기 토큰이면 그 계정 · 그 기기(Machine), 화면 세션이면 그 계정의 기기 전부(AnyMachine - 사람은
+// 기기가 아니라 계정으로 들어온다). 그 밖 주체(공용 토큰 · 무인증 · 부트스트랩)는 영값이라 아무 카드도 못 본다.
+type EndViewer struct {
+	Account    string
+	Machine    string
+	AnyMachine bool
+}
+
+// Sees 는 주체 v 가 카드 c 를 쥔 대화의 끝 관측을 볼 수 있나다: 같은 계정이고, 기기 토큰이면 같은 기기다. 계정 · 기기를 넘는 「같은 주인」은
+// 없다 - 남의 계정 · 남의 기기 대화의 끝(그 기기의 관측)은 싣지도 읽지도 않는다(넘겨받기 거절 계측의 other_device 와 같은 원칙). 순수 함수다.
+func (v EndViewer) Sees(c OwnerCard) bool {
+	if v.Account == "" || c.Account != v.Account {
+		return false
+	}
+	return v.AnyMachine || (v.Machine != "" && c.Machine == v.Machine)
+}
+
+// endHowLabel 은 보고된 끝 갈래의 괄호 글이다.
+var endHowLabel = map[string]string{EndSessionEnd: "SessionEnd", EndProcessGone: "프로세스 사라짐"}
+
+// EndLine 은 끝 관측 칸 e 의 한 줄이다(CLI · MCP 의 보드 카드 · 선점 거절 · 넘겨받기 거절이 같이 쓴다 - 화면은 같은 갈래를 스크립트가 짓는다).
+// 끝이 관측됐어도 선점은 그대로라는 것을 함께 말한다(D2 - 회수 · 넘겨받기 판정은 바뀌지 않는다). 모르는 갈래는 빈 글이다. 순수 함수다.
+func EndLine(e EndView) string {
+	at := ""
+	if !e.At.IsZero() {
+		at = e.At.UTC().Format("2006-01-02 15:04Z") + "에 "
+	}
+	switch e.How {
+	case EndSessionEnd, EndProcessGone:
+		return "쥔 대화는 " + at + "끝났다고 보고됐다(" + endHowLabel[e.How] + ") · 선점은 그대로다"
+	case EndWindowLeft:
+		return "쥔 대화는 " + at + "그 창을 떠났다(같은 창에 다음 대화) · 선점은 그대로다"
+	case EndNone:
+		return "쥔 대화의 끝 보고 없음"
+	case EndUnread:
+		return "쥔 대화의 끝 관측을 못 읽었다"
+	}
+	return ""
+}

@@ -277,13 +277,13 @@ func TestReclaimCountsTheHolderEnd(t *testing.T) {
 		if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.h, SessionCC: "cc-h", ItemID: "t"}); err != nil {
 			t.Fatal(err)
 		}
-		if s, e := reclaim(t, f, "t", f.h); s != judge.SuccessorNo || e != holderEndNone {
+		if s, e := reclaim(t, f, "t", f.h); s != judge.SuccessorNo || e != judge.EndNone {
 			t.Fatalf("= %s %s", s, e)
 		}
 	})
 	t.Run("창 기록 없음", func(t *testing.T) {
 		f := takeFix{ownerSvc: newOwnerSvc(t)} // a1 이 x 를 쥐었다(창 없이 연 카드)
-		if s, e := reclaim(t, f, "x", f.a1); s != judge.SuccessorUnknown || e != holderEndNone {
+		if s, e := reclaim(t, f, "x", f.a1); s != judge.SuccessorUnknown || e != judge.EndNone {
 			t.Fatalf("= %s %s", s, e)
 		}
 	})

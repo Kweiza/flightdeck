@@ -78,6 +78,9 @@ type ProgressClaim struct {
 	Since         time.Time                  `json:"since"`
 	Session       board.ProgressSessionFacts `json:"session"`
 	CloseDeclared *model.CloseDeclaration    `json:"close_declared"`
+	// HolderEnd 는 쥔 대화의 끝 관측이다(표시 전용 - 회수 판정은 사람이 한다). 보는 계정의 카드일 때만 있고(judge.EndViewer.Sees), 못 읽었으면
+	// 없고 파생 실패(holder-end)가 남는다.
+	HolderEnd *judge.EndView `json:"holder_end,omitempty"`
 }
 
 // ProgressJob 은 미확인 결과(끝난 잡 중 확인 안 된 것) 한 줄이다 - Tier B(러너가 아직 없다).
@@ -175,6 +178,7 @@ func (s *Service) Progress(ctx context.Context, project string) (ProgressView, e
 	view.Footless = footless
 	view.People = board.ProgressTree(list, cards, accounts)
 	view.Claims = s.progressClaims(ctx, project, snap, facts)
+	s.attachHolderEnds(ctx, view.Claims, d)
 	if coord != nil {
 		// 조정 세션 줄의 사실은 진행 묶음과 한 벌이다(창 안이면 그 줄의 파생 · 최근 판단까지) - 따로 지으면 창 안 세션이 여기서만
 		// 「안 읽음(창 밖)」이 된다. 묶음에 없는 세션(창 밖 · 선점 없음)만 칸에서 짓는다.
@@ -417,6 +421,20 @@ func (s *Service) progressClaims(ctx context.Context, project string, snap store
 		return out[i].Item < out[j].Item
 	})
 	return out
+}
+
+// attachHolderEnds 는 선점 줄마다 쥔 대화의 끝 관측을 단다(holderEnds - 보는 주체의 범위 안 카드만, 첫째 축 「마지막 신호」 옆 보조 줄의 재료).
+func (s *Service) attachHolderEnds(ctx context.Context, claims []ProgressClaim, d *derive) {
+	holders := make([]string, 0, len(claims))
+	for _, c := range claims {
+		holders = append(holders, c.Holder)
+	}
+	ends := s.holderEnds(ctx, holders, d)
+	for i := range claims {
+		if e, ok := ends[claims[i].Holder]; ok {
+			claims[i].HolderEnd = &e
+		}
+	}
 }
 
 // progressCoordinator 는 프로젝트 몫의 조정 세션 줄이다: 프로젝트 몫에 지금 새로 맡길 일(ask)이 받을 계정마다 첫 칸(accountLadders - 빈 카드).

@@ -1841,6 +1841,27 @@ test("보낸 쪽 칩: 서버가 접은 상태 하나를 글 칩으로, 머리는
   assert.equal(P.sentHead(null), "");
 });
 
+test("쥔 대화 끝 관측: 갈래마다 한 줄, 칸 없음 · 모르는 갈래는 줄 없음, 끝이어도 선점은 그대로라고 말한다", () => {
+  const now = "2026-12-04T01:10:00Z", at = "2026-12-04T01:07:00Z";
+  assert.equal(P.holderEndText(null, now), null);
+  assert.equal(P.holderEndText(undefined, now), null);
+  assert.equal(P.holderEndText({ how: "zzz" }, now), null);
+  assert.deepEqual(J(P.holderEndText({ how: "session_end", at }, now)), { t: "쥔 대화는 3분 전에 끝났다고 보고됐다(SessionEnd) · 선점은 그대로다", bad: false });
+  assert.deepEqual(J(P.holderEndText({ how: "process_gone", at }, now)), { t: "쥔 대화는 3분 전에 끝났다고 보고됐다(프로세스 사라짐) · 선점은 그대로다", bad: false });
+  assert.deepEqual(J(P.holderEndText({ how: "session_end" }, now)), { t: "쥔 대화는 끝났다고 보고됐다(SessionEnd) · 선점은 그대로다", bad: false });
+  const left = ["win", "dow_left"].join("");
+  assert.deepEqual(J(P.holderEndText({ how: left, at }, now)), { t: "쥔 대화는 3분 전에 그 창을 떠났다(같은 창에 다음 대화) · 선점은 그대로다", bad: false });
+  assert.deepEqual(J(P.holderEndText({ how: left }, now)), { t: "쥔 대화는 그 창을 떠났다(같은 창에 다음 대화) · 선점은 그대로다", bad: false });
+  assert.deepEqual(J(P.holderEndText({ how: "none" }, now)), { t: "쥔 대화의 끝 보고 없음", bad: false });
+  assert.deepEqual(J(P.holderEndText({ how: "unread" }, now)), { t: "쥔 대화의 끝 관측을 못 읽었다", bad: true });
+  // 영어 화면은 같은 갈래의 영어 글이다(한글이 남지 않는다).
+  assert.equal(J(E.holderEndText({ how: "session_end", at }, now)).t, "The holding conversation was reported ended 3m ago (SessionEnd) · the claim stays");
+  assert.equal(J(E.holderEndText({ how: "process_gone" }, now)).t, "The holding conversation was reported ended (process gone) · the claim stays");
+  assert.equal(J(E.holderEndText({ how: left, at }, now)).t, "The holding conversation left its window 3m ago (a next conversation in the same window) · the claim stays");
+  assert.equal(J(E.holderEndText({ how: "none" }, now)).t, "No end report for the holding conversation");
+  assert.equal(J(E.holderEndText({ how: "unread" }, now)).t, "Could not read the holding conversation's end observation");
+});
+
 test("종료 선언: 못 읽음과 0건을 가르고, 수는 하한으로 말한다", () => {
   const now = "2026-12-04T01:10:00Z";
   assert.match(P.closeDeclText(null, now), /못 읽음/);

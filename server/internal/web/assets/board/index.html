@@ -2067,6 +2067,24 @@ var FDPure = (function () {
     if (!sent || (!sent.unread && !sent.waiting)) return "";
     return "보낸 알림: 안 읽힘 " + (sent.unread || 0) + "장 · 전달 대기 " + (sent.waiting || 0) + "장" + (sent.clipped ? " (최근 것만 셈)" : "");
   }
+  // holderEndText 는 선점 줄(사람 회수 화면)의 쥔 대화 끝 관측 보조 줄 {t, bad} 다 - 서버 judge.EndLine 과 같은 갈래다(최신 방문만 · 표시 전용, 끝이
+  // 보여도 선점은 그대로고 회수 판정은 사람이 한다). 칸이 없으면(보는 계정 밖 카드 · 못 읽음 · 옛 서버) null 이다. 모르는 갈래도 null 이다.
+  // END_LEFT 는 창 떠남 갈래(서버 judge.EndWindowLeft)다 - 순수 덩이는 문서 전역 이름과 같은 창 낱말을 글자 그대로 못 쓰므로 이어 붙인다.
+  var END_HOW = { session_end: "SessionEnd", process_gone: "프로세스 사라짐" }, END_LEFT = ["win", "dow_left"].join("");
+  function holderEndText(e, now) {
+    if (!e) return null;
+    var at = e.at ? ago(e.at, now) : "", t;
+    switch (e.how) {
+      case "session_end": case "process_gone":
+        t = at ? "쥔 대화는 {at}에 끝났다고 보고됐다({how}) · 선점은 그대로다" : "쥔 대화는 끝났다고 보고됐다({how}) · 선점은 그대로다";
+        return { t: t.replace("{at}", at).replace("{how}", END_HOW[e.how]), bad: false };
+      case "none": return { t: "쥔 대화의 끝 보고 없음", bad: false };
+      case "unread": return { t: "쥔 대화의 끝 관측을 못 읽었다", bad: true };
+    }
+    if (e.how !== END_LEFT) return null;
+    t = at ? "쥔 대화는 {at}에 그 창을 떠났다(같은 창에 다음 대화) · 선점은 그대로다" : "쥔 대화는 그 창을 떠났다(같은 창에 다음 대화) · 선점은 그대로다";
+    return { t: t.replace("{at}", at), bad: false };
+  }
   function closeDeclText(d, now) {
     if (!d) return "종료 선언 " + UNKNOWN + "(못 읽음)";
     var n = closeDeclCount(d);
@@ -3875,7 +3893,7 @@ var FDPure = (function () {
            parentDoneText: parentDoneText, familyOpen: familyOpen, branchFilterOff: branchFilterOff, branchState: branchState, coordGroups: coordGroups, coordAt: coordAt,
            keyFor: keyFor, settleSent: settleSent, tileLive: tileLive, dashUiCarry: dashUiCarry, outsideLine: outsideLine, chartWhy: chartWhy,
            DASH_EVENT_GAP: DASH_EVENT_GAP,
-           observeText: observeText, signalText: signalText, closeDeclText: closeDeclText,
+           observeText: observeText, signalText: signalText, closeDeclText: closeDeclText, holderEndText: holderEndText,
            PREVIEW_WHY: PREVIEW_WHY, mountOfPath: mountOfPath, cookieScopeOf: cookieScopeOf, cookiePathMatch: cookiePathMatch, previewPlan: previewPlan, previewNotes: previewNotes, previewHint: previewHint,
            previewMissingText: previewMissingText, quickLinks: quickLinks, dayAt: dayAt,
            decisionFilter: decisionFilter, decisionParams: decisionParams, decisionFolded: decisionFolded, decisionUnfolded: decisionUnfolded, decisionCheck: decisionCheck,
@@ -5183,10 +5201,11 @@ var FDPure = (function () {
     add(box, panelEl("진행 현황", null, people));
 
     add(box, panelEl("선점 · 회수", v.claims.length, v.claims.length ? v.claims.map(function (c) {
-      var decl = P.closeDeclText(c.close_declared, now);
+      var decl = P.closeDeclText(c.close_declared, now), end = P.holderEndText(c.holder_end, now);
       return el("div", "prow", [cardLine(project, c.item, c.title),
         el("div", "line", [el("span", "mono", sessName(c.session)), stateChip(c.session), el("span", "", "선점 " + P.ago(c.since, now))]
           .concat(signalEls(c.session, now), P.observeText(c.session).map(function (o) { return el("span", o.bad ? "bad-text" : "", o.t); }))),
+        end ? el("div", end.bad ? "note bad-text" : "note", end.t) : null,
         decl ? el("div", "warn", decl) : null,
         recoverEl(P.claimTarget(project, c), "회수")]);
     }) : emptyLine("살아 있는 선점이 없다.")));

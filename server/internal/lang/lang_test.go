@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 )
@@ -223,6 +224,20 @@ func TestReclaimLineCarriersTranslateWithoutHangul(t *testing.T) {
 	} {
 		if got := English.Text(s); HasHangul(got) {
 			t.Errorf("영어에 한글이 남았다: %q", got)
+		}
+	}
+}
+
+// ★ 쥔 대화의 끝 관측 한 줄(judge.EndLine)은 갈래마다 영어로 한글 없이 옮겨진다 - 보드 카드 꼬리로 붙어도(앞 글 뒤 " · ") 같다.
+func TestHolderEndLinesTranslateWithoutHangul(t *testing.T) {
+	at := time.Date(2026, 12, 1, 3, 4, 0, 0, time.UTC)
+	for _, e := range []judge.EndView{{How: judge.EndSessionEnd, At: at}, {How: judge.EndProcessGone, At: at}, {How: judge.EndWindowLeft, At: at},
+		{How: judge.EndSessionEnd}, {How: judge.EndProcessGone}, {How: judge.EndWindowLeft}, {How: judge.EndNone}, {How: judge.EndUnread}} {
+		line := judge.EndLine(e)
+		for _, s := range []string{line, "s1 x · activity 3m · " + line} {
+			if got := English.Text(s); HasHangul(got) || !strings.Contains(got, "holding conversation") {
+				t.Errorf("%+v: 영어 = %q", e, got)
+			}
 		}
 	}
 }

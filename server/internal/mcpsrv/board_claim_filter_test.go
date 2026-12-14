@@ -147,3 +147,41 @@ func mustMiss(t *testing.T, got, bad, why string) {
 		t.Fatalf("출력에 %q 가 있다 — %s\n%s", bad, why, got)
 	}
 }
+
+// 선점 줄(카드 머리줄 · 창 밖 선점 줄)은 쥔 대화의 끝 관측 칸(BoardView.HolderEnds)이 있을 때만 그 한 줄을 꼬리로 단다 - 줄 수는 그대로고, 칸이
+// 없는 카드(보는 주체의 계정 · 기기 범위 밖 · 옛 서버)는 아무 말도 안 붙는다. 끝이 보여도 회수 안내는 그대로다.
+func TestRenderBoardCarriesTheHolderEnd(t *testing.T) {
+	now := time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
+	ended := judge.EndView{How: judge.EndSessionEnd, At: now.Add(-time.Hour)}
+	v := service.BoardView{
+		At: now, Window: 2 * time.Hour,
+		Sessions: []service.SessionCard{
+			{View: model.SessionView{Session: model.Session{ID: "01ENDED"}, Claims: []string{"it-a"}}},
+			{View: model.SessionView{Session: model.Session{ID: "01NOREP"}, Claims: []string{"it-b"}}},
+			{View: model.SessionView{Session: model.Session{ID: "01OTHER"}, Claims: []string{"it-c"}}},
+		},
+		OutsideClaims: []model.SessionView{{Session: model.Session{ID: "01STUCK"}, Claims: []string{"it-stuck"}}},
+		HolderEnds: map[string]judge.EndView{"01ENDED": ended, "01NOREP": {How: judge.EndNone},
+			"01STUCK": {How: judge.EndWindowLeft, At: now.Add(-2 * time.Hour)}},
+	}
+	got := RenderBoard(v, BoardRenderOptions{Now: now, Detail: true})
+	lineOf := func(id string) string {
+		for _, l := range strings.Split(got, "\n") {
+			if strings.Contains(l, id) {
+				return l
+			}
+		}
+		t.Fatalf("%s 줄이 없다:\n%s", id, got)
+		return ""
+	}
+	mustHave(t, lineOf("01ENDED"), " · "+judge.EndLine(ended), "끝 보고가 카드 머리줄에 없다")
+	mustHave(t, lineOf("01NOREP"), " · 쥔 대화의 끝 보고 없음", "끝 보고 없음이 카드 머리줄에 없다")
+	mustMiss(t, lineOf("01OTHER"), "쥔 대화", "칸 없는 카드에 끝 관측이 붙었다")
+	mustHave(t, lineOf("01STUCK"), "그 창을 떠났다", "창 밖 선점 줄에 끝 관측이 없다")
+	mustHave(t, got, "fd claim release", "끝이 보여도 회수 안내는 그대로다")
+	plain := v
+	plain.HolderEnds = nil
+	if a, b := strings.Count(got, "\n"), strings.Count(RenderBoard(plain, BoardRenderOptions{Now: now, Detail: true}), "\n"); a != b {
+		t.Fatalf("끝 관측이 줄 수를 바꿨다: %d != %d", a, b)
+	}
+}

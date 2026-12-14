@@ -635,9 +635,17 @@ func (s *Service) claimUnderLock(ctx context.Context, t *store.Tx, proj model.Pr
 	t.LogEvent("item.claim", proj.ID, in.SessionID, claimEv)
 	c, err := t.ClaimItemAs(proj.ID, fresh.ID, in.SessionID, in.SessionCC, now)
 	if err != nil {
-		// 남의 선점(도메인 오류 - 문장 실패가 아니다)일 때만 넘겨받기 한 줄을 잰다. 그 밖의 오류는 그대로 되감는다.
+		// 남의 선점(도메인 오류 - 문장 실패가 아니다)일 때만 쥔 대화의 끝 관측과 넘겨받기 한 줄을 잰다(둘 다 표시 전용 - 거절 · 처방은
+		// 그대로다). 같은 대화의 다른 카드 · 이 카드 자신이 쥔 거절은 쥔 대화가 이 대화라 끝 관측을 안 싣는다. 그 밖의 오류는 그대로 되감는다.
 		var held *store.ClaimHeldError
 		if errors.As(err, &held) {
+			if !held.Sibling && !held.SameCard && !held.Undisclosed {
+				end, eerr := s.heldEndOf(ctx, t, held.Holder)
+				if eerr != nil {
+					return eerr
+				}
+				held.End = end
+			}
 			return s.markTakeable(ctx, t, in, held)
 		}
 		return err
