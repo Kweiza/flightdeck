@@ -198,7 +198,7 @@ func (b *mcpBackend) OpenSession(ctx context.Context, in service.OpenSessionInpu
 		Project: in.Project, ProjectPath: in.ProjectPath, DefaultBranch: in.DefaultBranch,
 		MachineID: in.MachineID, Hostname: in.Hostname, Worktree: in.Worktree,
 		CCSessionID: in.CCSessionID, Label: in.Label, Harness: in.Harness,
-	})
+	}, nil)
 	if err != nil {
 		if Unreachable(err, 0) {
 			// openSession 은 미도달이면 **이미 캐시를 봤다.** 여기 온 것은 그것도 없었다는 뜻이라

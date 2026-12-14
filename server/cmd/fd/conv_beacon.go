@@ -39,10 +39,15 @@ const (
 	sessionStartTail        = 1 * time.Second
 )
 
-// pastAsksBudgetAt 은 훅이 elapsed 만큼 돈 뒤의 역조회 기한이다: pastAsksBudget 과 훅의 남은 몫(기한 - 끝 몫 - 지난 시간) 가운데 짧은 것,
-// 남은 몫이 없으면 0(부르지 않는다). 순수 함수다.
+// hookBudgetAt 은 SessionStart 훅이 elapsed 만큼 돈 뒤 상한 limit 인 하위 일의 기한이다: limit 와 훅의 남은 몫(기한 - 끝 몫 - 지난 시간)
+// 가운데 짧은 것, 남은 몫이 없으면 0(하지 않는다). 순수 함수다.
+func hookBudgetAt(limit, elapsed time.Duration) time.Duration {
+	return max(0, min(limit, sessionStartHookTimeout-sessionStartTail-elapsed))
+}
+
+// pastAsksBudgetAt 은 훅이 elapsed 만큼 돈 뒤의 역조회 기한이다(hookBudgetAt - 상한 pastAsksBudget).
 func pastAsksBudgetAt(elapsed time.Duration) time.Duration {
-	return max(0, min(pastAsksBudget, sessionStartHookTimeout-sessionStartTail-elapsed))
+	return hookBudgetAt(pastAsksBudget, elapsed)
 }
 
 // convBeaconEvent 는 그 훅 이름이 대화 비콘을 고치는가다(session-start 는 고치기 전 값을 읽어야 해서 그 훅이 직접 부른다).
@@ -180,10 +185,11 @@ func (a *App) mcpConversation(ppid int) convFollow {
 	}
 }
 
-// pruneConvBeacons 는 이 기계의 끝난 창 비콘을 걷는다: 그 pid 의 지금 시작 시각을 읽었는데 비콘의 것과 다르거나(pid 가 다른 프로세스로
-// 다시 쓰였다), 못 읽었고 그 pid 의 프로세스가 없으면(ESRCH - processGone) 지운다. 시작 시각을 잠깐 못 읽은 산 창(권한 · 일시 오류)은
-// 둔다. 남의 기계 비콘(공유 홈 - 파일 이름 머리로 거르고 상한에 세지 않는다)과 못 읽는 파일(쓰는 중일 수 있다)은 안 건드린다. 시작 시각을
-// 못 읽는 플랫폼이면 아무것도 안 지운다(그 플랫폼은 비콘을 쓰지도 않는다). SessionStart 만 부른다(창 비콘 가지치기와 같은 자리).
+// pruneConvBeacons 는 이 기계의 끝난 창 파일(대화 비콘 · 창 증표 - convWindowDirs)을 걷는다: 그 pid 의 지금 시작 시각을 읽었는데 파일의 것과
+// 다르거나(pid 가 다른 프로세스로 다시 쓰였다), 못 읽었고 그 pid 의 프로세스가 없으면(ESRCH - processGone) 그 창의 파일을 함께 지운다
+// (retireConvWindow). 시작 시각을 잠깐 못 읽은 산 창(권한 · 일시 오류)은 둔다. 남의 기계 파일(공유 홈 - 파일 이름 머리로 거르고 상한에 세지
+// 않는다)과 못 읽는 파일(쓰는 중일 수 있다)은 안 건드린다. 시작 시각을 못 읽는 플랫폼이면 아무것도 안 지운다(그 플랫폼은 그 파일들을 쓰지도
+// 않는다). SessionStart 만 부른다(창 비콘 가지치기와 같은 자리). 상한(convPruneMax)은 폴더마다 센다.
 func (a *App) pruneConvBeacons() {
 	if strings.TrimSpace(a.machine) == "" {
 		return
@@ -191,44 +197,55 @@ func (a *App) pruneConvBeacons() {
 	if _, err := convLaunchedOf(os.Getpid()); errors.Is(err, window.ErrUnsupported) {
 		return
 	}
-	d, err := a.openConvs()
-	if err != nil {
-		return
-	}
-	defer d.close()
-	names, err := d.names()
-	if err != nil {
-		return
-	}
-	mine, seen := window.MachineFilePrefix(a.machine), 0
-	for _, name := range names {
-		if !strings.HasSuffix(name, ".json") || !strings.HasPrefix(name, mine) {
-			continue
-		}
-		if seen++; seen > convPruneMax {
-			break
-		}
-		raw, err := d.read(name, convFileMax)
+	root, mine := agentRoot(a.env, homeDir(a.env)), window.MachineFilePrefix(a.machine)
+	dead := map[string]window.Key{}
+	for _, src := range convWindowDirs {
+		d, err := openPrivDirExisting(root, src.name)
 		if err != nil {
 			continue
 		}
-		var b window.ConvBeacon
-		if json.Unmarshal(raw, &b) != nil || b.MachineID != a.machine || b.Key().FileName() != name {
+		names, err := d.names()
+		if err != nil {
+			d.close()
 			continue
 		}
-		if convBeaconDead(b) {
-			_ = d.remove(name)
+		seen := 0
+		for _, name := range names {
+			if !strings.HasSuffix(name, ".json") || !strings.HasPrefix(name, mine) {
+				continue
+			}
+			if seen++; seen > convPruneMax {
+				break
+			}
+			if _, done := dead[name]; done {
+				continue
+			}
+			raw, err := d.read(name, convFileMax)
+			if err != nil {
+				continue
+			}
+			k, ok := src.key(raw)
+			if !ok || k.MachineID != a.machine || k.FileName() != name {
+				continue
+			}
+			if convWindowDead(k) {
+				dead[name] = k
+			}
 		}
+		d.close()
+	}
+	for _, k := range dead {
+		a.retireConvWindow(k)
 	}
 }
 
-// convBeaconDead 는 비콘 b 의 창이 끝났나다: 그 pid 의 시작 시각을 읽었고 다르거나, 못 읽었고 그 프로세스가 없을 때.
-func convBeaconDead(b window.ConvBeacon) bool {
-	now, err := convLaunchedOf(b.ClaudePID)
+// convWindowDead 는 좌표 k 의 창이 끝났나다: 그 pid 의 시작 시각을 읽었고 다르거나, 못 읽었고 그 프로세스가 없을 때.
+func convWindowDead(k window.Key) bool {
+	now, err := convLaunchedOf(k.ClaudePID)
 	if err != nil {
-		return processGone(b.ClaudePID)
+		return processGone(k.ClaudePID)
 	}
-	return now != b.ClaudeStarted
+	return now != k.Started
 }
 
 // convLaunchedOf 는 가지치기가 쓰는 프로세스 시작 시각 읽기다(window.LaunchedOf). 시험이 바꿔 끼운다(일시 실패).

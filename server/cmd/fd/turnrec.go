@@ -439,8 +439,7 @@ var turnWindowOf = func(a *App) string {
 	if pid <= 0 {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(strconv.Itoa(pid) + "\x00" + started))
-	return "w" + hex.EncodeToString(sum[:])[:16]
+	return windowIDOf(pid, started)
 }
 
 // turnOff 는 그 대화에서 기능(chat)이 꺼져 있나다(서버 403 - 정산이 적는다). 끈 지 turnOffTTL 이 지났으면 꺼짐이 아니다

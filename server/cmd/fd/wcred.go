@@ -1,0 +1,248 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/window"
+)
+
+// 창 증표 파일 - 서버가 이 창(하네스 프로세스)의 첫 띄움에 발급한 증표(fdw_)와 그 증표로 증명한 이 창의 방문 순번(DESIGN 「창 증표와 방문」).
+// <상태>/wcred/<기계>-<하네스 pid>-<시작 시각>.json   wcredFile - 대화 비콘(convs/)과 같은 좌표 · 같은 이름 규칙
+//
+// ★ 대화 비콘 파일에 칸을 더하지 않는다. 옛 판 훅이 그 파일을 다시 쓰면 모르는 칸이 사라진다 - 새 자료는 옛 판이 안 쓰는 별도 파일이다.
+// ★ 쓰는 곳은 SessionStart 훅 하나이고 서버에서 **새로 받은** 응답으로만 쓴다(캐시 갈래는 안 쓴다). 응답 캐시에는 증표를 지운 뒤 넣는다
+//   (sessionCacheBody) - 원값은 이 파일 밖 어디에도(캐시 · 로그 · 오류 · 아웃박스 · 파일 이름) 남지 않는다.
+// ★ 읽는 것은 이 창 좌표의 파일 하나다. 내용의 좌표 · 창 식별이 이 창과 다르면(남의 창 · 손상) 안 읽은 것으로 본다. 증표는 발급한 서버와
+//   토큰(scope)이 같을 때만 싣는다 - 다른 서버 · 다른 토큰의 요청에 이 비밀을 실어 보내지 않는다.
+// ★ 끝난 창의 이 파일과 대화 비콘은 한 함수(retireConvWindow)가 함께 지운다.
+
+const (
+	wcredDirName = "wcred"
+	wcredV       = 1
+	wcredFileMax = 4 << 10
+	// wcredVisitsMax 는 파일에 두는 이 창의 방문 수 상한이다(최근 것만).
+	wcredVisitsMax = 8
+	// wcredLockBudget 은 증표 파일의 읽고-고쳐-쓰기가 폴더 잠금을 기다리는 상한이다.
+	wcredLockBudget = 500 * time.Millisecond
+	// sessionRetryBudget 은 창 식별을 실은 세션 열기의 결과를 모를 때(보낸 뒤 응답을 잃음) 같은 키로 한 번 더 묻는 기한의 상한이다.
+	// 훅의 남은 몫이 더 짧으면 그것이다(hookBudgetAt).
+	sessionRetryBudget = 2 * time.Second
+)
+
+// wcredFile 은 창 증표 파일 하나다. 좌표 칸은 파일 이름과 같은 값이어야 읽힌 것이다.
+type wcredFile struct {
+	V             int    `json:"v"`
+	MachineID     string `json:"machine_id"`
+	ClaudePID     int    `json:"claude_pid"`
+	ClaudeStarted string `json:"claude_started"`
+	Window        string `json:"window"`
+	// Scope 는 증표를 발급한 서버와 그때의 토큰의 지문이다(credScope - 원값이 아니다).
+	Scope  string       `json:"scope"`
+	Cred   string       `json:"cred"`
+	Visits []wcredVisit `json:"visits,omitempty"`
+}
+
+// wcredVisit 는 이 창에서 증명한 방문 하나다(대화 cc 와 서버의 방문 순번).
+type wcredVisit struct {
+	CC    string `json:"cc"`
+	Visit int64  `json:"visit"`
+}
+
+// Key 는 이 파일이 주장하는 창 좌표다.
+func (f wcredFile) Key() window.Key {
+	return window.Key{MachineID: f.MachineID, ClaudePID: f.ClaudePID, Started: f.ClaudeStarted}
+}
+
+// windowIDOf 는 하네스 pid 와 그 프로세스 시작 시각의 창 식별이다("w" + 16진 16자 - 서버의 정규형 judge.WindowIDShape). 채팅 답의 창
+// 식별(turnWindowOf)과 세션 열기의 창 식별이 이 하나로 짓는다.
+func windowIDOf(pid int, started string) string {
+	sum := sha256.Sum256([]byte(strconv.Itoa(pid) + "\x00" + started))
+	return "w" + hex.EncodeToString(sum[:])[:16]
+}
+
+// credScope 는 증표가 묶인 서버(origin)와 토큰의 지문이다. 순수 함수다. 원값을 남기지 않으려고 해시의 앞 몫만 쓴다.
+func credScope(url, token string) string {
+	origin, ok := OriginOf(url)
+	if !ok {
+		origin = url
+	}
+	sum := sha256.Sum256([]byte(origin + "\x00" + token))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// credScope 는 이 App 의 지금 서버 · 토큰의 증표 범위다.
+func (a *App) credScope() string { return credScope(a.cli.URL, a.cli.Token) }
+
+// readWcred 는 좌표 k 의 증표 파일을 읽는다. found 는 파일이 있었나, ok 는 이 창의 파일로 읽혔나다(판 · 꼴 · 좌표 · 창 식별이 맞음).
+// 폴더가 없으면 둘 다 거짓이다.
+func (a *App) readWcred(k window.Key) (f wcredFile, found, ok bool) {
+	d, err := openPrivDirExisting(agentRoot(a.env, homeDir(a.env)), wcredDirName)
+	if err != nil {
+		return wcredFile{}, !errors.Is(err, os.ErrNotExist), false
+	}
+	defer d.close()
+	return readWcredAt(d, k)
+}
+
+func readWcredAt(d *privDir, k window.Key) (f wcredFile, found, ok bool) {
+	raw, err := d.read(k.FileName(), wcredFileMax)
+	if err != nil {
+		return wcredFile{}, !errors.Is(err, os.ErrNotExist), false
+	}
+	if json.Unmarshal(raw, &f) != nil || f.V != wcredV || f.Key() != k || f.Window != windowIDOf(k.ClaudePID, k.Started) {
+		return wcredFile{}, true, false
+	}
+	return f, true, true
+}
+
+// windowProof 는 좌표 k 의 창이 세션 열기에 실을 창 식별과 증표다.
+//   - 좌표가 반쪽: 둘 다 빈 글(창을 못 가렸다 - 서버는 증명 안 된 방문으로 적는다).
+//   - 증표 파일 없음: 창 식별만(첫 띄움 - 서버는 창 행이 없으면 발급하고, 있으면 그 창을 폐기한다).
+//   - 파일은 있는데 못 읽음 · 다른 판 · 이 창의 것이 아님: 둘 다 빈 글. 이 기기의 일시 읽기 실패 · 새 판 파일로 서버의 창을 폐기하지 않는다.
+//   - 다른 서버 · 다른 토큰이 발급한 증표: 창 식별만(그 비밀을 이 요청에 싣지 않는다).
+//
+// ★ 앞 띄움이 증표를 받지 못했어도(응답을 잃음) 다음 띄움은 창 식별을 싣는다(작음 3 검토). 서버가 그 앞 열기를 반영하지 못했으면 이번에
+// 새로 발급받고, 반영했으면 이 창이 폐기된다 - 창 식별을 빼도 이 기기가 모르는 증표로는 그 창을 다시 증명할 길이 없어 얻는 것이 없고, 더
+// 흔한 앞 갈래(서버에 안 닿음)에서 창을 잃는다. 응답을 잃은 바로 그 열기는 같은 키로 한 번 더 물어(openSession(retry)) 서버의 재생으로 같은
+// 증표를 받는다.
+func (a *App) windowProof(k window.Key) (win, cred string) {
+	if !k.Valid() {
+		return "", ""
+	}
+	win = windowIDOf(k.ClaudePID, k.Started)
+	f, found, ok := a.readWcred(k)
+	switch {
+	case !found:
+		return win, ""
+	case !ok:
+		return "", ""
+	case f.Scope != a.credScope():
+		return win, ""
+	}
+	return win, f.Cred
+}
+
+// nextWcred 는 앞 파일 prev(ok 가 거짓이면 없음 · 못 읽음)에 세션 열기 응답의 증표 cred · 방문 visit(대화 cc)을 얹은 새 파일과 쓸
+// 것이 있나다. 순수 함수다.
+//   - 새 증표: 그것으로 바꾼다. 앞 증표와 다르면(그 창 행이 서버에서 새로 섰다 - 내림 왕복 · 정리) 방문 목록을 비운다. 옛 방문 번호가
+//     새 창의 번호와 섞이지 않는다(순번 바닥과 겹치는 두 번째 겹).
+//   - 증표 없는 응답: 이 범위의 증표를 이미 들고 있을 때만 방문을 더한다(모르는 증표의 방문은 쓸 데가 없다).
+//   - 방문: 마지막 것과 같으면(compact · 같은 대화 재개) 그대로, 아니면 더하고 최근 wcredVisitsMax 개만 둔다.
+func nextWcred(prev wcredFile, ok bool, k window.Key, scope, cred, cc string, visit int64) (wcredFile, bool) {
+	next := prev
+	switch {
+	case cred != "":
+		if !ok || prev.Cred != cred || prev.Scope != scope {
+			next = wcredFile{V: wcredV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started,
+				Window: windowIDOf(k.ClaudePID, k.Started), Scope: scope, Cred: cred}
+		}
+	case !ok || prev.Cred == "" || prev.Scope != scope:
+		return prev, false
+	}
+	if visit > 0 && cc != "" {
+		v := wcredVisit{CC: cc, Visit: visit}
+		if n := len(next.Visits); n == 0 || next.Visits[n-1] != v {
+			next.Visits = append(slices.Clone(next.Visits), v)
+			if len(next.Visits) > wcredVisitsMax {
+				next.Visits = next.Visits[len(next.Visits)-wcredVisitsMax:]
+			}
+		}
+	}
+	if ok && next.Cred == prev.Cred && next.Scope == prev.Scope && slices.Equal(next.Visits, prev.Visits) {
+		return prev, false
+	}
+	return next, true
+}
+
+// keepWindowCred 는 서버에서 **새로 받은** 세션 열기 응답 res 의 증표 · 방문을 좌표 k 의 증표 파일에 적는다(대화 cc). 폴더 잠금 아래
+// 다시 읽고-고쳐-쓴다. 실패는 로그(Debug)만이다 - 세션을 막지 않는다(그 창은 다음 띄움에서 증명에 실패해 닫힌 쪽이 된다). 로그에는
+// 증표를 싣지 않는다.
+func (a *App) keepWindowCred(k window.Key, scope, cc string, res service.SessionResult) {
+	if !k.Valid() || (res.WindowCred == "" && res.Visit == 0) {
+		return
+	}
+	d, err := openPrivDir(agentRoot(a.env, homeDir(a.env)), wcredDirName)
+	if err != nil {
+		a.log.Debug("창 증표 폴더를 못 열었다", "reason", "dir_failed")
+		return
+	}
+	defer d.close()
+	err = withDirLock(d, wcredLockBudget, func() error {
+		prev, _, ok := readWcredAt(d, k)
+		next, write := nextWcred(prev, ok, k, scope, res.WindowCred, cc, res.Visit)
+		if !write {
+			return nil
+		}
+		buf, err := json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		return d.writeAtomic(k.FileName(), buf)
+	})
+	if err != nil {
+		a.log.Debug("창 증표 파일을 못 적었다", "reason", "write_failed")
+	}
+}
+
+// sessionCacheBody 는 세션 열기 응답 raw 에서 창 증표(window_cred)를 뺀 캐시 본문이다. 증표 칸이 없으면 raw 그대로다. 못 풀면 nil 이다
+// (캐시하지 않는다 - 증표가 든 본문을 캐시 파일에 남기지 않는다). 순수 함수다.
+func sessionCacheBody(raw []byte) []byte {
+	if !bytes.Contains(raw, []byte(`"window_cred"`)) {
+		return raw
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	delete(m, "window_cred")
+	out, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+// convWindowDirs 는 창 좌표 이름(window.Key.FileName)으로 창마다 파일을 두는 폴더와 그 내용에서 좌표를 읽는 법이다. 끝난 창의 파일은
+// retireConvWindow 가 모두 함께 지운다.
+var convWindowDirs = []struct {
+	name string
+	key  func(raw []byte) (window.Key, bool)
+}{
+	{convsDirName, func(raw []byte) (window.Key, bool) {
+		var b window.ConvBeacon
+		err := json.Unmarshal(raw, &b)
+		return b.Key(), err == nil
+	}},
+	{wcredDirName, func(raw []byte) (window.Key, bool) {
+		var f wcredFile
+		err := json.Unmarshal(raw, &f)
+		return f.Key(), err == nil
+	}},
+}
+
+// retireConvWindow 는 끝난 창 k 의 파일(대화 비콘 · 창 증표)을 지운다 - 창 파일 지우기의 한 자리다. 없는 폴더 · 파일은 건너뛴다.
+func (a *App) retireConvWindow(k window.Key) {
+	if !k.Valid() {
+		return
+	}
+	root := agentRoot(a.env, homeDir(a.env))
+	for _, src := range convWindowDirs {
+		d, err := openPrivDirExisting(root, src.name)
+		if err != nil {
+			continue
+		}
+		if err := d.remove(k.FileName()); err != nil {
+			a.log.Debug("끝난 창 파일을 못 지웠다", "dir", src.name, "error", err.Error())
+		}
+		d.close()
+	}
+}

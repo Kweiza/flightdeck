@@ -51,6 +51,10 @@ type openReq struct {
 	// 아니라 fd agent 가 올린 기기 세션 관측이다. SessionStart 훅만 싣는다. 옛 서버는 모르는 칸을 버린다.
 	LaunchRel *string `json:"launch_rel,omitempty"`
 	Attended  *bool   `json:"attended,omitempty"`
+	// Window · WindowCred 는 이 창(하네스 프로세스)의 식별과 그 창의 증표 파일에 든 증표다(wcred.go - windowProof). 띄움 관측(Attended)을
+	// 싣는 SessionStart 훅만 싣는다. 옛 서버는 모르는 칸을 버린다(증표를 안 내니 파일도 안 생긴다).
+	Window     string `json:"window,omitempty"`
+	WindowCred string `json:"window_cred,omitempty"`
 }
 
 type beatReq struct {

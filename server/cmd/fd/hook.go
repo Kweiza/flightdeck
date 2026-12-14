@@ -388,7 +388,17 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	req := a.sessionReq(cc, "")
 	obs := a.launchObservation(ctx)
 	req.LaunchRel, req.Attended = obs.Rel, obs.Attended
-	res, stale, err := a.openSession(ctx, req)
+	// 띄움 관측을 실은 열기에만 이 창의 식별과 증표를 싣는다(wcred.go - 서버는 그 열기에서만 창 · 방문을 적는다). 창 좌표는 대화 비콘과
+	// 같은 한 번의 잼(convKey)이다. 증표 범위(서버 · 토큰)는 요청 전에 잰 값으로 파일에 적는다.
+	credScope := a.credScope()
+	if req.Attended != nil {
+		req.Window, req.WindowCred = a.windowProof(convKey)
+	}
+	res, stale, err := a.openSession(ctx, req, func() time.Duration { return hookBudgetAt(sessionRetryBudget, a.now().Sub(hookBegan)) })
+	// 서버에서 새로 받은 응답만 증표 파일에 적는다 - 캐시(stale)에는 증표가 없고 그 방문 번호는 지금 것이 아니다.
+	if err == nil && !stale && req.Window != "" {
+		a.keepWindowCred(convKey, credScope, cc, res)
+	}
 	if err != nil {
 		a.log.Error("훅에서 세션 열기 실패", "mode", "session-start", "error", err.Error())
 		if reachable {

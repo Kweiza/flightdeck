@@ -361,7 +361,7 @@ const sessionCachePath = "/local/session"
 // stale=true 로 온 결과의 세션 id 는 지금 서버에 없을 수도 있다 — 그래서 그 사실을
 // 호출부가 배너로 나른다. 조용히 쓰면 "등록됐다"는 거짓이 화면에 남는다.
 func (a *App) OpenSession(ctx context.Context, ccSession, label string) (res service.SessionResult, stale bool, err error) {
-	return a.openSession(ctx, a.sessionReq(ccSession, label))
+	return a.openSession(ctx, a.sessionReq(ccSession, label), nil)
 }
 
 // sessionReq 는 이 App 의 좌표로 지은 세션 열기 요청이다. 띄운 자리 · attended 는 싣지 않는다: 세션 열기에 그 관측을 싣는 자리는
@@ -380,11 +380,32 @@ func (a *App) sessionReq(ccSession, label string) openReq {
 // (mcpsrv.ResolveIdentity — 설계 §13), 그 값이 이 App 의 좌표와 다를 수 있다.
 // 여기서 조용히 App 의 좌표로 갈아 끼우면 도구가 관측한 정체와 원장에 남는 정체가
 // 갈라지고, 그 어긋남은 어느 화면에도 안 뜬다.
-func (a *App) openSession(ctx context.Context, in openReq) (res service.SessionResult, stale bool, err error) {
+//
+// retry 는 결과 모름의 재문의 기한이다(SessionStart 만 준다): 보낸 뒤 응답을 잃었으면(ErrOutcomeUnknown) **같은 키로**
+// 한 번 더 묻는다. 기한은 첫 요청이 실패한 그때 retry 가 낸다(훅의 남은 몫 - 0 이하면 묻지 않는다). 서버는 같은 주체 · 같은 키의 세션
+// 열기를 메모리에서 재생하므로 첫 열기가 발급한 창 증표를 다시 받는다 - 새 열기로 서면 창 행이 이미 있어 증표 없는 띄움이 되고 그 창이
+// 폐기된다. nil 이면 다시 묻지 않는다.
+func (a *App) openSession(ctx context.Context, in openReq, retry func() time.Duration) (res service.SessionResult, stale bool, err error) {
 	ccSession := in.CCSessionID
 	// 세션 열기는 **고정 키를 쓰지 않는다** — 응답에 지금 상태(신규 여부·선점 목록)가
-	// 실려 있어 고정하면 낡은 답이 재생된다. 중복 등록은 3중키가 이미 막는다.
-	raw, _, werr := a.cli.do(ctx, "POST", "/api/v1/sessions", in, FreshKey(a.cli.Session))
+	// 실려 있어 고정하면 낡은 답이 재생된다. 중복 등록은 3중키가 이미 막는다. 결과 모름의 재문의만 같은 키를 다시 쓴다(아래).
+	key := FreshKey(a.cli.Session)
+	var raw []byte
+	var werr error
+	for wait := time.Duration(0); ; {
+		rctx, cancel := ctx, context.CancelFunc(func() {})
+		if wait > 0 {
+			rctx, cancel = context.WithTimeout(ctx, wait)
+		}
+		raw, _, werr = a.cli.do(rctx, "POST", "/api/v1/sessions", in, key)
+		cancel()
+		if wait > 0 || werr == nil || retry == nil || !errors.Is(werr, ErrOutcomeUnknown) {
+			break
+		}
+		if wait = retry(); wait <= 0 {
+			break
+		}
+	}
 	if werr == nil {
 		if uerr := json.Unmarshal(raw, &res); uerr != nil {
 			return res, false, fmt.Errorf("세션 응답 해석 실패: %w", uerr)
@@ -392,9 +413,12 @@ func (a *App) openSession(ctx context.Context, in openReq) (res service.SessionR
 		a.cli.Session = res.Session.ID
 		a.adoptResolvedProject(res.Project.ID)
 		a.rememberSessionHint(in, res) // 서버에서 새로 받은 응답만 - 캐시 갈래는 단서를 안 쓴다
-		key := sessionCachePath + "/" + ccSession
-		if cerr := a.cli.Cache.Put(key, raw, a.now()); cerr != nil {
-			a.log.Warn("세션 캐시 보관 실패", "error", cerr.Error())
+		// 캐시에는 창 증표를 뺀 본문만 둔다(sessionCacheBody) - 비밀 원값이 캐시 파일에 남지 않고, 캐시 재생으로 옛 증표를 다시 채택하는
+		// 길이 없다. 뺄 수 없으면 캐시하지 않는다.
+		if body := sessionCacheBody(raw); body != nil {
+			if cerr := a.cli.Cache.Put(sessionCachePath+"/"+ccSession, body, a.now()); cerr != nil {
+				a.log.Warn("세션 캐시 보관 실패", "error", cerr.Error())
+			}
 		}
 		return res, false, nil
 	}
