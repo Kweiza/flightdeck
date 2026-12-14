@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -374,93 +373,9 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 		return
 	}
 
-	// ★ 표류 수리. **순서가 전부다 — rekey 가 아래 OpenSession 보다 앞이어야 한다.**
-	// 뒤에 두면 그 upsert 가 새 cc 로 카드 B 를 먼저 만들고, 그러면 rekey 가 3중키
-	// UNIQUE 에 걸려 두 카드를 진짜로 병합하는 경로가 또 필요해진다 — 이 설계에 그 경로는
-	// 일부러 없다. 앞에 두면 같은 upsert 가 이미 고쳐진 카드 A 로 그냥 떨어진다.
-	// 뒤바꿔도 컴파일도 되고 대부분의 시험도 초록이라, 그 축은 시험이 따로 붙들고 있다
-	// (TestClearKeepsOneCardAndItsClaim).
-	beaconKey, beacon, haveBeacon := a.findWindow()
-
-	// ★ **워크트리를 한 번 더 대조한다. 지우지 마라 — Find 는 이 축을 안 본다.**
-	// window.Find 가 맞추는 것은 (머신·조상 pid·시작 시각) 셋뿐이다. 그런데 바로 아래
-	// rekey 가 고치는 카드의 키는 **3중키(머신·워크트리·cc)** 다. 그래서 한 창 안에서
-	// MCP 의 워크트리 관측(자기 cwd)과 훅의 것(페이로드 cwd → resolveProject)이 갈리면,
-	// 여기서 남의 워크트리 카드의 cc 를 갈아엎고 아래 upsert 는 내 워크트리로 새 카드를
-	// 또 만든다 — 그 카드의 선점이 아무 잘못도 없는 워크트리 쪽에 **고아로** 남는다.
-	// 이 기능이 없애려는 바로 그 결과를 이 기능이 만들어 내는 것이다(설계 §4
-	// "세션 카드는 3중키로 서고, 남의 창은 수리하지 않는다").
-	// ★ 이 인용은 오래 §2 의 "둘째 층" 을 가리켰고 **§2 에는 층 구조도 이 규칙도 없었다** —
-	//   코드가 문서를 근거로 대는데 문서가 그 말을 모르는 상태였다. 규칙을 §4 에 적고
-	//   여기를 그리로 돌렸다.
-	//
-	// ★ 거절은 **오류가 아니다** — 비콘을 못 찾은 것과 같은 급이라 그냥 아래 OpenSession 으로
-	// 떨어진다(=오늘 거동). 다만 Debug 로 묻지 않는다: 두 채널이 같은 좌표를 다르게 풀었다는
-	// 것은 **다른 데의 진짜 결함**이고, 이 레포는 그 축이 갈려 한 세션이 카드 3장으로 뜬 일을
-	// 이미 겪었으며 그것이 오래 안 보였다(internal/window/dir.go 머리말).
-	if haveBeacon && !sameWorktree(beacon.Worktree, a.proj.Worktree) {
-		a.log.Warn("비콘의 워크트리가 이 훅의 것과 다르다 — 남의 창으로 보고 수리하지 않는다",
-			"beacon", clip(beacon.Worktree, 200), "hook", clip(a.proj.Worktree, 200))
-		in.Notice = strings.TrimSpace(in.Notice +
-			" 이 창의 비콘이 다른 워크트리(" + clip(beacon.Worktree, 120) + ")를 가리켜 카드 합치기를 건너뛴다 — " +
-			"훅과 MCP 가 좌표를 다르게 풀었다는 뜻이다(fd doctor 가 그 축을 잰다).")
-		// 비콘 자체를 안 믿는다. 아래 SaveIdentity 까지 막는다 —
-		// 남의 트리 비콘에 내 cc·카드를 적으면 그것도 같은 오염이다.
-		haveBeacon = false
-	}
-
-	// ★ 비콘의 session_id 가 비었으면 **옛 cc 로 카드를 되찾는다.**
-	//
-	// 그 자리를 적는 것은 훅뿐이고(아래 SaveIdentity), 훅은 비콘을 찾은 뒤에만 적는다.
-	// 그래서 심기가 첫 SessionStart 보다 늦으면 그 자리는 빈 채로 남는다 — 그리고 늦는 것은
-	// 가정이 아니다(설계 개정 ②: `fd mcp` 가 부모 claude 보다 ≈6.6시간 늦게 뜬 실측이 있다).
-	// 그 상태의 /clear 는 rekey 대상을 몰라 건너뛰고 카드가 두 장이 되는데, 그때 고아가 되는
-	// 것이 하필 **첫 구간의 선점과 판단을 든 카드**다.
-	//
-	// FindSession 은 **찾기만 하는** 조회라 옛 cc 의 카드 A 가 있으면 그것을 그대로 돌려주고,
-	// 없으면 오류를 낸다(만들지 않는다). 아래 rekey 가 그 카드를 새 cc 로 옮기고,
-	// 이어지는 OpenSession(cc) 이 같은 카드로 떨어진다.
-	//
-	//	옛 cc 의 카드가 있다  + rekey 성공 → 카드 1장. 이 갈래가 노린 것이다
-	//	옛 cc 의 카드가 있다  + rekey 거절 → 카드 2장. 다만 둘 다 원래 있던 것이다
-	//	옛 cc 의 카드가 없다  + rekey 성공 → 해당 없음(찾은 것이 없으면 rekey 를 안 탄다)
-	//	옛 cc 의 카드가 없다  + rekey 거절 → 카드 1장. **조회가 아무것도 안 만든다**
-	//
-	// ★ 넷째 갈래가 2장에서 1장이 된 것이 fd-session-lookup-without-upsert 의 성과다.
-	//   옛 코드는 여기서 OpenSession(3중키 upsert)을 조회로 썼고, 그것이 행이 없을 때
-	//   **만들었다.** 지금은 GET /api/v1/sessions 라 만들 수 없다.
-	if haveBeacon && beacon.SessionID == "" && beacon.CCSessionID != "" && beacon.CCSessionID != cc {
-		old, oerr := a.FindSession(ctx, beacon.CCSessionID)
-		switch {
-		case oerr != nil:
-			// 못 찾아도 오류가 아니다 — 비콘을 못 찾은 것과 같은 급이라 폴백한다.
-			// ★ 그리고 이제 **아무것도 안 만든다.** 이것이 옛 코드와의 차이 전부다.
-			a.log.Warn("비콘의 옛 cc 로 카드를 못 찾았다 — 이번 전환은 합치지 못한다",
-				"error", oerr.Error(), "cc", clip(beacon.CCSessionID, 40))
-		case old.ID != "":
-			beacon.SessionID = old.ID
-		}
-	}
-
-	if haveBeacon && beacon.SessionID != "" && beacon.CCSessionID != cc {
-		if _, rerr := a.Rekey(ctx, beacon.SessionID, cc); rerr != nil {
-			// ★ 삼키고 알린다. 409(이미 남이 쓰는 cc)는 미도달이 아니라 *APIError 로 오므로
-			// 기존 열화 경로가 이걸 안 잡아 준다 — 아래 OpenSession 실패를 다루는 꼴과 같이 간다.
-			// 여기서 오류를 위로 올리면 훅이 세션을 막는다(이 파일 머리말).
-			a.log.Warn("세션 rekey 실패", "error", rerr.Error(),
-				"session", clip(beacon.SessionID, 40), "cc", clip(cc, 40))
-			// ★ 화면에는 **서버가 닿을 때만** 싣는다(일곱 줄 아래 OpenSession 실패와 같은 규율).
-			// 서버가 죽었으면 rekey 는 정의상 매번 실패하고, 그 사실은 배너가 이미 말하고 있다 —
-			// 여기서 또 얹으면 /clear 마다 같은 말이 배너 위에 한 줄씩 쌓인다.
-			if reachable {
-				in.Notice = strings.TrimSpace(in.Notice +
-					" cc 가 갈렸는데 카드를 못 합쳤다: " + clip(rerr.Error(), 200))
-			}
-		} else {
-			a.moveSessionCache(beacon.CCSessionID, cc)
-		}
-	}
-
+	// ★ /clear · 재개로 대화가 바뀌면 그 대화는 **언제나 새 카드**다(설계 「/clear 는 새 카드」). 옛 대화의 카드를 새 cc 로 옮기지(rekey)
+	// 않는다 - 옮기면 옛 대화가 든 선점 · 레인 · 줄 행이 통째로 새 대화의 것이 된다. 옛 카드는 SessionEnd(clear)가 선점이 없으면 닫고,
+	// 선점이 있으면 열린 채 그 선점을 보인다.
 	// ★ I-1(최종 리뷰). OpenSession(아래) 은 요청한 프로젝트가 미등록이면 서버가 실제로
 	// 연 프로젝트를 a.proj.ID 에 이미 채택해 둔다(app.go 의 adoptResolvedProject — 그래야
 	// 이 프로세스의 후속 쓰기가 정상 프로젝트로 간다). 그 채택이 일어났는지는 여기서
@@ -500,12 +415,6 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 		recv = a.registerReceiver(ctx, turn, regEventStart, in.SessionID, mode)
 	}
 
-	// 비콘에 이번 cc 와 그 카드를 적어 둔다. 다음 전환에서 이 값이 rekey 의 대상이 된다.
-	if haveBeacon && in.SessionID != "" {
-		if _, werr := window.SaveIdentity(a.beaconDir, beaconKey, cc, in.SessionID, a.now()); werr != nil {
-			a.log.Warn("창 비콘 갱신 실패", "error", werr.Error())
-		}
-	}
 	// ★ **이 한 줄을 지우지 마라 — 그리고 지우면 빨간불이 난다.** 아래 형제와 실패 모양이
 	// 같아서(반환값이 없고 사유는 Debug 로만 남는다 — pruneWindows 가 그렇게 정한 바다)
 	// 호출이 사라져도 화면·로그·종료코드 어디에도 신호가 없다. 한동안 실제로 이 한 줄을
@@ -566,42 +475,6 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	in.FirstLineTail += agentTail
 	emitContext(out, "SessionStart", a.lang.Text(RenderSessionStart(in)))
 	a.pokeObserve("hook:session-start")
-}
-
-// findWindow 는 내 조상 사슬 위의 비콘을 찾는다.
-//
-// 못 찾아도 **오류가 아니다** — 설계 §5 의 폴백이고, 그 폴백이 오늘 거동이다.
-// 그래서 사유는 로그로만 남긴다: 이 자리에서 화면에 문구를 얹으면 비콘을 안 쓰는
-// 대다수 실행(Cursor·비리눅스·MCP 미기동)이 매번 배너를 하나씩 더 달게 된다.
-func (a *App) findWindow() (window.Key, window.Beacon, bool) {
-	if a.beaconDir == "" {
-		return window.Key{}, window.Beacon{}, false
-	}
-	anc := window.Ancestors(os.Getpid(), window.PPidOf, 24)
-	m, ok, why := window.Find(a.beaconDir, a.machine, anc, window.StartedOf)
-	if !ok {
-		a.log.Debug("창 비콘을 못 찾았다", "why", why)
-		return window.Key{}, window.Beacon{}, false
-	}
-	return m.Key, m.Beacon, true
-}
-
-// sameWorktree 는 두 워크트리 경로가 같은 트리를 가리키는지다. 순수 함수다.
-//
-// 양쪽 다 이미 정리된 절대경로로 저장된다(훅은 resolveProject 의 filepath.Clean,
-// MCP 는 ResolveIdentity 의 filepath.Clean + canAttribute 의 IsAbs). 그래도 여기서 한 번 더
-// 정리하는 이유는 이 함수가 **거절 판정**이기 때문이다 — 한쪽에 슬래시 하나가 더 붙었다는
-// 이유로 남의 창이라고 읽으면 표류 수리가 조용히 꺼진다.
-//
-// ★ 빈 값은 **같지 않다**로 본다. filepath.Clean("") 은 "." 이라 그냥 Clean 해서 비교하면
-// 양쪽이 다 비었을 때 "." == "." 로 통과한다. 좌표를 못 읽은 둘을 같다고 읽는 순간
-// 이 가드가 하는 일이 없어진다 — 못 읽은 것은 맞은 것이 아니다.
-func sameWorktree(x, y string) bool {
-	x, y = strings.TrimSpace(x), strings.TrimSpace(y)
-	if x == "" || y == "" {
-		return false
-	}
-	return filepath.Clean(x) == filepath.Clean(y)
 }
 
 // pruneWindows 는 죽은 창의 비콘을 치운다.
@@ -967,9 +840,8 @@ func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.Signal
 // ★ **카드는 clear 만 닫는다.** matcher 가 넓으니 이 갈래가 유일한 거름이다 - 없으면 살아 있는 세션(resume · /fork 는 같은 프로세스가
 // 계속 산다)과 정상 종료한 세션의 카드가 조용히 닫힌다.
 //
-// ★ 이것이 안전한 것은 store 의 "열면 살아난다"(Tx.OpenSession)가 있기 때문이다.
-// clear 직후 SessionStart 가 같은 카드를 rekey 로 이어받고 그 OpenSession 이 되살린다.
-// 그 안전핀 없이 여기만 넣으면 살아서 일하는 세션이 보드에서 사라진다.
+// ★ /clear 뒤의 새 대화는 SessionStart 가 새 cc 로 새 카드를 연다 - 여기서 닫는 것은 떠난 대화의 카드다. 같은 cc 로 다시 열면(재개)
+// store 의 "열면 살아난다"(Tx.OpenSession)가 되살린다.
 func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
 	// 받는 곳은 끝 사유와 무관하게 끝 표지로 닫는다 - 그 cc 의 대화가 이 프로세스에서 끝났다(늦은 프롬프트가 되살리지 못하게).
 	a.bindHookCWD(p)
@@ -994,8 +866,9 @@ func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
 	// (patchStateReq, wire.go) — 프로젝트 좌표가 요청에 없다. hookStop·beatFromHook 과
 	// 같은 이유로 이 쓰기는 a.proj.ID 를 안 읽는다.
 	//
-	// ★ 선점을 든 카드는 안 닫는다. rekey 가 거절되면 그 선점이 통째로 안 보이게 되고,
-	// 그러면 항목을 아무도 못 집는데 누가 잡았는지도 안 보인다.
+	// ★ 선점을 든 카드는 안 닫는다. 닫힌 카드는 보드에서 빠져 그 선점이 통째로 안 보이게 되고,
+	// 그러면 항목을 아무도 못 집는데 누가 잡았는지도 안 보인다. 레인 · 줄 행만 든 카드는 닫힌다(닫기 관문은 선점만 본다) -
+	// 그 행은 닫힌 카드에 남고 사람이 푼다(fd lane release).
 	if len(res.Claims) > 0 {
 		a.log.Info("session-end: 선점이 남아 있어 카드를 안 닫는다",
 			"session_id", clip(res.Session.ID, 64), "claims", len(res.Claims))

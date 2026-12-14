@@ -358,7 +358,7 @@ func extractCmdFacts(t *testing.T) cmdFacts {
 	}
 	if len(facts.cliDo) == 0 {
 		t.Fatal("a.cli.do 호출을 하나도 못 찾았다(I-4) — 리시버 판정이 깨졌을 수 있다. " +
-			"app.go 의 openSession·Rekey·CloseSession 이 지금도 a.cli.do 를 쓰는지 먼저 확인하라")
+			"app.go 의 openSession·CloseSession 이 지금도 a.cli.do 를 쓰는지 먼저 확인하라")
 	}
 
 	// ── 두 표의 case 값 ─────────────────────────────────────────────────────
@@ -444,7 +444,7 @@ var judgeOfflineGhostExceptions = map[string]ghostException{
 		"a.cli.Read 로 나가고, mcpbackend.go 의 ShowItem 이 b.read(ctx, CmdShow, CmdShow, …) 로 불러 " +
 		"캐시 열화 사유를 JudgeOffline(cmd).Reason 에서 그대로 재사용한다(board·next 와 같은 자리)."},
 	"open": {"OpenSession 오프라인 경로(app.go 의 openSession)는 a.cli.Write 표준 경로를 안 타고 " +
-		"자체 캐시 로직을 쓴다 — app.go 의 Rekey 주석이 그 이유를 설명한다(\"Write 는 모르는 " +
+		"자체 캐시 로직을 쓴다 — app.go 의 CloseSession 주석이 그 이유를 설명한다(\"Write 는 모르는 " +
 		"명령을 거절하므로 세션류는 애초에 그 경로를 안 쓴다\"). 다만 사유 문구는 " +
 		"mcpbackend.go:210 의 JudgeOffline(\"open\").Reason 이 직접 불러 재사용한다."},
 	// ★ 근거를 못 찾았다. offline.go·outbox.go 둘 다 `case "pick", "claim":` 로 "claim" 을
@@ -487,11 +487,11 @@ var idempotencyStableGhostExceptions = map[string]ghostException{
 // ─────────────────────────────────────────────────────────────────────────────
 //
 // 위 두 표(JudgeOffline·IdempotencyStable)는 Client.Write 의 cmd 인자만 본다. app.go 의
-// openSession·Rekey·CloseSession 셋은 **그 표준 경로를 안 거치고** a.cli.do 를 직접 불러
-// 세션류 쓰기를 낸다 — 각 함수 머리의 주석이 이유를 적어 뒀다(Rekey·CloseSession 은
-// "Write 는 모르는 명령을 거절한다", openSession 은 "고정 키를 쓰지 않는다"). 세 자리
+// openSession·CloseSession 둘은 **그 표준 경로를 안 거치고** a.cli.do 를 직접 불러
+// 세션류 쓰기를 낸다 — 각 함수 머리의 주석이 이유를 적어 뒀다(CloseSession 은
+// "Write 는 모르는 명령을 거절한다", openSession 은 "고정 키를 쓰지 않는다"). 두 자리
 // 자신은 그 주석으로 정당화돼 있어 결함이 아니다. 문제는 **탈출구가 열려 있다는 것**이다
-// — 넷째 a.cli.do 쓰기가 생기면 두 표에 안 오르고, 이 파일의 다른 시험 넷 중 어느 것도
+// — 새 a.cli.do 쓰기가 생기면 두 표에 안 오르고, 이 파일의 다른 시험 넷 중 어느 것도
 // 안 울리며, 그 명령은 정책 없이 산다. 이 시험이 존재하는 이유(주 표 커버리지)와 똑같은
 // 사각이 한 겹 아래(Write 자체를 안 거치는 경로)에 그대로 있었던 것이다.
 type cliDoException struct {
@@ -506,12 +506,7 @@ var knownCliDoWrites = map[string]cliDoException{
 		"목록·서버가 실제로 연 프로젝트)가 실려 있어 고정하면 낡은 답이 재생된다(app.go 의 " +
 		"openSession 주석). Client.Write 를 거치면 IdempotencyStable 이 강제하는 고정 키를 " +
 		"피할 길이 없어 이 함수가 직접 a.cli.do 를 부른다. 중복 등록은 3중키 UNIQUE 가 막는다."},
-	"Rekey": {"Client.Write 는 JudgeOffline·IdempotencyStable 을 거치는데 둘 다 \"rekey\" 를 " +
-		"모르는 명령으로 보고 default(거절)로 떨어진다 — 그러면 서버가 안 닿을 때마다 이 호출이 " +
-		"실패한다(app.go 의 Rekey 주석). 그리고 rekey 는 애초에 오프라인 큐에 쌓을 일이 아니다 " +
-		"— 다음 SessionStart 훅이 어차피 다시 시도하고, 낡은 rekey 를 나중에 재생하면 오히려 " +
-		"틀린 값을 심는다."},
-	"CloseSession": {"Rekey 와 같은 이유(정책표가 모르는 명령을 거절한다)에 하나가 더 있다 — " +
+	"CloseSession": {"Client.Write 의 정책표(JudgeOffline·IdempotencyStable)가 이 명령을 몰라 거절한다. 이유가 하나 더 있다 — " +
 		"닫기는 **지금의 사실**이지 나중에 재생할 사실이 아니다(app.go 의 CloseSession 주석). " +
 		"오프라인 큐에 쌓아 두면 그 사이 되살아나 일하고 있는 세션을 나중에 다시 죽인다."},
 	"runAdminBootstrap": {"응답이 비밀(일회용 로그인 코드)이라 서버가 이 경로를 멱등 표에 안 넣는다(api.JudgeSecretResponse) - " +

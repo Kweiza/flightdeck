@@ -420,6 +420,18 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 무언가 든 카드를 rekey 하려 했다(service.Rekey - 잠금 안 보유물 셈). 아무것도 쓰기 전의 거절이고, 보유물을 풀면 같은 요청이 선다 -
+	// 멱등 표에 안 남긴다(notReadyCodes). 옛 훅은 이 거절을 경고로 삼키고 새 cc 로 새 카드를 연다.
+	var holdsWork *store.CardHoldsWorkError
+	if errors.As(err, &holdsWork) {
+		return Classified{
+			Status:   http.StatusConflict,
+			Code:     store.CodeRekeyHoldsWork,
+			Message:  holdsWork.Error(),
+			Guidance: "/clear 뒤의 새 대화는 새 카드로 연다 - 옛 카드의 선점 · 레인 · 줄 행은 옛 카드에 남는다(사람 회수 · fd lane release 로 푼다).",
+		}
+	}
+
 	// 부분 성공 묶음 선점의 응답을 멱등 기록에 남기지 못해 내보내지 않았다(service.sealPartialClaim). 구성원 선점은 이미 커밋됐을 수 있다 -
 	// 5xx 라 멱등 표(메모리 · 영속)에 안 남고, 같은 키의 재시도는 지금 상태로 다시 판정된다(이미 쥔 구성원은 재개). 원문은 로그에만.
 	var unsealed *service.PartialClaimUnsealedError

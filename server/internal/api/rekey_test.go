@@ -4,6 +4,9 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // rekey 표면 — 훅이 /clear·compact 로 갈린 대화의 새 cc 를 카드에 반영하는 경로다.
@@ -72,5 +75,40 @@ func TestRekeyWithAnEmptyCCIs4xx(t *testing.T) {
 		map[string]any{"cc_session_id": ""})
 	if res.Code < 400 || res.Code >= 500 {
 		t.Fatalf("status = %d, want 4xx\n%s", res.Code, res.Body.String())
+	}
+}
+
+// ★ 무언가 든 카드의 rekey 는 409 rekey_holds_work 다(fd 꼴 JSON 오류 본문 - 옛 훅은 이것을 경고로 삼키고 새 cc 로 새 카드를 연다). 원장의
+// cc 는 그대로다. 그리고 그 거절은 멱등 표에 남지 않는다 - 보유물을 푼 뒤 같은 키의 재시도는 옛 409 를 재생하지 않고 다시 판정해 선다.
+func TestRekeyOfACardHoldingWorkIs409AndNotReplayed(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	sess := e.openSession("cc-old")
+	e.addItems(sess, "rk-held")
+	if _, err := e.st.ClaimItem(ctx, testProject, "rk-held", sess, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	res := e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/rekey",
+		map[string]any{"cc_session_id": "cc-new"}, withKey("rk-key-1"))
+	if res.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409\n%s", res.Code, res.Body.String())
+	}
+	if got := errorOf(t, res)["code"]; got != store.CodeRekeyHoldsWork {
+		t.Fatalf("code = %v, want %s", got, store.CodeRekeyHoldsWork)
+	}
+	if got, _ := e.st.GetSession(ctx, sess); got.CCSessionID != "cc-old" {
+		t.Fatalf("거절인데 저장소의 cc 가 %q 다", got.CCSessionID)
+	}
+
+	if err := e.st.ReleaseClaim(ctx, testProject, "rk-held", sess); err != nil {
+		t.Fatal(err)
+	}
+	res = e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/rekey",
+		map[string]any{"cc_session_id": "cc-new"}, withKey("rk-key-1"))
+	if res.Code != http.StatusOK {
+		t.Fatalf("보유물을 푼 뒤 같은 키의 재시도 = %d, want 200(옛 409 재생 금지)\n%s", res.Code, res.Body.String())
+	}
+	if got, _ := e.st.GetSession(ctx, sess); got.CCSessionID != "cc-new" {
+		t.Fatalf("저장소의 cc = %q, want cc-new", got.CCSessionID)
 	}
 }

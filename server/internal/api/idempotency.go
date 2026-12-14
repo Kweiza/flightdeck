@@ -367,6 +367,8 @@ var notReadyCodes = map[string]bool{
 	service.CodeAskerOnly: true,
 	// pick 대기열의 받을 대화 없음(409 asker_unfit)도 같다: 선점 앞의 거절이고 받을 대화(조정 대화)가 서면 같은 요청이 선다.
 	service.CodeAskerUnfit: true,
+	// 무언가 든 카드의 rekey 거절(409 rekey_holds_work)도 같다: 아무것도 안 쓴 거절이고 카드의 보유물이 풀리면 같은 요청이 선다.
+	store.CodeRekeyHoldsWork: true,
 }
 
 // IsNotReadyCode 는 code 가 「아직 준비 안 됨」 거절(notReadyCodes)인가다. 순수 함수다. CLI 의 다시 태우기가 같은 표를 읽는다 - 이

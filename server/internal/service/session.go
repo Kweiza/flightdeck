@@ -828,16 +828,18 @@ func (s *Service) SetState(ctx context.Context, sessionID string, st model.Sessi
 	return err
 }
 
-// Rekey 는 카드 하나의 cc_session_id 를 갈아끼운다.
+// Rekey 는 카드 하나의 cc_session_id 를 갈아끼운다 - **아무것도 안 든 카드만**(설계 「/clear 는 새 카드」).
 //
-// ★ 왜 서비스에 판단이 없나. 이 갈래는 "무엇이 옳은가"를 정하지 않는다 — 어느 카드를 어떤 cc 로
-// 옮길지는 훅이 계보 대조로 이미 정했고, 여기서 다시 물으면 같은 판단이 두 자리에 산다.
-// 서버가 지키는 것은 3중키 무결성뿐이고 그건 UNIQUE 가 한다.
+// ★ 지금 훅은 이 길을 부르지 않는다(/clear 는 언제나 새 카드다). 남은 호출자는 옛 linux 훅(창 비콘으로 카드를 새 cc 로 옮기던 판)이고, 그
+// 판이 선점 · 레인 · 줄 행을 든 카드를 옮기면 그것이 통째로 다른 대화의 것이 된다 - 그래서 카드 인가 · 보유물 셈 · UPDATE 를 쓰기 잠금
+// 하나에서 하고(store.Tx.RekeyChecked) 무언가 든 카드는 409(rekey_holds_work, 원장 변화 0)로 거절한다. 옛 훅은 거절을 경고로 삼키고
+// 새 cc 로 새 카드를 연다.
 //
-// ★ 빈 cc 는 여기서 미리 거절한다. store.Rekey 도 같은 것을 막지만 그 오류는 평범한
-// fmt.Errorf 라 ClassifyError 화이트리스트에 안 걸리고 500 으로 접힌다 — 화이트리스트를
-// 넓히는 대신(그러면 그 갈래가 다른 오류까지 삼킬 수 있다) SetState 의 session_id 빈값 검사와
-// 같은 자리에서 RefusedError 로 미리 접는다.
+// 인가는 두 번이다: 맨 앞 actOnSession(잠금 밖 - 빠른 거절)과 잠금 안 재판정(주체를 다시 재고 - 철회는 401 - 카드 인가를 다시 잰다).
+// 잠금 밖 판정만으로 쓰면 그 사이 철회된 토큰의 rekey 가 선다.
+//
+// ★ 빈 cc 는 여기서 미리 거절한다. store.Rekey 도 같은 것을 막지만 그 오류는 평범한 fmt.Errorf 라 ClassifyError 화이트리스트에 안 걸리고
+// 500 으로 접힌다 - SetState 의 session_id 빈값 검사와 같은 자리에서 RefusedError 로 미리 접는다.
 func (s *Service) Rekey(ctx context.Context, sessionID, ccSessionID string) (model.Session, error) {
 	if err := s.actOnSession(ctx, sessionID, "session rekey"); err != nil {
 		return model.Session{}, err
@@ -846,7 +848,16 @@ func (s *Service) Rekey(ctx context.Context, sessionID, ccSessionID string) (mod
 		return model.Session{}, &RefusedError{What: "session rekey",
 			Reason: "cc_session_id 가 비었다 — 정체 없는 카드를 만들 수 없다"}
 	}
-	out, err := s.st.Rekey(ctx, sessionID, ccSessionID)
+	if s.rekeyGap != nil {
+		s.rekeyGap() // 시험의 끼움 자리 - 잠금 밖 인가 뒤, 쓰기 잠금 앞
+	}
+	var out model.Session
+	err := s.st.Tx(ctx, func(t *store.Tx) error {
+		var err error
+		out, err = t.RekeyChecked(store.RekeyWrite{SessionID: sessionID, CC: ccSessionID,
+			Actor: store.Actor{Principal: principalOf(ctx)}, SessionPermit: sessionPermit("session rekey"), At: s.now()})
+		return err
+	})
 	if err != nil {
 		s.logFail(ctx, "session.rekey", "", sessionID, err, failAbout{})
 		return model.Session{}, err

@@ -122,45 +122,33 @@ func TestDriftedTwinsFindsTheCCAxisOnly(t *testing.T) {
 
 // 문구는 소비자 좌표계다 — 세션이 읽는 것은 이것뿐이다.
 //
-// ★ 훅이 비콘으로 표류를 고치게 된 뒤로 "재기동해라"는 틀린 조언이 됐다 — 지금은
-// 그 수리가 이번엔 왜 안 됐는지를 말해야 한다. 그래서 여기서 단정하는 것은 옛 문구가
-// 아니라 새 사실: why 인자가 화면에 그대로 실리는지, 그리고 재기동 권유가 사라졌는지다.
-func TestRenderDriftNamesTheAxisAndWhyRepairDidNotHappen(t *testing.T) {
+// ★ /clear · 재개 뒤의 대화는 언제나 새 카드라(옮기지 않는다) 같은 워크트리의 갈린 카드는 합쳐지지 않는다. 문구는 그 사실과 두 갈래
+// (이 창의 앞 대화 · 다른 창)를 말해야 하고, 옛 판의 「훅이 다음 SessionStart 에 합친다」 · 「재기동」 약속을 하지 않아야 한다.
+func TestRenderDriftNamesTheAxisAndBothBranches(t *testing.T) {
 	twins := []CoordinateTwin{{SessionID: "s-old", CCSessionID: "cc-old"}}
-	got := RenderDrift(twins, "s-mine", "cc-new", "조상 사슬 어디에도 이 머신의 비콘이 없다")
+	got := RenderDrift(twins, "s-mine", "cc-new")
 
 	for _, want := range []string{
 		"cc-old", // 상대가 든 값
 		"cc-new", // 내가 든 값
 		"s-old",  // 어느 카드인지
-		"조상 사슬",  // 수리가 이번엔 왜 안 됐는지(why 가 화면에 실렸는지)
+		"합쳐지지 않는다",
+		"앞 대화",
+		"다른 창",
 	} {
 		if !strings.Contains(got, want) {
-			t.Errorf("문구에 %q 가 없다 — 무엇이 갈렸는지/왜 못 고쳤는지 알 수 없다:\n%s", want, got)
+			t.Errorf("문구에 %q 가 없다:\n%s", want, got)
+		}
+	}
+	for _, bad := range []string{"재기동", "합친다", "rekey", "사유:"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("문구가 옛 약속 %q 를 한다:\n%s", bad, got)
 		}
 	}
 
-	// ★ 옛 조언("재기동해라")은 이제 틀렸다 — 훅이 다음 SessionStart 에 비콘으로 고친다.
-	if strings.Contains(got, "재기동") {
-		t.Errorf("고쳐진 뒤에도 재기동을 권한다:\n%s", got)
-	}
-
-	// ★★ **합쳐진다고 단정하지 않는다.** 자기 카드를 뺀 뒤에 남는 쌍둥이는 둘 중 하나다:
-	// (a) 같은 워크트리에 열린 **다른 창** — 이것은 영영 안 합쳐지고, 안 합쳐지는 것이 옳다
-	//     (이 머신에 그런 창이 다섯이다, 설계 개정 ③), 또는
-	// (b) 진짜로 수리가 멈춘 표류.
-	// 단정형 문구는 (a)에게 오지 않을 수리를 약속한다 — 그 약속을 믿고 기다리면
-	// "왜 아직도 두 장이냐"에 아무도 답을 못 한다.
-	if strings.Contains(got, "훅이 다음 SessionStart 에 이것을 합친다") {
-		t.Errorf("합쳐진다고 단정한다 — 다른 창이면 영영 안 합쳐진다:\n%s", got)
-	}
-	if !strings.Contains(got, "다른 창") {
-		t.Errorf("남은 쌍둥이가 '다른 창'일 수 있다는 갈래를 말하지 않는다:\n%s", got)
-	}
-
-	// 표류가 없으면 **아무 말도 안 한다.** 매 board 마다 빈 절이 붙으면 예산이 토큰인 화면이 상한다.
-	if s := RenderDrift(nil, "s-mine", "cc-new", ""); s != "" {
-		t.Errorf("표류가 없는데 문구를 냈다: %q", s)
+	// 갈린 카드가 없으면 **아무 말도 안 한다.** 매 board 마다 빈 절이 붙으면 예산이 토큰인 화면이 상한다.
+	if s := RenderDrift(nil, "s-mine", "cc-new"); s != "" {
+		t.Errorf("갈린 카드가 없는데 문구를 냈다: %q", s)
 	}
 }
 
@@ -178,7 +166,7 @@ func TestRenderDriftCapsNamedTwins(t *testing.T) {
 			CCSessionID: fmt.Sprintf("%08d-6ca4-4321-9912-f713e791f3fe", i),
 		})
 	}
-	got := RenderDrift(tw, "s-mine", "00000000-0000-4000-8000-000000000004", "")
+	got := RenderDrift(tw, "s-mine", "00000000-0000-4000-8000-000000000004")
 
 	if named := strings.Count(got, "갈린 카드: "); named > driftTwinLimit {
 		t.Fatalf("이름을 %d개 적었다 — 상한 %d\n%s", named, driftTwinLimit, got)
@@ -192,20 +180,9 @@ func TestRenderDriftCapsNamedTwins(t *testing.T) {
 	}
 
 	// 대조 — 상한 이하면 전부 이름이 나온다.
-	few := RenderDrift(tw[:2], "s-mine", "00000000-0000-4000-8000-000000000004", "")
+	few := RenderDrift(tw[:2], "s-mine", "00000000-0000-4000-8000-000000000004")
 	if named := strings.Count(few, "갈린 카드: "); named != 2 {
 		t.Fatalf("쌍둥이 2건인데 이름이 %d개다:\n%s", named, few)
-	}
-}
-
-// why 가 비어도 문구가 잘 맺어지는지("사유:" 만 남고 뒤가 없는 꼴이 아닌지) 본다.
-func TestRenderDriftIsWellFormedWithoutAReason(t *testing.T) {
-	got := RenderDrift([]CoordinateTwin{{SessionID: "s-old", CCSessionID: "cc-old"}}, "s-mine", "cc-new", "")
-	if got == "" {
-		t.Fatalf("표류가 있는데 문구가 비었다")
-	}
-	if strings.Contains(got, "사유:") {
-		t.Errorf("사유가 없는데 '사유:' 꼬리표만 남았다:\n%s", got)
 	}
 }
 
@@ -371,7 +348,7 @@ func TestBoardShowsCCDriftInTheResponse(t *testing.T) {
 // (설계 제약 ⑥) 그 축만이 안정적이다". 판정에는 그 사실을 쓰면서 화면에는 안 냈다.
 func TestRenderDriftNamesTheStableAxis(t *testing.T) {
 	twins := []CoordinateTwin{{SessionID: "s-old", CCSessionID: "cc-old"}}
-	got := RenderDrift(twins, "01KZMINECARD", "cc-new", "")
+	got := RenderDrift(twins, "01KZMINECARD", "cc-new")
 	if !strings.Contains(got, "01KZMINECARD") {
 		t.Fatalf("배너가 내 **카드 id** 를 안 냈다:\n%s\n"+
 			"cc 는 rekey 를 못 견딘다 — 그 값으로 할 수 있는 일이 없고, "+
@@ -390,7 +367,7 @@ func TestRenderDriftNamesTheStableAxis(t *testing.T) {
 // 자기 발밑을 지운다. 배너가 정리 대상으로 지목할 수 있는 것은 갈린 쪽뿐이다.
 func TestRenderDriftCarriesARunnableCommand(t *testing.T) {
 	twins := []CoordinateTwin{{SessionID: "01KZOLDCARD", CCSessionID: "cc-old"}}
-	got := RenderDrift(twins, "01KZMINECARD", "cc-new", "")
+	got := RenderDrift(twins, "01KZMINECARD", "cc-new")
 
 	if !strings.Contains(got, "fd close --session 01KZOLDCARD") {
 		t.Fatalf("배너가 id 만 내고 **그것으로 할 일**을 안 냈다 — 복사해 쓸 명령이 없다:\n%s", got)

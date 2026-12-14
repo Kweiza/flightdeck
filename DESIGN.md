@@ -1861,7 +1861,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
 없다 - 그때까지는 `fd close` 다. 아래 제약 여덟과 쓰기 문장(`Tx.CloseSessionWhoseWorktreeIsGone`)은 그 길의 재료로 남는다.
 
 **닫는 것은 되돌릴 수 있다.** `Tx.OpenSession` 은 닫힌 카드를 다시 열면 `active` 로 되살린다.
-그래서 /clear 직후 rekey 로 이어진 카드가 done 인 채 사라지지 않는다. 훅 넷 중 셋(`SessionStart`·
+그래서 같은 cc 로 다시 연 카드(재개)가 done 인 채 사라지지 않는다. 훅 넷 중 셋(`SessionStart`·
 `UserPromptSubmit`·`PostToolUse`)이 **매번** 그 자리를 지나므로(`cmd/fd` 의 `beatFromHook` 이 신호보다
 `POST /api/v1/sessions` 를 먼저 친다), **사람이 말을 걸거나 도구를 쓰는 순간 카드가 살아난다.**
 MCP 도구 호출은 **프로세스당 첫 호출만** 그 자리를 지난다 — `mcpsrv` 의 `ensureSession` 이 카드 id 를
@@ -2054,21 +2054,21 @@ mcp 신호(`Tx.Beat`)는 state 를 안 건드려, 신호를 보내면서도 안 
 
 회수 행위 자체가 `judgment(kind='decision')` 으로 추가 전용 기록된다.
 
-**세션 카드는 3중키(머신·워크트리·cc)로 서고, 남의 창은 수리하지 않는다.**
-`/clear` 뒤 훅이 카드를 이어 붙이는 경로(rekey)는 **읽은 비콘의 워크트리가 내 것과 같을
-때만** 돈다. 다르면 거절하고 새 카드를 연다 — 거절은 오류가 아니라 정상 갈래다.
+**세션 카드는 3중키(머신·워크트리·cc)로 서고, `/clear` 는 언제나 새 카드다(2026-12-14).**
+`/clear` · 재개 · `/fork` 로 대화의 cc 가 바뀌면 SessionStart 훅은 그 cc 로 새 카드를 연다 - 옛 대화의 카드를 새 cc 로 옮기지(rekey)
+않는다. 앞 판은 리눅스에서 창 비콘(MCP 가 심고 훅이 카드 id 를 적은 파일)으로 옛 카드를 새 cc 로 옮겼는데, 그러면 옛 대화가 든 선점 ·
+레인 · 줄 행이 통째로 새 대화의 것이 됐다 - 남의 대화의 선점을 사람 회수 없이 넘기는 길이었다. 지금 MCP 는 창 비콘을 심지 않고 훅은 남은
+옛 비콘 파일을 치우기만 한다(`pruneWindows`). MCP 가 지금 대화를 따라가는 통로는 대화 비콘이다(매 도구 호출 읽는다).
 
-★ **왜 이 판정이 필요한가.** 한 창 안에서 MCP 의 워크트리 관측(자기 cwd)과 훅의 것
-(페이로드 cwd)이 갈릴 수 있다. 그때 워크트리를 안 보고 이어 붙이면 **남의 워크트리 카드의
-cc 를 갈아엎고** 내 워크트리로 새 카드를 또 만든다. 그 카드의 선점은 아무 잘못도 없는
-워크트리 쪽에 **고아로** 남는다 — `/clear` 로 끊긴 카드를 살리려는 기능이 정확히 그
-결과를 만들어 내는 것이다. 실제로 이 저장소에서 죽은 선점 넷이 나흘 잠긴 적이 있고,
-그 회수가 사람 손을 요구했다.
+옛 카드는 `SessionEnd(clear)` 가 선점이 없으면 닫는다. **「보유물이 남는다」와 「카드가 열린 채 남는다」는 다르다:** 선점을 든 카드는 열린 채
+남아 그 선점을 보이고, 레인 · 줄 행만 든 카드는 닫히되(닫기 관문은 선점만 본다) 그 행은 닫힌 카드에 남는다 - 사람이 `fd lane release` 로
+푼다. 닫기 관문을 레인 · 줄 행까지 넓히는 것은 모든 닫기 길의 뜻을 바꾸는 일이라 따로 정한다.
 
-★ 이 문단은 **코드가 근거로 대던 것을 뒤늦게 적은 것**이다. `cmd/fd/hook.go` 와
-`hook_beacon_test.go` 가 이 규칙을 "설계 §2 둘째 층"으로 인용해 왔는데 **§2 에는 층 구조가
-없고 이 규칙도 없었다.** 코드가 문서를 인용하는데 문서가 그 말을 모르는 상태였다 —
-그 자리를 여기서 닫는다.
+서버 rekey(`POST /sessions/{id}/rekey`)는 옛 훅의 호환으로 남되 **아무것도 안 든 카드만** 옮긴다. 쓰기 잠금 하나에서 주체를 다시 재고
+(철회 · 끄기는 401), 카드 인가(그 카드를 연 기기만)를 다시 재고, 모든 프로젝트의 보유물(살아 있는 선점 · 레인 · 줄 행)을 센다 - 하나라도
+있으면 409 `rekey_holds_work`(원장 변화 0, 보유물을 풀면 같은 요청이 서므로 멱등 표에 안 남긴다). 셈과 UPDATE 사이에 pick · 줄 서기가
+끼지 못한다. rekey 는 대화 기록(신호 · 띄움)을 옮기지 않는다 - 빈 카드를 옮겨도 새 cc 는 옛 cc 의 이력을 물려받지 않는다. 옛 훅은 거절을
+경고로 삼키고 새 cc 로 새 카드를 연다.
 
 ### 선점의 주인은 대화다 (2026-12-14)
 
@@ -2434,7 +2434,7 @@ POST   /sessions                    PATCH  /sessions/{id}
 GET    /sessions?machine&worktree&cc   (조회 전용 — 3중키. 없으면 404 다, 만들지 않는다)
 GET    /sessions?id=<카드>             (카드 id 로 지목 — 좌표 해석이 없는 유일한 축. 선점을 함께 낸다)
 POST   /sessions/{id}/signals       POST   /sessions/{id}/workspaces  ← 클라이언트 0건(아래)
-POST   /sessions/{id}/rekey         (훅 전용 — /clear·compact 로 갈린 대화의 새 cc 를 카드에 반영)
+POST   /sessions/{id}/rekey         (옛 훅 호환 — 아무것도 안 든 카드의 cc 만 옮긴다. 선점 · 레인 · 줄 행을 든 카드는 409 rekey_holds_work)
 GET    /inbox?project[&view=notifications][&for_cc][&queue=hide]  (계정 기기 토큰만: 내 계정의 미확인 알림 · 사람 차례에서 돌아온 카드 · 최근 사람 노트 한 장 - `fd inbox`. view 는 없어도 notifications 와 같은 응답. for_cc(부른 대화의 cc, 원값 하나)를 실으면 그 대화의 몫으로 가르고 scope 를 싣는다. queue=hide 를 함께 실으면 대기열(받을 세션 없음) 몫도 숨기고 scope.queued 로 센다. 위에서 먼저 걸린 것: 알림 표면 인가 403 notification_forbidden(모든 /inbox 요청에 질의 해석보다 먼저) → 깨진 질의 400 bad_query → item · machine · legacy 키가 하나라도 있으면 410 inbox_gone → view 가 notifications 하나가 아니면 400 bad_view → project 가 앞뒤 공백 없는 값 하나가 아니면 400 bad_project → for_cc 두 번 · 빈 값 · 앞뒤 공백 400 bad_query → queue 가 hide 하나가 아니거나 for_cc 없이 실림 400 bad_query → 이 기계에 없는 대화 404 not_found. 옛 받는 곳 적기 · 지우기(/sessions/{id}/inbox 의 PUT · DELETE - 라우트 없음 404 no_route)와 카드별 받는 세션 조회는 0.104 에서 걷었다. 아래 「알림 원장」 · 「처리 자격 관문」)
 GET    /notifications?project&state&limit&before  GET /notifications/{id}  POST /notifications/{id}/ack {session_id?}  (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 내 계정이 받는 알림 목록(state=unacked · all) · 하나 · 손 확인. 남의 알림은 404. 손 확인의 session_id 는 그 세션을 연 기기만(403 session_not_yours, 없는 세션 404). 아래 「알림 원장」)
 GET    /stream                       (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 기기 SSE - 내 계정의 새 알림 힌트. 첫 프레임 ready(v 2), Last-Event-ID 재생, 20초 ping, id 줄 없는 plan 프레임(이 기기의 시도 목록 다시 읽기), 기기 철회 · 토큰 교체 · 계정 끄기 · 역할 바꾸기의 커밋 뒤에 끊긴다. 아래 「기기 스트림」)
@@ -2526,8 +2526,8 @@ POST   /actions/admin/account-role  POST /actions/admin/account-disable  POST /a
 기계 대조에서 드러났다 — `internal/web` 의 화면 라우트는 별개 mux 라 여전히 이 표 밖이다).
 
 **`GET /sessions` 는 카드를 두 축으로 지목한다 — 3중키와 카드 id.**
-3중키는 훅의 복구 갈래가 쓴다(rekey 하기 전에 옛 cc 의 카드를 찾는다). 카드 id 는 사람이
-쓴다 — cc 는 rekey 를 못 견디므로 `/clear` 를 겪은 카드에 손이 닿는 축은 그것뿐이고,
+3중키는 CLI 가 지금 대화의 카드를 찾을 때 쓴다. 카드 id 는 사람이
+쓴다 — 옛 판의 rekey 를 겪은 카드는 cc 가 바뀌었으므로 그 카드에 손이 닿는 축은 그것뿐이고,
 `fd close --session` 이 그 유일한 소비처다. 새 라우트로 안 가른 기준은 아래 `/footprints`
 판정과 같은 **대체재**다: 여기가 이미 「세션 하나를 찾는다」는 표면이고 갈리는 것은
 무엇으로 지목하느냐뿐이다. **id 갈래만 `claims` 를 함께 낸다** — 카드를 닫아도 되는지를
@@ -2902,7 +2902,7 @@ SessionStart(배너 뒤) · PostToolUse(beat 뒤) · Stop(좌표를 확인한 �
 구독을 탄다). 즉 §4 의 비콘이 창을 찾는 축(머신·조상 pid·시작 시각)에 그대로 걸린다.
 
 **그래서 빠뜨린 대가는 카드 갈림이었다.** `fork` 가 matcher 에 없으면 그 갈래에서 이 훅이 안 돌고,
-rekey(§4)를 못 탄 채 MCP 가 새 cc 로 카드를 또 만든다 — 이 설계가 가장 아파하는 그 모양이다.
+rekey(§4)를 못 탄 채 MCP 가 새 cc 로 카드를 또 만들었다(그 판의 `/clear` 는 rekey 로 카드를 이었다 - 지금은 언제나 새 카드다).
 넓히는 것이 위험한 `SessionEnd` 와 방향이 반대인 이유는, **이 훅이 `source` 를 안 읽기 때문**이다
 (`cmd/fd/hook.go` 의 `HookPayload.Source` 는 파싱만 되고 아무도 안 본다). 갈래를 가릴 근거가
 코드에 없으면 빠진 값은 의도가 아니라 표류다.
@@ -6801,9 +6801,9 @@ reachability) 어디에도 훅이 없다(전량 확인). codex 를 호출해서 
 쪽으로만 쓴다). 비교할 이름(그 pid · 사이 프로세스) 하나라도 못 읽으면 「이름이 다름」이 아니라 모름(`no_exec`)이고, 그 pid 가 훅 자신이면
 조상이 아니다. darwin `kern.procargs2` 는 실행 경로 뒤 NUL 채움이 argv 를 8바이트 자리에 맞추는데(실측), 빈 `argv[0]` 은 그 채움과
 붙어 못 가르므로 argv 읽기는 오류다(실행 경로는 첫 NUL 까지라 argv 꼴과 따로 읽는다). 리눅스 `cmdline` 은 끝 NUL 이 없으면(프로세스가 고쳐 쓴 argv 영역) 오류다. darwin 은 `sysctl kern.proc.pid` · `kern.procargs2`(첫 칸이 실행 경로 - `ps comm` 은 16자에서 잘린다), 리눅스는
-`/proc/<pid>/stat` · `exe` · `cmdline`, 그 밖(윈도 등)은 `ErrUnsupported` 다. darwin 의 시작 시각(`StartedOf`)은 아직 안 읽는다 - 그 값이
-나오는 순간 창 비콘이 darwin 에서 심기기 시작하므로 따로 켤 일이다. 채팅 답의 창 식별과 대화 비콘(§6 「채팅 답」)은 그와 따로 `window.LaunchedOf`
-(darwin 은 `kern.proc.pid` 의 시작 시각)를 읽는다 - 창 비콘은 그대로 꺼져 있다.
+`/proc/<pid>/stat` · `exe` · `cmdline`, 그 밖(윈도 등)은 `ErrUnsupported` 다. darwin 의 시작 시각(`StartedOf`)은 아직 안 읽는다(창 비콘은
+이제 아무도 심지 않는다 - `/clear` 는 새 카드다). 채팅 답의 창 식별과 대화 비콘(§6 「채팅 답」)은 그와 따로 `window.LaunchedOf`
+(darwin 은 `kern.proc.pid` 의 시작 시각)를 읽는다.
 
 **판정(`judge.HumanDriven` - 순수 함수, 위에서 처음 맞는 것).**
 

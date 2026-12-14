@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/nulesc"
 )
@@ -486,7 +487,130 @@ func (t *Tx) Rekey(id, ccSessionID string) (model.Session, error) {
 	return s, nil
 }
 
+// CodeRekeyHoldsWork 는 무언가 든 카드의 rekey 거절 코드다(409, CardHoldsWorkError).
+const CodeRekeyHoldsWork = "rekey_holds_work"
+
+// CardHolds 는 카드 하나가 지금 든 보유물이다 - 살아 있는 선점 · 레인(자원 점유) · 랜딩 줄 행. **모든 프로젝트**의 것이다(멤버 ·
+// 형제 프로젝트의 선점 · 레인도 그 카드의 것이다).
+type CardHolds struct {
+	Claims []model.ItemRef // 살아 있는 선점(released_at 없음)
+	Lanes  []model.ItemRef // 살아 있는 자원 점유 - Item 칸이 자원 이름이다
+	Queue  []string        // 살아 있는 랜딩 줄 행의 프로젝트
+}
+
+// Empty 는 아무것도 안 들었는가다.
+func (h CardHolds) Empty() bool { return len(h.Claims) == 0 && len(h.Lanes) == 0 && len(h.Queue) == 0 }
+
+// CardHoldsWorkError 는 보유물을 든 카드를 rekey 하려 한 것이다(409 rekey_holds_work). 아무것도 쓰기 전의 거절이다.
+type CardHoldsWorkError struct {
+	SessionID string
+	Holds     CardHolds
+}
+
+func (e *CardHoldsWorkError) Error() string {
+	return fmt.Sprintf("세션 %s 는 선점 %d건 · 레인 %d건 · 랜딩 줄 %d건을 들고 있어 다른 대화로 옮기지 않는다(선점 %s · 레인 %s · 줄 %s)",
+		clip(e.SessionID, 64), len(e.Holds.Claims), len(e.Holds.Lanes), len(e.Holds.Queue),
+		clip(fmt.Sprint(e.Holds.Claims), 200), clip(fmt.Sprint(e.Holds.Lanes), 200), clip(fmt.Sprint(e.Holds.Queue), 120))
+}
+
+// CardHolds 는 카드 sessionID 가 지금 든 보유물을 이 Tx(쓰기 잠금) 안에서 읽는다. 읽기 오류는 오류다(못 읽은 것을 「빈 카드」로 접지
+// 않는다 - 부른 쓰기 전체가 되감긴다).
+//
+// ★ 레인 · 줄 행 질의는 살아 있는 행만 담는 부분 색인(resource_one_holder · landing_queue_one_live_per_session)을 탄다 - 쌓인 이력에
+// 비례하지 않는다(session_rekey_plan_test.go). 선점 표는 세션 색인이 없어 항목 수에 비례해 훑는다 - 카드 닫기 관문(SetState 의
+// ClaimedItems)과 같은 비용이고, rekey 는 옛 훅만 부르는 드문 길이다.
+func (t *Tx) CardHolds(sessionID string) (CardHolds, error) {
+	var h CardHolds
+	if err := eachRow(t.ctx, t.tx, cardClaimsQuery, []any{sessionID}, "카드의 선점", func(rs *rowSet) error {
+		var r model.ItemRef
+		if err := rs.Scan(&r.Project, &r.Item); err != nil {
+			return err
+		}
+		h.Claims = append(h.Claims, r)
+		return nil
+	}); err != nil {
+		return CardHolds{}, err
+	}
+	if err := eachRow(t.ctx, t.tx, cardLanesQuery, []any{sessionID}, "카드의 레인", func(rs *rowSet) error {
+		var r model.ItemRef
+		if err := rs.Scan(&r.Project, &r.Item); err != nil {
+			return err
+		}
+		h.Lanes = append(h.Lanes, r)
+		return nil
+	}); err != nil {
+		return CardHolds{}, err
+	}
+	if err := eachRow(t.ctx, t.tx, cardQueueQuery, []any{sessionID}, "카드의 랜딩 줄", func(rs *rowSet) error {
+		var p string
+		if err := rs.Scan(&p); err != nil {
+			return err
+		}
+		h.Queue = append(h.Queue, p)
+		return nil
+	}); err != nil {
+		return CardHolds{}, err
+	}
+	return h, nil
+}
+
+// 카드 보유물 질의 셋이다(CardHolds). 시험이 같은 문장의 계획을 잰다.
+const (
+	cardClaimsQuery = `SELECT project, item_id FROM claim WHERE session_id = ? AND released_at IS NULL ORDER BY project, item_id`
+	cardLanesQuery  = `SELECT project, resource FROM resource_hold WHERE session_id = ? AND released_at IS NULL ORDER BY project, resource`
+	cardQueueQuery  = `SELECT project FROM landing_queue WHERE session_id = ? AND left_at IS NULL ORDER BY project`
+)
+
+// RekeyWrite 는 검사를 거치는 rekey 요청이다(RekeyChecked).
+type RekeyWrite struct {
+	SessionID string
+	CC        string
+	// Actor 는 요청 주체다 - 잠금 안에서 다시 잰다(RequireActor - 철회 · 끄기는 auth.ErrActorGone).
+	Actor Actor
+	// SessionPermit 은 카드 인가다(service 는 CanActOnSession 을 꽂는다). nil 이면 거절한다(닫힌 쪽).
+	SessionPermit func(now auth.Principal, sess model.Session) error
+	At            time.Time
+}
+
+// RekeyChecked 는 카드 하나의 cc 를 옮기되, 지금 주체 · 카드 인가 · 보유물 셈 · UPDATE 를 **이 Tx(쓰기 잠금) 하나에서** 한다.
+//
+// ★ 무언가 든 카드(선점 · 레인 · 줄 행 - 모든 프로젝트)는 옮기지 않는다(CardHoldsWorkError, 원장 변화 0). 카드의 cc 를 바꾸면 그 카드가
+// 든 것이 통째로 다른 대화의 것이 된다 - 남의 대화의 선점을 푸는 길은 사람 회수뿐이다(설계 「/clear 는 새 카드」). 셈과 UPDATE 사이에
+// pick · 줄 서기가 끼지 못하게 한 잠금 안에서 잰다 - 잠금 밖에서 센 값으로 옮기면 그 사이 생긴 선점이 함께 넘어간다.
+//
+// ★ rekey 는 대화 · 창의 다른 기록(띄움 · 신호 · 창 · 방문)을 쓰지 않는다 - 빈 카드를 옮겨도 새 cc 는 옛 cc 의 이력을 물려받지 않는다.
+func (t *Tx) RekeyChecked(w RekeyWrite) (model.Session, error) {
+	at := w.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	now, err := t.RequireActor(w.Actor, at)
+	if err != nil {
+		return model.Session{}, err
+	}
+	if w.SessionPermit == nil {
+		return model.Session{}, errors.New("카드 인가(SessionPermit)가 없는 rekey 다")
+	}
+	sess, err := t.GetSession(w.SessionID)
+	if err != nil {
+		return model.Session{}, err
+	}
+	if err := w.SessionPermit(now, sess); err != nil {
+		return model.Session{}, err
+	}
+	holds, err := t.CardHolds(sess.ID)
+	if err != nil {
+		return model.Session{}, err
+	}
+	if !holds.Empty() {
+		return model.Session{}, &CardHoldsWorkError{SessionID: sess.ID, Holds: holds}
+	}
+	return t.Rekey(sess.ID, w.CC)
+}
+
 // Rekey 는 Tx.Rekey 의 단독 실행 짝이다.
+//
+// ★ 검사 없는 원시 쓰기다 - 서비스는 이것을 부르지 않는다(RekeyChecked). 시험이 옛 판(옛 훅의 rekey)이 남긴 원장 꼴을 만들 때 쓴다.
 func (s *Store) Rekey(ctx context.Context, id, ccSessionID string) (model.Session, error) {
 	var out model.Session
 	err := s.Tx(ctx, func(t *Tx) error {

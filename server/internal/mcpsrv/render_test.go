@@ -677,7 +677,7 @@ func heavyTail(overlaps, twins int) string {
 	}
 	return RenderTail(TailInput{
 		Now: t0, NotesObserved: true, OverlapsObserved: true, Overlaps: ol,
-		Banner: RenderDrift(tw, "s-mine", "00000000-0000-4000-8000-000000000004", ""),
+		Banner: RenderDrift(tw, "s-mine", "00000000-0000-4000-8000-000000000004"),
 	})
 }
 

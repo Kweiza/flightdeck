@@ -759,11 +759,11 @@ func (a *App) runClose(ctx context.Context, args []string, out io.Writer) int {
 	// 카드는 그대로 열려 있었다. 새 카드는 선점이 0건이라 아래 선점 가드도 안 걸린다.
 	// 즉 진단하려는 사람이 카드를 하나씩 더 만들면서 진단한다.
 	//
-	// 조회 전용 갈래가 이미 있다(FindSession — 훅의 복구 갈래가 같은 이유로 쓴다).
+	// 조회 전용 갈래가 이미 있다(FindSession — 찾기만 하고 만들지 않는다).
 	if _, ferr := a.FindSession(ctx, cc); ferr != nil {
 		fmt.Fprintf(out, "안 닫았다 — 이 좌표(머신·워크트리)에 cc=%s 인 카드가 없다.\n", clip(cc, 64))
 		fmt.Fprintln(out, "닫을 카드를 못 찾았을 뿐이고, 여기서 카드를 만들지는 않는다.")
-		fmt.Fprintln(out, "보드의 카드 id 로 확인해라 — cc 는 /clear 때 rekey 로 옮겨가지만 카드 id 는 보존된다.")
+		fmt.Fprintln(out, "보드의 카드 id 로 확인해라 — /clear 뒤의 대화는 새 카드이고, 옛 판에서 cc 가 옮겨진 카드도 id 는 그대로다.")
 		return 1
 	}
 

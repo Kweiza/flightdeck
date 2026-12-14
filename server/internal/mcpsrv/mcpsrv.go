@@ -39,7 +39,6 @@ import (
 	"github.com/kweiza/flightdeck/internal/nulesc"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
-	"github.com/kweiza/flightdeck/internal/window"
 )
 
 // ★ 이 서버는 DB 를 열지 않는다. 조정 서버에 붙는 통로는 Backend 하나뿐이고,
@@ -59,8 +58,6 @@ type Server struct {
 	now func() time.Time
 
 	id Identity
-
-	beaconDir string // 창 비콘을 둘 디렉토리. 빈 값이면 심지 않는다(WithBeaconDir 참고)
 
 	// conversation 은 이 창의 지금 대화(cc)를 읽는다(WithConversation - 진입점이 대화 비콘을 읽어 준다). nil 이면 따라가지 않는다.
 	conversation func() (string, bool)
@@ -113,7 +110,6 @@ type builder struct {
 	hostname   string
 	hostErr    error
 	now        func() time.Time
-	beaconDir  string
 	harness    string
 	conv       func() (string, bool)
 }
@@ -274,9 +270,7 @@ func New(be Backend, log *slog.Logger, opts ...Option) *Server {
 			"cc_session", clip(id.CCSessionID, 64))
 	}
 
-	s.beaconDir = b.beaconDir
 	s.conversation = b.conv
-	s.plantBeacon()
 
 	return s
 }
@@ -578,88 +572,6 @@ func (s *Server) canAttribute() bool {
 	return s.id.CCSessionID != "" && s.id.ProjectID != "" && filepath.IsAbs(s.id.Worktree)
 }
 
-// BeaconKey 는 이 프로세스가 심을 창 좌표다. 심을 수 없으면 ok=false 다.
-//
-// ★ 부모가 claude 라는 보장이 없다. 실측: Cursor 가 띄운 fd mcp 의 부모는 node 이고
-// 조상 사슬 어디에도 claude 가 없으며 CLAUDE_* 환경이 하나도 없다. 그 자리에 심으면
-// 어떤 훅도 못 맞추는 pid 로 키가 잡히므로, 정체가 온전할 때만(canAttribute) 심는다 —
-// beaconDir 이 비었을 때도 마찬가지다(시험 격리, WithBeaconDir 주석 참고).
-func (s *Server) BeaconKey() (window.Key, bool) {
-	k, err := s.beaconKey()
-	return k, err == nil
-}
-
-// beaconKey 는 BeaconKey 와 **같은 판정이되 사유를 잃지 않는다.**
-//
-// ★ 사유를 나르는 갈래가 따로 있는 이유: BeaconKey 의 bool 은 심기 판정에 딱 맞지만
-// (심을까 말까), beaconMiss 는 그 실패를 **사람에게 이름으로 말해야** 한다. 오류를
-// 삼키면 리눅스 밖의 ErrUnsupported 가 "부모가 claude 가 아니다"로 둔갑하고, 그것을 읽은
-// 사람은 아무 문제 없는 자기 프로세스 계보를 뒤지게 된다 — why 가 존재하는 이유가
-// 원인에 도달시키는 것이라, 틀린 원인을 대는 것은 아무 원인도 안 대는 것보다 나쁘다.
-func (s *Server) beaconKey() (window.Key, error) {
-	if s.beaconDir == "" {
-		return window.Key{}, errors.New("이 MCP 프로세스에 비콘 디렉토리가 설정되지 않았다")
-	}
-	if !s.canAttribute() {
-		return window.Key{}, errors.New("이 프로세스의 정체가 반쪽이라 비콘 좌표를 만들 수 없다")
-	}
-	ppid := os.Getppid()
-	started, err := window.StartedOf(ppid)
-	if err != nil {
-		return window.Key{}, fmt.Errorf("부모(pid %d)의 시작 시각을 못 읽었다: %w", ppid, err)
-	}
-	k := window.Key{MachineID: s.id.MachineID, ClaudePID: ppid, Started: started}
-	if !k.Valid() {
-		return window.Key{}, fmt.Errorf("창 좌표가 반쪽이다(machine=%q pid=%d)", clip(k.MachineID, 40), k.ClaudePID)
-	}
-	return k, nil
-}
-
-// plantBeacon 은 이 창의 자리를 표시한다. 실패해도 서버를 막지 않는다 —
-// 비콘이 없으면 훅이 폴백하고, 그 폴백이 오늘 거동이다.
-func (s *Server) plantBeacon() {
-	k, ok := s.BeaconKey()
-	if !ok {
-		return
-	}
-	if _, err := window.Plant(s.beaconDir, k, s.id.Worktree, s.id.CCSessionID, s.now()); err != nil {
-		s.log.WarnContext(context.Background(), "창 비콘 심기 실패", "error", err.Error())
-	}
-}
-
-// beaconMiss 는 이 프로세스가 비콘으로 표류를 못 짚은 사유다. RenderDrift 의 why 로 간다.
-//
-// ★ 훅의 사유는 여기서 알 수 없다 — 훅은 다른 프로세스다. 그래서 훅이 낼 사유를 흉내내지
-// 않고 **이 서버가 실제로 아는 것**만 말한다: 비콘 디렉토리가 있는지, 이 프로세스의 비콘
-// 좌표를 만들 수 있는지(BeaconKey), 그 좌표로 비콘을 읽을 수 있는지(ensureSession 이
-// 이미 쓰는 판정과 같다) — 딱 그 셋이다. 셋 다 통과했다면(비콘을 읽었다면) 이 프로세스
-// 쪽에서는 막힌 데가 없다는 뜻이라 사유를 비운다 — 표류는 **남의** 카드 얘기라 내 비콘이
-// 멀쩡해도 남을 수 있고, 그 경우의 진짜 사유는 이 프로세스가 알 길이 없다.
-func (s *Server) beaconMiss() string {
-	k, err := s.beaconKey()
-	if err != nil {
-		return beaconMissReason(err)
-	}
-	if _, lerr := window.Load(s.beaconDir, k); lerr != nil {
-		// ★ 앞에 "비콘을 못 읽었다:" 를 덧붙이지 않는다 — window.Load 의 오류가 이미 그 말로
-		// 시작한다. 겹쳐 쓰면 사람이 진짜 원인(파일명·errno)에 닿기 전에 읽기를 멈춘다.
-		return beaconMissReason(lerr)
-	}
-	return ""
-}
-
-// beaconMissReason 은 좌표 실패 하나를 사람이 읽는 사유로 만든다. 순수 함수다.
-//
-// ★ ErrUnsupported 만 갈라 낸다. 그 경우의 진짜 원인은 이 프로세스의 계보가 아니라
-// **플랫폼**이고, 그것을 말해 주지 않으면 읽는 사람이 멀쩡한 부모 사슬을 뒤진다.
-// 나머지는 오류가 이미 자기 말을 갖고 있으므로 덧칠하지 않는다.
-func beaconMissReason(err error) string {
-	if errors.Is(err, window.ErrUnsupported) {
-		return "이 플랫폼에서는 프로세스 계보를 읽을 수 없다 — 비콘 통로 자체가 없다(리눅스 전용)"
-	}
-	return err.Error()
-}
-
 // ensureSession 은 이 도구 호출의 (카드, cc) 한 쌍을 확정한다(callIdent).
 //
 // ★ 매 호출 이 창의 대화를 다시 읽는다(s.conversation - 진입점이 대화 비콘을 읽어 준다). 이 프로세스의 environ 은 /clear · 재개를 넘어
@@ -794,19 +706,12 @@ func (s *Server) toolBoard(ctx context.Context, call callIdent, raw json.RawMess
 	// 그러려면 도구 호출마다 보드를 파생해야 하고, 그 비용은 이미 한 번 문제가 됐다
 	// (RecentNotes 주석). 증상이 보이는 자리에서만 말한다.
 	//
-	// why 는 twins 가 있을 때만 구한다 — beaconMiss 가 비콘 파일을 읽으므로, 표류가 없는
-	// (대부분의) board 호출에서까지 그 I/O 를 낼 이유가 없다.
-	//
 	// ★★ 기준점은 s.id 가 **아니다.** s.id.CCSessionID 는 exec 때 주입된 뒤 안 바뀌는 값이고,
 	// 카드는 비콘의 cc 로 열린다(ensureSession) — /clear 뒤에는 그 둘이 **정상적으로** 다르다.
 	// s.id 로 재면 방금 수리에 성공한 자기 카드를 자기가 표류로 고발한다.
 	self := s.openedIdentity(call)
 	twins := DriftedTwins(self, liveIdentitiesOf(view.Sessions))
-	why := ""
-	if len(twins) > 0 {
-		why = s.beaconMiss()
-	}
-	if d := RenderDrift(twins, self.SessionID, self.CCSessionID, why); d != "" {
+	if d := RenderDrift(twins, self.SessionID, self.CCSessionID); d != "" {
 		if notice != "" {
 			notice += "\n"
 		}
@@ -1469,16 +1374,6 @@ func WithWorktree(path string) Option {
 			b.worktree = filepath.Clean(p)
 		}
 	}
-}
-
-// WithBeaconDir 는 창 비콘을 둘 디렉토리를 준다.
-//
-// ★ **이 옵션이 없으면 심지 않는다.** 여기서 기본 경로로 떨어지면 go test 가 개발자의
-// 진짜 ~/.flightdeck/windows/ 에 파일을 쓴다 — cmd/fd 는 그 사고를
-// TestUnpinnedEnvNeverReachesTheRealHome 으로 막지만 이 패키지에는 그런 방어가 없다.
-// 경로를 고르는 판단은 window.Dir 하나가 갖고, 그것을 부르는 것은 배선(cmd/fd)의 일이다.
-func WithBeaconDir(dir string) Option {
-	return func(b *builder) { b.beaconDir = dir }
 }
 
 // WithConversation 은 이 창의 지금 대화(cc)를 읽는 함수를 준다(진입점이 이 기기 · 이 창의 대화 비콘을 읽는다 - 이 패키지는 파일을 모른다).

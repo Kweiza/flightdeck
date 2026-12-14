@@ -25,7 +25,7 @@ import (
 // 머신 축이 먼저 같은 사고를 겪고 주입으로 고쳤다(TestOneClaudeSessionIsOneRowAcrossChannels).
 // 이 시험은 그 교정에서 빠져 있던 **워크트리 축**을 같은 방식으로 붙든다.
 //
-// ★ 가드(sameWorktree)를 느슨하게 만드는 쪽으로는 안 고친다 — DESIGN §3 이 일부러 없앤
+// ★ 워크트리 대조를 느슨하게 만드는 쪽으로는 안 고친다 — DESIGN §3 이 일부러 없앤
 // 접두 일치가 되살아난다. 두 계층이 같은 질문에 같은 답을 하게 만드는 것이 이 시험의 단정이다.
 func TestHookAndMCPAgreeOnWorktreeFromSubdir(t *testing.T) {
 	h := newHarness(t)

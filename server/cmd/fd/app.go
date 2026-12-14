@@ -45,7 +45,7 @@ type App struct {
 	// 줄 단위 writer 로 못 감싸고, JSON 을 만들기 전의 글에 입힌다(hook.go).
 	lang       lang.Lang
 	machineSrc string // machine-id 를 읽은 자리. doctor 가 찍는다 — 값이 갈리면 여기가 원인이다
-	beaconDir  string // 창 비콘 디렉토리(BeaconDir). mcp.go 가 mcpsrv.WithBeaconDir 에 그대로 넘긴다
+	beaconDir  string // 창 비콘 디렉토리(BeaconDir). 남은 옛 비콘을 치우는 자리(pruneWindows)와 doctor 가 읽는다
 	// beaconSrc 는 그 자리를 **고른 사유**다. machineSrc 가 선례다 — 값이 예상과 다를 때
 	// "왜 저 값인가"에 답할 자리가 없으면 /proc 을 뒤지게 된다. 새 정체 경로를 더해 놓고
 	// 같은 줄을 빼먹었던 것이 fd-doctor-beacon-axis 다.
@@ -457,53 +457,12 @@ func (a *App) adoptResolvedProject(serverProject string) {
 	a.proj.ID = serverProject
 }
 
-// moveSessionCache 는 세션 캐시를 새 cc 키로 옮긴다. rekey 가 성공한 직후에만 부른다.
-//
-// ★ openSession 은 응답을 sessionCachePath+"/"+cc 에 캐시한다(위 참조). cc 가 갈리면
-// 그 키가 낡아 오프라인 읽기가 빗나가고 "이 세션의 캐시도 없다"가 된다 —
-// **서버가 안 닿는 순간에만** 드러나는 결함이라, 안 옮기면 정작 필요한 그날 아무도 못 찾는다.
-//
-// 옛 키는 지우지 않는다. 지우는 쪽이 얻는 것은 파일 하나이고, 잃는 것은 rekey 직후
-// 옛 cc 로 들어오는 실행(예: 아직 안 끝난 다른 채널)의 마지막 스냅숏이다.
-func (a *App) moveSessionCache(oldCC, newCC string) {
-	if oldCC == "" || newCC == "" || oldCC == newCC {
-		return
-	}
-	ent, err := a.cli.Cache.Get(sessionCachePath + "/" + oldCC)
-	if err != nil {
-		return // 옮길 것이 없다. 캐시가 없는 것은 결함이 아니다
-	}
-	if err := a.cli.Cache.Put(sessionCachePath+"/"+newCC, ent.Body, a.now()); err != nil {
-		a.log.Warn("세션 캐시 키 이전 실패", "error", err.Error())
-	}
-}
-
-// Rekey 는 /clear·compact 로 갈린 대화의 새 cc 를 카드에 반영한다.
-//
-// ★ a.cli.do 를 쓴다 — a.cli.Write 가 아니다. Write 는 JudgeOffline·IdempotencyStable 을 거치는데
-// 둘 다 "rekey" 를 모르는 명령으로 보고 "정책이 정의되어 있지 않다"로 거절한다(offline.go 의
-// default 갈래). 그러면 서버가 안 닿을 때마다 이 호출이 실패한다. 그리고 rekey 는 애초에
-// 오프라인 큐에 쌓을 일이 아니다 — 다음 SessionStart 훅이 어차피 다시 시도하고, 그때는
-// 그 시점의 cc 가 맞다. 낡은 rekey 를 나중에 재생하면 오히려 틀린 값을 심는다.
-func (a *App) Rekey(ctx context.Context, sessionID, cc string) (model.Session, error) {
-	raw, _, err := a.cli.do(ctx, "POST", "/api/v1/sessions/"+urlPath(sessionID)+"/rekey",
-		rekeyReq{CCSessionID: cc}, FreshKey(a.cli.Session))
-	if err != nil {
-		return model.Session{}, err
-	}
-	var out model.Session
-	if uerr := json.Unmarshal(raw, &out); uerr != nil {
-		return model.Session{}, fmt.Errorf("rekey 응답 해석 실패: %w", uerr)
-	}
-	return out, nil
-}
-
 // CloseSession 은 카드를 done 으로 내린다. **관측이지 판정이 아니다** —
 // 사람이(또는 /clear 가) "이 세션은 끝났다"고 말해 준 것을 적는 것뿐이다.
 // 무응답·나이·pid 에서 죽음을 추론하는 자리는 이 도구 어디에도 없다.
 //
-// ★ a.cli.do 를 쓴다 — Rekey 와 같은 이유(offline.go 의 정책표가 모르는 명령을 거절한다)에
-// 하나가 더 있다. **닫기는 지금의 사실이지 나중에 재생할 사실이 아니다.** 오프라인 큐에
+// ★ a.cli.do 를 쓴다 — a.cli.Write 는 JudgeOffline·IdempotencyStable 을 거치는데 둘 다 이 명령을 몰라
+// 「정책이 정의되어 있지 않다」로 거절한다(offline.go 의 default 갈래). 이유가 하나 더 있다. **닫기는 지금의 사실이지 나중에 재생할 사실이 아니다.** 오프라인 큐에
 // 쌓아 두면 그 사이 되살아나 일하고 있는 세션을 나중에 다시 죽인다.
 // 서버가 안 닿으면 그 사실을 그대로 올린다 — 조용히 성공한 척하지 않는다.
 func (a *App) CloseSession(ctx context.Context, sessionID, why string) (model.Session, error) {
