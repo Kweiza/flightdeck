@@ -88,6 +88,40 @@ func TestPickLeaveCommandRoundTripsThroughTheParser(t *testing.T) {
 	}
 }
 
+// 형제 선점의 처방이 내는 leave 명령(judge.SiblingClaimGuidance · judge.UndisclosedSiblingGuidance 의 leave)도 셸을 지나 실제 파서
+// (parsePickArgs)에 그 항목 · 그 프로젝트 · 반납 사유 그대로 선다. 파서가 그대로 못 읽는 꼴(`-` 로 시작 · 앞뒤 공백 · 빈 프로젝트 · 제어
+// 문자)이면 명령 줄을 내지 않는다 - `-x` 는 깃발로, 다듬어진 --project 는 다른 프로젝트로 읽힌다.
+func TestSiblingLeaveCommandRoundTripsThroughTheParser(t *testing.T) {
+	guidances := func(ref model.ItemRef) map[string]string {
+		return map[string]string{"형제 pick 거절": judge.SiblingClaimGuidance(ref.Project, ref.Item),
+			"대화를 안 밝힌 형제 leave": judge.UndisclosedSiblingGuidance(judge.CloseLeave, ref.Project, ref.Item)}
+	}
+	for _, ref := range []model.ItemRef{
+		{Project: "p q", Item: "it's"}, {Project: "한글", Item: "a=b"}, {Project: "p", Item: "x-1"}, {Project: "p", Item: "a b"},
+	} {
+		for name, g := range guidances(ref) {
+			_, rest, ok := strings.Cut(g, "`fd pick ")
+			cmd, _, closed := strings.Cut(rest, "`")
+			if !ok || !closed {
+				t.Fatalf("%s %q: 처방에 leave 명령이 없다: %q", name, ref, g)
+			}
+			w := shellWords(t, "fd pick "+cmd)
+			pa, why, rc := parsePickArgs(w[1:])
+			if w[0] != "pick" || rc != 0 || !slices.Equal(pa.ids, []string{ref.Item}) || pa.project != ref.Project || !pa.leaving || pa.leave != "사유" {
+				t.Fatalf("%s: %s → %q → %+v (%s, %d)", name, cmd, w, pa, why, rc)
+			}
+		}
+	}
+	for _, ref := range []model.ItemRef{{Project: "p", Item: "-x"}, {Project: "p", Item: " x"}, {Project: "-p", Item: "x"},
+		{Project: "p ", Item: "x"}, {Project: "", Item: "x"}, {Project: "p", Item: "x\ny"}} {
+		for name, g := range guidances(ref) {
+			if strings.Contains(g, "fd pick") {
+				t.Errorf("%s %q: 파서가 그대로 못 읽는 값에 명령이 섰다: %q", name, ref, g)
+			}
+		}
+	}
+}
+
 // 반납 명령은 새로 집은 것에만 선다: 이미 쥐던 선두(재개) · 재개 구성원(mode resumed)에는 명령도 안내도 없고, 새로 집은 구성원(mode
 // claimed)에는 명령, mode 칸이 없는 구성원에는 명령 없이 안내 한 줄이다. 아무것도 새로 집지 않은 재개만인 응답에는 경고 자체가 없다.
 func TestPickCaveatLeavesOnlyWhatThisCallClaimed(t *testing.T) {

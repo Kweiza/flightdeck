@@ -146,7 +146,7 @@ func TestSiblingCardLeavesButDoesNotResumeTheConversationsClaim(t *testing.T) {
 	if _, err := f.leave(f.devA, f.a2, "", "x"); !errors.As(err, &refused) || refused.Reason != judge.UndisclosedSiblingReason("x", f.a1) ||
 		refused.Note != judge.HeldWorktreeNote(tail) || refused.Note == "" || strings.Contains(refused.Error(), "워크트리: "+tail) ||
 		refused.Guidance != judge.UndisclosedSiblingGuidance(judge.CloseLeave, "p", "x") ||
-		!strings.Contains(refused.Guidance, "`fd pick x --leave \"사유\" --project p`") || strings.Contains(refused.Guidance, "--item") {
+		!strings.Contains(refused.Guidance, "`fd pick x --project p --leave \"사유\"`") || strings.Contains(refused.Guidance, "--item") {
 		t.Errorf("대화를 안 밝힌 형제 leave 의 거절 · 안내: %v / %+v", err, refused)
 	}
 	// 대화를 안 밝힌 형제 finish 도 같은 거절 · 같은 처방이다(judge 의 한 글 - API 가 claim_held 에 싣는다). 다른 기기 · 다른 계정의
@@ -175,6 +175,11 @@ func TestSiblingCardLeavesButDoesNotResumeTheConversationsClaim(t *testing.T) {
 	}
 	if h := f.holder(t, "x"); h != f.a1 {
 		t.Fatalf("거절된 놓기 뒤 선점이 %q 다", h)
+	}
+
+	// 형제가 쥔 x 를 a2 의 추천이 형제 탈락으로 거른다 - 그 탈락이 pick_eval(영구 기록)에 남는다(아래 공유 기록 단정이 잰다).
+	if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a2, SessionCC: "cc-x"}); err != nil {
+		t.Fatal(err)
 	}
 
 	before := time.Now()
@@ -249,7 +254,9 @@ func TestBulkLeaveTakesOnlyTheActingCardsClaimsInsideTheLock(t *testing.T) {
 	sibling := false
 	for _, r := range rec.Rejected {
 		if r.Item == "x" {
-			sibling = r.Reason == judge.RejectClaimedBySibling && strings.Contains(r.Detail, "워크트리 repo")
+			// 응답 사본에는 쥔 카드의 워크트리가 붙는다(저장값 pick_eval 에는 없다 - assertNoWorktreeInSharedRecords).
+			sibling = r.Reason == judge.RejectClaimedBySibling && r.Detail == judge.SiblingClaimReason(f.a1)+" "+
+				judge.HeldWorktreeNote(store.WorktreeTail(f.repo))
 		}
 	}
 	if !sibling {
@@ -495,10 +502,11 @@ func TestBannerAndBoardShowTheConversationsClaimsApartFromTheCards(t *testing.T)
 	}
 }
 
-// assertNoWorktreeInSharedRecords 는 형제 카드의 워크트리 이름(tail)이 공유 기록에 없다는 단정이다: 실패 이벤트(*.fail - 거절 사유 · 처방의
-// 오류 글)와 판단 본문, 그리고 다른 계정이 읽은 항목 판단. 이름은 그 요청의 응답(응답 전용 칸)에만 실린다(judge.WorktreeNote 의 ★). 이름을
-// 담는 두 꼴(WorktreeNote 「(워크트리 X)」 · HeldWorktreeNote 「워크트리: X」)로 찾고, 앞서 형제 pick · 대화를 안 밝힌 leave · finish
-// 거절의 실패 이벤트가 실제로 남았는지부터 잰다(없으면 이 단정은 빈 집합을 잰 것이다).
+// assertNoWorktreeInSharedRecords 는 형제 카드의 워크트리 이름(tail)이 원장의 영구 기록에 없다는 단정이다: 실패 이벤트(*.fail - 거절 사유 ·
+// 처방의 오류 글), 판단 본문, 추천 탈락 기록(pick_eval), 그리고 다른 계정이 읽은 항목 판단 · 진행 화면의 탈락 사유 예시. 이름은 그 요청의
+// 응답(응답 전용 칸 · 응답 사본)에만 실린다(judge.WorktreeNote 의 ★). 이름을 담는 두 꼴(WorktreeNote 「(워크트리 X)」 · HeldWorktreeNote
+// 「워크트리: X」)로 찾고, 앞서 형제 pick · 대화를 안 밝힌 leave · finish 거절의 실패 이벤트와 형제 추천 탈락(claimed-by-sibling)이 실제로
+// 남았는지부터 잰다(없으면 이 단정은 빈 집합을 잰 것이다).
 func assertNoWorktreeInSharedRecords(t *testing.T, f ownerSvc, tail string) {
 	t.Helper()
 	for _, kind := range []string{"item.claim.fail", "claim.leave.fail", "item.finish.fail"} {
@@ -506,7 +514,14 @@ func assertNoWorktreeInSharedRecords(t *testing.T, f ownerSvc, tail string) {
 			t.Fatalf("형제 카드의 %s 가 안 남았다 - 공유 기록 단정이 빈 집합을 잰다", kind)
 		}
 	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM pick_eval WHERE session_id = $1 AND rejected LIKE '%' || $2 || '%'`, f.a2,
+		`"reason_code":"`+judge.RejectClaimedBySibling+`"`); n == 0 {
+		t.Fatal("형제 카드의 추천 탈락(claimed-by-sibling)이 pick_eval 에 안 남았다 - 공유 기록 단정이 빈 집합을 잰다")
+	}
 	for _, pat := range []string{"워크트리 " + tail, "워크트리: " + tail} {
+		if n := countRows(t, f.st, `SELECT count(*) FROM pick_eval WHERE rejected LIKE '%' || $1 || '%'`, pat); n != 0 {
+			t.Errorf("추천 탈락 기록 %d건에 워크트리 이름(%q)이 남았다", n, pat)
+		}
 		if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind LIKE '%.fail' AND payload LIKE '%' || $1 || '%'`, pat); n != 0 {
 			t.Errorf("실패 이벤트 %d건에 워크트리 이름(%q)이 남았다", n, pat)
 		}
@@ -522,5 +537,21 @@ func assertNoWorktreeInSharedRecords(t *testing.T, f ownerSvc, tail string) {
 		if strings.Contains(j.Body, "워크트리 "+tail) || strings.Contains(j.Body, "워크트리: "+tail) {
 			t.Errorf("다른 계정이 읽은 판단 %s 에 워크트리 이름이 있다: %q", j.ID, j.Body)
 		}
+	}
+	// 진행 화면의 탈락 사유 분포는 pick_eval 의 상세를 사유마다 예시로 싣는다(RejectionDistribution) - 형제 사유의 예시가 실제로 있고
+	// 이름이 없어야 한다.
+	pv, err := f.s.Progress(f.devB, "p")
+	if err != nil || pv.Rejections == nil {
+		t.Fatalf("다른 계정의 진행 화면: %+v %v", pv.Rejections, err)
+	}
+	sibling := false
+	for _, r := range pv.Rejections.Reasons {
+		sibling = sibling || (r.Reason == judge.RejectClaimedBySibling && r.Example != "")
+		if strings.Contains(r.Example, "워크트리 "+tail) || strings.Contains(r.Example, "워크트리: "+tail) {
+			t.Errorf("다른 계정이 읽은 진행 화면의 %s 사유 예시에 워크트리 이름이 있다: %q", r.Reason, r.Example)
+		}
+	}
+	if !sibling {
+		t.Fatalf("다른 계정의 진행 화면에 형제 사유 예시가 없다 - 단정이 빈 집합을 잰다: %+v", pv.Rejections.Reasons)
 	}
 }

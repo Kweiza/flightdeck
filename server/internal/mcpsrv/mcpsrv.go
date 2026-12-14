@@ -1236,6 +1236,12 @@ func (s *Server) errText(tool string, err error) string {
 	if errors.As(err, &ref) {
 		return RenderRefusal(ref.What, ref.ResponseReason(), ref.Guidance)
 	}
+	// 선점 거절(같은 프로세스 백엔드 - REST 백엔드는 409 claim_held 의 message · guidance 로 온다). 같은 글 · 같은 처방이다 - 쥔 카드의
+	// 워크트리(응답 전용 칸)도 이 응답에 싣는다.
+	var held *store.ClaimHeldError
+	if errors.As(err, &held) {
+		return RenderRefusal(tool, held.Message(), held.Guidance())
+	}
 	// 카드 규약 거절(같은 프로세스 백엔드 - REST 백엔드는 400 card_convention 의 message · guidance 로 온다). 곳마다 하위 코드를 싣는다.
 	var card *service.CardConventionError
 	if errors.As(err, &card) {

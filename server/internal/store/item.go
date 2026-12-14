@@ -75,8 +75,7 @@ func JudgeClaim(itemFound bool, itemState model.ItemState, holder, requester str
 			Reason: "이미 이 세션의 선점이다 — 맥락을 다시 낸다"}
 
 	case holder != "" && own.ClaimOwner == judge.ClaimSibling:
-		return ClaimVerdict{Sibling: true, HolderWorktree: own.HolderWorktree, Reason: fmt.Sprintf("같은 대화의 다른 카드 %s 가 쥔 선점이다 — "+
-			"pick 재개는 카드마다다: 그 카드에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다", holder)}
+		return ClaimVerdict{Sibling: true, HolderWorktree: own.HolderWorktree, Reason: judge.SiblingClaimReason(holder)}
 
 	case holder != "" && holder == requester:
 		return ClaimVerdict{SameCard: true, Reason: judge.SameCardNotOwner}
@@ -117,6 +116,33 @@ type ClaimHeldError struct {
 func (e *ClaimHeldError) Error() string {
 	return fmt.Sprintf("항목 %s/%s 선점 거절: %s (점유 시각 %s)",
 		e.Project, e.ItemID, e.Reason, e.At.Format(time.RFC3339))
+}
+
+// Message 는 이 거절을 받은 요청의 응답 글이다 - 쥔 세션 · 시각 · 사유에 응답 전용 칸(쥔 카드의 워크트리 - judge.HeldWorktreeNote)을
+// 덧붙인다. 오류 글(Error - 실패 이벤트가 싣는다)에는 그 칸이 없다(judge.WorktreeNote 의 ★). API 의 claim_held 와 같은 프로세스 MCP 가
+// 이 하나를 쓴다.
+func (e *ClaimHeldError) Message() string {
+	m := fmt.Sprintf("항목 %s 는 세션 %s 가 쥐고 있다(%s부터). %s", e.ItemID, e.Holder, e.At.UTC().Format("2006-01-02 15:04Z"), e.Reason)
+	if note := judge.HeldWorktreeNote(e.HolderWorktree); note != "" {
+		m += " " + note
+	}
+	return m
+}
+
+// Guidance 는 이 거절의 처방이다: 남이면 그 세션에 묻기(회수는 사람), 같은 대화의 다른 카드면 그 카드에서 이어 하거나 이 카드에서 닫기,
+// 이 카드 자신이면 지금 대화 · 그 토큰으로 다시, 대화를 안 밝힌 형제 finish 면 그 카드에서 · 대화를 밝히는 클라이언트로 다시(글은 judge 한
+// 자리). API 의 claim_held 와 같은 프로세스 MCP 가 이 하나를 쓴다.
+func (e *ClaimHeldError) Guidance() string {
+	switch {
+	case e.Sibling:
+		return judge.SiblingClaimGuidance(e.Project, e.ItemID)
+	case e.SameCard:
+		return judge.SameCardNotOwnerGuidance
+	case e.Undisclosed:
+		// 대화를 안 밝힌 형제 finish(같은 계정 · 같은 기기 · 같은 원장 cc 일 때만 선다) - leave 의 같은 거절과 한 처방이다(동작만 finish).
+		return judge.UndisclosedSiblingGuidance(judge.CloseFinish, e.Project, e.ItemID)
+	}
+	return "그 세션에 물어라 — 회수는 사람만 할 수 있고 사유가 필수다."
 }
 
 // SessionHoldsClaimsError 는 살아 있는 선점을 든 카드를 닫으려 한 것이다(409). 닫힌 카드는 ListLive 에서 빠져 그 선점이 보드에서

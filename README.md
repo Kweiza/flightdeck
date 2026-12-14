@@ -85,10 +85,10 @@ conversation of the account and device that opened that card, run the same actio
 A late request that carries the pre-`/clear` conversation (`session_cc`) cannot handle even its own card's claim - call again from the current
 conversation (neither case is a reclaim). A request that carries no conversation cannot be placed in one, so it is judged by card as before -
 the same card with the device token of the account and device that opened it (for a card opened without an account, the card id) handles it.
-The response of a `finish` (since 0.110.0) or leave (since the version that carries this section) that handles another card's claim names that
+The response of a `finish` (since 0.110.0) or leave (since 0.111.0) that handles another card's claim names that
 card (with its worktree's last path element) when the server and `fd` · MCP are both at that version or later. If either side is older, the
-finish or leave still happens and only that line is missing. The worktree name goes only into that response; the ledger's judgments and failure
-records keep just the card id. The landing lane and queue row
+finish or leave still happens and only that line is missing. The worktree name goes only into that response; the ledger's judgments, failure
+records and recommendation rejection records (the reason examples on the progress page) keep just the card id. The landing lane and queue row
 belong to the card that queued, so another card's `finish` does not release them, and the response says what is left on that card. The session-start banner and `fd open` show "claims held by another card of this conversation" on a line of their
 own (claims in other projects on another line), and the board marks those cards with `+`. A `--cc-session` that differs from this window's
 session environment is refused.

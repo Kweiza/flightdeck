@@ -2114,8 +2114,14 @@ fd 는 한 서버에 여러 사람이 각자의 기기 · 각자의 로컬 git �
 다른 기기 · 남의 대화)은 예전대로 회수(사람)로 보낸다.
 
 형제 카드의 워크트리 끝 이름은 그 요청의 응답에만 싣는다(형제 pick · 대화를 안 밝힌 닫기 거절의 `ClaimHeldError.HolderWorktree` ·
-`RefusedError.Note`, 형제 finish · leave 응답의 `holder_worktree`). 공유 기록 - 판단 본문과 실패 이벤트(`item.*.fail` · `claim.leave.fail` 은
-오류 글을 싣는다) - 에는 카드 id 와 거절 종류만 남긴다. 판단은 프로젝트를 읽는 다른 계정도 읽고, 워크트리 이름은 그 사람 기기의 로컬 경로다.
+`RefusedError.Note`, 형제 finish · leave 응답의 `holder_worktree`, 추천 응답의 형제 탈락 상세 - `judge.RejectionsInResponse` 가 저장한 뒤의
+사본에만 붙인다). 원장의 영구 기록 - 판단 본문, 실패 이벤트(`item.*.fail` · `claim.leave.fail` 은 오류 글을 싣는다), 추천 탈락 기록
+`pick_eval`(진행 화면의 사유 예시가 된다) - 에는 카드 id 와 거절 종류만 남긴다. 지키는 것은 「영구 기록에 사본을 남기지 않는다」다: 살아 있는
+카드의 워크트리는 보드 카드가 이미 같은 독자에게 보이지만, 영구 기록의 사본은 카드가 닫힌 뒤에도 프로젝트를 읽는 다른 계정에게 남는다.
+
+형제 사유 · 처방의 권고(「그 카드에서 이어 하거나, 이 카드에서 닫는다」)는 judge 한 자리(`SiblingClaimReason` · `SiblingClaimGuidance`)다 -
+단건 pick 거절과 추천 탈락이 같은 사유 글을 쓴다. 칠 leave 명령은 집기 명령과 같은 함수(`PickCommand`)로 짓는다 - `fd pick <id> --project
+<p> --leave "사유"`, 파서가 그대로 못 읽는 값(`-` 머리 · 앞뒤 공백 · 빈 프로젝트 · 제어 문자)이면 명령 줄을 내지 않는다.
 
 묶음 구성원이 이 카드 자신의 선점에서 주인이 아니어서 빠지면 탈락 코드는 `claimed-by-self`(적격 판정이 이 카드의 선점에 내는 코드)다 - 남의
 것(`claimed`)으로 접으면 읽는 쪽이 회수로 간다.

@@ -1387,9 +1387,10 @@ func (s *Service) pickRecommend(ctx context.Context, proj model.Project, in Pick
 
 	sib, sibRead := s.siblingIndex(ctx, proj.ID, cands)
 	closed, closeRead := s.closeDeclarations(ctx, proj.ID, cands)
+	sibCards := s.siblingCards(ctx, in.SessionID, d)
 	best, rejected := judge.EligibleBundle(judge.EligibleInput{
 		Self: in.SessionID, SelfCC: selfCC, Candidates: cands, Live: live, Facts: facts, HeldResources: held,
-		SiblingCards: s.siblingCards(ctx, in.SessionID, d),
+		SiblingCards: sibCards,
 		// ★ 맵과 bool 을 **함께** 싣는다. 빈 맵 하나로 접으면 "선언 0건"과 "이 축을 아예
 		// 못 읽었다"가 judge 안에서 같은 값이 되고, Go 의 nil 맵 조회는 zero 를 내므로
 		// 순수 함수 시험이 두 상태를 가를 관측점을 하나도 못 갖는다. 같은 구조체의
@@ -1403,7 +1404,7 @@ func (s *Service) pickRecommend(ctx context.Context, proj model.Project, in Pick
 		Now: now,
 	}, sib)
 
-	res := PickResult{Rejected: rejected, Scope: scope, QueueOpen: &openCount}
+	res := PickResult{Scope: scope, QueueOpen: &openCount}
 	// ★ 형제 큐는 **추천을 고른 뒤에** 붙인다. 이 값은 순위에 하나도 안 들어가고
 	//   (WorkspaceQueues 의 머리말), 그 무관함이 코드 순서로도 보여야 한다.
 	if in.Workspace {
@@ -1425,6 +1426,9 @@ func (s *Service) pickRecommend(ctx context.Context, proj model.Project, in Pick
 	if err := s.st.RecordPickEval(ctx, eval); err != nil {
 		return PickResult{}, err
 	}
+	// 응답의 탈락 사유는 저장한 뒤의 사본이다 - 형제 탈락에만 쥔 카드의 워크트리를 덧붙인다. 저장값(pick_eval - 진행 화면의 사유 예시로
+	// 다른 계정도 읽는다)에는 이름이 없다(judge.WorktreeNote 의 ★).
+	res.Rejected = judge.RejectionsInResponse(rejected, cands, sibCards)
 	// picked_count 는 선두를 포함한 묶음 크기다. best 가 nil 이면 0 이다 —
 	// 여기서 1을 더하면 "추천 없음"인데도 1건 집은 것처럼 로그가 거짓말한다.
 	pickedCount := 0

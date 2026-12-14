@@ -140,7 +140,8 @@ type EligibleInput struct {
 	Self string // 판정을 요청한 세션 id
 	// SiblingCards 는 같은 대화의 다른 카드 가운데 부른 주체에게 형제인 카드(세션 id → 워크트리 끝 이름)다 - 선점 주인 판정과 같은
 	// 함수로 거른 것(service 가 store.ConversationClaims 에서 채운다). 그 카드의 선점은 남의 것이 아니라 claimed-by-sibling 으로 가른다.
-	// nil 이면 그 축을 안 읽었다 - 모두 남의 선점(claimed)으로 센다.
+	// nil 이면 그 축을 안 읽었다 - 모두 남의 선점(claimed)으로 센다. 판정은 열쇠(카드)만 본다 - 워크트리 이름은 탈락 상세(영구 기록)에
+	// 싣지 않고 응답 사본(RejectionsInResponse)에만 붙인다.
 	SiblingCards map[string]string
 	// SelfCC 는 그 세션이 속한 **대화** id 다. 형제 카드를 겹침에서 빼는 데 쓴다 —
 	// 자세한 이유는 OverlapsWithLive 를 보라. 비어도 된다(그러면 형제 판정이 안 돈다).
@@ -186,6 +187,31 @@ type EligibleInput struct {
 // 다시 세우려면 근거가 필요하다: 지운 시점의 실측은 비시험 호출자 0건(2026-08-09 전수)
 // 이었고, 없앤 뒤 시험 18건은 전부 제품 경로(EligibleBundle)를 통과해 같은 규칙을 잠근다.
 
+// RejectionsInResponse 는 추천 응답에 내는 탈락 사유 사본이다: rejected(pick_eval 에 저장한 그대로)를 새 배열로 베끼고, 형제 탈락
+// (RejectClaimedBySibling)에만 쥔 카드의 워크트리 덧말(HeldWorktreeNote)을 붙인다 - 묶음 pick 의 형제 탈락 상세와 같은 꼴이다. 쥔 카드는
+// 후보(cands)의 ClaimedBy 로, 워크트리는 부른 주체의 형제 목록(siblings - EligibleInput.SiblingCards)으로 찾는다. 저장값과 배열을 나누지
+// 않는다 - 저장 쪽(메모리 원장 포함)이 쥔 배열을 고치지 않게. 이름은 이 요청의 응답에만 간다(WorktreeNote 의 ★). 순수 함수다.
+func RejectionsInResponse(rejected []model.Rejection, cands []Candidate, siblings map[string]string) []model.Rejection {
+	if rejected == nil {
+		return nil
+	}
+	holder := make(map[string]string, len(cands))
+	for _, c := range cands {
+		holder[c.Item.ID] = c.ClaimedBy
+	}
+	out := make([]model.Rejection, len(rejected))
+	for i, r := range rejected {
+		r.Commands = append([]string(nil), r.Commands...)
+		if r.Reason == RejectClaimedBySibling {
+			if note := HeldWorktreeNote(siblings[holder[r.Item]]); note != "" {
+				r.Detail += " " + note
+			}
+		}
+		out[i] = r
+	}
+	return out
+}
+
 // rejectionsFor 은 후보 하나가 걸리는 축을 전부 낸다. 빈 슬라이스면 적격이다.
 //
 // 축의 순서는 고정이다(종료 → 선점 → 선행 → 열린 자식 → 자원). 같은 입력에 같은 사유 순서여야
@@ -214,10 +240,9 @@ func rejectionsFor(c Candidate, in EligibleInput) []model.Rejection {
 			return []model.Rejection{{Item: id, Reason: RejectClaimedBySelf,
 				Detail: "이미 내가 선점했다 — 새로 집을 것이 아니라 맥락을 다시 내면 된다"}}
 		}
-		if wt, ok := in.SiblingCards[c.ClaimedBy]; ok {
-			return []model.Rejection{{Item: id, Reason: RejectClaimedBySibling,
-				Detail: fmt.Sprintf("같은 대화의 다른 카드 %s%s 가 선점했다 — 그 카드에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다", c.ClaimedBy,
-					WorktreeNote(wt))}}
+		if _, ok := in.SiblingCards[c.ClaimedBy]; ok {
+			// 상세는 pick_eval 에 남는 영구 기록이다 - 워크트리 이름은 싣지 않는다(WorktreeNote 의 ★, 응답 사본은 RejectionsInResponse).
+			return []model.Rejection{{Item: id, Reason: RejectClaimedBySibling, Detail: SiblingClaimReason(c.ClaimedBy)}}
 		}
 		return []model.Rejection{{Item: id, Reason: RejectClaimed,
 			Detail: fmt.Sprintf("세션 %s 가 선점했다", c.ClaimedBy)}}

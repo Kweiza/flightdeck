@@ -3,6 +3,7 @@ package judge
 import (
 	"fmt"
 
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/shellq"
 )
 
@@ -97,11 +98,13 @@ func (w OwnerWriter) SiblingIfDisclosed(holder OwnerCard) bool {
 }
 
 // WorktreeNote 는 형제 카드를 가리키는 문구의 워크트리 꼬리 「(워크트리 X)」다 - X 는 그 카드의 워크트리 끝 이름(store.WorktreeTail)을
-// 표시용으로 자른 것이고, 비면 빈 글이다. 추천 탈락 사유 · 형제 finish · leave 응답의 줄(HolderCardLine)이 이 하나로 쓴다. 순수 함수다.
+// 표시용으로 자른 것이고, 비면 빈 글이다. 형제 finish · leave 응답의 줄(HolderCardLine)이 이 하나로 쓴다. 순수 함수다.
 //
-// ★ 워크트리 끝 이름은 그 요청의 **응답에만** 싣는다. 공유 기록(판단 본문 · item.*.fail 같은 실패 이벤트 - 프로젝트를 읽는 다른 계정도
-// 본다)에는 카드 id 와 거절 종류만 남긴다: 판단에는 빈 글로 부르고(HolderCardLine), 거절은 이름을 사유가 아니라 응답 전용 칸
-// (store.ClaimHeldError.HolderWorktree · service.RefusedError.Note)에 싣는다 - 사유는 오류 글(Error)이 되어 실패 이벤트에 남는다.
+// ★ 워크트리 끝 이름은 그 요청의 **응답에만** 싣고, 원장의 영구 기록에는 사본을 남기지 않는다. 영구 기록(판단 본문 · item.*.fail 같은
+// 실패 이벤트 · 추천 탈락 기록 pick_eval - 진행 화면의 사유 예시로 프로젝트를 읽는 다른 계정도 본다)에는 카드 id 와 거절 종류만 남긴다:
+// 판단에는 빈 글로 부르고(HolderCardLine), 거절은 이름을 사유가 아니라 응답 전용 칸(store.ClaimHeldError.HolderWorktree ·
+// service.RefusedError.Note)에 싣고 - 사유는 오류 글(Error)이 되어 실패 이벤트에 남는다 -, 추천 탈락은 저장한 뒤 응답 사본에만
+// 덧붙인다(RejectionsInResponse).
 func WorktreeNote(tail string) string {
 	if tail == "" {
 		return ""
@@ -110,7 +113,8 @@ func WorktreeNote(tail string) string {
 }
 
 // HeldWorktreeNote 는 거절 응답에 덧붙이는 「쥔 카드의 워크트리: X.」다(비면 빈 글) - 형제 pick 거절 · 대화를 안 밝힌 형제 닫기 거절이
-// 응답 전용 칸의 이름을 이 하나로 낸다(API 의 claim_held · refused 메시지, 묶음 pick 의 탈락 상세). 순수 함수다.
+// 응답 전용 칸의 이름을 이 하나로 낸다(API 의 claim_held · refused 메시지, 묶음 pick 의 탈락 상세, 추천 응답의 형제 탈락 상세 -
+// RejectionsInResponse). 순수 함수다.
 func HeldWorktreeNote(tail string) string {
 	if tail == "" {
 		return ""
@@ -154,15 +158,28 @@ const SameCardNotOwner = "이 카드의 선점이지만 이 요청은 그 주인
 // 카드 자신의 선점이다).
 const SameCardNotOwnerGuidance = "이 카드의 선점이다 — 그 카드를 연 계정 · 기기의 현재 대화(/clear 뒤면 지금 대화)에서, 그 계정 · 기기의 토큰(`fd login`)으로 다시 불러라."
 
+// siblingAdvice 는 형제 선점(같은 대화의 다른 카드가 쥔 선점)의 권고 「그 카드에서 이어 하거나, 이 카드에서 <닫기> 로 닫는다」다 - 형제 사유
+// (SiblingClaimReason - pick 거절 · 추천 탈락)와 처방(SiblingClaimGuidance)이 이 한 자리의 글을 쓴다. closeVerbs 는 닫는 동사(명령) 목록이다.
+func siblingAdvice(closeVerbs string) string {
+	return "그 카드에서 이어 하거나, 이 카드에서 " + closeVerbs + " 로 닫는다"
+}
+
+// SiblingClaimReason 은 형제 선점의 사유다: 같은 대화의 다른 카드 holder 가 쥔 선점이라 pick 재개는 그 카드에서 한다. 단건 pick 거절
+// (store.JudgeClaim 의 ClaimSibling 갈래 - 오류 글이 되어 item.claim.fail 에 남는다)과 추천 탈락 상세(rejectionsFor - pick_eval 에 남는다)가
+// 이 하나를 쓴다. 둘 다 공유 기록이라 워크트리 이름은 싣지 않는다(WorktreeNote 의 ★). 순수 함수다.
+func SiblingClaimReason(holder string) string {
+	return "같은 대화의 다른 카드 " + holder + " 가 쥔 선점이다 — pick 재개는 카드마다다: " + siblingAdvice("finish · leave")
+}
+
 // SiblingClaimGuidance 는 형제 pick 거절(같은 대화의 다른 카드가 쥔 선점 - ClaimHeldError.Sibling)의 처방이다: 그 카드에서 이어 하거나
 // 이 카드에서 닫는다(pick 재개는 카드마다다). 칠 명령은 원래 프로젝트를 싣고(--project), 실행되지 않는 꼴(본문 없는 finish)을 내지 않는다.
 // 순수 함수다.
 func SiblingClaimGuidance(project, item string) string {
-	closeHere := "이 카드에서 finish(본문 · 옵션을 갖춰) · leave 로 닫는다"
+	leave := "leave"
 	if cmd := leaveCommand(project, item); cmd != "" {
-		closeHere = "이 카드에서 finish(본문 · 옵션을 갖춰) · " + cmd + " 로 닫는다"
+		leave = cmd
 	}
-	return "같은 대화의 다른 카드가 쥔 선점이다 — 그 카드(워크트리)에서 이어 하거나, " + closeHere + "(pick 재개는 카드마다다)."
+	return "같은 대화의 다른 카드가 쥔 선점이다 — " + siblingAdvice("finish(본문 · 옵션을 갖춰) · "+leave) + "(pick 재개는 카드마다다)."
 }
 
 // UndisclosedSiblingReason 은 대화를 안 밝힌 요청(SiblingIfDisclosed 가 참)의 닫기 거절 사유다: 항목 item 은 이 카드와 원장상 같은 대화인
@@ -176,10 +193,10 @@ func UndisclosedSiblingReason(item, holder string) string {
 // UndisclosedSiblingGuidance 는 UndisclosedSiblingReason 거절의 처방이다: 그 카드를 연 계정 · 기기의 현재 대화에서, 그 카드에서 하거나
 // 대화를 밝히는 클라이언트(fd · 플러그인을 올린 것)로 이 카드에서 **원래 동작(verb) 하나를 원래 프로젝트로** 다시 부른다. leave 는 칠 명령
 // (--leave · --project)을 싣고, finish 는 본문 · 옵션을 그대로 둔 채 다시 부르라고만 한다(본문 없는 `fd finish <id>` 는 실행되지 않는다).
-// 회수로 보내지 않되 요청자가 주인이라고 단정하지 않는다. 제어 문자가 든 id · 프로젝트면 명령 줄을 내지 않는다. 순수 함수다.
+// 회수로 보내지 않되 요청자가 주인이라고 단정하지 않는다. 파서가 그대로 못 읽는 id · 프로젝트면 명령 줄을 내지 않는다(PickArg). 순수 함수다.
 func UndisclosedSiblingGuidance(verb CloseVerb, project, item string) string {
 	again := "같은 finish 를 본문 · 옵션 그대로"
-	if plainProject(project) {
+	if PickArg(project) {
 		again += "(`--project " + shellq.Word(project) + "`)"
 	}
 	if verb == CloseLeave {
@@ -192,17 +209,16 @@ func UndisclosedSiblingGuidance(verb CloseVerb, project, item string) string {
 		"이 카드에서 " + again + " 다시. 회수(fd claim release)는 이 선점에 쓰는 것이 아니다."
 }
 
-// leaveCommand 는 원래 프로젝트의 항목을 놓는 칠 명령 「`fd pick <id> --leave "사유" --project <p>`」다 - 값은 셸 인용 도우미로 감싸고,
-// 제어 문자가 든 id · 프로젝트이거나 프로젝트가 비면 빈 글이다(명령 줄을 내지 않는다 - --project 없는 명령은 지금 프로젝트의 같은 id 를 놓는다).
+// leaveCommand 는 원래 프로젝트의 항목을 놓는 칠 명령 「`fd pick <id> --project <p> --leave "사유"`」다 - 집기 명령과 같은 함수
+// (PickCommand)로 짓는다. 그래서 끼울 값이 파서가 그 글자 그대로 못 읽는 꼴(빈 프로젝트 · `-` 로 시작 · 앞뒤 공백 · 제어 문자)이면 빈
+// 글이다(명령 줄을 내지 않는다 - --project 없는 명령은 지금 프로젝트의 같은 id 를, `-` 로 시작하는 id 는 플래그로 읽힌다).
 func leaveCommand(project, item string) string {
-	if !shellq.Plain(item) || !plainProject(project) {
+	cmd, ok := PickCommand(model.ItemRef{Project: project, Item: item}, `--leave "사유"`)
+	if !ok {
 		return ""
 	}
-	return "`fd pick " + shellq.Word(item) + " --leave \"사유\" --project " + shellq.Word(project) + "`"
+	return "`" + cmd + "`"
 }
 
 // OwnsClaim 은 쓰기 w 가 그 선점을 놓거나 끝낼 수 있는가다(Owner(holder).Owns()). 물은 차례 관문의 PassHolder 가 쓴다.
 func (w OwnerWriter) OwnsClaim(holder OwnerCard) bool { return w.Owner(holder).Owns() }
-
-// plainProject 는 칠 명령에 --project 로 실을 수 있는 프로젝트 이름인가다(비지 않고 제어 문자가 없다).
-func plainProject(project string) bool { return project != "" && shellq.Plain(project) }

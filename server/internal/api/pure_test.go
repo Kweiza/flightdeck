@@ -188,7 +188,7 @@ func TestClassifyClaimHeldGuidanceFollowsTheHoldersRelation(t *testing.T) {
 		recovery bool
 	}{
 		"남":            {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at}, "그 세션에 물어라", true},
-		"같은 대화의 다른 카드": {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at, Sibling: true, HolderWorktree: "wt-x"}, "`fd pick x --leave \"사유\" --project p`", false},
+		"같은 대화의 다른 카드": {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at, Sibling: true, HolderWorktree: "wt-x"}, "`fd pick x --project p --leave \"사유\"`", false},
 		"같은 대화의 다른 카드 · 제어 문자 프로젝트": {&store.ClaimHeldError{Project: "p\nq", ItemID: "x", Holder: "S1", At: at, Sibling: true}, "finish(본문 · 옵션을 갖춰) · leave 로 닫는다", false},
 		"이 카드 · 주인 아님":              {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at, SameCard: true}, judge.SameCardNotOwnerGuidance, false},
 		"대화를 안 밝힌 형제":               {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at, Undisclosed: true, HolderWorktree: "wt-x"}, judge.UndisclosedSiblingGuidance(judge.CloseFinish, "p", "x"), false},
@@ -227,7 +227,7 @@ func TestUndisclosedSiblingGuidanceKeepsTheVerbAndProject(t *testing.T) {
 	}
 	leave := judge.UndisclosedSiblingGuidance(judge.CloseLeave, "p", "x")
 	common("leave", leave)
-	if !strings.Contains(leave, "`fd pick x --leave \"사유\" --project p` 로 다시") || strings.Contains(leave, "finish") {
+	if !strings.Contains(leave, "`fd pick x --project p --leave \"사유\"` 로 다시") || strings.Contains(leave, "finish") {
 		t.Errorf("leave 처방이 원래 동작 · 프로젝트가 아니다: %q", leave)
 	}
 	finish := judge.UndisclosedSiblingGuidance(judge.CloseFinish, "p", "x")

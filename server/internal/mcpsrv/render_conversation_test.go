@@ -289,7 +289,9 @@ func TestSiblingLeaveNamesTheHolderCard(t *testing.T) {
 // 섞인 판의 leave 응답: 형제 leave 의 쥔 카드 칸(holder_card · holder_worktree)은 서버 · 클라이언트가 둘 다 이 칸을 아는 판일 때만 줄이 된다.
 // 옛 서버(칸 없음)의 응답을 새 클라이언트가 읽으면 놓은 항목 · 판단은 그대로 내고 형제 줄만 안 선다(서버가 안 보냈다 - 지어내지 않는다).
 // 새 서버의 응답을 옛 클라이언트(칸을 모르는 꼴)가 읽어도 해석이 깨지지 않고 놓은 항목 · 세션 · 판단이 그대로다(칸은 버려진다). 클라이언트의
-// 해석은 json.Unmarshal 이라 모르는 칸을 거절하지 않는다(cmd/fd 의 leave · mcpbackend).
+// 해석은 json.Unmarshal 이라 모르는 칸을 거절하지 않는다(cmd/fd 의 leave · mcpbackend). 아래 「옛 클라이언트」는 이미 깔린 0.110.0 판의
+// 해석(cmd/fd leaveClaim 의 비엄격 json.Unmarshal, 칸 · 태그가 이 판과 같은 세 칸 구조체)을 손으로 옮긴 꼴이다 - 이 판의 클라이언트 경로를
+// 지나지 않으므로, 그 판의 해석이 엄격(decodeStrict)이었다면 이 시험은 그 깨짐을 못 잰다(전제는 그 판의 코드로 확인한 사실이다).
 func TestLeaveHolderCardAcrossMixedVersions(t *testing.T) {
 	var fromOld service.ClaimLeaveResult
 	if err := json.Unmarshal([]byte(`{"items":["x"],"session":"S1","judgment_id":"J1"}`), &fromOld); err != nil {
@@ -327,5 +329,11 @@ func TestRefusalRenderCarriesTheResponseOnlyNote(t *testing.T) {
 	out := (&Server{}).errText("pick", &service.RefusedError{What: "claim leave", Reason: "r", Note: judge.HeldWorktreeNote("wt-x"), Guidance: "g"})
 	if !strings.Contains(out, "r 쥔 카드의 워크트리: wt-x.") {
 		t.Fatalf("같은 프로세스 MCP 의 거절이 응답 전용 덧말을 안 실었다:\n%s", out)
+	}
+	// 선점 거절(claim_held)도 REST 와 같은 글(Message - 쥔 카드의 워크트리까지) · 같은 처방(Guidance)이다.
+	held := &store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", Reason: "r", Sibling: true, HolderWorktree: "wt-x"}
+	if out := (&Server{}).errText("pick", held); out != RenderRefusal("pick", held.Message(), held.Guidance()) ||
+		!strings.Contains(out, judge.HeldWorktreeNote("wt-x")) || !strings.Contains(out, judge.SiblingClaimGuidance("p", "x")) {
+		t.Fatalf("같은 프로세스 MCP 의 선점 거절:\n%s", out)
 	}
 }

@@ -64,11 +64,59 @@ func TestSiblingClaimHasItsOwnRejection(t *testing.T) {
 	for _, r := range rej {
 		got[r.Item] = r
 	}
-	if r := got["sib"]; r.Reason != RejectClaimedBySibling || !strings.Contains(r.Detail, "워크트리 fd-x") {
-		t.Errorf("형제 카드의 선점 사유 = %+v — %q 여야 한다", r, RejectClaimedBySibling)
+	// 탈락 상세는 pick_eval 에 남는 영구 기록이다 - 형제 사유 글 그대로이고 워크트리 이름이 없다(WorktreeNote 의 ★).
+	if r := got["sib"]; r.Reason != RejectClaimedBySibling || r.Detail != SiblingClaimReason("S1") || strings.Contains(r.Detail, "fd-x") {
+		t.Errorf("형제 카드의 선점 사유 = %+v — %q 에 상세 %q(워크트리 없음)여야 한다", r, RejectClaimedBySibling, SiblingClaimReason("S1"))
 	}
 	if r := got["other"]; r.Reason != RejectClaimed {
 		t.Errorf("형제 아닌 카드의 선점 사유 = %+v — %q 여야 한다", r, RejectClaimed)
+	}
+
+	// 응답 사본은 형제 탈락에만 쥔 카드의 워크트리를 붙이고, 저장값(rej)은 그대로 둔다.
+	before := append([]model.Rejection(nil), rej...)
+	resp := RejectionsInResponse(rej, cands, map[string]string{"S1": "fd-x"})
+	if len(resp) != len(rej) {
+		t.Fatalf("응답 사본 %d줄 - 저장값 %d줄과 같아야 한다", len(resp), len(rej))
+	}
+	for i, r := range resp {
+		want := rej[i].Detail
+		if r.Item == "sib" {
+			want += " " + HeldWorktreeNote("fd-x")
+		}
+		if r.Detail != want || r.Reason != rej[i].Reason || r.Item != rej[i].Item {
+			t.Errorf("응답 사본 %d = %+v — 상세 %q 여야 한다", i, r, want)
+		}
+	}
+	for i := range rej {
+		if rej[i].Detail != before[i].Detail {
+			t.Errorf("응답 사본이 저장값을 고쳤다: %q → %q", before[i].Detail, rej[i].Detail)
+		}
+	}
+	if RejectionsInResponse(nil, cands, nil) != nil {
+		t.Error("빈 탈락의 응답 사본은 nil 이어야 한다(omitempty)")
+	}
+}
+
+// 형제 선점의 사유 · 처방은 권고 「그 카드에서 이어 하거나, 이 카드에서 … 로 닫는다」를 한 자리(siblingAdvice)에서 쓴다 - 단건 pick 거절의
+// 사유(store.JudgeClaim) · 추천 탈락 상세가 SiblingClaimReason 하나이고, 처방이 같은 권고에 칠 명령만 끼운다.
+func TestSiblingAdviceIsOneSentence(t *testing.T) {
+	const advice = "그 카드에서 이어 하거나, 이 카드에서 "
+	if r := SiblingClaimReason("S1"); r != "같은 대화의 다른 카드 S1 가 쥔 선점이다 — pick 재개는 카드마다다: "+advice+"finish · leave 로 닫는다" {
+		t.Errorf("형제 사유 = %q", r)
+	}
+	g := SiblingClaimGuidance("p", "x")
+	if !strings.Contains(g, advice+"finish(본문 · 옵션을 갖춰) · "+leaveCommand("p", "x")+" 로 닫는다") {
+		t.Errorf("형제 처방 = %q - 권고에 leave 명령이 끼어야 한다", g)
+	}
+	if g := SiblingClaimGuidance("", "x"); !strings.Contains(g, advice+"finish(본문 · 옵션을 갖춰) · leave 로 닫는다") {
+		t.Errorf("명령을 못 짓는 형제 처방 = %q", g)
+	}
+	// 대화를 안 밝힌 형제 finish 의 처방은 프로젝트를 못 실으면 --project 없이 「같은 finish 를 본문 · 옵션 그대로」만이다.
+	if g := UndisclosedSiblingGuidance(CloseFinish, "", "x"); strings.Contains(g, "--project") || !strings.Contains(g, "같은 finish 를 본문 · 옵션 그대로 다시") {
+		t.Errorf("빈 프로젝트의 형제 finish 처방 = %q", g)
+	}
+	if g := UndisclosedSiblingGuidance(CloseFinish, "p", "x"); !strings.Contains(g, "같은 finish 를 본문 · 옵션 그대로(`--project p`) 다시") {
+		t.Errorf("형제 finish 처방 = %q", g)
 	}
 }
 
