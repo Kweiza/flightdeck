@@ -83,7 +83,12 @@ func (a *App) openConvs() (*privDir, error) {
 
 // touchConvBeacon 은 이 창의 대화 비콘을 cc 로 고치고, 이 창의 좌표 k 와 고치기 전에 읽은 비콘(found 가 거짓이면 없음 · 못 읽음)을 낸다.
 // 창을 못 가리면 k 가 반쪽이고 아무것도 읽고 쓰지 않는다. 실패는 로그(Debug)만이다 - 배너 하나를 잃을 뿐 세션을 막지 않는다.
-func (a *App) touchConvBeacon(cc string) (k window.Key, prev window.ConvBeacon, found bool) {
+//
+// fillID 는 비콘 판별자의 빈 ID 를 채워도 되는가다 - SessionStart(세션마다 한 번)만 참이다. 턴마다 하네스가 기다리는 훅(UserPromptSubmit ·
+// Stop)은 빈 ID 를 채우려고 ID 를 읽지 않는다: 첫 쓰기에서 ID 를 못 읽은 까닭이 부하로 ioreg 가 늦은 것이면, 그 부하가 이어지는 동안 사람이
+// 프롬프트를 칠 때마다 · 턴이 끝날 때마다 기한만큼 늦어진다. 채우는 읽기는 짧은 기한(hostIDFillBudget)이다. 비콘을 처음 짓는 쓰기는 어느
+// 훅이든 기본 기한으로 한 번 읽는다(창마다 한 번 - 그 뒤로는 앞 비콘의 판별자를 쓴다).
+func (a *App) touchConvBeacon(cc string, fillID bool) (k window.Key, prev window.ConvBeacon, found bool) {
 	// 사람 손 판정을 끈 손잡이(FD_HUMAN_DRIVEN=legacy)면 옛 동작이다 - 하네스를 재지 않고 비콘도 없다(/clear 배너도 없다).
 	if !ccShape.MatchString(cc) || a.human().Config.Legacy {
 		return window.Key{}, window.ConvBeacon{}, false
@@ -121,15 +126,15 @@ func (a *App) touchConvBeacon(cc string) (k window.Key, prev window.ConvBeacon, 
 		a.log.Debug("대화 비콘에 적을 판별자를 못 지었다", "reason", "host_unreadable")
 		return k, prev, found
 	}
-	// 값이 같으면 쓰지 않는다 - 다만 판별자의 ID 가 빈 비콘은 ID 를 한 번 읽어 채운다(대화 하나로 쭉 쓰이는 창은 비콘을 다시 쓸 일이 없어,
-	// 첫 쓰기에서 못 읽은 ID 가 재부팅 뒤 「ID 모름 = 남의 것」으로 굳는다). ID 가 찬 비콘은 읽지 않으니 정상 창의 비용은 늘지 않는다.
+	// 값이 같으면 쓰지 않는다 - 다만 SessionStart 는 판별자의 ID 가 빈 비콘의 ID 를 짧은 기한으로 읽어 채운다(대화 하나로 쭉 쓰이는 창은
+	// 비콘을 다시 쓸 일이 없어, 첫 쓰기에서 못 읽은 ID 가 재부팅 뒤 「ID 모름 = 남의 것」으로 굳는다). ID 가 찬 비콘은 읽지 않으니 정상 창의
+	// 비용은 늘지 않는다.
 	next := window.ConvBeaconOf(k, h, cc)
-	if found && prev == next && !needsHostID(next.Host) {
-		return k, prev, found
+	if fillID {
+		next.Host = hostWithID(next.Host, a.fillHostID) // ID 가 찼으면 읽지 않는다
 	}
-	next.Host = a.withHostID(next.Host)
 	if found && prev == next {
-		return k, prev, found // ID 를 이번에도 못 읽었다 - 쓸 것이 없다
+		return k, prev, found // 같은 값(ID 를 못 읽었거나 채우지 않는 훅 포함) - 쓸 것이 없다
 	}
 	buf, err := json.Marshal(next)
 	if err == nil {
@@ -332,7 +337,7 @@ func (p *hostProbe) relation(h window.Host) window.HostRelation {
 //   - 판별자 없음(HostUnmarked - 옛 판 훅): pid 표로 잰다. 부르는 쪽이 정한다 - fd agent 는 보고하지 않고(어느 호스트의 창인지 증명이
 //     없다), 가지치기는 convRetireAge 를 넘은 것만 걷는다(옛 판의 가지치기와 같은 판정 - 그 파일이 영영 남지 않게 하는 상한).
 //   - 한 창의 두 파일은 같은 pid 표(이름의 넷째 조각)라 부팅 · 이름공간이 같다. ID 는 한쪽에만 있을 수 있어(처음 쓸 때 못 읽고 뒤 쓰기에서
-//     채움 - withHostID) 빈 ID 를 다른 파일의 ID 로 채운 뒤 잰다. 그래도 둘이 다른 관계를 말하면(ID 가 서로 다름) Elsewhere > ThisBoot >
+//     채움 - hostWithID) 빈 ID 를 다른 파일의 ID 로 채운 뒤 잰다. 그래도 둘이 다른 관계를 말하면(ID 가 서로 다름) Elsewhere > ThisBoot >
 //     PastBoot > Unmarked 순으로 조심스러운 쪽을 따른다(cautiousRelation).
 //
 // ★ 읽는 차례: 이름의 넷째 조각이 지금 pid 표인 창(이 부팅 · 이 이름공간 - ID 없이도 잰다)을 이름 순으로 먼저, 나머지(다른 pid 표 · 옛 판
@@ -465,7 +470,7 @@ func scanConvWindows(root, machine string, probe *hostProbe, want func(name stri
 }
 
 // sharedHostID 는 한 창의 파일들이 적은 판별자 hosts 에서 빈 ID 를 다른 파일의 ID 로 채운 것이다(한 창의 판별자는 하나 - 같은 pid 표이고 ID
-// 는 뒤 쓰기에서 채워질 수 있다, withHostID). 서로 다른 ID 가 둘 이상이면 그대로 둔다(조심스러운 쪽 - cautiousRelation 이 가른다). 순수 함수다.
+// 는 뒤 쓰기에서 채워질 수 있다, hostWithID). 서로 다른 ID 가 둘 이상이면 그대로 둔다(조심스러운 쪽 - cautiousRelation 이 가른다). 순수 함수다.
 func sharedHostID(hosts []window.Host) []window.Host {
 	id := ""
 	for _, h := range hosts {
@@ -525,12 +530,16 @@ var convPruneStart = rand.Int
 // 끼운다.
 var convLaunchedAt = window.LaunchedAt
 
-// convBootOf · convHostIDOf 는 창 파일을 적고 훑는 쪽의 호스트 판별자 읽기다(window.BootOf - 부팅 · pid 이름공간, window.HostIDOf - 부팅을
-// 넘는 ID). 시험이 바꿔 끼운다(다른 호스트 · 앞 부팅 · 못 읽음).
+// convBootOf · convHostIDOf 는 창 파일을 적고 훑는 쪽의 호스트 판별자 읽기다(window.BootOf - 부팅 · pid 이름공간, window.HostIDWithin - 부팅을
+// 넘는 ID, 기한 안에서). 시험이 바꿔 끼운다(다른 호스트 · 앞 부팅 · 못 읽음 · 읽은 기한 재기).
 var (
 	convBootOf   = window.BootOf
-	convHostIDOf = window.HostIDOf
+	convHostIDOf = window.HostIDWithin
 )
+
+// hostIDFillBudget 은 이미 적힌 창 파일의 빈 ID 를 **채우기만** 하는 읽기의 기한이다(fillHostID). 정상 ioreg 는 수십 ms 라 넉넉하고, 부하로
+// 늦는 동안 세션 열기 한 번에 더해지는 지연이 이 값으로 묶인다(새로 짓는 판별자는 기본 기한 window.HostIDBudget).
+const hostIDFillBudget = 250 * time.Millisecond
 
 // convHost 는 지금 프로세스의 호스트 판별자 전부다(부팅 + ID) - 부팅 판별자를 못 읽으면 영값(판별자 없음)이다. ID 는 외부 명령일 수 있어
 // 부르는 쪽이 자주 부르지 않는다(훅은 hostID 로 프로세스마다 한 번, agent 는 agentRunner.curHost 로 실행마다 한 번).
@@ -539,26 +548,32 @@ func convHost() window.Host {
 	if err != nil || !h.Marked() {
 		return window.Host{}
 	}
-	h.ID = convHostIDOf()
+	h.ID = convHostIDOf(window.HostIDBudget)
 	return h
 }
 
-// hostID 는 이 프로세스의 부팅을 넘는 호스트 ID 다(convHostIDOf 를 프로세스마다 한 번 - 빈 글도 그대로 둔다).
-func (a *App) hostID() string {
-	if !a.hostIDRead {
-		a.hostIDVal, a.hostIDRead = convHostIDOf(), true
+// hostIDWithin 은 이 프로세스의 부팅을 넘는 호스트 ID 를 기한 d 로 읽은 것이다(convHostIDOf). 읽혔으면 다시 읽지 않고, 못 읽었으면 그보다
+// 긴 기한의 요청만 다시 읽는다 - 채우기만 하는 짧은 읽기(fillHostID)가 못 읽어도 같은 프로세스의 새로 짓는 쓰기(hostID)는 기본 기한으로 한 번
+// 더 읽고, 기본 기한으로 못 읽은 뒤의 짧은 읽기는 띄우지 않는다. 빈 글도 그대로 둔다.
+func (a *App) hostIDWithin(d time.Duration) string {
+	if a.hostIDVal == "" && a.hostIDTried < d {
+		a.hostIDVal, a.hostIDTried = convHostIDOf(d), d
 	}
 	return a.hostIDVal
 }
+
+// hostID 는 새로 짓는 판별자의 ID 다(기본 기한 window.HostIDBudget - hostIDWithin).
+func (a *App) hostID() string { return a.hostIDWithin(window.HostIDBudget) }
+
+// fillHostID 는 이미 적힌 창 파일의 빈 ID 를 채우는 읽기다(짧은 기한 hostIDFillBudget - hostIDWithin). SessionStart 만 부른다(touchConvBeacon ·
+// keepWindowCred).
+func (a *App) fillHostID() string { return a.hostIDWithin(hostIDFillBudget) }
 
 // knownHostID 는 이 프로세스가 이미 읽은 hostID 다(안 읽었으면 빈 글 - 읽지 않는다). 폴더 잠금 안처럼 외부 명령을 띄우면 안 되는 자리가 쓴다.
 func (a *App) knownHostID() string { return a.hostIDVal }
 
 // needsHostID 는 창 파일의 판별자 h 가 ID 를 채워야 하는가다(부팅 판별자는 있고 ID 가 빔). 순수 함수다.
 func needsHostID(h window.Host) bool { return h.Marked() && strings.TrimSpace(h.ID) == "" }
-
-// withHostID 는 창 파일에 적을 판별자 h 의 ID 가 비었으면 이 프로세스의 ID(hostID)로 채운 것이다(hostWithID).
-func (a *App) withHostID(h window.Host) window.Host { return hostWithID(h, a.hostID) }
 
 // hostWithID 는 판별자 h 의 ID 가 비었으면 id() 로 채운 것이다. 판별자의 부팅 · 이름공간은 처음 쓸 때 굳지만 ID 는 좌표(pid 표)의 재료가
 // 아니라 채워도 좌표가 그대로다 - 첫 쓰기에서 ID 를 못 읽은 창(로그인 직후 부하로 ioreg 가 늦음 · machine-id 가 늦게 생김)이 재부팅 뒤 「ID

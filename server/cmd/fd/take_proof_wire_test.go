@@ -160,7 +160,7 @@ func TestRunMCPCarriesThisWindowsCredOnPick(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeHarness(t, ppid, started)
-	app.touchConvBeacon("cc-wire")
+	app.touchConvBeacon("cc-wire", true)
 	ask, stop := driveRunMCP(t, app)
 	defer stop()
 	ask("pick", map[string]any{"item_id": "wire-1"})

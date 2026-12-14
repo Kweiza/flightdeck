@@ -98,7 +98,7 @@ func onHost(t *testing.T, h window.Host, err error) {
 	t.Helper()
 	prevBoot, prevID := convBootOf, convHostIDOf
 	convBootOf = func() (window.Host, error) { return window.Host{Boot: h.Boot, PidNS: h.PidNS}, err }
-	convHostIDOf = func() string { return h.ID }
+	convHostIDOf = func(time.Duration) string { return h.ID }
 	t.Cleanup(func() { convBootOf, convHostIDOf = prevBoot, prevID })
 }
 
@@ -736,7 +736,7 @@ func TestAgentJudgesTheWindowsHost(t *testing.T) {
 func TestPruneJudgesTheWindowsHost(t *testing.T) {
 	onHost(t, hostA, nil)
 	idReads := 0
-	convHostIDOf = func() string { idReads++; return hostA.ID }
+	convHostIDOf = func(time.Duration) string { idReads++; return hostA.ID }
 	env, state := newGoneState(t)
 	app := newApp(envOf(env), quietLogger(), t.TempDir(), nil)
 	if app.machine != "m-local" {
@@ -959,7 +959,7 @@ func TestBeaconCarriesTheHost(t *testing.T) {
 	r := newPastRig(t)
 	onHost(t, hostA, nil)
 	idReads := 0
-	convHostIDOf = func() string { idReads++; return hostA.ID }
+	convHostIDOf = func(time.Duration) string { idReads++; return hostA.ID }
 	r.hook("user-prompt", "UserPromptSubmit", "cc-a", "")
 	r.hook("stop", "Stop", "cc-a2", "")
 	r.hook("user-prompt", "UserPromptSubmit", "cc-a", "")

@@ -288,7 +288,7 @@ func (a *App) runHook(ctx context.Context, event string, stdin io.Reader, out io
 	}
 
 	if convBeaconEvent(event) { // 대화 비콘(conv_beacon.go) - session-start 는 고치기 전 값을 읽어야 해서 그 훅이 직접 고친다
-		a.touchConvBeacon(beaconCC(p))
+		a.touchConvBeacon(beaconCC(p), false) // 턴마다의 동기 훅 - 빈 ID 를 채우려고 읽지 않는다
 	}
 	switch event {
 	case "session-start":
@@ -333,7 +333,7 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	// 대화 비콘(conv_beacon.go)은 고치기 전 값이 이 창의 /clear 전 대화다 - 첫 네트워크(modeOnce) 전에 읽고 고친다(서버가 죽거나 느려 훅
 	// 기한에 잘려도 다음 전환의 재료는 남는다).
 	convCC := beaconCC(p)
-	convKey, convPrev, convFound := a.touchConvBeacon(convCC)
+	convKey, convPrev, convFound := a.touchConvBeacon(convCC, true) // 세션마다 한 번 - 빈 ID 를 채운다
 	pastCC := window.PastConversation(p.Source, convKey, convPrev, convFound, convCC)
 	mode := a.modeOnce(ctx, p)
 	a.cli.Flush(ctx)

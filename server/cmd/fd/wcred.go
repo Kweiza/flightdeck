@@ -321,7 +321,7 @@ func nextWcred(prev wcredFile, ok bool, k window.Key, h window.Host, scope, cred
 // 다시 읽고-고쳐-쓴다. 그 이름의 파일이 있는데 이 창의 것으로 안 읽히면 남의 것(foreignWindowFile - 판별자의 pid 표가 다름 · 새 판의 꼴 · 못
 // 읽음)은 덮어쓰지 않고, 손상(꼴이 깨짐 · 좌표나 식별이 안 맞음)은 새 증표가 오면 새로 짓는다 - 이름에 이 창의 pid 표가 든 파일은 같은
 // 프로세스의 것이라 남의 것일 수 없다. 다만 실제 흐름에서는 새 증표가 오지 않는다(손상 파일이면 windowProof 가 둘 다 빼고 서버는 증명 안 된
-// 띄움에 증표를 내지 않는다 - 파일 머리 ★). 적을 때 판별자의 ID 가 비었으면 채운다(withHostID - 좌표는 그대로). ID 읽기(darwin 은 외부 명령)는
+// 띄움에 증표를 내지 않는다 - 파일 머리 ★). 적을 때 판별자의 ID 가 비었으면 채운다(hostWithID - 좌표는 그대로, 짧은 기한 fillHostID). ID 읽기(darwin 은 외부 명령)는
 // 폴더 잠금 **밖에서** 먼저 하고 잠금 안에서는 읽어 둔 값만 쓴다 - 잠금을 쥔 채 외부 명령을 기다리면 같은 때 다른 창의 증표 쓰기가 잠금
 // 기한(wcredLockBudget)을 넘겨 방문을 잃는다. 실패는 로그(Debug)만이다 - 세션을 막지 않는다(그 창은 다음 띄움에서 증명에 실패해 닫힌 쪽이
 // 된다). 로그에는 증표를 싣지 않는다.
@@ -335,8 +335,13 @@ func (a *App) keepWindowCred(k window.Key, scope, cc string, res service.Session
 		return
 	}
 	defer d.close()
-	if pre, _, ok := readWcredAt(d, k); !ok || strings.TrimSpace(pre.Host.ID) == "" {
-		a.hostID() // 잠금 밖에서 한 번 읽어 둔다(새로 짓거나 빈 ID 를 채울 때만 쓰인다)
+	// 잠금 밖에서 한 번 읽어 둔다: 새로 짓는 판별자는 기본 기한(hostID), 이미 적힌 파일의 빈 ID 채우기는 짧은 기한(fillHostID). ID 가 찬 파일은
+	// 읽지 않는다. 이 함수는 SessionStart 만 부른다 - 턴마다의 훅은 ID 를 채우지 않는다(touchConvBeacon).
+	switch pre, _, ok := readWcredAt(d, k); {
+	case !ok:
+		a.hostID()
+	case needsHostID(pre.Host):
+		a.fillHostID()
 	}
 	id := a.knownHostID
 	err = withDirLock(d, wcredLockBudget, func() error {

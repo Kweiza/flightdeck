@@ -11,8 +11,8 @@ package window
 //   - Boot: 이 부팅. darwin 은 kern.bootsessionuuid, linux 는 /proc/sys/kernel/random/boot_id. 필수다.
 //   - PidNS: pid 이름공간. linux 는 /proc/self/ns/pid 의 inode(컨테이너마다 다르다), darwin 은 빈 글(이름공간이 없다). linux 에서 필수다.
 //
-// ★ Boot · PidNS(BootOf)는 값싸게 매번 읽고, ID 는 외부 명령(darwin ioreg)일 수 있어 따로 읽는다(HostIDOf) - 훅은 창마다 한 번, 상주 프로세스는
-//   실행마다 한 번 읽는다(cmd/fd 가 정한다).
+// ★ Boot · PidNS(BootOf)는 값싸게 매번 읽고, ID 는 외부 명령(darwin ioreg)일 수 있어 따로 읽는다(HostIDOf · HostIDWithin) - 훅은 창마다 한 번,
+//   상주 프로세스는 실행마다 한 번 읽는다(cmd/fd 가 정한다 - 기한도 부르는 쪽이 고른다).
 // ★ 지원 안 되는 플랫폼은 오류를 낸다(proc_other.go 와 같은 규율) - 그 플랫폼은 창 파일 자체를 쓰지 않는다.
 
 import (
@@ -21,7 +21,14 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 )
+
+// HostIDBudget 은 ID 읽기 한 번의 기본 기한이다(HostIDOf). darwin 의 ioreg 는 정상이면 수십 ms 다. linux 는 파일 읽기라 기한을 쓰지 않는다.
+const HostIDBudget = 2 * time.Second
+
+// HostIDOf 는 기본 기한(HostIDBudget)으로 읽은 이 호스트의 ID 다(HostIDWithin). 못 읽으면 빈 글이다.
+func HostIDOf() string { return HostIDWithin(HostIDBudget) }
 
 // Host 는 호스트 판별자다. 영값은 「판별자 없음」(옛 판이 적은 파일 · 적을 때 못 읽음)이다.
 type Host struct {

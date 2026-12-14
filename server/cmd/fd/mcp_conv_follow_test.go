@@ -52,7 +52,7 @@ func TestReadConvBeaconFollowsOnlyThisWindow(t *testing.T) {
 
 	// 훅이 적은 비콘(같은 좌표)은 읽는다 - 쓰는 쪽(touchConvBeacon)과 읽는 쪽의 파일 자리 · 꼴이 같아야 한다.
 	fakeHarness(t, k.ClaudePID, k.Started)
-	if gotK, _, _ := a.touchConvBeacon("cc-hook-1"); gotK != k {
+	if gotK, _, _ := a.touchConvBeacon("cc-hook-1", true); gotK != k {
 		t.Fatalf("전제가 깨졌다 — 훅의 창 좌표 %+v, want %+v", gotK, k)
 	}
 	if cc, ok := a.readConvBeacon(k); !ok || cc != "cc-hook-1" {
@@ -142,7 +142,7 @@ func TestConvMissReasonTellsWhy(t *testing.T) {
 		t.Errorf("폴더 없음: %q", got)
 	}
 	fakeHarness(t, 777, "start-other")
-	a.touchConvBeacon("cc-other-window")
+	a.touchConvBeacon("cc-other-window", true)
 	if got := a.convMissReason(k); !strings.Contains(got, "다른 창 비콘 1개는 있는데 이 창 좌표(하네스 pid 4242)의 비콘이 없다") {
 		t.Errorf("좌표 불일치: %q", got)
 	}
@@ -192,7 +192,7 @@ func TestRunMCPFollowsTheConversationBeacon(t *testing.T) {
 	env["CLAUDE_CODE_SESSION_ID"] = "cc-mcp-old"
 	app := newApp(envOf(env), quietLogger(), dir, strings.NewReader(""))
 	fakeHarness(t, ppid, started)
-	app.touchConvBeacon("cc-mcp-old")
+	app.touchConvBeacon("cc-mcp-old", true)
 
 	ask, stop := driveRunMCP(t, app)
 	db := h.st.DB()
@@ -221,7 +221,7 @@ func TestRunMCPFollowsTheConversationBeacon(t *testing.T) {
 	}
 
 	// /clear 흉내: 훅(SessionStart)이 이 창의 대화 비콘을 새 대화로 고쳤다. MCP 프로세스는 그대로다.
-	app.touchConvBeacon("cc-mcp-new")
+	app.touchConvBeacon("cc-mcp-new", true)
 	time.Sleep(5 * time.Millisecond) // 신호 시각이 같은 순간에 겹치지 않게
 	body := ask("pick", map[string]any{"item_id": "follow-1"})
 	newCard := cardOf("cc-mcp-new")

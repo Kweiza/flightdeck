@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -168,20 +169,27 @@ func TestALaterWriteFillsTheHostID(t *testing.T) {
 	}
 }
 
-// 비콘의 ID 가 비었으면 쓸 일이 없는 훅(값이 같음)도 ID 를 읽어 한 번 채운다 - 대화 하나로 쭉 쓰이는 창도 재부팅 전에 ID 가 찬다. ID 가 찬
-// 비콘에서는 쓰지 않는 훅이 ID 를 다시 읽지 않는다(정상 창의 비용은 늘지 않는다). 못 읽은 동안은 쓰지 않는다.
-func TestBeaconFillsAnEmptyIDEvenWithoutAChange(t *testing.T) {
+// ★ 턴마다 하네스가 기다리는 훅(UserPromptSubmit · Stop)은 비콘의 빈 ID 를 채우려고 ID 를 읽지 않는다 - 부하로 ioreg 가 늦는 동안 사람이
+// 프롬프트를 칠 때마다 · 턴이 끝날 때마다 기한만큼 늦어지지 않게. 채움은 SessionStart(세션마다 한 번)만, 짧은 기한(hostIDFillBudget)으로
+// 한다 - 대화 하나로 쭉 쓰이는 창도 다음 세션 열기(compact · 재개)에서 ID 가 찬다. 비콘을 처음 짓는 쓰기는 기본 기한으로 한 번 읽는다(창마다
+// 한 번). ID 가 찬 비콘에서는 어느 훅도 다시 읽지 않는다. 못 읽은 동안은 쓰지 않는다.
+func TestBeaconFillsAnEmptyIDOnlyAtSessionStart(t *testing.T) {
 	r := newPastRig(t)
 	onHost(t, window.Host{Boot: hostA.Boot, PidNS: hostA.PidNS}, nil)
-	idReads := 0
-	convHostIDOf = func() string {
-		idReads++
-		if idReads <= 2 {
-			return ""
-		}
-		return hostA.ID
+	var budgets []time.Duration
+	answer := ""
+	convHostIDOf = func(d time.Duration) string {
+		budgets = append(budgets, d)
+		return answer
 	}
-	r.hook("user-prompt", "UserPromptSubmit", "cc-a", "") // 첫 쓰기 - ID 못 읽음
+	reads := func(want ...time.Duration) {
+		t.Helper()
+		if !slices.Equal(budgets, want) {
+			t.Fatalf("ID 읽기(기한) = %v, want %v", budgets, want)
+		}
+	}
+	r.hook("user-prompt", "UserPromptSubmit", "cc-a", "") // 첫 쓰기 - 기본 기한으로 한 번, 못 읽음
+	reads(window.HostIDBudget)
 	ents, err := os.ReadDir(filepath.Join(r.state, convsDirName))
 	if err != nil || len(ents) != 1 {
 		t.Fatalf("비콘 폴더 %v %v", ents, err)
@@ -191,14 +199,27 @@ func TestBeaconFillsAnEmptyIDEvenWithoutAChange(t *testing.T) {
 	if err := os.Chtimes(bPath, stamp, stamp); err != nil {
 		t.Fatal(err)
 	}
-	r.hook("stop", "Stop", "cc-a", "") // 같은 값 - ID 를 다시 읽지만 또 못 읽어 쓰지 않는다
-	if fi, err := os.Stat(bPath); idReads != 2 || err != nil || !fi.ModTime().Equal(stamp) {
-		t.Fatalf("ID 읽기 %d번 · 못 읽은 채로 비콘을 다시 썼다(%v %v)", idReads, fi.ModTime(), err)
+	untouched := func(what string) {
+		t.Helper()
+		if fi, err := os.Stat(bPath); err != nil || !fi.ModTime().Equal(stamp) {
+			t.Fatalf("%s: 비콘을 다시 썼다(%v %v)", what, fi.ModTime(), err)
+		}
 	}
-	r.hook("user-prompt", "UserPromptSubmit", "cc-a", "") // 같은 값 - 이번에는 읽혀 채운다
+	answer = hostA.ID // 이제 읽히는 기계라도 턴마다의 훅은 읽지 않는다
+	r.hook("stop", "Stop", "cc-a", "")
+	r.hook("user-prompt", "UserPromptSubmit", "cc-a", "")
+	reads(window.HostIDBudget)
+	untouched("턴마다의 훅")
+	answer = ""
+	r.hook("session-start", "SessionStart", "cc-a", "resume") // 채움 - 짧은 기한, 못 읽어 쓰지 않는다
+	reads(window.HostIDBudget, hostIDFillBudget)
+	untouched("못 읽은 채움")
+	answer = hostA.ID
+	r.hook("session-start", "SessionStart", "cc-a", "resume") // 채움 - 짧은 기한, 읽혀 채운다
+	reads(window.HostIDBudget, hostIDFillBudget, hostIDFillBudget)
 	bs := r.beacons()
-	if len(bs) != 1 || idReads != 3 {
-		t.Fatalf("비콘 %d개 · ID 읽기 %d번", len(bs), idReads)
+	if len(bs) != 1 {
+		t.Fatalf("비콘 %d개", len(bs))
 	}
 	for _, b := range bs {
 		if b.Host != hostA || b.CC != "cc-a" {
@@ -207,8 +228,37 @@ func TestBeaconFillsAnEmptyIDEvenWithoutAChange(t *testing.T) {
 	}
 	r.hook("stop", "Stop", "cc-a", "")
 	r.hook("user-prompt", "UserPromptSubmit", "cc-a", "")
-	if idReads != 3 {
-		t.Fatalf("ID 가 찬 비콘에서 쓰지 않는 훅이 ID 를 읽었다(%d번)", idReads)
+	r.hook("session-start", "SessionStart", "cc-a", "resume")
+	reads(window.HostIDBudget, hostIDFillBudget, hostIDFillBudget)
+}
+
+// 한 프로세스의 ID 읽기는 읽히면 다시 읽지 않고, 못 읽었으면 더 긴 기한의 요청만 다시 읽는다 - 채우기만 하는 짧은 읽기가 못 읽어도 새로 짓는
+// 쓰기는 기본 기한으로 한 번 더 읽고, 기본 기한으로 못 읽은 뒤의 짧은 읽기는 외부 명령을 띄우지 않는다.
+func TestHostIDReadsOncePerBudget(t *testing.T) {
+	prev := convHostIDOf
+	t.Cleanup(func() { convHostIDOf = prev })
+	var budgets []time.Duration
+	answer := ""
+	convHostIDOf = func(d time.Duration) string {
+		budgets = append(budgets, d)
+		return answer
+	}
+	a := &App{}
+	a.fillHostID()
+	a.fillHostID()
+	a.hostID()
+	a.hostID()
+	a.fillHostID()
+	if want := []time.Duration{hostIDFillBudget, window.HostIDBudget}; !slices.Equal(budgets, want) {
+		t.Fatalf("못 읽는 기계의 읽기(기한) = %v, want %v", budgets, want)
+	}
+	budgets, answer = nil, hostA.ID
+	b := &App{}
+	if b.fillHostID() != hostA.ID || b.hostID() != hostA.ID || b.knownHostID() != hostA.ID {
+		t.Fatal("읽힌 ID 를 내지 않았다")
+	}
+	if want := []time.Duration{hostIDFillBudget}; !slices.Equal(budgets, want) {
+		t.Fatalf("읽힌 뒤의 읽기(기한) = %v, want %v", budgets, want)
 	}
 }
 
@@ -223,14 +273,20 @@ func TestWindowCredFillsTheIDOutsideTheLock(t *testing.T) {
 	if !k.Valid() {
 		t.Fatalf("창 좌표 = %+v", k)
 	}
+	var budgets []time.Duration
+	convHostIDOf = func(d time.Duration) string { budgets = append(budgets, d); return "" }
 	cred := newCred(t)
 	app.keepWindowCred(k, app.credScope(), "cc-a", service.SessionResult{WindowCred: cred, Visit: 5})
 	if f, _, ok := readWcredIn(r.state, k); !ok || f.Host != noID {
 		t.Fatalf("첫 쓰기 = %+v %v", f.Host, ok)
 	}
+	if want := []time.Duration{window.HostIDBudget}; !slices.Equal(budgets, want) {
+		t.Fatalf("새로 짓는 쓰기의 ID 읽기(기한) = %v, want %v", budgets, want)
+	}
 	reads, inLock := 0, 0
-	convHostIDOf = func() string {
+	convHostIDOf = func(budget time.Duration) string {
 		reads++
+		budgets = append(budgets, budget)
 		d, err := openPrivDirExisting(r.state, wcredDirName)
 		if err != nil {
 			t.Fatal(err)
@@ -247,8 +303,8 @@ func TestWindowCredFillsTheIDOutsideTheLock(t *testing.T) {
 	if !ok || f.Host != hostA || f.Cred != cred || f.visitOf("cc-a") != 5 || len(f.Visits) != 1 {
 		t.Fatalf("같은 방문의 응답 뒤 = %+v %v", f, ok)
 	}
-	if reads != 1 || inLock != 0 {
-		t.Fatalf("ID 읽기 %d번 · 잠금 안에서 %d번", reads, inLock)
+	if reads != 1 || inLock != 0 || budgets[len(budgets)-1] != hostIDFillBudget {
+		t.Fatalf("ID 읽기 %d번 · 잠금 안에서 %d번 · 기한 %v", reads, inLock, budgets)
 	}
 	// ID 가 찬 파일에서는 읽지 않는다.
 	again := newApp(envOf(r.env("cc-a")), quietLogger(), t.TempDir(), nil)
@@ -308,7 +364,7 @@ func TestACorruptWindowFileIsRewritten(t *testing.T) {
 			cred := newCred(t)
 			fresh := newApp(envOf(r.env("cc-a")), quietLogger(), t.TempDir(), nil)
 			fresh.keepWindowCred(k, fresh.credScope(), "cc-a", service.SessionResult{WindowCred: cred, Visit: 5})
-			fresh.touchConvBeacon("cc-a")
+			fresh.touchConvBeacon("cc-a", true)
 			f, _, ok := readWcredIn(r.state, k)
 			if gotW := ok && f.Cred == cred && f.Host == hostA; gotW != c.rewritten {
 				t.Fatalf("증표 파일 고침 %v, want %v (%+v)", gotW, c.rewritten, f)

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestMain 은 이 시험 바이너리를 fd 로도 쓰게 한다: FDT_RUN_AS_FD=1 이면 시험 대신 fd 의 run 을 돈다. README · fd-update 절차
@@ -39,7 +40,7 @@ func TestMain(m *testing.M) {
 	// 실제 바이너리로 도는 출시 관문 시험(CLAUDE_PID = 시험 프로세스)이 잰다.
 	turnWindowOf = func(*App) string { return testTurnWindow }
 	// 부팅을 넘는 호스트 ID 는 고정값으로 본다(darwin 은 외부 명령 ioreg - 훅마다 띄우지 않는다). 실제 읽기는 window 패키지 시험이 잰다.
-	convHostIDOf = func() string { return "test-host" }
+	convHostIDOf = func(time.Duration) string { return "test-host" }
 	code := m.Run()
 	// 절차 시험의 공용 대역 실행 파일(sharedTool)을 지운다. 패닉 · -timeout 으로 끝나면 여기 안 와 $TMPDIR/fd-fake-tools-* 가 남는다.
 	removeSharedTools()

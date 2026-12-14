@@ -41,9 +41,10 @@ type App struct {
 	launch *launchObs
 	// humanRes 는 이 프로세스의 사람 손 판정이다(human 이 한 번 재어 둔다 - 받는 곳 · 배너 · 띄움 관측이 같은 값을 쓴다). nil 이면 아직 안 쟀다.
 	humanRes *humanResult
-	// hostIDVal 은 이 프로세스가 읽은 부팅을 넘는 호스트 ID 다(hostID - hostIDRead 가 참일 때만 뜻이 있다). darwin 은 외부 명령이라 한 번만 읽는다.
-	hostIDVal  string
-	hostIDRead bool
+	// hostIDVal 은 이 프로세스가 읽은 부팅을 넘는 호스트 ID 다(hostIDWithin). hostIDTried 는 못 읽은 시도 가운데 가장 긴 기한이다(0 이면 아직
+	// 안 읽었다) - darwin 은 외부 명령이라 같은 기한 이하로는 다시 읽지 않는다.
+	hostIDVal   string
+	hostIDTried time.Duration
 	// lang 은 훅이 세션에 넣는 글의 언어다(FD_LANG). 훅 stdout 은 JSON 계약이라
 	// 줄 단위 writer 로 못 감싸고, JSON 을 만들기 전의 글에 입힌다(hook.go).
 	lang       lang.Lang

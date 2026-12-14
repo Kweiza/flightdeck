@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -40,5 +41,22 @@ func TestDarwinHostIDIsTheHardwareUUID(t *testing.T) {
 	}
 	if h, err := HostOf(); err != nil || h.ID != id {
 		t.Fatalf("HostOf 의 ID = %+v, %v", h, err)
+	}
+}
+
+// ID 읽기는 부르는 쪽이 준 기한을 지킨다 - 기한이 다 된 읽기는 ioreg 를 기다리지 않고 빈 글이다(채우기만 하는 짧은 읽기가 이것에 기댄다).
+func TestDarwinHostIDKeepsTheBudget(t *testing.T) {
+	if _, err := exec.LookPath("/usr/sbin/ioreg"); err != nil {
+		t.Skipf("ioreg 가 없다: %v", err)
+	}
+	if HostIDOf() == "" {
+		t.Skip("이 기계에서는 기본 기한으로도 ID 를 못 읽는다")
+	}
+	began := time.Now()
+	if id := HostIDWithin(time.Nanosecond); id != "" {
+		t.Fatalf("기한이 다 된 읽기가 ID 를 냈다: %q", id)
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Fatalf("기한이 다 된 읽기가 %v 걸렸다", took)
 	}
 }
