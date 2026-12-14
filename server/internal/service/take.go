@@ -404,22 +404,26 @@ func (s *Service) markTakeable(ctx context.Context, t *store.Tx, in PickInput, h
 	return err
 }
 
-// PredecessorClaim 은 이 창의 앞 방문 대화가 쥔 선점 하나와 그 넘겨받기 판정이다(SessionResult.PredecessorClaims). Refused 가 비면 넘겨받기가
-// 선다(칠 명령 judge.TakeCommand), 아니면 그 거절 사유 코드다(줄은 judge.TakeRefusal 의 사유 · 처방 - 사람 회수 길을 싣는다).
+// PredecessorClaim 은 이 창의 앞 방문 대화가 쥔 선점 하나와 그 넘겨받기 판정이다(SessionResult.PredecessorClaims). Refused 가 비면 이 카드로
+// 넘겨받기가 선다(칠 명령 judge.TakeCommand). judge.TakeOutOfScope 면 판정은 서는데 그 프로젝트가 이 카드의 범위 밖이라 그 프로젝트
+// 디렉토리에서 친다. 그 밖이면 넘겨받기 거절 사유 코드다(줄은 judge.TakeRefusal 의 사유만 - 묻지 않은 배너는 회수 명령을 싣지 않는다).
 type PredecessorClaim struct {
 	store.ConversationClaim
 	Refused string `json:"refused,omitempty"`
 }
 
-// predecessorClaims 는 카드 sess 가 창 w 의 방문 visit 으로 막 들어온 지금, 그 창의 앞 방문 대화들의 카드가 쥔 선점마다 넘겨받기 판정이다
-// (표시 전용 - 읽기 스냅숏이라 쓰기 0, 넘겨받기 쓰기는 잠금 안에서 다시 잰다). 판정은 넘겨받기 쓰기와 같은 함수다: 요청 쪽 A1 · A3
-// (judge.TakeWriter - 기기 토큰 · 이 카드의 원장 대화), 재료 store.Tx.TakeFacts, 판정 judge.TakeVerdict. 요청 쪽(창 증명 · 지금 방문)이 서지
-// 않으면 아무것도 내지 않는다(넘겨받을 길이 없다). 이 창의 앞 대화가 아닌 선점(judge.TakeNotPredecessor - 다른 기기 · 다른 계정 · 다른 곳에서
-// 다시 열린 대화)은 말하지 않는다. 범위 관문(A4 - 대상 프로젝트)은 재지 않는다 - 칠 명령이 대상 프로젝트를 싣고, 넘겨받기 쓰기가 잰다.
-func (s *Service) predecessorClaims(ctx context.Context, sess model.Session, w store.LaunchWindow, visit int64) ([]PredecessorClaim, error) {
+// predecessorClaims 는 카드 sess 가 대화 cc 로 창 w 의 방문 visit 에 막 들어온 지금, 그 창의 앞 방문 대화들의 카드가 쥔 선점마다 넘겨받기
+// 판정이다(표시 전용 - 읽기 스냅숏이라 쓰기 0, 넘겨받기 쓰기는 잠금 안에서 다시 잰다). 판정은 넘겨받기 쓰기(takeRequesterUnderLock ·
+// takeUnderLock)와 같은 함수를 지난다: A1 · A3(judge.TakeWriter - 기기 토큰 · 이 열기가 밝힌 대화 cc 가 카드의 원장 대화. 이 열기가 방금
+// 그 cc 로 카드를 열었으므로 A3 은 여기서 늘 서고 실제로 가르는 것은 A1 이다 - 쓰기 경로와 같은 입력을 넘겨 두 자리가 갈라지지 않게 한다),
+// 재료 store.Tx.TakeFacts, A2 · A5 ~ A7(judge.TakeRequester), 쥔 쪽(judge.TakeVerdict), 그리고 A4 범위 관문(gateTarget - 대상 프로젝트마다
+// 한 번, 같은 스냅숏). 요청 쪽이 서지 않으면 아무것도 내지 않는다(넘겨받을 길이 없다). 이 창의 앞 대화가 아닌 선점
+// (judge.TakeNotPredecessor - 다른 기기 · 다른 계정 · 다른 곳에서 다시 열린 대화)은 말하지 않는다. 판정이 서도 범위 관문이 거절하면
+// judge.TakeOutOfScope 다 - 이 카드로 친 넘겨받기는 그 관문에서 거절되므로 「여기서 친다」로 싣지 않는다.
+func (s *Service) predecessorClaims(ctx context.Context, sess model.Session, cc string, w store.LaunchWindow, visit int64) ([]PredecessorClaim, error) {
 	p := principalOf(ctx)
 	card := judge.CardSession{ID: sess.ID, Machine: sess.MachineID, CC: sess.CCSessionID}
-	if judge.TakeWriter(p.Kind == auth.KindDevice, judge.WriterOf(card, true, sess.CCSessionID)) != "" {
+	if judge.TakeWriter(p.Kind == auth.KindDevice, judge.WriterOf(card, true, cc)) != "" {
 		return nil, nil
 	}
 	var out []PredecessorClaim
@@ -429,6 +433,7 @@ func (s *Service) predecessorClaims(ctx context.Context, sess model.Session, w s
 			return err
 		}
 		why := map[string]string{} // 쥔 카드 → 판정(빈 글이면 선다) - 판정 재료는 카드마다 같다
+		reach := map[string]bool{} // 대상 프로젝트 → 이 카드의 범위 안인가(A4) - 프로젝트마다 같다
 		for _, c := range cs {
 			v, seen := why[c.Card]
 			if !seen {
@@ -445,6 +450,23 @@ func (s *Service) predecessorClaims(ctx context.Context, sess model.Session, w s
 			}
 			if judge.TakeNotPredecessor(v) {
 				continue
+			}
+			if v == "" {
+				in, seen := reach[c.Project]
+				if !seen {
+					var rerr *RefusedError
+					switch err := gateTarget(ctx, txScope{t}, sess.ID, c.Project); {
+					case err == nil:
+						in = true
+					case errors.As(err, &rerr) && rerr.What == "project":
+					default:
+						return err
+					}
+					reach[c.Project] = in
+				}
+				if !in {
+					v = judge.TakeOutOfScope
+				}
 			}
 			out = append(out, PredecessorClaim{ConversationClaim: c, Refused: v})
 		}

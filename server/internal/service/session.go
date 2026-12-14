@@ -484,11 +484,12 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 		d.fail("conversation-claims", cerr)
 	}
 	// 이 창의 앞 방문 대화가 쥔 선점도 표시 몫이다(커밋 뒤 읽기 스냅숏 - 쓰기 0). 증명된 새 방문을 연 띄움만 본다. 새 증표를 받은 띄움은 그
-	// 창의 첫 방문이라 앞 방문이 없다.
+	// 창의 첫 방문이라 앞 방문이 없다. 응답을 잃은 훅의 재문의는 같은 멱등 키라(cmd/fd 의 openSession) 첫 응답의 재생이고 이 칸도 그대로다.
+	// 다른 키로 다시 연 같은 대화는 방문을 잇는 열기(compact 와 같다 - Fresh 거짓)라 칸이 없다.
 	var preds []PredecessorClaim
 	if entry.Fresh && entry.Cred == "" {
 		var perr error
-		if preds, perr = s.predecessorClaims(ctx, sess, store.LaunchWindow{Window: in.Window, Cred: in.WindowCred}, entry.Visit); perr != nil {
+		if preds, perr = s.predecessorClaims(ctx, sess, in.CCSessionID, store.LaunchWindow{Window: in.Window, Cred: in.WindowCred}, entry.Visit); perr != nil {
 			d.fail("predecessor-claims", perr)
 		}
 	}

@@ -114,27 +114,40 @@ func ConversationClaimsLine(cs []store.ConversationClaim) string {
 // PredecessorClaimsMax 는 /clear 뒤 배너가 갈래(넘겨받을 수 있음 · 없음)마다 싣는 선점 줄의 상한이다. 넘으면 「외 n건」 한 줄로 보드에 넘긴다.
 const PredecessorClaimsMax = 8
 
-// PredecessorClaimsLines 는 /clear 뒤 SessionStart 배너의 「이 창의 앞 대화가 쥔 선점」 줄들이다(service.SessionResult.PredecessorClaims). 서버의
-// 넘겨받기 판정(judge.TakeVerdict)이 선 것은 칠 명령(judge.TakeCommand - 대상 프로젝트를 늘 싣는다)을, 거절될 것은 넘겨받기 대신 그 사유와
-// 처방(judge.TakeRefusal - 사람 회수는 조건이 붙은 한 줄 judge.ReclaimLine)을 낸다. 칸이 없으면(옛 서버 · 새 방문이 아닌 띄움 · 못 읽음 - 그때는
-// Failures 의 predecessor-claims 가 말한다) 빈 글이다. 순수 함수다.
+// PredecessorClaimsBannerGuidance 는 /clear 뒤 배너의 「넘겨받을 수 없는 것」 줄의 처방이다. 묻지 않은 배너는 회수 명령을 싣지 않는다
+// (2026-12-14 조정 결정) - 그 거절의 흔한 사유(다른 창에 아직 열림)는 그 창이 살아 일하는 중일 수 있고, 배너는 그 창에서 /clear 할 때마다
+// 새 대화의 문맥에 자동으로 들어간다. 회수 길은 넘겨받기를 시도했을 때의 거절 답(409 의 처방)과 보드에 있다.
+const PredecessorClaimsBannerGuidance = "그 창에서 이어 하거나 그 대화에 묻는다"
+
+// PredecessorClaimsLines 는 /clear 뒤 SessionStart 배너의 「이 창의 앞 대화가 쥔 선점」 줄들이다(service.SessionResult.PredecessorClaims). 세
+// 갈래다: 서버의 넘겨받기 판정(judge.TakeVerdict)과 범위 관문이 이 카드로 선 것은 칠 명령(judge.TakeCommand - 대상 프로젝트를 늘 싣는다),
+// 판정은 서는데 그 프로젝트가 이 카드의 범위 밖인 것(judge.TakeOutOfScope)은 「그 프로젝트 디렉토리에서」 칠 명령, 거절될 것은 넘겨받기 대신
+// 그 사유(judge.TakeRefusal 의 사유)와 PredecessorClaimsBannerGuidance 다 - 회수 명령은 싣지 않는다. 칸이 없으면(옛 서버 · 새 방문이 아닌
+// 띄움 · 못 읽음 - 그때는 Failures 의 predecessor-claims 를 훅이 「못 읽었다」 한 줄로 낸다) 빈 글이다. 순수 함수다.
 //
 // ★ 넘겨받지 않으면 그대로 둔다 - 배너는 알리기만 한다(쓰기 0). 넘겨받기는 사람이 아니라 이 대화가 명시적으로 친다.
 func PredecessorClaimsLines(cs []service.PredecessorClaim) string {
-	var take, refused []string
+	var take, away, refused []string
 	for _, c := range cs {
 		head := "  " + conversationClaimList([]store.ConversationClaim{c.ConversationClaim}) + ": "
-		if c.Refused == "" {
+		switch c.Refused {
+		case "":
 			take = append(take, head+"`"+judge.TakeCommand(c.Project, c.Item)+"`")
-			continue
+		case judge.TakeOutOfScope:
+			away = append(away, head+"`"+judge.TakeCommand(c.Project, c.Item)+"`")
+		default:
+			reason, _ := judge.TakeRefusal(c.Refused, c.Project, c.Item)
+			refused = append(refused, head+reason+" - "+PredecessorClaimsBannerGuidance)
 		}
-		reason, guidance := judge.TakeRefusal(c.Refused, c.Project, c.Item)
-		refused = append(refused, head+reason+" - "+guidance)
 	}
 	var b []string
 	if len(take) > 0 {
 		b = append(b, fmt.Sprintf("이 창의 앞 대화(/clear · 재개 전)가 쥔 선점 %d건 - 이어 맡으려면 넘겨받는다(안 맡으면 그대로 둔다):", len(take)))
 		b = append(b, capLines(take)...)
+	}
+	if len(away) > 0 {
+		b = append(b, fmt.Sprintf("이 창의 앞 대화(/clear · 재개 전)가 쥔 선점 가운데 이 카드의 프로젝트 범위 밖인 것 %d건 - 이어 맡으려면 그 프로젝트 디렉토리에서 넘겨받는다:", len(away)))
+		b = append(b, capLines(away)...)
 	}
 	if len(refused) > 0 {
 		b = append(b, fmt.Sprintf("이 창의 앞 대화(/clear · 재개 전)가 쥔 선점 가운데 넘겨받을 수 없는 것 %d건:", len(refused)))

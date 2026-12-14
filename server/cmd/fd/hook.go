@@ -410,9 +410,10 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 		in.SessionID, in.Created, in.Claims = res.Session.ID, res.Created, res.Claims
 		in.ClaimsUnread = derivedFailed(res.Derived, "claims")
 		in.ConvClaims = mcpsrv.ConversationClaimsLine(res.ConversationClaims)
-		// 캐시 응답은 지금 띄움의 판정이 아니다 - 앞 대화 선점 줄은 서버에서 새로 받은 응답에서만 낸다.
+		// 캐시 응답은 지금 띄움의 판정이 아니다 - 앞 대화 선점 줄(못 읽음 포함)은 서버에서 새로 받은 응답에서만 낸다.
 		if !stale {
 			in.PredecessorClaims = mcpsrv.PredecessorClaimsLines(res.PredecessorClaims)
+			in.PredecessorUnread = derivedFailed(res.Derived, "predecessor-claims")
 		}
 		if stale {
 			in.Notice = strings.TrimSpace(in.Notice + " 이 세션 정보는 캐시다 — 서버에 아직 등록되지 않았다.")

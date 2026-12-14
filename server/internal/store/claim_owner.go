@@ -242,24 +242,30 @@ func conversationItemIDs(cs []ConversationClaim) []string {
 	return out
 }
 
-// windowPredecessorClaimsSQL 은 창 하나의 앞 방문 대화들의 카드가 지금 쥔 선점 후보다: 같은 기계에서, 그 창에 순번 visit 보다 앞에 방문한
-// 대화(부른 카드의 대화는 뺀다 - 그 대화의 다른 카드 몫은 siblingClaims 다)의 카드가 쥔 살아 있는 선점. 색인은 conversation_visit_by_window ·
-// session_by_conversation · claim_live_by_session 이다. 인자: 부른 카드의 프로젝트(표기), 기계, 부른 대화, 기계, 창, 순번, 상한.
-// 자격은 고르지 않는다 - 판정은 service 가 judge.TakeVerdict 로 한다(넘겨받기 쓰기와 같은 함수).
+// windowPredecessorClaimsSQL 은 창 하나의 앞 방문 대화들의 카드가 지금 쥔 선점 후보다: 같은 기계 · 같은 계정의 카드 가운데, 그 창에 순번
+// visit 보다 앞에 방문했고 그 기계의 최신 방문이 아직 그 창인 대화(부른 카드의 대화는 뺀다 - 그 대화의 다른 카드 몫은 siblingClaims 다)의
+// 카드가 쥔 살아 있는 선점. 기계 · 계정 · 창으로 먼저 거르는 것은 상한(ConversationClaimsMax)을 이 창의 앞 대화 몫에만 세기 위해서다 - 다른
+// 계정 카드 · 이 창을 거쳐 다른 창(또는 증명 못 한 띄움 - window_id 가 NULL 이라 같지 않다)으로 간 대화의 선점이 상한을 채워 축 전체를
+// 실패시키지 않게. 거름은 판정이 아니다 - 자격은 service 가 후보마다 judge.TakeVerdict 로 잰다(넘겨받기 쓰기와 같은 함수 - 같은 계정 · 기기
+// (C1) · 최신 방문의 창(C4)을 다시 잰다). 색인은 conversation_visit_by_window · conversation_visit_by_cc · session_by_conversation ·
+// claim_live_by_session 이다. 인자: 부른 카드의 프로젝트(표기), 기계, 계정, 부른 대화, 기계, 창, 순번, 기계, 창, 상한.
 const windowPredecessorClaimsSQL = `SELECT c.project, c.item_id,
 	CASE WHEN c.project = ? THEN c.item_id ELSE c.project || '/' || c.item_id END AS name, s.id, s.worktree
 	FROM session s JOIN claim c ON c.session_id = s.id AND c.released_at IS NULL
-	WHERE s.machine_id = ? AND s.cc_session_id <> ? AND s.cc_session_id IN (SELECT v.cc_session_id FROM conversation_visit v
+	WHERE s.machine_id = ? AND s.account_id = ? AND s.cc_session_id <> ? AND s.cc_session_id IN (SELECT v.cc_session_id FROM conversation_visit v
 		WHERE v.machine_id = ? AND v.window_id = ? AND v.entered_seq < ?)
+	AND (SELECT lv.window_id FROM conversation_visit lv WHERE lv.machine_id = ? AND lv.cc_session_id = s.cc_session_id
+		ORDER BY lv.entered_seq DESC LIMIT 1) = ?
 	ORDER BY name, c.project, s.id LIMIT ?`
 
 // WindowPredecessorClaims 는 카드 sessionID 가 창 window 의 방문 visit 으로 들어온 지금, 그 창의 앞 방문 대화들의 카드가 쥔 선점 후보다
-// (배너 「이 창의 앞 대화가 쥔 선점」의 재료 - 표시용 읽기, 쓰기 0). 범위는 이 Tx 주체(다시 잰 기기 토큰)의 기계 하나다 - 기기 토큰이 아닌
-// 주체 · 원장에 없는 카드 · 다른 기계의 카드면 빈 목록이다(다른 기기의 창 · 선점을 말하지 않는다). 후보일 뿐이다: 넘겨받기 자격은 부르는 쪽이
-// 후보마다 TakeFacts → judge.TakeVerdict 로 잰다. 상한(ConversationClaimsMax)을 넘으면 오류다(잘린 목록을 「전부」로 내지 않는다).
+// (배너 「이 창의 앞 대화가 쥔 선점」의 재료 - 표시용 읽기, 쓰기 0). 범위는 이 Tx 주체(다시 잰 기기 토큰)의 기계 · 계정 하나다 - 기기 토큰이
+// 아닌 주체 · 계정 없는 주체 · 원장에 없는 카드 · 다른 기계의 카드면 빈 목록이다(다른 기기 · 다른 계정의 창 · 선점을 말하지 않는다). 후보일
+// 뿐이다: 넘겨받기 자격은 부르는 쪽이 후보마다 TakeFacts → judge.TakeVerdict 로 잰다. 후보 상한(ConversationClaimsMax - 기계 · 계정 · 창으로
+// 거른 뒤의 수)을 넘으면 오류다(잘린 목록을 「전부」로 내지 않는다).
 func (t *Tx) WindowPredecessorClaims(sessionID, window string, visit int64) ([]ConversationClaim, error) {
 	oa, err := t.ownerAuth(time.Time{})
-	if err != nil || oa.Machine == "" || !judge.WindowIDShape.MatchString(window) || visit <= 0 {
+	if err != nil || oa.Machine == "" || oa.Account == "" || !judge.WindowIDShape.MatchString(window) || visit <= 0 {
 		return nil, err
 	}
 	me, ok, err := ownerRowIn(t.ctx, t.tx, sessionID)
@@ -272,10 +278,10 @@ func (t *Tx) WindowPredecessorClaims(sessionID, window string, visit int64) ([]C
 	}
 	var out []ConversationClaim
 	err = eachRow(t.ctx, t.tx, windowPredecessorClaimsSQL,
-		[]any{home, oa.Machine, me.CC, oa.Machine, window, visit, ConversationClaimsMax + 1}, "창의 앞 대화 선점",
+		[]any{home, oa.Machine, oa.Account, me.CC, oa.Machine, window, visit, oa.Machine, window, ConversationClaimsMax + 1}, "창의 앞 대화 선점",
 		func(rs *rowSet) error {
 			if len(out) == ConversationClaimsMax {
-				return fmt.Errorf("창의 앞 대화가 쥔 선점이 상한(%d)을 넘었다", ConversationClaimsMax)
+				return fmt.Errorf("창의 앞 대화가 쥔 선점 후보가 상한(%d)을 넘었다", ConversationClaimsMax)
 			}
 			var c ConversationClaim
 			var worktree string

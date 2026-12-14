@@ -103,3 +103,44 @@ func TestSessionStartBannerShowsPredecessorClaimsFromAFreshReply(t *testing.T) {
 		t.Fatalf("캐시 갈래가 앞 대화 줄을 냈다:\n%s", cached)
 	}
 }
+
+// 서버가 이 창의 앞 대화 선점을 못 읽었으면(파생 실패 predecessor-claims - 후보 상한 넘음 · 읽기 실패) 배너는 「없음」으로 접지 않고 「못
+// 읽었다」 한 줄을 낸다(ClaimsUnread 와 같은 방식). 캐시 갈래는 그 줄도 안 낸다 - 지금 띄움의 판정이 아니다. 영어 판도 한글이 없다.
+func TestSessionStartBannerSaysPredecessorClaimsUnread(t *testing.T) {
+	r := newWcredRig(t)
+	cred := newCred(t)
+	failed := func(visit int) string {
+		b, _ := json.Marshal(map[string]any{"session": map[string]any{"id": "s-1"}, "project": map[string]any{"id": "testproj"}, "visit": visit,
+			"failures": []map[string]any{{"axis": "predecessor-claims", "detail": "상한"}}})
+		return string(b)
+	}
+	r.reply = func(n int, _ map[string]any) (int, string) {
+		if n == 0 {
+			return http.StatusCreated, credReply(cred, 1)
+		}
+		return http.StatusCreated, failed(1 + n)
+	}
+	const unread = "이 창의 앞 대화가 쥔 선점: 못 읽었다"
+	if out0, _ := r.launch("cc-a", "startup"); strings.Contains(out0, unread) {
+		t.Fatalf("실패 축 없는 응답에 못 읽음 줄이 섰다:\n%s", out0)
+	}
+	out, _ := r.launch("cc-b", "clear")
+	if !strings.Contains(out, unread) {
+		t.Fatalf("/clear 뒤 배너에 앞 대화 선점 못 읽음 줄이 없다:\n%s", out)
+	}
+	r.mu.Lock()
+	r.down = true
+	r.mu.Unlock()
+	if cached, _ := r.launch("cc-b", "resume"); !strings.Contains(cached, "캐시") || strings.Contains(cached, unread) {
+		t.Fatalf("캐시 갈래가 못 읽음 줄을 냈다:\n%s", cached)
+	}
+	line := RenderSessionStart(SessionStartInput{SessionID: "s", Project: "p", PredecessorUnread: true,
+		PredecessorClaims: "이 창의 앞 대화(/clear · 재개 전)가 쥔 선점 1건"})
+	if !strings.Contains(line, unread) || strings.Contains(line, "선점 1건") {
+		t.Fatalf("못 읽음이면 앞 대화 선점 줄 대신 그 한 줄이다:\n%s", line)
+	}
+	en := lang.English.Text(strings.SplitN(line[strings.Index(line, unread):], "\n", 2)[0])
+	if lang.HasHangul(en) {
+		t.Errorf("영어 판 = %q", en)
+	}
+}

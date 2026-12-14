@@ -33,6 +33,9 @@ type SessionStartInput struct {
 	// PredecessorClaims 는 /clear 뒤 이 창의 앞 대화가 쥔 선점 줄들이다(mcpsrv.PredecessorClaimsLines - 넘겨받을 칠 명령 또는 거절 사유 · 처방).
 	// 칸이 없는 응답(옛 서버 · 새 방문이 아닌 띄움)이면 빈 글이고 줄도 없다.
 	PredecessorClaims string
+	// PredecessorUnread 는 서버가 이 창의 앞 대화 선점을 못 읽었다는 것이다(세션 열기 응답의 파생 실패 predecessor-claims - 후보가 상한을
+	// 넘거나 읽기 실패). 그때 PredecessorClaims 가 빈 것은 「앞 대화 선점 없음」이 아니다.
+	PredecessorUnread bool
 	// ClaimsUnread 는 서버가 이 카드의 선점 목록을 못 읽었다는 것이다(세션 열기 응답의 파생 실패 claims - 창 증표를 발급한 열기가 커밋 뒤 꼬리
 	// 읽기에 실패하면 2xx 로 접는다). 그때 Claims 가 빈 것은 「쥔 것 없음」이 아니다.
 	ClaimsUnread bool
@@ -88,7 +91,9 @@ func RenderSessionStart(in SessionStartInput) string {
 	if in.ConvClaims != "" {
 		b.WriteString(in.ConvClaims + "\n")
 	}
-	if in.PredecessorClaims != "" {
+	if in.PredecessorUnread {
+		b.WriteString("이 창의 앞 대화가 쥔 선점: 못 읽었다 — 서버가 이 창의 앞 대화 선점을 못 읽었다(없다는 뜻이 아니다 - `fd board` 에서 본다)\n")
+	} else if in.PredecessorClaims != "" {
 		b.WriteString(in.PredecessorClaims + "\n")
 	}
 	if in.PastAsks != "" {

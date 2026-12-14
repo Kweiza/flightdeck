@@ -168,8 +168,10 @@ func TakeVerdict(f TakeFacts) (ok bool, why string) {
 // TakeNotPredecessor 는 넘겨받기 거절 사유 why 가 「그 선점은 이 창의 앞 대화 것이 아니다」인가다 - 쥔 카드가 이 계정 · 기기 것이 아니거나
 // (other_device), 쥔 대화가 이 창을 떠난 뒤 다른 창 · 창을 증명 못 한 띄움에서 다시 열렸다(other_window · holder_relaunched). /clear 뒤
 // 배너(service 의 predecessorClaims)는 이 선점을 말하지 않는다 - 다른 기기 · 다른 계정의 선점을 알리지 않고, 다른 곳에서 다시 열린 대화는
-// 이 창의 앞 대화가 아니다. 그 밖의 거절(다른 창에 아직 열림 · 떠난 뒤 신호 …)은 이 창의 앞 대화가 맞으니 배너가 넘겨받기 대신 그 사유와
-// 처방(TakeRefusal)을 낸다. 순수 함수다.
+// 이 창의 앞 대화가 아니다. holder_relaunched 의 증명 안 된 띄움은 이 창의 옛 훅 다시 띄움일 수도 있다 - 원장이 어느 창인지 가를 수 없지만
+// 그 대화는 지금 살아 있으므로(가를 수 없으면 거절 - C4 와 같은 쪽) 앞 대화로 말하지 않는다. 그 밖의 거절(다른 창에 아직 열림 · 떠난 뒤
+// 신호 …)은 이 창의 앞 대화가 맞으니 배너가 넘겨받기 대신 그 사유를 낸다(TakeRefusal 의 사유 - 처방의 회수 명령은 싣지 않는다,
+// mcpsrv.PredecessorClaimsLines). 순수 함수다.
 func TakeNotPredecessor(why string) bool {
 	switch why {
 	case TakeOtherDevice, TakeOtherWindow, TakeHolderRelaunched:
@@ -177,6 +179,12 @@ func TakeNotPredecessor(why string) bool {
 	}
 	return false
 }
+
+// TakeOutOfScope 는 /clear 뒤 배너(service 의 predecessorClaims)만 쓰는 표시 사유다: 넘겨받기 판정(TakeVerdict)은 서는데 그 선점의
+// 프로젝트가 이 카드의 범위(자기 프로젝트 · 워크스페이스 명부 - 쓰기 경로의 A4 범위 관문) 밖이라, 이 카드로 친 넘겨받기는 범위 관문에서
+// 거절된다. 쓰기 경로의 거절 코드가 아니다(쓰기의 A4 거절은 워크스페이스 관문의 오류 그대로다). 배너는 그 프로젝트 디렉토리에서 칠 명령으로
+// 따로 낸다.
+const TakeOutOfScope = "out_of_scope"
 
 // 요청 쪽 앞 관문의 사유 코드다(쓰기 경로의 A1 · A3 - TakeVerdict 재료 앞). nothing_to_take 는 넘겨받을 선점이 없는 거절이다(409 의 코드 자체).
 const (

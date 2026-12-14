@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -137,7 +138,7 @@ func TestClearBannerUsesTheTakeVerdict(t *testing.T) {
 			t.Fatalf("쓰기 = %v", err)
 		}
 		// 배너의 판정도 같은 자리(R2 의 방문)에서 같은 사유다 - 넘겨받기로 싣지 않는다.
-		preds, err := f.s.predecessorClaims(f.devA, f.session(t, r2.Session.ID), f.win, r2.Visit)
+		preds, err := f.s.predecessorClaims(f.devA, f.session(t, r2.Session.ID), "cc-r2", f.win, r2.Visit)
 		if err != nil || len(preds) != 1 || preds[0].Refused != judge.TakeHolderSignaled {
 			t.Fatalf("배너 판정 = %+v %v", preds, err)
 		}
@@ -243,4 +244,160 @@ func (f ownerSvc) session(t *testing.T, id string) model.Session {
 		t.Fatal(err)
 	}
 	return s
+}
+
+// 범위 관문(A4)도 같은 스냅숏에서 잰다: 앞 대화 H 가 다른 프로젝트 q(이 카드의 워크스페이스 밖)에서 연 카드로 쥔 선점은 넘겨받기 판정이
+// 서도 이 카드로 친 넘겨받기가 범위 관문에서 거절되므로 「여기서 넘겨받는다」가 아니라 judge.TakeOutOfScope 다. 실제 쓰기도 같은 관문으로
+// 거절되고 원장은 그대로다. 이 카드 프로젝트의 선점은 그대로 넘겨받기다.
+func TestClearBannerMeasuresTheScopeGate(t *testing.T) {
+	f := newTakeFix(t)
+	// 대화 H 가 프로젝트 q 에서 카드를 연다(띄움이 아닌 열기 - 방문은 그대로 이 창의 것이다).
+	qrepo := newRepo(t)
+	hq, err := f.s.OpenSession(f.devA, OpenSessionInput{Project: "q", ProjectPath: qrepo, MachineID: "claimed", Hostname: "h", Worktree: qrepo,
+		CCSessionID: "cc-h", Harness: model.HarnessClaude})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addItem(t, f.s, "q", "o", nil, nil)
+	if _, err := f.s.Pick(f.devA, PickInput{Project: "q", SessionID: hq.Session.ID, SessionCC: "cc-h", ItemID: "o"}); err != nil {
+		t.Fatal(err)
+	}
+	r2 := f.launch(t, f.devA, "cc-r2", f.win.Cred)
+	if got := predsOf(r2); len(got) != 2 || got["t"] != "" || got["o"] != judge.TakeOutOfScope {
+		t.Fatalf("범위 밖 선점 = %+v", r2.PredecessorClaims)
+	}
+	holderOf := func() string {
+		var h string
+		if err := f.st.DB().QueryRow(`SELECT session_id FROM claim WHERE project = 'q' AND item_id = 'o' AND released_at IS NULL`).Scan(&h); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	_, err = f.s.Take(f.devA, TakeInput{Project: "q", SessionID: r2.Session.ID, SessionCC: "cc-r2", ItemID: "o", Window: f.win,
+		Visit: f.visitNow(f.win.Window)})
+	var re *RefusedError
+	if !errors.As(err, &re) || re.What != "project" || holderOf() != hq.Session.ID {
+		t.Fatalf("범위 밖 넘겨받기 쓰기 = %v · 쥔 카드 %s", err, holderOf())
+	}
+	if _, err := f.take(f.devA, r2.Session.ID, "cc-r2", "t", f.win); err != nil {
+		t.Fatalf("범위 안 넘겨받기 = %v", err)
+	}
+}
+
+// 증명된 다른 창에 쥔 대화가 아직 열려 있으면(W1 에서 H 가 쥠 → H 를 W2 에서 재개 → W2 /clear) 배너는 넘겨받기 대신 holder_open_elsewhere
+// 다 - 쓰기도 같은 사유로 거절된다. (증명 안 된 방문 갈래는 TestClearBannerUsesTheTakeVerdict.)
+func TestClearBannerHolderOpenInAProvenOtherWindow(t *testing.T) {
+	f := newOwnerSvc(t)
+	addItem(t, f.s, "p", "t", nil, nil)
+	const w1, w2 = takeWinID, "w00000000000000ee"
+	h1 := f.launchIn(t, f.devA, w1, "cc-h", "")
+	if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: h1.Session.ID, SessionCC: "cc-h", ItemID: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	h2 := f.launchIn(t, f.devA, w2, "cc-h", "")
+	if h2.WindowCred == "" || h2.PredecessorClaims != nil {
+		t.Fatalf("W2 의 첫 띄움 = 증표 %q · 칸 %+v", h2.WindowCred, h2.PredecessorClaims)
+	}
+	r2 := f.launchIn(t, f.devA, w2, "cc-r2", h2.WindowCred)
+	if got := predsOf(r2); len(got) != 1 || got["t"] != judge.TakeHolderOpenElsewhere {
+		t.Fatalf("W1 에 열린 H 의 선점 = %+v", r2.PredecessorClaims)
+	}
+	_, err := f.s.Take(f.devA, TakeInput{Project: "p", SessionID: r2.Session.ID, SessionCC: "cc-r2", ItemID: "t",
+		Window: store.LaunchWindow{Window: w2, Cred: h2.WindowCred}, Visit: r2.Visit})
+	if refusedWhy(err) != judge.TakeHolderOpenElsewhere {
+		t.Fatalf("쓰기 = %v", err)
+	}
+}
+
+// 같은 대화가 이 창으로 돌아오면(R → H → R) 그 띄움도 새 방문이라 배너가 서고, 그 사이 방문한 H 의 선점이 넘겨받기로 실린다(자기 대화의 앞
+// 방문은 앞 대화가 아니다). 그 명령대로 친 쓰기도 선다.
+func TestClearBannerOnTheReturnOfAConversation(t *testing.T) {
+	f := newTakeFix(t)
+	back := f.launch(t, f.devA, "cc-h", f.win.Cred)
+	if back.Visit == 0 || back.PredecessorClaims != nil || derivedFailedAxis(back, "predecessor-claims") {
+		t.Fatalf("H 의 돌아옴 = 방문 %d · 칸 %+v - 제 선점은 앞 대화 몫이 아니다", back.Visit, back.PredecessorClaims)
+	}
+	r := f.launch(t, f.devA, "cc-r", f.win.Cred)
+	if r.Session.ID != f.r {
+		t.Fatalf("R 의 돌아옴이 다른 카드 %s", r.Session.ID)
+	}
+	if got := predsOf(r); len(got) != 1 || got["t"] != "" {
+		t.Fatalf("R 의 돌아옴 = %+v", r.PredecessorClaims)
+	}
+	if _, err := f.take(f.devA, f.r, "cc-r", "t", f.win); err != nil {
+		t.Fatalf("돌아온 R 의 넘겨받기 = %v", err)
+	}
+}
+
+// 다른 계정의 선점은 후보에도 판정에도 없다 - 두 겹을 따로 잰다. 다른 계정 · 다른 기계(m-b)가 같은 창 글 · 같은 대화 id 로 띄워 쥔 선점과,
+// 같은 기계에 남은 다른 계정 카드(기계가 계정을 옮긴 꼴 - 이 창을 방문했다)의 선점 둘 다다.
+func TestClearBannerLeavesOtherAccountsOut(t *testing.T) {
+	f := newTakeFix(t)
+	addItem(t, f.s, "p", "ob", nil, nil)
+	addItem(t, f.s, "p", "z", nil, nil)
+	// 다른 계정의 기계 m-b: 같은 창 글 · 같은 대화 id 의 카드가 선점을 쥔다(원장에 바로 - 등록 단계 전 막기와 따로).
+	b, _, err := f.st.OpenSessionAs(f.devB, "p", "m-b", f.repo, "cc-h", "", model.HarnessClaude, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.Tx(f.devB, func(x *store.Tx) error {
+		_, err := x.EnterWindow(b.ID, store.LaunchWindow{Window: takeWinID}, time.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Pick(f.devB, PickInput{Project: "p", SessionID: b.ID, SessionCC: "cc-h", ItemID: "ob"}); err != nil {
+		t.Fatal(err)
+	}
+	// 같은 기계의 카드 Z 가 이 창을 방문해 z 를 쥔 뒤 다른 계정 몫이 된다.
+	z := f.launch(t, f.devA, "cc-z", f.win.Cred)
+	if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: z.Session.ID, SessionCC: "cc-z", ItemID: "z"}); err != nil {
+		t.Fatal(err)
+	}
+	rawExec(t, f.st, `UPDATE session SET account_id = 'acc-b' WHERE id = '`+z.Session.ID+`'`)
+	r2 := f.launch(t, f.devA, "cc-r2", f.win.Cred)
+	if got := predsOf(r2); len(got) != 1 || got["t"] != "" {
+		t.Fatalf("다른 계정의 선점이 섞였다: %+v", r2.PredecessorClaims)
+	}
+	// 후보 읽기(기계 · 계정 거름)와 판정(C1 other_device)을 따로 잰다.
+	if err := f.st.ReadSnapTx(f.devA, func(x *store.Tx) error {
+		cands, err := x.WindowPredecessorClaims(r2.Session.ID, takeWinID, r2.Visit)
+		if err != nil || len(cands) != 1 || cands[0].Item != "t" {
+			t.Errorf("후보 = %+v %v", cands, err)
+		}
+		for _, holder := range []string{b.ID, z.Session.ID} {
+			fs, err := x.TakeFacts(store.TakeInput{Requester: r2.Session.ID, Holder: holder, Window: f.win, Visit: r2.Visit})
+			if err != nil {
+				return err
+			}
+			if _, why := judge.TakeVerdict(fs); why != judge.TakeOtherDevice || !judge.TakeNotPredecessor(why) {
+				t.Errorf("다른 계정 카드 %s 의 판정 = %q", holder, why)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 기계 · 계정 · 창 거름은 상한보다 먼저다: 이 창을 거쳐 다른 창으로 간 대화의 선점은 후보 상한을 채우지 않는다(실제 앞 대화 선점이 상한
+// 안이면 축이 선다).
+func TestClearBannerCapCountsOnlyThisWindowsPredecessors(t *testing.T) {
+	f := newTakeFix(t)
+	addItem(t, f.s, "p", "m1", nil, nil)
+	addItem(t, f.s, "p", "m2", nil, nil)
+	mv := f.launch(t, f.devA, "cc-mv", f.win.Cred)
+	for _, it := range []string{"m1", "m2"} {
+		if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: mv.Session.ID, SessionCC: "cc-mv", ItemID: it}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.launchIn(t, f.devA, "w00000000000000cc", "cc-mv", "") // 이 대화는 다른 창으로 옮겨 열린다
+	old := store.ConversationClaimsMax
+	store.ConversationClaimsMax = 1
+	t.Cleanup(func() { store.ConversationClaimsMax = old })
+	r2 := f.launch(t, f.devA, "cc-r2", f.win.Cred)
+	if got := predsOf(r2); len(got) != 1 || got["t"] != "" || derivedFailedAxis(r2, "predecessor-claims") {
+		t.Fatalf("다른 창으로 간 대화의 선점이 상한을 채웠다: 칸 %+v · 실패 %+v", r2.PredecessorClaims, r2.Failures)
+	}
 }
