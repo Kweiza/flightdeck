@@ -92,6 +92,45 @@ func (a *App) touchConvBeacon(cc string) (k window.Key, prev window.ConvBeacon, 
 	return k, prev, found
 }
 
+// readConvBeacon 은 좌표 k 의 창 비콘이 적은 대화(cc)를 **읽기만** 한다(폴더도 만들지 않는다 - 비콘을 고치는 것은 훅뿐이다). 좌표가 반쪽 ·
+// 폴더나 파일이 없음 · 못 읽음 · 내용의 좌표가 k 와 다름(남의 창 · 다른 기계) · cc 꼴이 틀림이면 ok 가 거짓이다 - 모르면 따라가지 않는다.
+func (a *App) readConvBeacon(k window.Key) (cc string, ok bool) {
+	if !k.Valid() {
+		return "", false
+	}
+	d, err := openPrivDirExisting(agentRoot(a.env, homeDir(a.env)), convsDirName)
+	if err != nil {
+		return "", false
+	}
+	defer d.close()
+	raw, err := d.read(k.FileName(), convFileMax)
+	if err != nil {
+		return "", false
+	}
+	var b window.ConvBeacon
+	if json.Unmarshal(raw, &b) != nil || b.Key() != k || !ccShape.MatchString(b.CC) {
+		return "", false
+	}
+	return b.CC, true
+}
+
+// mcpConversation 은 MCP 프로세스(부모 = 하네스 pid ppid)가 매 도구 호출 부를 「이 창의 지금 대화」 읽기다(mcpsrv.WithConversation). 창
+// 좌표는 기동 때 한 번 짓는다: 이 기계 · 부모 pid · 그 프로세스의 시작 시각 - 훅이 대화 비콘을 적는 좌표(harnessProcOf)와 같은 하네스
+// 프로세스다(MCP 는 하네스가 바로 띄운다). 못 지으면(시작 시각을 못 읽는 플랫폼 · 부모가 init) nil 이고 MCP 는 기동 때 cc 그대로다.
+// 사람 손 판정을 끈 손잡이(FD_HUMAN_DRIVEN=legacy)면 훅이 비콘을 안 쓰므로 nil 이다.
+func (a *App) mcpConversation(ppid int) func() (string, bool) {
+	if ppid <= 1 || loadHumanConfig(a.env, homeDir(a.env)).Legacy {
+		return nil
+	}
+	started, err := window.LaunchedOf(ppid)
+	k := window.Key{MachineID: a.machine, ClaudePID: ppid, Started: started}
+	if err != nil || !k.Valid() {
+		a.log.Debug("MCP 의 창 좌표를 못 지었다 - 대화를 따라가지 않는다", "pid", ppid)
+		return nil
+	}
+	return func() (string, bool) { return a.readConvBeacon(k) }
+}
+
 // pruneConvBeacons 는 이 기계의 끝난 창 비콘을 걷는다: 그 pid 의 지금 시작 시각을 읽었는데 비콘의 것과 다르거나(pid 가 다른 프로세스로
 // 다시 쓰였다), 못 읽었고 그 pid 의 프로세스가 없으면(ESRCH - processGone) 지운다. 시작 시각을 잠깐 못 읽은 산 창(권한 · 일시 오류)은
 // 둔다. 남의 기계 비콘(공유 홈 - 파일 이름 머리로 거르고 상한에 세지 않는다)과 못 읽는 파일(쓰는 중일 수 있다)은 안 건드린다. 시작 시각을

@@ -60,7 +60,7 @@ func TestToolFinishRefusesBeforeTouchingTheBackend(t *testing.T) {
 	s := newSpyServer(spy)
 
 	raw := json.RawMessage(`{"item_id":"x","outcome":"done","body":"b","followups":[]}`)
-	res := s.toolFinish(context.Background(), "sess-1", raw)
+	res := s.toolFinish(context.Background(), callIdent{Session: "sess-1"}, raw)
 
 	if spy.called {
 		t.Fatal("거절해야 하는 호출인데 백엔드 Finish 가 불렸다 — 항목이 닫혔을 수 있다. " +
@@ -93,7 +93,7 @@ func TestToolFinishPassesThroughWhenFollowupsKeyIsAbsent(t *testing.T) {
 	s := newSpyServer(spy)
 
 	raw := json.RawMessage(`{"item_id":"x","outcome":"done","body":"b"}`)
-	res := s.toolFinish(context.Background(), "sess-1", raw)
+	res := s.toolFinish(context.Background(), callIdent{Session: "sess-1"}, raw)
 
 	if !spy.called {
 		t.Fatalf("후속이 정말 없는 정상 마무리를 막았다 — 관문이 벽이 됐다:\n%s", resText(res))

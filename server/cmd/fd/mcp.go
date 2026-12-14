@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
@@ -81,7 +82,10 @@ func runMCP(ctx context.Context, app *App, log *slog.Logger, stdin io.Reader, st
 		// ★ 하네스 선언을 그대로 넘긴다. 안 넘기면 `fd mcp --harness codex` 가
 		// **조용한 무연산**이 된다 — 이 저장소가 가장 싫어하는 모양이다.
 		mcpsrv.WithHarness(app.harness),
-		mcpsrv.WithBeaconDir(app.beaconDir))
+		mcpsrv.WithBeaconDir(app.beaconDir),
+		// ★ 이 창의 지금 대화를 **매 도구 호출** 따라간다(대화 비콘 - 이 기기 · 이 창의 것만). 이 줄이 빠지면 /clear 뒤에도 MCP 가 옛 대화의
+		// 카드로 신호 · 쓰기를 낸다 - TestRunMCPFollowsTheConversationBeacon 이 이 배선을 운영 진입점으로 잰다.
+		mcpsrv.WithConversation(app.mcpConversation(os.Getppid())))
 	if err := srv.Serve(ctx, stdin, stdout); err != nil {
 		log.Error("MCP 서버 종료", "error", err.Error())
 		return 1

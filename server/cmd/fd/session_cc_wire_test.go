@@ -59,8 +59,9 @@ func (s *ccSpy) take() map[string][]string {
 	return out
 }
 
-// 쓰기마다 그 요청을 만든 대화(session_cc)를 싣는다: MCP 는 프로세스의 세션 환경(띄운 뒤 안 바뀐다 - /clear 뒤에도 옛 cc)이 아니라 세션 행을
-// 방금 읽은 cc 를, fd 는 쓰기마다 정한 세션 행의 cc 를 싣는다. 세션 행이 rekey(/clear)되면 그 뒤의 쓰기는 새 cc 를 싣는다.
+// 쓰기마다 그 요청을 만든 대화(session_cc)를 싣는다: MCP 는 그 도구 호출이 시작 때 확정한 (카드, cc) 의 cc(입력의 SessionCC)를 그대로 싣고 -
+// 쓰기 때 세션 행을 다시 읽어 바꾸지 않는다 - fd 는 쓰기마다 정한 세션 행의 cc 를 싣는다. 그래서 호출 사이에 옛 훅이 행을 rekey(/clear)해도
+// MCP 의 쓰기는 호출을 만든 대화 그대로 가고, 서버가 그것을 지난 대화(Past)로 잰다.
 func TestWritesCarryTheConversationThatMadeThem(t *testing.T) {
 	h := newHarness(t)
 	spy := &ccSpy{}
@@ -74,37 +75,39 @@ func TestWritesCarryTheConversationThatMadeThem(t *testing.T) {
 		}
 	}
 	app := newApp(envOf(h.env), quietLogger(), t.TempDir(), strings.NewReader(""))
-	opened, _, err := app.OpenSession(ctx, "cc-mcp-before", "")
+	opened, _, err := app.OpenSession(ctx, "cc-mcp-call", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	sess := opened.Session.ID
-	if _, err := h.st.Rekey(ctx, sess, "cc-mcp-after"); err != nil {
-		t.Fatal(err)
-	}
 	spy.take()
 	be := newMCPBackend(app)
-	if _, err := be.Pick(ctx, service.PickInput{Project: h.project, SessionID: sess}); err != nil {
+	const call = "cc-mcp-call" // 도구 호출이 시작 때 확정한 cc
+	if _, err := be.Pick(ctx, service.PickInput{Project: h.project, SessionID: sess, SessionCC: call}); err != nil {
 		t.Fatalf("MCP 추천: %v", err)
 	}
-	if _, err := be.Pick(ctx, service.PickInput{Project: h.project, SessionID: sess, ItemID: "cc-w1"}); err != nil {
+	if _, err := be.Pick(ctx, service.PickInput{Project: h.project, SessionID: sess, SessionCC: call, ItemID: "cc-w1"}); err != nil {
 		t.Fatalf("MCP 선점: %v", err)
 	}
-	if _, err := be.SetLabels(ctx, service.LabelInput{Project: h.project, SessionID: sess, ItemID: "cc-w1", Add: []string{"x"}}); err != nil {
+	if _, err := be.SetLabels(ctx, service.LabelInput{Project: h.project, SessionID: sess, SessionCC: call, ItemID: "cc-w1", Add: []string{"x"}}); err != nil {
 		t.Fatalf("MCP 꼬리표: %v", err)
 	}
-	if _, err := be.Finish(ctx, service.FinishInput{Project: h.project, SessionID: sess, ItemID: "cc-w1", Outcome: "done", Title: "t",
-		Body: "끝"}); err != nil {
-		t.Fatalf("MCP 마무리: %v", err)
-	}
-	if _, err := be.Pick(ctx, service.PickInput{Project: h.project, SessionID: sess, ItemID: "cc-w3"}); err != nil {
+	if _, err := be.Pick(ctx, service.PickInput{Project: h.project, SessionID: sess, SessionCC: call, ItemID: "cc-w3"}); err != nil {
 		t.Fatalf("MCP 선점(놓을 것): %v", err)
 	}
-	if _, err := be.LeaveClaim(ctx, service.LeaveInput{Project: h.project, SessionID: sess, ItemID: "cc-w3", Reason: "놓는다"}); err != nil {
+	if _, err := be.LeaveClaim(ctx, service.LeaveInput{Project: h.project, SessionID: sess, SessionCC: call, ItemID: "cc-w3", Reason: "놓는다"}); err != nil {
 		t.Fatalf("MCP 놓기: %v", err)
 	}
-	want := map[string][]string{"next": {"cc-mcp-after"}, "claim": {"cc-mcp-after", "cc-mcp-after"}, "label": {"cc-mcp-after"},
-		"finish": {"cc-mcp-after"}, "leave": {"cc-mcp-after"}}
+	// 호출 사이에 옛 훅이 행을 다른 대화로 rekey 했다. 이 호출(마무리)은 그 전에 확정한 cc 를 그대로 싣고, 서버는 지난 대화의 쓰기로 거절한다 -
+	// 행을 다시 읽어 새 cc 를 실으면 옛 대화의 요청이 새 대화의 쓰기로 통과한다.
+	if _, err := h.st.Rekey(ctx, sess, "cc-mcp-rekeyed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := be.Finish(ctx, service.FinishInput{Project: h.project, SessionID: sess, SessionCC: call, ItemID: "cc-w1", Outcome: "done", Title: "t",
+		Body: "끝"}); err == nil {
+		t.Error("rekey 뒤 옛 대화가 확정한 cc 로 낸 마무리가 통과했다 - 지난 대화의 쓰기로 거절돼야 한다")
+	}
+	want := map[string][]string{"next": {call}, "claim": {call, call}, "label": {call}, "finish": {call}, "leave": {call}}
 	if got := spy.take(); !sameCC(got, want) {
 		t.Fatalf("MCP 쓰기의 session_cc %v, want %v", got, want)
 	}

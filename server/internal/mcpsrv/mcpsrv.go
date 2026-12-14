@@ -62,13 +62,36 @@ type Server struct {
 
 	beaconDir string // 창 비콘을 둘 디렉토리. 빈 값이면 심지 않는다(WithBeaconDir 참고)
 
+	// conversation 은 이 창의 지금 대화(cc)를 읽는다(WithConversation - 진입점이 대화 비콘을 읽어 준다). nil 이면 따라가지 않는다.
+	conversation func() (string, bool)
+
 	// lang 은 도구 결과 글의 언어다(FD_LANG, 기동 시 1회). 결과를 JSON 으로 싸기 직전에
 	// 입힌다 — 렌더 함수들은 한국어만 알고, 번역은 출력 경계의 일이다(internal/lang).
 	lang lang.Lang
 
 	mu        sync.Mutex
 	sessionID string // 게으르게 연다. 도구를 한 번도 안 부르면 세션 행도 안 생긴다
-	openedCC  string // 그 카드를 **실제로 연** cc. 비콘이 있으면 s.id.CCSessionID 와 다르다
+	openedCC  string // 그 카드를 **실제로 연** cc. 대화 비콘을 따라갔으면 s.id.CCSessionID 와 다르다
+}
+
+// callIdent 는 도구 호출 하나의 정체 한 쌍이다: 그 호출이 시작 때 확정한 카드(Session)와 대화(CC). 신호와 모든 쓰기가 이 쌍을 그대로
+// 싣는다 - 쓰는 도중에 원장이나 비콘을 다시 읽어 바꾸지 않는다. Moved 는 이 호출이 대화가 바뀐 것을 보고 카드를 옮겼을 때 옛 카드다.
+type callIdent struct {
+	Session string
+	CC      string
+	Moved   string
+}
+
+// convSwitchError 는 이 창의 대화가 바뀐 것을 확인했는데 새 대화의 카드를 못 연 실패다. 그 호출은 옛 카드로 쓰지 않는다(쓰기 0).
+// Unwrap 을 두지 않는다 - 원인이 열화(Degraded)여도 「캐시로 진행」 갈래로 접히면 안 된다.
+type convSwitchError struct {
+	from, to string
+	cause    error
+}
+
+func (e *convSwitchError) Error() string {
+	return "이 창의 대화가 바뀌었는데(/clear · 재개) 새 대화 " + clip(e.to, 64) + " 의 카드를 못 열었다 - 옛 대화 " + clip(e.from, 64) +
+		" 의 카드로는 쓰지 않는다(이 호출은 아무것도 안 썼다)"
 }
 
 // Option 은 Server 의 선택 설정이다. 시험이 환경을 인자로 주기 위한 자리다 —
@@ -92,6 +115,7 @@ type builder struct {
 	now        func() time.Time
 	beaconDir  string
 	harness    string
+	conv       func() (string, bool)
 }
 
 // WithHarness 는 이 프로세스가 **어느 하네스의 것인지 선언한다**(DESIGN 「14. 하네스 축」).
@@ -140,9 +164,10 @@ func WithClock(f func() time.Time) Option {
 // 그 뒤 바뀌지 않는다. /clear·compact·재개로 대화의 cc 가 갈려도 이 프로세스는 옛 값을
 // 영원히 든다 — 훅은 매번 새 프로세스라 새 값을 본다. 그래서 카드가 두 장 뜬다.
 //
-// **"도구 호출마다 cc 를 다시 읽어 따라간다"는 처방을 넣지 마라 — 아무것도 안 하는 코드다.**
-// 이 프로세스가 할 수 있는 정직한 일은 갈렸다는 사실을 보드에서 이름으로 말하는 것뿐이고,
-// 그것이 DriftedTwins·RenderDrift 다. 따라가려면 훅이 새 값을 실어 오는 별도 통로가 필요하다.
+// **"도구 호출마다 environ 의 cc 를 다시 읽어 따라간다"는 처방을 넣지 마라 — 아무것도 안 하는 코드다.**
+// 따라가는 통로는 훅이 새 값을 적어 두는 이 창의 대화 비콘이고(WithConversation), 매 호출
+// 그것을 읽는 자리는 ensureSession 하나다. 갈린 카드를 보드에서 이름으로 말하는 것은
+// DriftedTwins·RenderDrift 다.
 func New(be Backend, log *slog.Logger, opts ...Option) *Server {
 	if log == nil {
 		log = slog.Default()
@@ -250,6 +275,7 @@ func New(be Backend, log *slog.Logger, opts ...Option) *Server {
 	}
 
 	s.beaconDir = b.beaconDir
+	s.conversation = b.conv
 	s.plantBeacon()
 
 	return s
@@ -454,20 +480,22 @@ func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage
 	}
 
 	// 세션 신호. 도구 호출 자체가 "살아 있다"는 사실이다(설계 §4의 mcp 신호).
-	sessionID := ""
+	// ★ 이 호출의 (카드, cc) 를 **여기서 한 번** 확정한다. 신호와 아래 모든 쓰기가 그 쌍을 그대로 싣는다(callIdent).
+	var call callIdent
 	if s.canAttribute() {
 		var err error
-		if sessionID, err = s.ensureSession(ctx); err != nil {
+		if call, err = s.ensureSession(ctx); err != nil {
 			s.log.ErrorContext(ctx, "세션 열기 실패", "mode", name, "error", err.Error())
 			return textResult(s.withTail(ctx, s.errText(name, err), tailOpts{}), true)
 		}
-		if err := s.be.Beat(ctx, sessionID, model.SignalMCP, nil); err != nil {
+		if err := s.be.Beat(ctx, call.Session, model.SignalMCP, nil); err != nil {
 			// 신호 실패는 도구 실패가 아니다. 삼키지 않고 로그에 남기되 진행한다 —
 			// 조정의 본체(누가 무엇을 집었나)는 이 신호 없이도 성립한다.
 			s.log.WarnContext(ctx, "mcp 신호 기록 실패",
-				"session_id", clip(sessionID, 64), "error", err.Error())
+				"session_id", clip(call.Session, 64), "error", err.Error())
 		}
 	}
+	sessionID := call.Session
 
 	// 인자 삼킴 관문 — 도구 호출 계층이 인자 하나를 옆 인자에 통째로 삼켜 보낸 것을 막는다.
 	// 근거 전문(원장 39건의 실측과 계층 셋을 가른 재현)은 arg_swallow.go 에 있다.
@@ -503,21 +531,21 @@ func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage
 	var res toolResult
 	switch name {
 	case "board":
-		res = s.toolBoard(ctx, sessionID, args)
+		res = s.toolBoard(ctx, call, args)
 	case "pick":
-		res = s.toolPick(ctx, sessionID, args)
+		res = s.toolPick(ctx, call, args)
 	case "note":
 		res = s.toolNote(ctx, sessionID, args)
 	case "add":
 		res = s.toolAdd(ctx, sessionID, args)
 	case "finish":
-		res = s.toolFinish(ctx, sessionID, args)
+		res = s.toolFinish(ctx, call, args)
 	case "alloc":
 		res = s.toolAlloc(ctx, sessionID, args)
 	case "land":
 		res = s.toolLand(ctx, sessionID, args)
 	case "label":
-		res = s.toolLabel(ctx, sessionID, args)
+		res = s.toolLabel(ctx, call, args)
 	case "amend":
 		res = s.toolAmend(ctx, sessionID, args)
 	case "show":
@@ -532,6 +560,10 @@ func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage
 		if n := an.AttachNote(); n != "" {
 			res.Content = append(res.Content, contentBlock{Type: "text", Text: n})
 		}
+	}
+	// 카드를 옮긴 첫 호출은 그 사실을 본문 끝에 말한다 - 옛 대화의 선점이 옛 카드에 남았다는 것을 모르면 「내 선점이 사라졌다」로 읽는다.
+	if call.Moved != "" && len(res.Content) > 0 {
+		res.Content[0].Text += "\n\n" + convMovedLine(call.Moved, call.Session)
 	}
 
 	s.log.InfoContext(ctx, "도구 호출",
@@ -628,29 +660,34 @@ func beaconMissReason(err error) string {
 	return err.Error()
 }
 
-// ensureSession 은 세션을 한 번만 연다. 같은 3중키면 같은 세션이므로 재호출도 안전하지만,
-// 매번 열면 git 파생이 도구 호출마다 돌아 첫 명령이 느려진다 — 그 느림이 기존 도구의 병목 3위였다.
-func (s *Server) ensureSession(ctx context.Context) (string, error) {
+// ensureSession 은 이 도구 호출의 (카드, cc) 한 쌍을 확정한다(callIdent).
+//
+// ★ 매 호출 이 창의 대화를 다시 읽는다(s.conversation - 진입점이 대화 비콘을 읽어 준다). 이 프로세스의 environ 은 /clear · 재개를 넘어
+// 기동 때 cc 로 남으므로(drift.go 머리) 따라갈 통로는 훅이 적어 둔 비콘뿐이다. 읽은 cc 가 지금 연 카드의 cc(openedCC)와 같으면 열지 않는다 -
+// 매번 열면 git 파생이 도구 호출마다 돌아 첫 명령이 느려진다(그 느림이 기존 도구의 병목 3위였다). 다르면 그 cc 로 카드를 다시 연다(3중키 =
+// 기계 · 워크트리 · 새 cc). 비콘이 없거나 못 읽으면 지금 연 카드 그대로다(처음이면 환경 cc).
+//
+// ★ 대화가 바뀐 것을 확인했는데 새 카드 열기가 실패하면(서버 거절 · 미도달 · 다른 대화의 캐시) **옛 카드로 쓰지 않는다** - convSwitchError 로
+// 그 호출을 끝낸다(신호 · 쓰기 0). 다음 호출이 다시 연다. 옛 카드로 쓰면 새 대화의 요청이 옛 대화의 쓰기로 원장에 남는다.
+//
+// s.id 자체는 안 고친다 - s.id 는 뮤텍스 없이 여러 곳에서 읽힌다(callTool · toolBoard · errText · tail 응답 등). 대신 s.sessionID 옆에(같은
+// 뮤텍스 아래) openedCC 를 적는다 - 이 둘은 한 쌍이다: 「어느 카드를, 어느 cc 로 열었나」.
+func (s *Server) ensureSession(ctx context.Context) (callIdent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sessionID != "" {
-		return s.sessionID, nil
-	}
-
-	// ★ 비콘이 있으면 cc 만 그 값을 쓴다. 기동 시 주입된 s.id.CCSessionID 는 exec 이후
-	// 못 바뀌지만, 훅은 매번 새 프로세스라 /clear·compact 로 갈린 새 cc 를 비콘에 적어 둔다.
-	// 여기서 그 값을 집어야 두 프로세스(훅·MCP)가 같은 3중키로 같은 카드를 연다.
-	//
-	// s.id 자체는 안 고친다 — s.id 는 뮤텍스 없이 여러 곳에서 읽힌다(callTool·toolBoard·
-	// errText·tail 응답 등). 그 필드를 가변으로 만들면 지금 코드에 없는 경쟁이 생긴다.
-	// 대신 **s.sessionID 옆에**(같은 뮤텍스 아래) 적어 둔다 — 이 둘은 한 쌍이다:
-	// "어느 카드를, 어느 cc 로 열었나". 표류 판정은 그 쌍을 기준점으로 써야 한다(openedIdentity).
 	cc := s.id.CCSessionID
-	if k, ok := s.BeaconKey(); ok {
-		if b, err := window.Load(s.beaconDir, k); err == nil && strings.TrimSpace(b.CCSessionID) != "" {
-			cc = b.CCSessionID
+	if s.sessionID != "" {
+		cc = s.openedCC
+	}
+	if s.conversation != nil {
+		if now, ok := s.conversation(); ok && strings.TrimSpace(now) != "" {
+			cc = strings.TrimSpace(now)
 		}
 	}
+	if s.sessionID != "" && cc == s.openedCC {
+		return callIdent{Session: s.sessionID, CC: s.openedCC}, nil
+	}
+	prev, prevCC := s.sessionID, s.openedCC
 
 	res, err := s.be.OpenSession(ctx, service.OpenSessionInput{
 		Project:     s.id.ProjectID,
@@ -665,19 +702,37 @@ func (s *Server) ensureSession(ctx context.Context) (string, error) {
 	// 여기서 끊으면 아웃박스에 쌓아야 할 판단까지 함께 죽는다(설계 §7 L1 의 open 처방).
 	// **조용히 쓰지 않는다**: 그 세션이 지금 서버에 없을 수도 있다는 사실을 로그에 남기고,
 	// 이 호출의 실제 열화 결과는 도구 응답 본문이 배너로 나른다.
+	// ★ 캐시는 **이 cc 의 것**만 쓴다 - 다른 대화의 캐시 카드로 접으면 대화를 따라간 뜻이 없다.
 	if deg, ok := AsDegraded(err); ok && DegradedUsable(deg.Mode) && res.Session.ID != "" {
-		s.log.WarnContext(ctx, "캐시된 세션 좌표로 진행한다",
-			"session_id", clip(res.Session.ID, 64), "mode", string(deg.Mode), "reason", deg.Reason)
-		err = nil
+		if got := strings.TrimSpace(res.Session.CCSessionID); got != "" && got != cc {
+			err = fmt.Errorf("캐시된 카드 %s 는 다른 대화(%s)의 것이다", clip(res.Session.ID, 64), clip(got, 64))
+		} else {
+			s.log.WarnContext(ctx, "캐시된 세션 좌표로 진행한다",
+				"session_id", clip(res.Session.ID, 64), "mode", string(deg.Mode), "reason", deg.Reason)
+			err = nil
+		}
 	}
 	if err != nil {
-		return "", err
+		if prev != "" {
+			return callIdent{}, &convSwitchError{from: prevCC, to: cc, cause: err}
+		}
+		return callIdent{}, err
 	}
 	s.sessionID, s.openedCC = res.Session.ID, cc
 	s.log.InfoContext(ctx, "세션 귀속",
 		"session_id", res.Session.ID, "project", res.Project.ID,
-		"created", res.Created, "branch", res.Branch)
-	return s.sessionID, nil
+		"created", res.Created, "branch", res.Branch, "moved_from", clip(prev, 64))
+	call := callIdent{Session: res.Session.ID, CC: cc}
+	if prev != "" && prev != res.Session.ID {
+		call.Moved = prev
+	}
+	return call, nil
+}
+
+// convMovedLine 은 대화를 따라 카드를 옮긴 첫 호출의 한 줄이다. 순수 함수다.
+func convMovedLine(from, to string) string {
+	return "이 창의 대화가 바뀌어(/clear · 재개) MCP 도 새 대화의 카드 " + clip(to, 64) + "(으)로 옮겼다 - 옛 대화의 선점은 옛 카드 " +
+		clip(from, 64) + " 에 있다"
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -700,7 +755,8 @@ func (s *Server) target(explicit string) string {
 	return s.id.ProjectID
 }
 
-func (s *Server) toolBoard(ctx context.Context, sessionID string, raw json.RawMessage) toolResult {
+func (s *Server) toolBoard(ctx context.Context, call callIdent, raw json.RawMessage) toolResult {
+	sessionID := call.Session
 	var a boardArgs
 	if err := decodeArgs(raw, &a); err != nil {
 		return textResult(s.withTail(ctx, s.errText("board", err), tailOpts{}), true)
@@ -744,7 +800,7 @@ func (s *Server) toolBoard(ctx context.Context, sessionID string, raw json.RawMe
 	// ★★ 기준점은 s.id 가 **아니다.** s.id.CCSessionID 는 exec 때 주입된 뒤 안 바뀌는 값이고,
 	// 카드는 비콘의 cc 로 열린다(ensureSession) — /clear 뒤에는 그 둘이 **정상적으로** 다르다.
 	// s.id 로 재면 방금 수리에 성공한 자기 카드를 자기가 표류로 고발한다.
-	self := s.openedIdentity(sessionID)
+	self := s.openedIdentity(call)
 	twins := DriftedTwins(self, liveIdentitiesOf(view.Sessions))
 	why := ""
 	if len(twins) > 0 {
@@ -786,23 +842,19 @@ func (s *Server) toolBoard(ctx context.Context, sessionID string, raw json.RawMe
 	}), false)
 }
 
-// openedIdentity 는 표류 판정의 기준점이다 — 이 프로세스가 **실제로 연 카드**의 좌표다.
+// openedIdentity 는 표류 판정의 기준점이다 — 이 호출이 **시작 때 확정한 카드와 cc**(callIdent)의 좌표다.
 //
-// ★ sessionID 를 인자로 받는 이유: 호출부(toolBoard)가 이미 그 값을 들고 있고, 그것이
-// 이번 호출이 자기 카드로 삼은 값이다. 여기서 s.sessionID 를 다시 읽으면 그 사이에 바뀐
-// 값을 볼 수 있어 "응답이 self 로 표시한 카드"와 "표류 판정이 자기라고 본 카드"가 갈린다.
+// ★ s.sessionID · s.openedCC 를 다시 읽지 않는다. 그 사이 다른 호출이 대화를 따라 카드를 옮겼으면 "응답이 self 로 표시한 카드"와 "표류
+// 판정이 자기라고 본 카드"가 갈린다.
 //
-// ★ 아직 카드를 안 열었으면(canAttribute 가 거짓이거나 열기가 실패한 경우) env 의 cc 로
-// 떨어진다 — 오늘 거동이고, 그 경우 s.id 축이 대개 반쪽이라 DriftedTwins 가 어차피 nil 이다.
-func (s *Server) openedIdentity(sessionID string) LiveIdentity {
-	s.mu.Lock()
-	cc := s.openedCC
-	s.mu.Unlock()
+// ★ 아직 카드를 안 열었으면(canAttribute 가 거짓) env 의 cc 로 떨어진다 — 그 경우 s.id 축이 대개 반쪽이라 DriftedTwins 가 어차피 nil 이다.
+func (s *Server) openedIdentity(call callIdent) LiveIdentity {
+	cc := call.CC
 	if cc == "" {
 		cc = s.id.CCSessionID
 	}
 	return LiveIdentity{
-		SessionID: sessionID, MachineID: s.id.MachineID,
+		SessionID: call.Session, MachineID: s.id.MachineID,
 		Worktree: s.id.Worktree, CCSessionID: cc,
 	}
 }
@@ -821,7 +873,8 @@ func liveIdentitiesOf(cards []service.SessionCard) []LiveIdentity {
 	return out
 }
 
-func (s *Server) toolPick(ctx context.Context, sessionID string, raw json.RawMessage) toolResult {
+func (s *Server) toolPick(ctx context.Context, call callIdent, raw json.RawMessage) toolResult {
+	sessionID := call.Session
 	var a pickArgs
 	if err := decodeArgs(raw, &a); err != nil {
 		return textResult(s.withTail(ctx, s.errText("pick", err), tailOpts{}), true)
@@ -855,7 +908,7 @@ func (s *Server) toolPick(ctx context.Context, sessionID string, raw json.RawMes
 					"하나만 놓으려면 item_id 와 함께 줘라."), tailOpts{}), true)
 		}
 		res, err := s.be.LeaveClaim(ctx, service.LeaveInput{
-			Project: s.target(a.Project), SessionID: sessionID,
+			Project: s.target(a.Project), SessionID: sessionID, SessionCC: call.CC,
 			ItemID: strings.TrimSpace(a.ItemID), Reason: strings.TrimSpace(a.Leave),
 		})
 		if err != nil {
@@ -876,7 +929,7 @@ func (s *Server) toolPick(ctx context.Context, sessionID string, raw json.RawMes
 	}
 
 	res, err := s.be.Pick(ctx, service.PickInput{
-		Project: s.target(a.Project), SessionID: sessionID,
+		Project: s.target(a.Project), SessionID: sessionID, SessionCC: call.CC,
 		ItemID: strings.TrimSpace(a.ItemID), ItemIDs: a.ItemIDs,
 		Workspace: a.Workspace,
 	})
@@ -963,7 +1016,7 @@ func (s *Server) toolAdd(ctx context.Context, sessionID string, raw json.RawMess
 	return textResult(s.withTail(ctx, notice+RenderAdd(it)+ParentUnconfirmedLine(s.id.ProjectID, parent, it.Item), tailOpts{}), false)
 }
 
-func (s *Server) toolFinish(ctx context.Context, sessionID string, raw json.RawMessage) toolResult {
+func (s *Server) toolFinish(ctx context.Context, call callIdent, raw json.RawMessage) toolResult {
 	var a finishArgs
 	if err := decodeArgs(raw, &a); err != nil {
 		return textResult(s.withTail(ctx, s.errText("finish", err), tailOpts{}), true)
@@ -995,7 +1048,7 @@ func (s *Server) toolFinish(ctx context.Context, sessionID string, raw json.RawM
 		})
 	}
 	res, err := s.be.Finish(ctx, service.FinishInput{
-		Project: s.target(a.Project), SessionID: sessionID,
+		Project: s.target(a.Project), SessionID: call.Session, SessionCC: call.CC,
 		ItemID:  strings.TrimSpace(a.ItemID),
 		Outcome: model.ItemState(strings.TrimSpace(a.Outcome)),
 		Title:   a.Title, Body: a.Body, CloseReason: a.CloseReason,
@@ -1100,13 +1153,13 @@ func (s *Server) toolLand(ctx context.Context, sessionID string, raw json.RawMes
 // toolLabel 은 이미 있는 항목의 꼬리표를 고친다.
 //
 // ★ 고칠 수 있는 축은 **꼬리표 하나뿐**이다 — 일반 amend 가 아니다(설계 §11).
-func (s *Server) toolLabel(ctx context.Context, sessionID string, raw json.RawMessage) toolResult {
+func (s *Server) toolLabel(ctx context.Context, call callIdent, raw json.RawMessage) toolResult {
 	var a labelArgs
 	if err := decodeArgs(raw, &a); err != nil {
 		return textResult(s.withTail(ctx, s.errText("label", err), tailOpts{}), true)
 	}
 	res, err := s.be.SetLabels(ctx, service.LabelInput{
-		Project: s.target(a.Project), SessionID: sessionID,
+		Project: s.target(a.Project), SessionID: call.Session, SessionCC: call.CC,
 		ItemID: strings.TrimSpace(a.ItemID), Add: a.Add, Rm: a.Rm,
 	})
 	if err != nil {
@@ -1227,6 +1280,12 @@ func decodeArgs(raw json.RawMessage, dst any) error {
 // RefusedError 는 **처방까지** 낸다 — 그것이 이 계층이 규율을 나르는 방식이다.
 // 그 밖의 오류는 원인 전문을 싣는다. 상태 코드만 남기면 무엇이 틀렸는지 영영 모른다.
 func (s *Server) errText(tool string, err error) string {
+	// 대화를 따라 카드를 옮기다 실패한 것은 원인(열화 · 거절)보다 먼저 말한다 - 원인만 보이면 「캐시로 진행」 · 「다시 불러라」로 읽혀 옛 카드로
+	// 쓴 줄 안다. 원인은 처방 자리에 그대로 싣는다.
+	var sw *convSwitchError
+	if errors.As(err, &sw) {
+		return RenderRefusal(tool, sw.Error(), "원인: "+s.errText(tool, sw.cause)+"\n다음 호출이 새 대화의 카드를 다시 연다.")
+	}
 	// 열화는 실패가 아니라 **다른 사실**이다. 여기까지 오는 경로가 있다(세션 열기 실패 등) —
 	// 그때 "note 실패: ..." 로 뭉개면 무엇이 됐고 무엇이 안 됐는지가 사라진다.
 	if deg, ok := AsDegraded(err); ok {
@@ -1420,4 +1479,13 @@ func WithWorktree(path string) Option {
 // 경로를 고르는 판단은 window.Dir 하나가 갖고, 그것을 부르는 것은 배선(cmd/fd)의 일이다.
 func WithBeaconDir(dir string) Option {
 	return func(b *builder) { b.beaconDir = dir }
+}
+
+// WithConversation 은 이 창의 지금 대화(cc)를 읽는 함수를 준다(진입점이 이 기기 · 이 창의 대화 비콘을 읽는다 - 이 패키지는 파일을 모른다).
+// 매 도구 호출 맨 앞에서 부른다(ensureSession). ok 가 거짓이면(비콘 없음 · 못 읽음 · 꼴 틀림) 지금 연 카드 그대로다. nil 이면 따라가지 않는다.
+//
+// ★ 이 값은 카드를 고르는 **기기 안 관측**이다. 권한은 그대로 서버가 인증한 토큰으로 잰다 - 이 cc 로 여는 카드도 그 토큰의 기계 · 계정
+// 범위 안에서만 열린다.
+func WithConversation(read func() (cc string, ok bool)) Option {
+	return func(b *builder) { b.conv = read }
 }
