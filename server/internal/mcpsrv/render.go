@@ -948,17 +948,16 @@ func lastSignal(c service.SessionCard, now time.Time) time.Time {
 // boardCard 는 세션 하나의 블록이다.
 //
 // asks·blocked 는 보드 전체의 사건 목록이다 — 이 카드는 그중 자기 세션 것만 걸러 싣는다.
-// holderEndTail 은 선점 줄 끝에 붙일 쥔 대화의 끝 관측 꼬리(" · " + judge.EndLine)다. 칸이 없으면(요청 주체의 계정 · 기기 범위 밖 카드 · 못 읽음 ·
-// 옛 서버) 빈 글이다 - 줄 수를 늘리지 않는다(카드 예산). 표시 전용이다(회수 손잡이 · 판정은 그대로).
+// holderEndTail 은 선점 줄 끝에 붙일 쥔 대화의 끝 관측 꼬리(" · " + judge.EndLine)다. 끝이 관측된 갈래(judge.EndObserved)에만 붙는다 - 수시로
+// 읽는 보드라, 살아 있는 선점 거의 모두인 「끝 보고 없음」 · 「창 기록 없음」 꼬리는 머리줄만 늘리고 카드 예산(boardCardFloor)의 자르기를
+// 앞당긴다. 못 읽음은 파생 실패 줄로 보이고, 없음 · 창 기록 없음은 한 번 보는 자리(claim_held · 넘겨받기 거절 · 회수 화면)에서 보인다. 칸이
+// 없으면(요청 주체의 범위 밖 카드 · 옛 서버) 빈 글이다. 줄 수를 늘리지 않는다. 표시 전용이다(회수 손잡이 · 판정은 그대로).
 func holderEndTail(ends map[string]judge.EndView, session string) string {
 	e, ok := ends[session]
-	if !ok {
+	if !ok || !judge.EndObserved(e.How) {
 		return ""
 	}
-	if line := judge.EndLine(e); line != "" {
-		return " · " + line
-	}
-	return ""
+	return " · " + judge.EndLine(e)
 }
 
 func boardCard(c service.SessionCard, now time.Time, pathLimit int, detail bool, asks, blocked []model.Judgment, endTail string) string {

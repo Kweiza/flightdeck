@@ -314,3 +314,40 @@ func TestSessionEndHookTimeoutMatchesHooksJSON(t *testing.T) {
 		t.Fatalf("SessionEnd 훅 기한이 %v 와 다르다: %+v", sessionEndHookTimeout, groups)
 	}
 }
+
+// 종료 훅의 배선: 끝 보고의 기한은 훅이 시작한 때(began)부터 보낼 때까지 지난 몫으로 잰 convEndBudgetAt 이다. 훅 안에서 시계가 훅 기한만큼
+// 흘렀으면(앞 업무가 기한을 다 먹었다) 보내지 않고, 흐르지 않았으면 보낸다 - 같은 훅 · 같은 창 · 같은 대화에서 시계만 다르다.
+func TestSessionEndSkipsTheReportWhenTheHookBudgetIsSpent(t *testing.T) {
+	h, env, _ := newTakeRig(t)
+	launch(t, h, env, "cc-first", "startup")
+	cwd, _ := os.Getwd()
+	marks := func() int {
+		t.Helper()
+		var n int
+		if err := h.st.DB().QueryRow(`SELECT count(*) FROM conversation_end`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	hook := func(spent time.Duration) {
+		t.Helper()
+		a := newApp(envOf(as(env, "cc-first", "")), quietLogger(), cwd, nil)
+		t0 := time.Now()
+		var calls atomic.Int64
+		a.now = func() time.Time { // 첫 부름(훅 시작)만 t0, 그 뒤는 spent 가 흐른 시각
+			if calls.Add(1) == 1 {
+				return t0
+			}
+			return t0.Add(spent)
+		}
+		a.hookSessionEnd(t.Context(), HookPayload{SessionID: "cc-first", CWD: cwd, HookEventName: "SessionEnd", Reason: "prompt_input_exit"})
+	}
+	hook(sessionEndHookTimeout)
+	if n := marks(); n != 0 {
+		t.Fatalf("훅 기한을 다 쓴 뒤에 끝 보고를 보냈다(표지 %d 행)", n)
+	}
+	hook(0)
+	if n := marks(); n != 1 {
+		t.Fatalf("기한이 남았는데 끝 보고가 안 갔다(표지 %d 행)", n)
+	}
+}

@@ -232,7 +232,7 @@ func TestReclaimLineCarriersTranslateWithoutHangul(t *testing.T) {
 func TestHolderEndLinesTranslateWithoutHangul(t *testing.T) {
 	at := time.Date(2026, 12, 1, 3, 4, 0, 0, time.UTC)
 	for _, e := range []judge.EndView{{How: judge.EndSessionEnd, At: at}, {How: judge.EndProcessGone, At: at}, {How: judge.EndWindowLeft, At: at},
-		{How: judge.EndSessionEnd}, {How: judge.EndProcessGone}, {How: judge.EndWindowLeft}, {How: judge.EndNone}, {How: judge.EndUnread}} {
+		{How: judge.EndSessionEnd}, {How: judge.EndProcessGone}, {How: judge.EndWindowLeft}, {How: judge.EndNone}, {How: judge.EndNoRecord}, {How: judge.EndUnread}} {
 		line := judge.EndLine(e)
 		for _, s := range []string{line, "s1 x · activity 3m · " + line} {
 			if got := English.Text(s); HasHangul(got) || !strings.Contains(got, "holding conversation") {

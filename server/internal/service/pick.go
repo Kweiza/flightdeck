@@ -58,6 +58,9 @@ type PickInput struct {
 	// Visit 는 요청이 실은 이 창의 지금 방문 순번이다(창 증표 파일에서 읽은 그 대화의 방문 - judge.TakeFacts.RequestVisit). Window 와 같은 표시
 	// 전용이고, 비면 넘겨받기 한 줄이 서지 않는다.
 	Visit int64
+	// bundleMember 는 묶음 pick 의 구성원(선두 말고) 선점이다(pickBundle 만 세운다). 구성원 거절은 rejectionOf 가 오류 글(Error) 한 줄로 접으므로
+	// 응답 전용 칸(쥔 대화의 끝 관측 · 넘겨받기 한 줄)을 읽지 않는다 - 읽고 버리지 않게.
+	bundleMember bool
 }
 
 // PickResult 는 pick 한 번의 결과다.
@@ -639,6 +642,9 @@ func (s *Service) claimUnderLock(ctx context.Context, t *store.Tx, proj model.Pr
 		// 그대로다). 같은 대화의 다른 카드 · 이 카드 자신이 쥔 거절은 쥔 대화가 이 대화라 끝 관측을 안 싣는다. 그 밖의 오류는 그대로 되감는다.
 		var held *store.ClaimHeldError
 		if errors.As(err, &held) {
+			if in.bundleMember {
+				return held // 구성원 거절은 오류 글 한 줄로 접힌다(rejectionOf) - 응답 전용 칸을 읽지 않는다
+			}
 			if !held.Sibling && !held.SameCard && !held.Undisclosed {
 				end, eerr := s.heldEndOf(ctx, t, held.Holder)
 				if eerr != nil {
@@ -890,7 +896,9 @@ func (s *Service) pickBundle(ctx context.Context, proj model.Project, in PickInp
 	heldItems := []model.Item{*res.Item} // 이 호출이 쥔 항목(선두 · 집은 구성원) - 같은 일의 갈래 표지의 내 쪽 재료
 	for _, id := range rest {
 		m := BundleMember{Link: judge.Link{Item: id, Detail: "세션이 함께 지정했다"}}
-		sub, serr := s.pickExplicit(ctx, proj, in.member(id), live, selfCC, d, now, ids)
+		mi := in.member(id)
+		mi.bundleMember = true
+		sub, serr := s.pickExplicit(ctx, proj, mi, live, selfCC, d, now, ids)
 		if serr != nil {
 			m.Rejection = rejectionOf(id, serr)
 			// pickExplicit 이 실패로 던진 PickResult 는 비어 있다(Item 도 포함해서) —

@@ -452,6 +452,10 @@ func TestPickTakeRefusalCarriesTheServerGuidance(t *testing.T) {
 	if code == 0 || !strings.Contains(out, reason) || !strings.Contains(out, guidance) || !strings.Contains(out, judge.ReclaimCommand(h.project, "tk-sig")) {
 		t.Fatalf("거절 rc %d:\n%s", code, out)
 	}
+	// 쥔 쪽 거절이라 409 글에 쥔 대화의 끝 관측 한 줄이 실린다(같은 창에 다음 대화가 들어와 그 창을 떠났다).
+	if !strings.Contains(out, "그 창을 떠났다(같은 창에 다음 대화)") {
+		t.Fatalf("넘겨받기 거절에 끝 관측이 없다:\n%s", out)
+	}
 }
 
 func errorsAs(err error, target **APIError) bool {
@@ -544,7 +548,9 @@ func TestMCPPickTakeHandsTheClaimOverAfterClear(t *testing.T) {
 	rescope(h.srv.URL)
 	r := rig(k)
 	frames := mcpServe(t, r, mcpCall("pick", map[string]any{"item_id": "tk-mcp"}), mcpCall("pick", map[string]any{"item_id": "tk-mcp", "take": true}))
-	if text, isErr := mcpText(t, frames[0]); !isErr || !strings.Contains(text, judge.TakeAdvice(h.project, "tk-mcp")) {
+	// 일반 pick 409(claim_held)는 MCP 응답에도 넘겨받기 한 줄과 쥔 대화의 끝 관측(그 창을 떠났다)을 싣는다.
+	if text, isErr := mcpText(t, frames[0]); !isErr || !strings.Contains(text, judge.TakeAdvice(h.project, "tk-mcp")) ||
+		!strings.Contains(text, "그 창을 떠났다(같은 창에 다음 대화)") {
 		t.Fatalf("일반 pick 409 에 넘겨받기 한 줄이 없다(isErr %v):\n%s", isErr, text)
 	}
 	if text, isErr := mcpText(t, frames[1]); isErr || !strings.Contains(text, "넘겨받음: 이 창의 앞 대화가 쥔 선점을 넘겨받았다") {

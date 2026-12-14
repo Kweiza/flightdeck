@@ -108,8 +108,8 @@ func (s *Service) ConversationEnded(ctx context.Context, in ConversationEndInput
 	return ConversationEndResult{Marked: out.Marked, Duplicate: out.Duplicate, Stale: out.Stale, NoVisit: out.NoVisit}, nil
 }
 
-// holderEndObs 는 쥔 대화의 끝 관측 계측이다(판정 재료가 아니다). End 는 그 대화의 최신 방문의 끝 갈래(judge.ConversationEnded - 없으면
-// "none", 계측 읽기가 실패했으면 "unread"), AgeS 는 그 관측의 나이(초 - 시각을 모르면 -1), Successor 는 그 창에 넘겨받을 수 있는 다음 방문이
+// holderEndObs 는 쥔 대화의 끝 관측 계측이다(판정 재료가 아니다). End 는 그 대화의 최신 방문의 끝 갈래(judge.EndViewOf - 관측이 없으면
+// "none", 창 기록이 없으면 "no_record", 계측 읽기가 실패했으면 "unread"), AgeS 는 그 관측의 나이(초 - 시각을 모르면 -1), Successor 는 그 창에 넘겨받을 수 있는 다음 방문이
 // 있었나(judge.WindowSuccessor - 못 읽었으면 unknown), ElsewhereOpen · ElsewhereSessionEnd 는 최신 방문 말고 열린 방문의 수와 그 가운데 종료
 // 훅의 끝 표지가 있는 수다(반사실 판정 judge.TakeIfEndClosed 의 재료). Unread 는 계측 읽기가 실패했다는 것이고, ErrClass 는 그 실패의 짧은
 // 분류다(store.ReadFaultClass - SQLSTATE · conn · other).
@@ -153,7 +153,7 @@ func (s *Service) holderEndOf(ctx context.Context, t *store.Tx, holder string) (
 }
 
 // endPayload 는 두 계측 사건(claim.reclaim · item.claim.fail{take})이 같이 싣는 끝 관측 칸이다: holder_end(평평한 문자열 하나 - 끝 갈래 · none ·
-// unread), holder_end_age_s(나이를 알 때만 키가 있다), holder_end_err(unread 일 때만 - 실패의 짧은 분류, 원인을 서버 로그 보존 기간에 기대지
+// no_record · unread), holder_end_age_s(나이를 알 때만 키가 있다), holder_end_err(unread 일 때만 - 실패의 짧은 분류, 원인을 서버 로그 보존 기간에 기대지
 // 않고 2주 질의에서 맞댄다).
 func (o holderEndObs) endPayload(m map[string]any) {
 	m["holder_end"] = o.End
@@ -172,29 +172,44 @@ func (o holderEndObs) reclaimPayload() map[string]any {
 	return m
 }
 
-// 쥔 대화의 끝 관측 표시(K7 - 보드 카드 · 선점 거절 · 사람 회수 화면). 표시 전용이다: 회수 · 넘겨받기 · 선점 판정은 이것을 안 읽고, 끝이
-// 보여도 처방(명령)은 같다. 보는 주체의 계정 · 기기 범위(judge.EndViewer.Sees) 밖 카드는 방문 · 끝 표지를 읽지도 싣지도 않는다 - 칸이 없다.
+// 쥔 대화의 끝 관측 표시(K7 - fd board · 선점 거절 · 사람 회수 화면). 표시 전용이다: 회수 · 넘겨받기 · 선점 판정은 이것을 안 읽고, 끝이
+// 보여도 처방(명령)은 같다. 보는 주체의 범위(endSeesOf) 밖 카드는 방문 · 끝 표지를 읽지도 싣지도 않는다 - 칸이 없다.
 
 // axisHolderEnd 는 끝 관측 표시의 파생 축이다(못 읽으면 칸이 통째로 없고 이 축이 실패로 남는다 - 「끝 보고 없음」이 아니다).
 const axisHolderEnd = "holder-end"
 
-// endViewerOf 는 주체 p 가 끝 관측을 볼 범위다: 기기 토큰이면 그 계정 · 그 기기, 화면 세션이면 그 계정(사람은 계정으로 들어온다), 그 밖
-// 주체(공용 토큰 · 무인증 · 부트스트랩)는 영값(아무 카드도 못 본다). 순수 함수다.
-func endViewerOf(p auth.Principal) judge.EndViewer {
+// seesEnds 는 주체 p 가 끝 관측을 볼 수 있는 갈래(기기 토큰 · 화면 세션)인가다 - 아니면(공용 토큰 · 무인증 · 부트스트랩) 아무것도 읽지 않는다.
+func seesEnds(p auth.Principal) bool { return p.Kind == auth.KindDevice || p.Kind == auth.KindWeb }
+
+// endSeesOf 는 주체 p 가 카드를 쥔 대화의 끝 관측을 볼 수 있나의 판정이다(nil 이면 아무 카드도 못 본다 - 읽지 않는다).
+//
+//   - 기기 토큰: 같은 계정 · 같은 기기(judge.EndViewer). 에이전트의 자동 자격증명이라 최소 권한이고, 넘겨받기와 같은 축이다.
+//   - 화면 세션: 그 카드를 회수할 수 있는 주체(CanReclaim - 회수 판정과 한 함수). 끝 관측이 쓰이는 곳은 사람의 회수 판단 하나라, 볼 수 있는
+//     사람은 회수할 수 있는 사람과 같다 - 다른 계정의 선점을 회수할 수 있는 소유자 · 관리자가 그 회수 화면에서 끝을 못 보는 일이 없게.
+//     「계정 · 기기를 넘는 같은 주인은 없다」는 소유 · 넘겨받기(권한)의 원칙이고 보기 범위는 회수 권한을 따른다. owner 는 원장 소유자
+//     계정을 읽는다(화면 세션만 - 부르는 쪽의 스냅숏).
+func endSeesOf(p auth.Principal, owner func() (string, error)) (func(judge.OwnerCard) bool, error) {
 	switch p.Kind {
 	case auth.KindDevice:
-		return judge.EndViewer{Account: p.AccountID, Machine: p.MachineID}
+		if p.AccountID == "" || p.MachineID == "" {
+			return nil, nil
+		}
+		return judge.EndViewer{Account: p.AccountID, Machine: p.MachineID}.Sees, nil
 	case auth.KindWeb:
-		return judge.EndViewer{Account: p.AccountID, AnyMachine: true}
+		o, err := owner()
+		if err != nil {
+			return nil, err
+		}
+		return func(c judge.OwnerCard) bool { return CanReclaim(p, o, c.Account).OK }, nil
 	}
-	return judge.EndViewer{}
+	return nil, nil
 }
 
 // holderEnds 는 카드 holders 가 쥔 대화의 끝 관측 칸이다(읽기 스냅숏 하나 - 쓰기 0). 요청 주체의 범위 안 카드만 키가 있고, 범위 밖 · 원장에
 // 없는 카드는 키가 없다. 볼 수 있는 주체가 아니면 아무것도 안 읽는다(nil). 못 읽으면 nil 과 파생 실패 한 줄(axisHolderEnd)이다.
 func (s *Service) holderEnds(ctx context.Context, holders []string, d *derive) map[string]judge.EndView {
-	v := endViewerOf(principalOf(ctx))
-	if v.Account == "" || len(holders) == 0 {
+	p := principalOf(ctx)
+	if !seesEnds(p) || len(holders) == 0 {
 		return nil
 	}
 	ids := slices.Clone(holders)
@@ -202,8 +217,12 @@ func (s *Service) holderEnds(ctx context.Context, holders []string, d *derive) m
 	ids = slices.Compact(ids)
 	out := make(map[string]judge.EndView, len(ids))
 	err := s.st.ReadSnapTx(ctx, func(t *store.Tx) error {
+		sees, err := endSeesOf(p, t.OwnerAccount)
+		if err != nil || sees == nil {
+			return err
+		}
 		for _, id := range ids {
-			seen, err := t.HolderEndSeen(id, v.Sees)
+			seen, err := t.HolderEndSeen(id, sees)
 			if err != nil {
 				return err
 			}
@@ -224,11 +243,17 @@ func (s *Service) holderEnds(ctx context.Context, holders []string, d *derive) m
 // 저장점에 가둔다(store.AsideValue): 그 읽기만 실패하면 EndUnread 이고 거절은 그대로 간다. 요청 주체의 범위 밖 카드면 nil 이다(방문을 안
 // 읽는다). 저장점 정리 실패 · ctx 끝은 err 다.
 func (s *Service) heldEndOf(ctx context.Context, t *store.Tx, holder string) (*judge.EndView, error) {
-	v := endViewerOf(principalOf(ctx))
-	if v.Account == "" {
+	p := principalOf(ctx)
+	if !seesEnds(p) {
 		return nil, nil
 	}
-	seen, axisErr, err := store.AsideValue(t, "끝 관측", func(sp *store.Tx) (store.HolderEndSeen, error) { return sp.HolderEndSeen(holder, v.Sees) })
+	seen, axisErr, err := store.AsideValue(t, "끝 관측", func(sp *store.Tx) (store.HolderEndSeen, error) {
+		sees, err := endSeesOf(p, sp.OwnerAccount)
+		if err != nil || sees == nil {
+			return store.HolderEndSeen{}, err
+		}
+		return sp.HolderEndSeen(holder, sees)
+	})
 	switch {
 	case err != nil:
 		return nil, err

@@ -272,7 +272,7 @@ func TakeRefusalOf(why, project, item string) TakeRefusalText {
 			Reclaim: reclaim}
 	case TakeHolderOpenElsewhere:
 		return TakeRefusalText{Reason: "그 대화가 다른 창(또는 창을 증명 못 한 띄움)에서 아직 지금 대화로 열려 있다 - 그 창이 끝났어도 다음 대화를 받기 " +
-			"전까지는 원장이 모른다", Lead: "그 창에서 /clear 하거나 그 대화에 묻는다", Reclaim: reclaim}
+			"전까지는 원장이 모른다", Lead: "그 창에서 이어 하거나(그 대화를 끝낼 거면 그 창에서 /clear - 창을 닫기만 하면 원장이 모른다) 그 대화에 묻는다", Reclaim: reclaim}
 	case TakeHolderUnseen:
 		return TakeRefusalText{Reason: "그 대화의 창 기록이 없다(옛 fd 로 연 대화 · 서버 판 내림 왕복 · 오래돼 지워짐)", Reclaim: reclaim}
 	case TakeUndisclosed:

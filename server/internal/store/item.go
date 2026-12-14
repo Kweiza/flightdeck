@@ -133,12 +133,7 @@ func (e *ClaimHeldError) Message() string {
 	if note := judge.HeldWorktreeNote(e.HolderWorktree); note != "" {
 		m += " " + note
 	}
-	if e.End != nil {
-		if line := judge.EndLine(*e.End); line != "" {
-			m += " " + line + "."
-		}
-	}
-	return m
+	return judge.WithEndLine(m, e.End)
 }
 
 // Guidance 는 이 거절의 처방이다: 남이면 그 세션에 묻기(회수는 사람), 같은 대화의 다른 카드면 그 카드에서 이어 하거나 이 카드에서 닫기,

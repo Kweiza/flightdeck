@@ -144,43 +144,53 @@ func TakeIfEndClosed(f TakeFacts, elsewhereOpen, elsewhereSessionEnd int) string
 	return EndClosedNo
 }
 
-// 쥔 대화의 끝 관측을 보이는 자리(보드 카드 · 선점 거절 · 사람 회수 화면 - DESIGN 「끝은 표시다」)의 갈래 가운데 끝 갈래가 아닌 둘이다:
-// 그 대화의 최신 방문에 끝이 관측되지 않음 · 그 관측을 못 읽음(「없음」으로 접지 않는다).
+// 쥔 대화의 끝 관측을 보이는 자리(보드 카드 · 선점 거절 · 사람 회수 화면 - DESIGN 「끝은 표시다」)의 갈래 가운데 끝 갈래가 아닌 셋이다:
+// 그 대화의 최신 방문에 끝이 관측되지 않음 · 그 대화의 창 기록(방문)이 없어 끝을 알 수 없음 · 그 관측을 못 읽음. 창 기록이 없는 대화(옛
+// 클라이언트 · 다른 하네스 · 창 증표 전에 연 카드)는 끝 보고를 **낼 수 없으므로** 「끝 보고 없음」(살아 있다고 읽히기 쉽다)으로 접지 않는다 -
+// 계측의 judge.SuccessorUnknown 과 같은 「모름」이다. 못 읽음도 「없음」으로 접지 않는다.
 const (
-	EndNone   = "none"
-	EndUnread = "unread"
+	EndNone     = "none"
+	EndNoRecord = "no_record"
+	EndUnread   = "unread"
 )
 
+// EndObserved 는 how 가 끝이 관측된 갈래(EndSessionEnd · EndProcessGone · EndWindowLeft)인가다. 수시로 읽는 보드(fd board · MCP 보드)의 선점
+// 줄은 이 갈래에만 꼬리를 단다(none · no_record 는 정보가 없는 꼬리라 줄 예산만 먹고, unread 는 파생 실패 줄로 이미 보인다). 순수 함수다.
+func EndObserved(how string) bool {
+	return how == EndSessionEnd || how == EndProcessGone || how == EndWindowLeft
+}
+
 // EndView 는 쥔 대화의 끝 관측 한 칸이다(표시 전용 - 판정 재료가 아니다). How 는 끝 갈래(EndSessionEnd · EndProcessGone · EndWindowLeft) ·
-// EndNone · EndUnread 가운데 하나, At 은 끝 갈래일 때 그 관측의 시각(모르면 영값)이다.
+// EndNone · EndNoRecord · EndUnread 가운데 하나, At 은 끝 갈래일 때 그 관측의 시각(모르면 영값)이다.
 type EndView struct {
 	How string    `json:"how"`
 	At  time.Time `json:"at,omitzero"`
 }
 
-// EndViewOf 는 대화의 최신 방문 hv 의 끝 관측 칸이다(ConversationEnded - 최신 방문만, 먼저 적힌 것). 관측이 없으면 EndNone 이다. 순수 함수다.
+// EndViewOf 는 대화의 최신 방문 hv 의 끝 관측 칸이다(ConversationEnded - 최신 방문만, 먼저 적힌 것). hv 가 없으면(창 기록 없음) EndNoRecord,
+// 관측이 없으면 EndNone 이다. 순수 함수다.
 func EndViewOf(hv *Visit, leftAt time.Time, marks []VisitEnd) EndView {
+	if hv == nil {
+		return EndView{How: EndNoRecord}
+	}
 	if e, ok := ConversationEnded(hv, leftAt, marks); ok {
 		return EndView{How: e.How, At: e.At}
 	}
 	return EndView{How: EndNone}
 }
 
-// EndViewer 는 끝 관측을 볼 주체의 범위다: 기기 토큰이면 그 계정 · 그 기기(Machine), 화면 세션이면 그 계정의 기기 전부(AnyMachine - 사람은
-// 기기가 아니라 계정으로 들어온다). 그 밖 주체(공용 토큰 · 무인증 · 부트스트랩)는 영값이라 아무 카드도 못 본다.
+// EndViewer 는 기기 토큰 주체가 끝 관측을 볼 범위다: 그 계정 · 그 기기의 카드만. 기기 토큰은 에이전트가 쥐는 자동 자격증명이라 최소 권한이다 -
+// 넘겨받기도 한 계정의 한 기기 안에서만 서고(other_device), 다른 기기의 선점은 사람이 화면에서 회수한다. 화면 세션(사람)의 범위는 회수 권한과
+// 같은 규칙이다(service 의 endSeesOf - CanReclaim). 계정이나 기기가 비면 아무 카드도 못 본다.
 type EndViewer struct {
-	Account    string
-	Machine    string
-	AnyMachine bool
+	Account string
+	Machine string
 }
 
-// Sees 는 주체 v 가 카드 c 를 쥔 대화의 끝 관측을 볼 수 있나다: 같은 계정이고, 기기 토큰이면 같은 기기다. 계정 · 기기를 넘는 「같은 주인」은
-// 없다 - 남의 계정 · 남의 기기 대화의 끝(그 기기의 관측)은 싣지도 읽지도 않는다(넘겨받기 거절 계측의 other_device 와 같은 원칙). 순수 함수다.
+// Sees 는 기기 토큰 주체 v 가 카드 c 를 쥔 대화의 끝 관측을 볼 수 있나다: 같은 계정 · 같은 기기다. 계정 · 기기를 넘는 「같은 주인」은 없다 -
+// 남의 계정 · 남의 기기 대화의 끝(그 기기의 관측)은 싣지도 읽지도 않는다(넘겨받기 거절 계측의 other_device 와 같은 원칙). 순수 함수다.
 func (v EndViewer) Sees(c OwnerCard) bool {
-	if v.Account == "" || c.Account != v.Account {
-		return false
-	}
-	return v.AnyMachine || (v.Machine != "" && c.Machine == v.Machine)
+	return v.Account != "" && v.Machine != "" && c.Account == v.Account && c.Machine == v.Machine
 }
 
 // endHowLabel 은 보고된 끝 갈래의 괄호 글이다.
@@ -200,8 +210,26 @@ func EndLine(e EndView) string {
 		return "쥔 대화는 " + at + "그 창을 떠났다(같은 창에 다음 대화) · 선점은 그대로다"
 	case EndNone:
 		return "쥔 대화의 끝 보고 없음"
+	case EndNoRecord:
+		return "쥔 대화의 창 기록이 없어 끝을 알 수 없다"
 	case EndUnread:
 		return "쥔 대화의 끝 관측을 못 읽었다"
 	}
 	return ""
+}
+
+// WithEndLine 은 거절 응답 글 m 뒤에 끝 관측 칸 e 의 한 줄(EndLine)을 한 문장으로 잇는다 - 남의 선점 거절(claim_held) · 넘겨받기 거절이 같이
+// 쓴다(잇는 꼴이 하나). e 가 없거나 모르는 갈래면 m 그대로다. 순수 함수다.
+func WithEndLine(m string, e *EndView) string {
+	if e == nil {
+		return m
+	}
+	line := EndLine(*e)
+	if line == "" {
+		return m
+	}
+	if !strings.HasSuffix(m, ".") {
+		m += "."
+	}
+	return m + " " + line + "."
 }

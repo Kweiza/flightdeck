@@ -1,6 +1,7 @@
 package mcpsrv
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -148,8 +149,8 @@ func mustMiss(t *testing.T, got, bad, why string) {
 	}
 }
 
-// 선점 줄(카드 머리줄 · 창 밖 선점 줄)은 쥔 대화의 끝 관측 칸(BoardView.HolderEnds)이 있을 때만 그 한 줄을 꼬리로 단다 - 줄 수는 그대로고, 칸이
-// 없는 카드(보는 주체의 계정 · 기기 범위 밖 · 옛 서버)는 아무 말도 안 붙는다. 끝이 보여도 회수 안내는 그대로다.
+// 선점 줄(카드 머리줄 · 창 밖 선점 줄)은 쥔 대화의 끝이 관측된 칸(BoardView.HolderEnds 의 끝 갈래)에만 그 한 줄을 꼬리로 단다 - 줄 수는
+// 그대로고, 끝 보고 없음 · 칸 없는 카드(보는 주체의 범위 밖 · 옛 서버)는 아무 말도 안 붙는다. 끝이 보여도 회수 안내는 그대로다.
 func TestRenderBoardCarriesTheHolderEnd(t *testing.T) {
 	now := time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
 	ended := judge.EndView{How: judge.EndSessionEnd, At: now.Add(-time.Hour)}
@@ -175,7 +176,7 @@ func TestRenderBoardCarriesTheHolderEnd(t *testing.T) {
 		return ""
 	}
 	mustHave(t, lineOf("01ENDED"), " · "+judge.EndLine(ended), "끝 보고가 카드 머리줄에 없다")
-	mustHave(t, lineOf("01NOREP"), " · 쥔 대화의 끝 보고 없음", "끝 보고 없음이 카드 머리줄에 없다")
+	mustMiss(t, lineOf("01NOREP"), "쥔 대화", "끝 보고 없음 꼬리가 보드 머리줄에 붙었다")
 	mustMiss(t, lineOf("01OTHER"), "쥔 대화", "칸 없는 카드에 끝 관측이 붙었다")
 	mustHave(t, lineOf("01STUCK"), "그 창을 떠났다", "창 밖 선점 줄에 끝 관측이 없다")
 	mustHave(t, got, "fd claim release", "끝이 보여도 회수 안내는 그대로다")
@@ -183,5 +184,28 @@ func TestRenderBoardCarriesTheHolderEnd(t *testing.T) {
 	plain.HolderEnds = nil
 	if a, b := strings.Count(got, "\n"), strings.Count(RenderBoard(plain, BoardRenderOptions{Now: now, Detail: true}), "\n"); a != b {
 		t.Fatalf("끝 관측이 줄 수를 바꿨다: %d != %d", a, b)
+	}
+}
+
+// 기본(비 Detail) 보드에서 선점 카드마다 끝 보고 없음 · 창 기록 없음 · 못 읽음 칸이 있어도 출력은 칸이 없을 때와 바이트까지 같다 - 수시로 읽는
+// 보드의 머리줄 · 토큰 예산을 정보 없는 꼬리가 먹지 않는다. 끝 갈래 칸 하나만 그 줄을 늘린다.
+func TestRenderBoardBudgetIgnoresUnobservedEnds(t *testing.T) {
+	now := time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
+	v := service.BoardView{At: now, Window: 2 * time.Hour}
+	quiet := map[string]judge.EndView{}
+	hows := []string{judge.EndNone, judge.EndNoRecord, judge.EndUnread}
+	for i := range 24 {
+		id := fmt.Sprintf("01CARD%02d", i)
+		v.Sessions = append(v.Sessions, service.SessionCard{View: model.SessionView{Session: model.Session{ID: id}, Claims: []string{"it-" + id}}})
+		quiet[id] = judge.EndView{How: hows[i%len(hows)]}
+	}
+	plain := RenderBoard(v, BoardRenderOptions{Now: now})
+	v.HolderEnds = quiet
+	if got := RenderBoard(v, BoardRenderOptions{Now: now}); got != plain {
+		t.Fatalf("관측 안 된 끝 칸이 기본 보드를 바꿨다:\n%s\n---\n%s", got, plain)
+	}
+	v.HolderEnds = map[string]judge.EndView{"01CARD00": {How: judge.EndProcessGone, At: now.Add(-time.Minute)}}
+	if got := RenderBoard(v, BoardRenderOptions{Now: now}); !strings.Contains(got, "끝났다고 보고됐다(프로세스 사라짐)") {
+		t.Fatalf("끝 갈래 꼬리가 기본 보드에 없다:\n%s", got)
 	}
 }

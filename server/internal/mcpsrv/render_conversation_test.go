@@ -370,7 +370,7 @@ func TestPredecessorClaimsLines(t *testing.T) {
 	}
 	for i, r := range []struct {
 		line, why, project, item, must string
-	}{{lines[6], judge.TakeHolderOpenElsewhere, "p", "e", "/clear 하거나"}, {lines[7], judge.TakeHolderSignaled, "r", "f", "/mcp 로 다시 연결"},
+	}{{lines[6], judge.TakeHolderOpenElsewhere, "p", "e", "그 창에서 이어 하거나"}, {lines[7], judge.TakeHolderSignaled, "r", "f", "/mcp 로 다시 연결"},
 		{lines[8], judge.TakeHolderUnseen, "p", "g", ""}} {
 		rt := judge.TakeRefusalOf(r.why, r.project, r.item)
 		want := rt.Reason
@@ -395,9 +395,26 @@ func TestPredecessorClaimsLines(t *testing.T) {
 	if len(ls) != PredecessorClaimsMax+2 || !strings.Contains(ls[len(ls)-1], "외 3건") {
 		t.Fatalf("상한 줄 %q", ls)
 	}
-	for _, l := range []string{lines[0], lines[3], lines[5], ls[len(ls)-1]} {
+	for _, l := range []string{lines[0], lines[3], lines[5], lines[6], lines[7], lines[8], ls[len(ls)-1]} {
 		if en := lang.English.Text(l); lang.HasHangul(en) {
 			t.Errorf("영어에 한글이 남았다: %q", en)
+		}
+	}
+}
+
+// 넘겨받기 거절의 사유 · 회수 앞 처방(judge.TakeRefusalOf 의 Reason · Lead)은 사유 코드마다 영어로 한글 없이 옮겨진다 - /clear 뒤 배너의 거절
+// 줄(사유 - 처방)과 409 처방이 같은 글이다.
+func TestTakeRefusalLinesTranslateWithoutHangul(t *testing.T) {
+	for _, why := range []string{judge.TakeNothing, judge.TakeOtherWindow, judge.TakeHolderCurrent, judge.TakeHolderRelaunched, judge.TakeHolderSignaled,
+		judge.TakeStaleVisit, judge.TakeNoWindow, judge.TakeWindowUnproven, judge.TakeNotCurrent, judge.TakeHolderOpenElsewhere, judge.TakeHolderUnseen,
+		judge.TakeUndisclosed, judge.TakePast, judge.TakeNotDevice, judge.TakeOtherDevice, "zzz"} {
+		r := judge.TakeRefusalOf(why, "p", "x")
+		line := PredecessorClaimsLines([]service.PredecessorClaim{{ConversationClaim: store.ConversationClaim{Project: "p", Item: "x", Label: "x",
+			Card: "01HCARDAAAAAA", Worktree: "wt-h"}, Refused: why}})
+		for _, s := range []string{line, r.Reason, r.Lead, r.Guidance()} {
+			if en := lang.English.Text(s); lang.HasHangul(en) {
+				t.Errorf("%s: 영어에 한글이 남았다: %q", why, en)
+			}
 		}
 	}
 }

@@ -2068,7 +2068,9 @@ var FDPure = (function () {
     return "보낸 알림: 안 읽힘 " + (sent.unread || 0) + "장 · 전달 대기 " + (sent.waiting || 0) + "장" + (sent.clipped ? " (최근 것만 셈)" : "");
   }
   // holderEndText 는 선점 줄(사람 회수 화면)의 쥔 대화 끝 관측 보조 줄 {t, bad} 다 - 서버 judge.EndLine 과 같은 갈래다(최신 방문만 · 표시 전용, 끝이
-  // 보여도 선점은 그대로고 회수 판정은 사람이 한다). 칸이 없으면(보는 계정 밖 카드 · 못 읽음 · 옛 서버) null 이다. 모르는 갈래도 null 이다.
+  // 보여도 선점은 그대로고 회수 판정은 사람이 한다). 칸이 없으면(이 화면이 회수할 수 없는 카드 · 못 읽음 · 옛 서버) null 이다. 모르는 갈래도 null
+  // 이다. no_record 는 쥔 대화가 창 기록이 없어(옛 클라이언트 · 다른 하네스) 끝 보고를 낼 수 없는 것이다 - 「끝 보고 없음」과 가른다. unread 갈래는
+  // 지금 서버가 칸으로 싣지 않는다(못 읽으면 칸 없이 파생 실패 holder-end 로 낸다) - 서버 판이 그 갈래를 칸으로 실을 때를 위한 대비다.
   // END_LEFT 는 창 떠남 갈래(서버 judge.EndWindowLeft)다 - 순수 덩이는 문서 전역 이름과 같은 창 낱말을 글자 그대로 못 쓰므로 이어 붙인다.
   var END_HOW = { session_end: "SessionEnd", process_gone: "프로세스 사라짐" }, END_LEFT = ["win", "dow_left"].join("");
   function holderEndText(e, now) {
@@ -2079,6 +2081,7 @@ var FDPure = (function () {
         t = at ? "쥔 대화는 {at}에 끝났다고 보고됐다({how}) · 선점은 그대로다" : "쥔 대화는 끝났다고 보고됐다({how}) · 선점은 그대로다";
         return { t: t.replace("{at}", at).replace("{how}", END_HOW[e.how]), bad: false };
       case "none": return { t: "쥔 대화의 끝 보고 없음", bad: false };
+      case "no_record": return { t: "쥔 대화의 창 기록이 없어 끝을 알 수 없다", bad: false };
       case "unread": return { t: "쥔 대화의 끝 관측을 못 읽었다", bad: true };
     }
     if (e.how !== END_LEFT) return null;

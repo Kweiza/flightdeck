@@ -179,7 +179,7 @@ func (t *Tx) logEndMeasure(machine string, r EndReport, event map[string]any) er
 
 // HolderEndSeen 은 카드 holder 를 쥔 대화의 끝 관측 재료다(표시 · 계측 전용 - 판정 재료가 아니다). Card 는 그 카드 행(계정 · 기계 · 지금
 // cc)이고 Found 가 거짓이면 카드가 없다. Latest 는 그 대화의 최신 방문(없으면 nil - 창 기록 없음), LeftAt 은 그 방문이 닫혔을 때의 떠남 시각,
-// Marks 는 그 방문의 끝 표지다. Shown 이 거짓이면 보는 쪽이 그 카드를 못 봐서(judge.EndViewer.Sees) 방문을 읽지 않았다.
+// Marks 는 그 방문의 끝 표지다. Shown 이 거짓이면 보는 쪽이 그 카드를 못 봐서(sees - service 의 endSeesOf) 방문을 읽지 않았다.
 type HolderEndSeen struct {
 	Card   judge.OwnerCard
 	Found  bool
@@ -194,7 +194,7 @@ func (s HolderEndSeen) View() judge.EndView { return judge.EndViewOf(s.Latest, s
 
 // HolderEndSeen 은 카드 holder 의 HolderEndSeen 을 이 Tx 에서 읽는다. 기계 · 계정은 카드 행의 것이다(그 카드를 연 기기 토큰이 정한 서버 값).
 // sees 가 그 카드를 거절하면(남의 계정 · 남의 기기) 카드 행만 읽고 방문 · 끝 표지는 읽지 않는다. 카드가 없거나 대화가 없으면 방문이 없다
-// (영값 - 끝 보고 없음). 읽기만 한다.
+// (영값 - 창 기록 없음, judge.EndNoRecord). 읽기만 한다.
 func (t *Tx) HolderEndSeen(holder string, sees func(judge.OwnerCard) bool) (HolderEndSeen, error) {
 	var out HolderEndSeen
 	card, ok, err := ownerCardIn(t.ctx, t.tx, holder)

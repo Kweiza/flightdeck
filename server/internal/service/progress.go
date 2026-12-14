@@ -78,7 +78,7 @@ type ProgressClaim struct {
 	Since         time.Time                  `json:"since"`
 	Session       board.ProgressSessionFacts `json:"session"`
 	CloseDeclared *model.CloseDeclaration    `json:"close_declared"`
-	// HolderEnd 는 쥔 대화의 끝 관측이다(표시 전용 - 회수 판정은 사람이 한다). 보는 계정의 카드일 때만 있고(judge.EndViewer.Sees), 못 읽었으면
+	// HolderEnd 는 쥔 대화의 끝 관측이다(표시 전용 - 회수 판정은 사람이 한다). 이 화면이 회수할 수 있는 카드일 때만 있고(endSeesOf - CanReclaim), 못 읽었으면
 	// 없고 파생 실패(holder-end)가 남는다.
 	HolderEnd *judge.EndView `json:"holder_end,omitempty"`
 }

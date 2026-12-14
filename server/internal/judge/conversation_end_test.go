@@ -147,10 +147,10 @@ func TestEndMeasureAdmit(t *testing.T) {
 	}
 }
 
-// 끝 관측 칸은 최신 방문의 관측(ConversationEnded)이고, 관측이 없으면 none 이다.
+// 끝 관측 칸은 최신 방문의 관측(ConversationEnded)이고, 관측이 없으면 none 이다. 창 기록(최신 방문)이 없으면 none 이 아니라 no_record(모름)다.
 func TestEndViewOf(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	if got := EndViewOf(nil, t0, []VisitEnd{{How: EndSessionEnd, Seq: 5, At: t0}}); got != (EndView{How: EndNone}) {
+	if got := EndViewOf(nil, t0, []VisitEnd{{How: EndSessionEnd, Seq: 5, At: t0}}); got != (EndView{How: EndNoRecord}) {
 		t.Fatalf("창 기록 없음 = %+v", got)
 	}
 	open := &Visit{Seq: 10, Window: "w1", CC: "h"}
@@ -165,29 +165,55 @@ func TestEndViewOf(t *testing.T) {
 	}
 }
 
-// 끝 관측을 볼 범위: 같은 계정이고, 기기 토큰이면 같은 기기다(화면 세션은 그 계정의 기기 전부). 계정이 비면 아무것도 못 본다.
+// 기기 토큰의 끝 관측 범위: 같은 계정 · 같은 기기다. 계정이나 기기가 비면 아무것도 못 본다(화면 세션의 범위는 service 의 회수 권한 규칙).
 func TestEndViewerSees(t *testing.T) {
 	card := func(account, machine string) OwnerCard {
 		return OwnerCard{CardSession: CardSession{ID: "s", Machine: machine, CC: "c"}, Account: account}
 	}
 	dev := EndViewer{Account: "a", Machine: "m"}
-	web := EndViewer{Account: "a", AnyMachine: true}
 	for name, tc := range map[string]struct {
 		v    EndViewer
 		c    OwnerCard
 		want bool
 	}{
-		"기기 · 같은 계정 · 같은 기기":    {dev, card("a", "m"), true},
-		"기기 · 같은 계정 · 다른 기기":    {dev, card("a", "m2"), false},
-		"기기 · 다른 계정 · 같은 기기 id": {dev, card("b", "m"), false},
-		"화면 · 같은 계정 · 다른 기기":    {web, card("a", "m2"), true},
-		"화면 · 다른 계정":            {web, card("b", "m"), false},
-		"계정 없는 카드":              {web, card("", "m"), false},
-		"계정 없는 주체":              {EndViewer{Machine: "m", AnyMachine: true}, card("", "m"), false},
-		"기계 없는 기기 주체":           {EndViewer{Account: "a"}, card("a", ""), false},
+		"같은 계정 · 같은 기기":    {dev, card("a", "m"), true},
+		"같은 계정 · 다른 기기":    {dev, card("a", "m2"), false},
+		"다른 계정 · 같은 기기 id": {dev, card("b", "m"), false},
+		"계정 없는 카드":         {dev, card("", "m"), false},
+		"계정 없는 주체":         {EndViewer{Machine: "m"}, card("", "m"), false},
+		"기계 없는 주체":         {EndViewer{Account: "a"}, card("a", ""), false},
 	} {
 		if got := tc.v.Sees(tc.c); got != tc.want {
 			t.Fatalf("%s = %v", name, got)
+		}
+	}
+}
+
+// 끝 관측 한 줄을 거절 글에 잇는 꼴은 하나다: 마침표로 끝난 글 뒤에 빈칸 · 그 줄 · 마침표. 칸이 없거나 모르는 갈래면 글 그대로다.
+func TestWithEndLine(t *testing.T) {
+	none := EndView{How: EndNone}
+	for _, tc := range []struct {
+		m    string
+		e    *EndView
+		want string
+	}{
+		{"거절", &none, "거절. 쥔 대화의 끝 보고 없음."},
+		{"거절.", &none, "거절. 쥔 대화의 끝 보고 없음."},
+		{"거절", nil, "거절"},
+		{"거절", &EndView{How: "zzz"}, "거절"},
+	} {
+		if got := WithEndLine(tc.m, tc.e); got != tc.want {
+			t.Errorf("WithEndLine(%q, %+v) = %q, want %q", tc.m, tc.e, got, tc.want)
+		}
+	}
+}
+
+// 보드 꼬리는 끝이 관측된 갈래에만 선다.
+func TestEndObserved(t *testing.T) {
+	for how, want := range map[string]bool{EndSessionEnd: true, EndProcessGone: true, EndWindowLeft: true,
+		EndNone: false, EndNoRecord: false, EndUnread: false, "": false} {
+		if EndObserved(how) != want {
+			t.Errorf("EndObserved(%q) != %v", how, want)
 		}
 	}
 }
@@ -201,6 +227,7 @@ func TestEndLine(t *testing.T) {
 		{How: EndSessionEnd}:          "쥔 대화는 끝났다고 보고됐다(SessionEnd) · 선점은 그대로다",
 		{How: EndWindowLeft, At: at}:  "쥔 대화는 2026-11-30 18:04Z에 그 창을 떠났다(같은 창에 다음 대화) · 선점은 그대로다",
 		{How: EndNone}:                "쥔 대화의 끝 보고 없음",
+		{How: EndNoRecord}:            "쥔 대화의 창 기록이 없어 끝을 알 수 없다",
 		{How: EndUnread}:              "쥔 대화의 끝 관측을 못 읽었다",
 		{How: "zzz"}:                  "",
 	} {

@@ -253,7 +253,7 @@ type BoardView struct {
 	// 표시 계층이 이 사실을 말해야 한다: 이 줄은 "무엇이 잠겼나"만 답하고 파생 축은 모른다.
 	OutsideClaims []model.SessionView `json:"outside_claims,omitempty"`
 	// HolderEnds 는 선점을 든 카드(Sessions · OutsideClaims)의 세션 id → 그 카드를 쥔 대화의 끝 관측이다(표시 전용 - judge.EndView). 요청
-	// 주체의 계정 · 기기 범위(judge.EndViewer.Sees) 안 카드만 키가 있다 - 범위 밖 카드와 볼 수 없는 주체(공용 토큰 · 무인증)에는 칸이 없다.
+	// 주체의 범위(endSeesOf - 기기 토큰은 같은 계정 · 기기, 화면은 회수할 수 있는 카드) 안 카드만 키가 있다 - 범위 밖 카드와 볼 수 없는 주체(공용 토큰 · 무인증)에는 칸이 없다.
 	// 못 읽었으면 칸이 없고 파생 실패(holder-end)가 남는다. 옛 서버 응답에도 없다(그때 줄이 안 나갈 뿐 판정은 같다).
 	HolderEnds map[string]judge.EndView `json:"holder_ends,omitempty"`
 	// Workspace 는 이 프로젝트가 속한 워크스페이스의 명부다. 제로값이면 단일 레포다.

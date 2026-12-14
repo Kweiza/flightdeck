@@ -329,8 +329,8 @@ func TestReclaimCountsTheHolderEnd(t *testing.T) {
 		}
 	})
 	t.Run("창 기록 없음", func(t *testing.T) {
-		f := takeFix{ownerSvc: newOwnerSvc(t)} // a1 이 x 를 쥐었다(창 없이 연 카드)
-		if s, e := reclaim(t, f, "x", f.a1); s != judge.SuccessorUnknown || e != judge.EndNone {
+		f := takeFix{ownerSvc: newOwnerSvc(t)} // a1 이 x 를 쥐었다(창 없이 연 카드) - 끝도 「없음」이 아니라 「창 기록 없음」(모름)이다
+		if s, e := reclaim(t, f, "x", f.a1); s != judge.SuccessorUnknown || e != judge.EndNoRecord {
 			t.Fatalf("= %s %s", s, e)
 		}
 	})

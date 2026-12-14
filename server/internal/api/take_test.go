@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/kweiza/flightdeck/internal/judge"
 )
 
 // 계약 시험 - POST /api/v1/items/{id}/take 가 넘겨받기를 나른다. 로직의 정본은 service.Take 다. 여기서 보는 것은 표면 계약이다: 성공 응답의
@@ -55,6 +57,14 @@ func TestTakeEndpointCarriesTheTakeAndDoesNotReplayRefusals(t *testing.T) {
 	}
 	if g, _ := errorOf(t, held)["guidance"].(string); !strings.Contains(g, "--take") {
 		t.Fatalf("claim_held 처방에 --take 가 없다: %s", g)
+	}
+	// 409 본문의 message 는 쥔 대화의 끝 관측 한 줄을 싣는다(H 는 같은 창에 R 이 들어와 그 창을 떠났다) - 처방에는 안 싣는다.
+	_, left, _ := strings.Cut(judge.EndLine(judge.EndView{How: judge.EndWindowLeft}), "쥔 대화는 ") // 시각 없는 꼴의 꼬리 - 응답은 시각을 싣는다
+	if m, _ := errorOf(t, held)["message"].(string); !strings.Contains(m, "쥔 대화는 ") || !strings.Contains(m, left) {
+		t.Fatalf("claim_held 409 message 에 끝 관측이 없다: %s", m)
+	}
+	if g, _ := errorOf(t, held)["guidance"].(string); strings.Contains(g, "쥔 대화") {
+		t.Fatalf("claim_held 처방에 끝 관측이 섞였다: %s", g)
 	}
 
 	// 넘겨받을 것이 없으면 nothing_to_take - 같은 키로 상태가 바뀐 뒤 다시 보내면 새로 판정한다(거절은 재생하지 않는다).

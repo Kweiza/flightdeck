@@ -1,13 +1,16 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -65,12 +68,13 @@ func (f endViewFix) boardEnds(t *testing.T, c context.Context) map[string]judge.
 	return v.HolderEnds
 }
 
-// 보드 · 진행 화면의 끝 관측 칸은 보는 주체의 계정 · 기기 범위 안 카드에만 있다: 같은 기기 토큰 · 같은 계정의 화면 세션은 보고, 같은 계정의
-// 다른 기기 · 다른 계정 · 공용 토큰은 칸이 없다. 창 떠남 · 종료 훅 · 끝 보고 없음을 가른다.
+// 보드 · 진행 화면의 끝 관측 칸은 보는 주체의 범위 안 카드에만 있다: 기기 토큰은 같은 계정 · 같은 기기, 화면 세션은 그 카드를 회수할 수 있는
+// 주체(CanReclaim - 그 계정 · 서버 소유자 · 관리자)다. 같은 계정의 다른 기기 토큰 · 다른 계정 기기 토큰 · 공용 토큰 · 회수 권한 없는 다른 계정
+// 화면은 칸이 없다. 창 떠남 · 종료 훅 · 끝 보고 없음 · 창 기록 없음(옛 클라이언트로 연 카드 a1)을 가른다.
 func TestHolderEndShownOnlyInScope(t *testing.T) {
 	f := newEndViewFix(t)
-	want := map[string]string{f.h: judge.EndWindowLeft, f.z: judge.EndNone, f.a1: judge.EndNone}
-	for name, c := range map[string]context.Context{"같은 기기 토큰": f.devA, "같은 계정 화면": f.webA} {
+	want := map[string]string{f.h: judge.EndWindowLeft, f.z: judge.EndNone, f.a1: judge.EndNoRecord}
+	for name, c := range map[string]context.Context{"같은 기기 토큰": f.devA, "같은 계정 화면": f.webA, "다른 계정의 관리자 화면": ownerWeb("acc-b")} {
 		t.Run(name, func(t *testing.T) {
 			ends := f.boardEnds(t, c)
 			for card, how := range want {
@@ -83,7 +87,8 @@ func TestHolderEndShownOnlyInScope(t *testing.T) {
 			}
 		})
 	}
-	for name, c := range map[string]context.Context{"같은 계정의 다른 기기": f.devA2, "다른 계정": f.devB, "공용 토큰": f.share} {
+	for name, c := range map[string]context.Context{"같은 계정의 다른 기기": f.devA2, "다른 계정": f.devB, "공용 토큰": f.share,
+		"회수 권한 없는 다른 계정 화면": memberWeb("acc-b")} {
 		t.Run(name, func(t *testing.T) {
 			ends := f.boardEnds(t, c)
 			for card := range want {
@@ -101,33 +106,71 @@ func TestHolderEndShownOnlyInScope(t *testing.T) {
 	if e, ok := f.boardEnds(t, f.devA2)[f.z]; ok {
 		t.Fatalf("다른 기기가 끝 표지를 본다: %+v", e)
 	}
-	// 사람 회수 화면(진행)의 선점 줄도 같은 칸이다.
-	pv, err := f.s.Progress(f.webA, "p")
-	if err != nil {
-		t.Fatal(err)
+	// 사람 회수 화면(진행)의 선점 줄도 같은 칸이다 - 다른 계정이라도 회수할 수 있는 관리자 화면은 보고, 회수 권한이 없는 화면은 못 본다.
+	progressEnds := func(c context.Context) map[string]string {
+		t.Helper()
+		pv, err := f.s.Progress(c, "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, c := range pv.Claims {
+			if c.HolderEnd != nil {
+				got[c.Holder] = c.HolderEnd.How
+			}
+		}
+		return got
 	}
-	got := map[string]string{}
-	for _, c := range pv.Claims {
-		if c.HolderEnd != nil {
-			got[c.Holder] = c.HolderEnd.How
+	for _, c := range []context.Context{f.webA, ownerWeb("acc-b")} {
+		if got := progressEnds(c); got[f.z] != judge.EndSessionEnd || got[f.h] != judge.EndWindowLeft || got[f.a1] != judge.EndNoRecord {
+			t.Fatalf("진행 화면 = %+v", got)
 		}
 	}
-	if got[f.z] != judge.EndSessionEnd || got[f.h] != judge.EndWindowLeft || got[f.a1] != judge.EndNone {
-		t.Fatalf("진행 화면 = %+v", got)
+	if got := progressEnds(memberWeb("acc-b")); len(got) != 0 {
+		t.Fatalf("회수 권한 없는 다른 계정 화면에 끝 관측이 실렸다: %+v", got)
 	}
-	pb, err := f.s.Progress(ownerWeb("acc-b"), "p")
-	if err != nil {
-		t.Fatal(err)
+}
+
+// 하네스 프로세스 사라짐(fd agent 의 process_gone 보고)도 서비스 층에서 그 방문의 끝 표지가 되어 보드 · claim_held 에 그 갈래로 보인다.
+func TestHolderEndShowsProcessGone(t *testing.T) {
+	f := newEndViewFix(t)
+	in := endOf("cc-z", f.zWin.Window, f.zWin.Cred, f.visitNow(endWinZ))
+	in.How, in.Reason = judge.EndProcessGone, ""
+	if res, err := f.s.ConversationEnded(f.devA, in); err != nil || !res.Marked {
+		t.Fatalf("process_gone 보고 = %+v %v", res, err)
 	}
-	for _, c := range pb.Claims {
-		if c.HolderEnd != nil {
-			t.Fatalf("다른 계정 화면에 끝 관측이 실렸다: %+v", c)
-		}
+	if e := f.boardEnds(t, f.devA)[f.z]; e.How != judge.EndProcessGone || e.At.IsZero() {
+		t.Fatalf("보드 = %+v", e)
+	}
+	_, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "z"})
+	var held *store.ClaimHeldError
+	if !errors.As(err, &held) || held.End == nil || held.End.How != judge.EndProcessGone || !strings.Contains(held.Message(), "(프로세스 사라짐)") {
+		t.Fatalf("claim_held = %v", err)
+	}
+}
+
+// 창 기록이 없는 쥔 대화(옛 클라이언트로 연 카드 a1 - 방문 행 0)의 claim_held 는 「끝 보고 없음」이 아니라 「창 기록이 없어 끝을 알 수 없다」다.
+func TestClaimHeldOfAConversationWithoutAWindowRecord(t *testing.T) {
+	f := newEndViewFix(t)
+	if n := countRows(t, f.st, `SELECT count(*) FROM conversation_visit v JOIN session s ON s.cc_session_id = v.cc_session_id AND s.machine_id = v.machine_id
+		WHERE s.id = $1`, f.a1); n != 0 {
+		t.Fatalf("a1 의 방문 %d 행 - 창 기록 없는 카드여야 한다", n)
+	}
+	_, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "x"})
+	var held *store.ClaimHeldError
+	if !errors.As(err, &held) || held.Holder != f.a1 || held.End == nil || held.End.How != judge.EndNoRecord ||
+		!strings.Contains(held.Message(), "창 기록이 없어 끝을 알 수 없다") || strings.Contains(held.Message(), "끝 보고 없음") {
+		t.Fatalf("claim_held = %v", err)
 	}
 }
 
 func ownerWeb(account string) context.Context {
 	return auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindWeb, AccountID: account, Role: auth.RoleAdmin})
+}
+
+// memberWeb 은 관리자가 아닌 계정의 화면 세션이다(서버 소유자 계정이 아니면 다른 계정의 선점을 회수할 수 없다).
+func memberWeb(account string) context.Context {
+	return auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindWeb, AccountID: account, Role: auth.RoleMember})
 }
 
 // 끝 관측은 그 대화의 최신 방문의 것만이다: 끝을 보고한 방문 뒤에 같은 대화가 다른 창에서 다시 열리면(새 최신 방문 - 열림) 앞 방문의 끝 표지는
@@ -303,5 +346,37 @@ func TestHolderEndReadFailureIsNotNone(t *testing.T) {
 	}
 	if held.Guidance() != good.Guidance() || held.Error() != good.Error() {
 		t.Fatalf("못 읽음이 거절 · 처방을 바꿨다:\n%q\n%q", good.Guidance(), held.Guidance())
+	}
+}
+
+// 묶음 pick 의 구성원이 남의 선점에서 거절되면 그 탈락 상세는 오류 글 한 줄이다 - 응답 전용 칸(쥔 대화의 끝 관측)은 읽지도 싣지도 않는다(읽고
+// 버리지 않는다). 끝 표지 표를 숨겨 읽으면 경고가 남게 하고, 단건 pick 은 읽어(경고 하나) 묶음 구성원은 안 읽음(경고 0)을 잰다.
+func TestBundleMemberRefusalDoesNotReadTheHolderEnd(t *testing.T) {
+	f := newEndViewFix(t)
+	addItem(t, f.s, "p", "lead", nil, nil)
+	var logs bytes.Buffer
+	f.s.log = slog.New(slog.NewTextHandler(&logs, nil))
+	rawExec(t, f.st, `ALTER TABLE conversation_end RENAME TO conversation_end_hidden`)
+	const warn = "선점 거절의 끝 관측을 못 읽었다"
+	res, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemIDs: []string{"lead", "z"}})
+	if err != nil || res.Bundle == nil {
+		t.Fatalf("묶음 pick = %+v %v", res.Bundle, err)
+	}
+	var rej *model.Rejection
+	for _, m := range res.Bundle.Members {
+		if m.Item.ID == "z" {
+			rej = m.Rejection
+		}
+	}
+	if rej == nil || rej.Reason != judge.RejectClaimed || strings.Contains(rej.Detail, "쥔 대화") {
+		t.Fatalf("구성원 z 의 탈락 = %+v", rej)
+	}
+	if strings.Contains(logs.String(), warn) {
+		t.Fatalf("묶음 구성원 거절이 끝 관측을 읽었다:\n%s", logs.String())
+	}
+	_, err = f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "z"})
+	var held *store.ClaimHeldError
+	if !errors.As(err, &held) || !strings.Contains(logs.String(), warn) {
+		t.Fatalf("대조 - 단건 거절은 끝 관측을 읽는다: %v\n%s", err, logs.String())
 	}
 }
