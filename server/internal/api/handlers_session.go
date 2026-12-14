@@ -155,8 +155,33 @@ func (s *server) handlePatchSession(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	s.respondSessionState(w, r, id, req.State)
+}
+
+type closeIdleRequest struct {
+	Why string `json:"why" nul:"text"`
+}
+
+// handleCloseIdle 은 카드를 아무것도 안 들었을 때만 닫는다(service.CloseIdle - 보유물 셈과 닫기가 한 쓰기 잠금 안). /clear 의 SessionEnd 훅이
+// 부른다. 전용 경로라 옛 서버에서는 404 다 - 옛 서버가 모르는 조건 칸을 버리고 조건 없이 닫는 길이 없다.
+func (s *server) handleCloseIdle(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	infoFrom(r.Context()).setSession(id)
+	var req closeIdleRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	if err := s.svc.CloseIdle(r.Context(), id, req.Why); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.respondSessionState(w, r, id, string(model.SessionDone))
+}
+
+// respondSessionState 는 상태를 바꾼 뒤의 응답이다(PATCH · close-idle 공통) - 바뀐 행을 다시 읽어 알리고 낸다.
+func (s *server) respondSessionState(w http.ResponseWriter, r *http.Request, id, state string) {
 	// ★ **못 읽어도 5xx 를 내지 않는다**(DESIGN §5「쓰기 뒤 조회가 실패하면」). 상태 변경은
-	// 위 SetState 에서 이미 원장에 남았다 — 여기서 실패로 응답하면 호출자는 안 바뀐 줄 알고
+	// 부른 쪽의 쓰기(SetState · CloseIdle)에서 이미 원장에 남았다 — 여기서 실패로 응답하면 호출자는 안 바뀐 줄 알고
 	// 다시 부르고, SSE 알림도 안 나가 다른 세션이 그 변경을 영영 못 본다.
 	// 바로 아래 handleSignal 이 **같은 조회를 같은 자리에서** 무르게 하고 그 근거까지 적어
 	// 뒀다 — 한 파일 안에 정반대의 실패 정책 둘이 있던 자리다.
@@ -167,16 +192,16 @@ func (s *server) handlePatchSession(w http.ResponseWriter, r *http.Request) {
 	sess, err := s.st.GetSession(r.Context(), id)
 	if err != nil {
 		s.log.WarnContext(r.Context(), "세션 상태 변경 뒤 조회 실패 — 변경은 원장에 남았다",
-			"session_id", clip(id, 64), "state", clip(req.State, 32), "error", err.Error())
-		s.publish(r, "session.state", "", id, map[string]any{"state": req.State})
+			"session_id", clip(id, 64), "state", clip(state, 32), "error", err.Error())
+		s.publish(r, "session.state", "", id, map[string]any{"state": state})
 		s.writeJSON(w, r, http.StatusOK, map[string]any{
-			"session": map[string]any{"id": id, "state": req.State},
+			"session": map[string]any{"id": id, "state": state},
 			"partial": "세션 행을 못 읽었다 — 상태 변경은 원장에 남았다. 이 응답의 session 은 " +
 				"요청으로 아는 두 값뿐이다",
 		})
 		return
 	}
-	s.publish(r, "session.state", sess.Project, id, map[string]any{"state": req.State})
+	s.publish(r, "session.state", sess.Project, id, map[string]any{"state": state})
 	s.writeJSON(w, r, http.StatusOK, map[string]any{"session": sess})
 }
 
@@ -184,10 +209,9 @@ type rekeyRequest struct {
 	CCSessionID string `json:"cc_session_id"`
 }
 
-// handleRekey 는 /clear·compact 로 갈린 대화의 새 cc 를 카드에 반영한다.
+// handleRekey 는 아무것도 안 든 카드의 cc 를 옮긴다(service.Rekey - 무언가 든 카드는 409 rekey_holds_work).
 //
-// ★ 훅만 이걸 부른다. MCP 는 자기 environ 이 exec 뒤 안 바뀌므로 새 cc 를 알 길이 없다
-// (store.Tx.Rekey 주석 참조).
+// ★ 지금 훅은 이걸 부르지 않는다(/clear 는 언제나 새 카드다). 남은 호출자는 옛 linux 훅이고, 옛 클라이언트 호환으로 남는다.
 func (s *server) handleRekey(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	infoFrom(r.Context()).setSession(id)

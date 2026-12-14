@@ -446,8 +446,10 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("PATCH /api/v1/sessions/{id}", s.handlePatchSession)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/signals", s.handleSignal)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/workspaces", s.handleWorkspace)
-	// 훅 전용 — /clear·compact 로 갈린 대화의 새 cc 를 카드에 반영한다.
+	// 옛 훅 호환 — 아무것도 안 든 카드의 cc 를 옮긴다(지금 훅은 안 부른다 - /clear 는 새 카드).
 	mux.HandleFunc("POST /api/v1/sessions/{id}/rekey", s.handleRekey)
+	// 훅 전용 — /clear 로 끝난 대화의 카드를 아무것도 안 들었을 때만 닫는다(service.CloseIdle).
+	mux.HandleFunc("POST /api/v1/sessions/{id}/close-idle", s.handleCloseIdle)
 	// 처방은 턴마다 돈다. **세션 카드 파생을 안 도는 표면이다** — /notices 와 같은 이유(설계 §6).
 	mux.HandleFunc("POST /api/v1/sessions/{id}/prescriptions", s.handlePrescriptions)
 	// 수신함: 그 프로젝트의 내 알림(view=notifications 하나 - 계약은 handlers_inbox.go 머리말). 알림 표면이라 계정 기기 토큰만.

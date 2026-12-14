@@ -41,15 +41,24 @@ type PokeState struct {
 func RepoKey(commonDir string) string { return keyOf(commonDir, 32) }
 
 // reserved 는 예약 간격 안이라 재지도 않는가다. 순수 함수다.
+//
+// ★ 간격은 앞뒤 양쪽으로 잰다(nearStamp). 부르는 쪽(훅)은 잠금을 잡기 **전에** 시각을 잡으므로, 두 훅이 겹치면 늦게 잠금을 얻은 쪽의
+// now 가 먼저 적은 쪽의 시각보다 이를 수 있다 - 그것을 「간격 밖」으로 읽으면 자식이 둘 뜬다. 먼 미래 기록(시계가 튄 기록)은 간격
+// 밖이라 예약을 영영 막지 않는다.
 func (ps PokeState) reserved(t Target, now time.Time) bool {
-	return within(ps.Repos[RepoKey(t.CommonDir)], now, pokeRepoGap) || within(ps.DestAt, now, pokeOriginGap)
+	return nearStamp(ps.Repos[RepoKey(t.CommonDir)], now, pokeRepoGap) || nearStamp(ps.DestAt, now, pokeOriginGap)
+}
+
+// nearStamp 는 기록 시각 at 이 now 의 앞뒤 d 안인가다(at 이 없으면 거짓). 순수 함수다. Duration 빼기가 넘치지 않게 시각끼리 맞댄다.
+func nearStamp(at, now time.Time, d time.Duration) bool {
+	return !at.IsZero() && at.After(now.Add(-d)) && at.Before(now.Add(d))
 }
 
 // stamped 는 재어 본 시각을 적은 예약 상태다. 순수 함수다. 저장소 시각은 늘, 목적지 시각은 자식을 띄울 때만 적는다.
 func (ps PokeState) stamped(t Target, now time.Time, spawn bool) PokeState {
 	out := PokeState{Schema: pokeSchema, Dest: t.Dest, DestAt: ps.DestAt, Repos: map[string]time.Time{}}
 	for k, at := range ps.Repos {
-		if within(at, now, pokeKeep) {
+		if nearStamp(at, now, pokeKeep) {
 			out.Repos[k] = at
 		}
 	}

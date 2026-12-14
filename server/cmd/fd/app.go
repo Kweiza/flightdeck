@@ -480,6 +480,27 @@ func (a *App) CloseSession(ctx context.Context, sessionID, why string) (model.Se
 	return out.Session, nil
 }
 
+// CloseIdleSession 은 카드를 아무것도 안 들었을 때만 닫는다(POST /sessions/{id}/close-idle - 보유물 셈과 닫기가 서버의 한 쓰기 잠금 안).
+// 옛 서버(그 경로가 없다 - 404 · 405)면 old 가 참이고 아무것도 안 했다. 보유물이 있으면 409(session_holds_work · session_holds_claims) 오류다.
+func (a *App) CloseIdleSession(ctx context.Context, sessionID, why string) (closed model.Session, old bool, err error) {
+	raw, _, err := a.cli.do(ctx, "POST", "/api/v1/sessions/"+urlPath(sessionID)+"/close-idle",
+		closeIdleReq{Why: why}, FreshKey(a.cli.Session))
+	if err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) && OldServerStatus(ae) {
+			return model.Session{}, true, nil
+		}
+		return model.Session{}, false, err
+	}
+	var out struct {
+		Session model.Session `json:"session"`
+	}
+	if uerr := json.Unmarshal(raw, &out); uerr != nil {
+		return model.Session{}, false, fmt.Errorf("세션 닫기 응답 해석 실패: %w", uerr)
+	}
+	return out.Session, false, nil
+}
+
 // FindSession 은 이 좌표의 세션을 **찾기만** 한다. 없으면 오류다(만들지 않는다).
 //
 // ★ Client 에 새 메서드를 안 만든다 — 범용 Read 가 캐시·열화까지 이미 갖고 있고,
@@ -628,7 +649,8 @@ func (a *App) freshSession(ctx context.Context, q url.Values, what string, fail 
 //
 // ★ 그것이 이 메서드의 존재 이유다. FindSession 은 (machine, worktree, cc) 셋을 보내므로
 // 그 셋 중 하나라도 이 프로세스에서 다르게 풀리면 다른 카드를 가리킨다 — 그리고 cc 는
-// rekey 로 실제로 갈린다. id 를 보내면 해석할 좌표가 없어 세 입구가 갈려도 같은 카드다.
+// 입구마다 실제로 갈린다(환경 cc 는 /clear 를 넘어 남고, 옛 판에서는 rekey 가 카드의 cc 를 바꿨다).
+// id 를 보내면 해석할 좌표가 없어 세 입구가 갈려도 같은 카드다.
 //
 // FindSession 과 같은 자리를 쓴다(`GET /sessions?id=`) — 범용 Read 가 캐시·열화를
 // 이미 갖고 있고, 같은 갈래를 둘로 만들면 한쪽만 고칠 때 조용히 어긋난다.

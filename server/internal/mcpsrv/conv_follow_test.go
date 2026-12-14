@@ -110,19 +110,19 @@ func (r *recBackend) take() (opens, beats, writes []string) {
 }
 
 // newFollowServer 는 기동 환경 cc 가 cc-env 인 온전한 정체의 서버다. 대화 읽기는 conv 다.
-func newFollowServer(t *testing.T, conv *convProbe) (*Server, *recBackend, *service.Service, string) {
+// conv 가 nil 이면 따라가기 함수를 안 준다. opts 는 덧붙일 선택지다.
+func newFollowServer(t *testing.T, conv *convProbe, opts ...Option) (*Server, *recBackend, *service.Service, string) {
 	t.Helper()
 	svc, _ := newSvc(t)
 	repo := newRepo(t)
 	envs := fullEnv(repo)
 	envs[EnvSessionID] = "cc-env"
 	rb := &recBackend{Backend: svc}
-	s := New(rb, discard(),
-		WithEnv(env(envs)),
-		WithCwd(repo, nil),
-		WithHostname("testhost", nil),
-		WithConversation(conv.read),
-	)
+	all := []Option{WithEnv(env(envs)), WithCwd(repo, nil), WithHostname("testhost", nil)}
+	if conv != nil {
+		all = append(all, WithConversation(conv.read))
+	}
+	s := New(rb, discard(), append(all, opts...)...)
 	if !s.canAttribute() {
 		t.Fatalf("전제가 깨졌다 — 정체가 반쪽이다(%v)", s.id.MissingAxes())
 	}
@@ -289,7 +289,15 @@ func TestConversationSwitchFailureWritesNothing(t *testing.T) {
 		{"서버 거절", errors.New("서버가 열기를 거절했다"), nil},
 		{"미도달 캐시 없음", &Degraded{What: "session open", Mode: DegradedRefuse, Reason: "캐시 없음"}, nil},
 		{"옛 대화의 캐시", &Degraded{What: "session open", Mode: DegradedCache, Reason: "캐시"},
-			&service.SessionResult{Session: model.Session{ID: cardA, CCSessionID: "cc-a"}}},
+			&service.SessionResult{Session: model.Session{ID: cardA, CCSessionID: "cc-a", Worktree: s.id.Worktree, MachineID: s.id.MachineID}}},
+		// 캐시 자리는 cc 하나로 열쇠를 지어 훅(페이로드의 워크트리)과 같이 쓴다 - 같은 대화라도 다른 워크트리 · 다른 기계 · cc 없는 캐시 카드는
+		// 이 호출의 카드가 아니다.
+		{"다른 워크트리의 같은 대화 캐시", &Degraded{What: "session open", Mode: DegradedCache, Reason: "캐시"},
+			&service.SessionResult{Session: model.Session{ID: "cached-wt", CCSessionID: "cc-b", Worktree: s.id.Worktree + "-other", MachineID: s.id.MachineID}}},
+		{"다른 기계의 같은 대화 캐시", &Degraded{What: "session open", Mode: DegradedCache, Reason: "캐시"},
+			&service.SessionResult{Session: model.Session{ID: "cached-m", CCSessionID: "cc-b", Worktree: s.id.Worktree, MachineID: "other-machine"}}},
+		{"cc 없는 캐시", &Degraded{What: "session open", Mode: DegradedCache, Reason: "캐시"},
+			&service.SessionResult{Session: model.Session{ID: "cached-e", Worktree: s.id.Worktree, MachineID: s.id.MachineID}}},
 	} {
 		rb.mu.Lock()
 		rb.failCC, rb.failErr, rb.failRes = "cc-b", tc.err, tc.res
@@ -310,7 +318,7 @@ func TestConversationSwitchFailureWritesNothing(t *testing.T) {
 	// 새 cc 의 캐시는 쓴다(열화 갈래) - 그 호출의 쌍은 캐시 카드와 새 cc 다.
 	rb.mu.Lock()
 	rb.failErr = &Degraded{What: "session open", Mode: DegradedCache, Reason: "캐시"}
-	rb.failRes = &service.SessionResult{Session: model.Session{ID: "cached-b", CCSessionID: "cc-b"}}
+	rb.failRes = &service.SessionResult{Session: model.Session{ID: "cached-b", CCSessionID: "cc-b", Worktree: s.id.Worktree, MachineID: s.id.MachineID}}
 	rb.mu.Unlock()
 	if body, isErr := callTool(t, s, "board", map[string]any{}); isErr {
 		t.Fatalf("새 cc 캐시로 board 실패:\n%s", body)
@@ -384,4 +392,92 @@ func cardsInWorktree(t *testing.T, svc *service.Service, project, worktree strin
 		}
 	}
 	return out
+}
+
+// ★ /clear 뒤 선점을 든 채 남은 앞 대화의 카드는 정상 상태다 - 이 프로세스가 떠나 온 카드는 ⚠ 쌍둥이 배너에서 빼고 ⚠ 없는 한 줄로 따로
+// 말한다(닫기가 거절될 `fd close` 를 권하지 않는다). 같은 워크트리의 진짜 다른 창은 그대로 ⚠ 로 센다.
+func TestBoardNamesThePriorCardWithoutAWarning(t *testing.T) {
+	conv := &convProbe{cc: "cc-a", ok: true}
+	s, _, svc, repo := newFollowServer(t, conv)
+	addItems(t, svc, s, repo, "q1")
+	if body, isErr := callTool(t, s, "pick", map[string]any{"item_id": "q1"}); isErr {
+		t.Fatalf("pick 실패:\n%s", body)
+	}
+	cardA := cardOfCC(t, svc, s, "cc-a")
+
+	conv.set("cc-b", true) // /clear
+	body, isErr := callTool(t, s, "board", map[string]any{})
+	if isErr {
+		t.Fatalf("board 실패:\n%s", body)
+	}
+	if cardB := cardOfCC(t, svc, s, "cc-b"); cardB == cardA {
+		t.Fatalf("전제가 깨졌다 — 새 대화가 옛 카드 %s 를 쓴다", cardA)
+	}
+	if !strings.Contains(body, "이 창의 앞 대화(/clear · 재개 전) 카드: "+cardA+" - 선점 1건(q1)") {
+		t.Errorf("앞 대화 카드를 따로 말하지 않는다:\n%s", body)
+	}
+	if strings.Contains(body, "cc_session_id 가 갈린") || strings.Contains(body, "fd close --session "+cardA) {
+		t.Errorf("앞 대화 카드를 ⚠ 쌍둥이로 고발하거나 거절될 닫기를 권한다:\n%s", body)
+	}
+
+	// 진짜 다른 창은 그대로 ⚠ 로 센다(앞 카드는 그 수에 안 든다).
+	if _, err := svc.OpenSession(context.Background(), service.OpenSessionInput{
+		Project: s.id.ProjectID, ProjectPath: repo, MachineID: "testhost", Hostname: "testhost", Worktree: repo, CCSessionID: "cc-another-window",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body, _ = callTool(t, s, "board", map[string]any{})
+	if !strings.Contains(body, "1건 더 있다") || !strings.Contains(body, "cc-another-window") || strings.Contains(body, "fd close --session "+cardA) {
+		t.Errorf("다른 창 1건만 ⚠ 로 세야 한다(앞 카드 %s 제외):\n%s", cardA, body)
+	}
+}
+
+// ★ 대화를 못 따라가는 것은 조용히 두지 않는다 - 기동 때부터 꺼졌으면(플랫폼 · 손잡이 · 좌표) 그 까닭을, 비콘을 못 읽었으면 진입점이 지은
+// 까닭을 첫 호출 본문 끝에 **한 번만** 싣는다.
+func TestFollowOffIsSaidOnce(t *testing.T) {
+	t.Run("기동 때 꺼짐", func(t *testing.T) {
+		s, _, _, _ := newFollowServer(t, nil, WithConversationOff("이 플랫폼은 못 잰다"))
+		first, _ := callTool(t, s, "board", map[string]any{})
+		if !strings.Contains(first, "이 MCP 는 이 창의 대화를 따라가지 못한다(이 플랫폼은 못 잰다)") {
+			t.Errorf("첫 호출이 따라가기 없음을 말하지 않는다:\n%s", first)
+		}
+		if second, _ := callTool(t, s, "board", map[string]any{}); strings.Contains(second, "따라가지 못한다") {
+			t.Errorf("둘째 호출이 또 말한다:\n%s", second)
+		}
+	})
+	t.Run("비콘 못 읽음", func(t *testing.T) {
+		conv := &convProbe{}
+		asked := 0
+		s, _, _, _ := newFollowServer(t, conv, WithConversationMiss(func() string { asked++; return "이 창 좌표의 비콘이 없다" }))
+		first, _ := callTool(t, s, "board", map[string]any{})
+		if !strings.Contains(first, "따라가지 못한다(이 창 좌표의 비콘이 없다)") {
+			t.Errorf("첫 호출이 못 읽은 까닭을 말하지 않는다:\n%s", first)
+		}
+		second, _ := callTool(t, s, "board", map[string]any{})
+		if strings.Contains(second, "따라가지 못한다") || asked != 1 {
+			t.Errorf("까닭을 %d번 지었거나 둘째 호출이 또 말한다:\n%s", asked, second)
+		}
+	})
+	t.Run("따라가면 말하지 않는다", func(t *testing.T) {
+		s, _, _, _ := newFollowServer(t, &convProbe{cc: "cc-a", ok: true}, WithConversationMiss(func() string { return "말하면 안 된다" }))
+		if body, _ := callTool(t, s, "board", map[string]any{}); strings.Contains(body, "따라가지 못한다") {
+			t.Errorf("비콘을 읽었는데 따라가기 없음을 말한다:\n%s", body)
+		}
+	})
+}
+
+// ★ 응답 꼬리의 「다른 세션이 남긴 알림」은 이 호출이 시작 때 확정한 카드로 거른다(callSessionOf) - 내 카드가 남긴 물음은 내 꼬리에 안 뜬다.
+func TestTailFiltersByTheCallsOwnCard(t *testing.T) {
+	conv := &convProbe{cc: "cc-a", ok: true}
+	s, _, _, _ := newFollowServer(t, conv)
+	if body, isErr := callTool(t, s, "note", map[string]any{"kind": "ask", "title": "내가 남긴 물음 tq1", "body": "본문"}); isErr {
+		t.Fatalf("note 실패:\n%s", body)
+	}
+	body, isErr := callTool(t, s, "note", map[string]any{"kind": "now", "title": "다른 기록", "body": "본문"})
+	if isErr {
+		t.Fatalf("둘째 note 실패:\n%s", body)
+	}
+	if strings.Contains(body, "내가 남긴 물음 tq1") {
+		t.Errorf("내 카드가 남긴 물음이 내 꼬리에 미확인으로 뜬다:\n%s", body)
+	}
 }

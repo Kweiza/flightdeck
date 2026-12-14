@@ -436,15 +436,10 @@ func (t *Tx) CloseSessionWhoseWorktreeIsGone(id, project string, payload map[str
 	return true, nil
 }
 
-// Rekey 는 카드의 cc_session_id 만 갈아끼운다.
+// Rekey 는 카드의 cc_session_id 만 갈아끼운다 - **검사 없는 원시 쓰기**다. 서비스는 RekeyChecked(보유물 셈 · 인가가 같은 잠금 안)만 부른다.
 //
-// ★ 이것이 "카드 두 장을 하나로 합치기"의 전부다. 선점·판단·발자국·자원이 전부
-// session(id) 를 참조하고 cc_session_id 는 UNIQUE (machine_id, worktree, cc_session_id) 에만
-// 쓰이므로, 이 한 줄로 원장이 통째로 따라온다. 표를 옮기는 코드가 필요 없다.
-//
-// ★ 언제 이것이 필요한가. /clear·compact 로 대화의 cc 가 갈리면 이미 떠 있는 MCP 프로세스는
-// 옛 값을 계속 쓴다(environ 은 exec 뒤 안 바뀐다). 훅만 새 값을 보므로, 훅이 이 갈래로
-// 카드를 따라오게 한다.
+// ★ 선점 · 판단 · 발자국 · 자원이 전부 session(id) 를 참조하므로 이 한 줄로 카드가 든 것이 통째로 새 cc 의 대화 것이 된다 - 그래서
+// 무언가 든 카드는 옮기지 않는다(RekeyChecked). 지금 훅은 이 길을 부르지 않는다(/clear 는 언제나 새 카드다). 남은 호출자는 옛 linux 훅이다.
 //
 // 빈 cc 를 거절한다 — 정체가 사라진 카드는 3중키에서 다른 빈 카드와 충돌하고,
 // 그 카드가 쥔 선점은 아무도 회수할 수 없다.
@@ -513,12 +508,28 @@ func (e *CardHoldsWorkError) Error() string {
 		clip(fmt.Sprint(e.Holds.Claims), 200), clip(fmt.Sprint(e.Holds.Lanes), 200), clip(fmt.Sprint(e.Holds.Queue), 120))
 }
 
+// CodeSessionHoldsWork 는 무언가 든 카드를 「비었을 때만 닫기」(service.CloseIdle)로 닫으려 한 거절 코드다(409, SessionHoldsWorkError).
+const CodeSessionHoldsWork = "session_holds_work"
+
+// SessionHoldsWorkError 는 레인 · 줄 행(선점은 SessionHoldsClaimsError 가 먼저 낸다)을 든 카드를 비었을 때만 닫기로 닫으려 한 것이다. 아무것도
+// 쓰기 전의 거절이다 - 그 카드는 열린 채 남아 보드에서 점유자로 보인다.
+type SessionHoldsWorkError struct {
+	SessionID string
+	Holds     CardHolds
+}
+
+func (e *SessionHoldsWorkError) Error() string {
+	return fmt.Sprintf("세션 %s 는 선점 %d건 · 레인 %d건 · 랜딩 줄 %d건을 들고 있어 닫지 않는다(레인 %s · 줄 %s)",
+		clip(e.SessionID, 64), len(e.Holds.Claims), len(e.Holds.Lanes), len(e.Holds.Queue),
+		clip(fmt.Sprint(e.Holds.Lanes), 200), clip(fmt.Sprint(e.Holds.Queue), 120))
+}
+
 // CardHolds 는 카드 sessionID 가 지금 든 보유물을 이 Tx(쓰기 잠금) 안에서 읽는다. 읽기 오류는 오류다(못 읽은 것을 「빈 카드」로 접지
 // 않는다 - 부른 쓰기 전체가 되감긴다).
 //
-// ★ 레인 · 줄 행 질의는 살아 있는 행만 담는 부분 색인(resource_one_holder · landing_queue_one_live_per_session)을 탄다 - 쌓인 이력에
-// 비례하지 않는다(session_rekey_plan_test.go). 선점 표는 세션 색인이 없어 항목 수에 비례해 훑는다 - 카드 닫기 관문(SetState 의
-// ClaimedItems)과 같은 비용이고, rekey 는 옛 훅만 부르는 드문 길이다.
+// ★ 레인 · 줄 행 질의는 살아 있는 행만 담는 부분 색인(resource_one_holder · landing_queue_one_live_per_session)을 훑어 세션으로 거른다 -
+// 살아 있는 행 수에 비례하고 쌓인 이력에는 비례하지 않는다(session_rekey_plan_test.go). 선점 표는 세션 색인이 없어 항목 수에 비례해 훑는다 - 카드 닫기 관문(SetState 의
+// ClaimedItems)과 같은 비용이다. 부르는 쪽은 옛 훅의 rekey 와 /clear 의 비었을 때만 닫기(service.CloseIdle)다.
 func (t *Tx) CardHolds(sessionID string) (CardHolds, error) {
 	var h CardHolds
 	if err := eachRow(t.ctx, t.tx, cardClaimsQuery, []any{sessionID}, "카드의 선점", func(rs *rowSet) error {

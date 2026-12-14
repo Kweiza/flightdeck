@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -108,27 +109,75 @@ func (a *App) readConvBeacon(k window.Key) (cc string, ok bool) {
 		return "", false
 	}
 	var b window.ConvBeacon
-	if json.Unmarshal(raw, &b) != nil || b.Key() != k || !ccShape.MatchString(b.CC) {
+	if json.Unmarshal(raw, &b) != nil || b.V != window.ConvBeaconV || b.Key() != k || !ccShape.MatchString(b.CC) {
 		return "", false
 	}
 	return b.CC, true
 }
 
-// mcpConversation 은 MCP 프로세스(부모 = 하네스 pid ppid)가 매 도구 호출 부를 「이 창의 지금 대화」 읽기다(mcpsrv.WithConversation). 창
+// convMissReason 은 좌표 k 의 비콘을 못 읽은 까닭이다(MCP 가 처음 못 읽은 호출에 한 번 묻는다 - mcpsrv.WithConversationMiss). 읽기만 한다.
+// 이 기기의 다른 창 비콘은 있는데 이 좌표만 없으면 좌표 불일치(MCP 의 부모가 훅이 재는 하네스 프로세스와 다르다)이고, 이 기기 비콘이
+// 하나도 없으면 훅이 비콘을 안 쓴다(옛 판 훅 · 훅 없음). 이 좌표의 파일이 있는데 못 읽었으면 꼴 · 판이 다르다.
+func (a *App) convMissReason(k window.Key) string {
+	d, err := openPrivDirExisting(agentRoot(a.env, homeDir(a.env)), convsDirName)
+	if err != nil {
+		return "이 기기에 대화 비콘 폴더가 없다 - 훅이 비콘을 안 쓴다(옛 판 훅 · 훅 없음)"
+	}
+	defer d.close()
+	names, err := d.names()
+	if err != nil {
+		return "대화 비콘 폴더를 못 읽었다"
+	}
+	mine, own, others := window.MachineFilePrefix(a.machine), k.FileName(), 0
+	for _, n := range names {
+		switch {
+		case n == own:
+			return "이 창의 대화 비콘을 못 읽었다(꼴 · 판 · 좌표가 이 창과 다르다)"
+		case strings.HasSuffix(n, ".json") && strings.HasPrefix(n, mine):
+			others++
+		}
+	}
+	if others > 0 {
+		return fmt.Sprintf("이 기기의 다른 창 비콘 %d개는 있는데 이 창 좌표(하네스 pid %d)의 비콘이 없다 - MCP 의 부모가 훅이 재는 하네스 프로세스와 다르다",
+			others, k.ClaudePID)
+	}
+	return "이 기기에 대화 비콘이 하나도 없다 - 훅이 비콘을 안 쓴다(옛 판 훅 · 훅 없음)"
+}
+
+// mcpConversation 은 MCP 프로세스(부모 = 하네스 pid ppid)가 매 도구 호출 부를 「이 창의 지금 대화」 읽기와, 못 따라갈 때의 까닭이다. 창
 // 좌표는 기동 때 한 번 짓는다: 이 기계 · 부모 pid · 그 프로세스의 시작 시각 - 훅이 대화 비콘을 적는 좌표(harnessProcOf)와 같은 하네스
-// 프로세스다(MCP 는 하네스가 바로 띄운다). 못 지으면(시작 시각을 못 읽는 플랫폼 · 부모가 init) nil 이고 MCP 는 기동 때 cc 그대로다.
-// 사람 손 판정을 끈 손잡이(FD_HUMAN_DRIVEN=legacy)면 훅이 비콘을 안 쓰므로 nil 이다.
-func (a *App) mcpConversation(ppid int) func() (string, bool) {
-	if ppid <= 1 || loadHumanConfig(a.env, homeDir(a.env)).Legacy {
-		return nil
+// 프로세스다(MCP 는 하네스가 바로 띄운다). 못 지으면 읽기는 nil 이고 off 가 그 까닭이다(플랫폼 미지원 - 대화 비콘은 linux · darwin 만 ·
+// 부모가 init · 시작 시각 못 읽음). 사람 손 판정을 끈 손잡이(FD_HUMAN_DRIVEN=legacy)면 훅이 비콘을 안 쓰므로 nil 이다. MCP 는 기동 때 cc
+// 그대로이고, 그 사실을 첫 도구 호출이 한 번 말한다(mcpsrv.WithConversationOff).
+func (a *App) mcpConversation(ppid int) (read func() (string, bool), off string) {
+	if loadHumanConfig(a.env, homeDir(a.env)).Legacy {
+		return nil, EnvHumanDriven + "=legacy 라 훅이 대화 비콘을 안 쓴다"
+	}
+	if ppid <= 1 {
+		return nil, fmt.Sprintf("부모 프로세스(하네스)를 못 가렸다(부모 pid %d)", ppid)
 	}
 	started, err := window.LaunchedOf(ppid)
 	k := window.Key{MachineID: a.machine, ClaudePID: ppid, Started: started}
+	switch {
+	case errors.Is(err, window.ErrUnsupported):
+		return nil, "이 플랫폼(" + runtime.GOOS + ")은 프로세스 시작 시각을 못 읽어 대화 비콘이 없다(linux · darwin 만)"
+	case err != nil:
+		return nil, "하네스 프로세스의 시작 시각을 못 읽었다: " + clip(err.Error(), 200)
+	case !k.Valid():
+		return nil, "이 창의 좌표를 못 지었다(기계 id · 시작 시각)"
+	}
+	return func() (string, bool) { return a.readConvBeacon(k) }, ""
+}
+
+// mcpConversationMiss 는 ppid 창 좌표의 비콘을 못 읽은 까닭을 짓는 함수다(mcpsrv.WithConversationMiss). 좌표를 못 지으면 nil 이다(그때는
+// mcpConversation 의 off 가 까닭이다).
+func (a *App) mcpConversationMiss(ppid int) func() string {
+	started, err := window.LaunchedOf(ppid)
+	k := window.Key{MachineID: a.machine, ClaudePID: ppid, Started: started}
 	if err != nil || !k.Valid() {
-		a.log.Debug("MCP 의 창 좌표를 못 지었다 - 대화를 따라가지 않는다", "pid", ppid)
 		return nil
 	}
-	return func() (string, bool) { return a.readConvBeacon(k) }
+	return func() string { return a.convMissReason(k) }
 }
 
 // pruneConvBeacons 는 이 기계의 끝난 창 비콘을 걷는다: 그 pid 의 지금 시작 시각을 읽었는데 비콘의 것과 다르거나(pid 가 다른 프로세스로

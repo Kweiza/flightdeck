@@ -271,6 +271,26 @@ func TestPokeSeesKnownSkipsBeforeSpawning(t *testing.T) {
 	}
 }
 
+// 겹친 두 훅: 부르는 쪽은 잠금 **전에** 시각을 잡으므로 늦게 잠금을 얻은 훅의 now 가 먼저 적힌 예약보다 이를 수 있다. 그 훅도 예약 간격
+// 안으로 읽어야 한다(자식 하나). 먼 미래 기록(시계가 튄 것)은 예약을 막지 않는다.
+func TestPokeReservationHoldsForAnEarlierClockReading(t *testing.T) {
+	now := newFakeClock().Now().Wall
+	o, _, _, _ := newObs(t)
+	if got, err := Poke(o.Root, testTarget(), now); err != nil || got != "" {
+		t.Fatalf("첫 예약 %q %v", got, err)
+	}
+	if got, _ := Poke(o.Root, testTarget(), now.Add(-time.Millisecond)); got != SkipRecentPoke {
+		t.Fatalf("먼저 적힌 예약보다 이른 시각의 훅이 %q - 예약 간격 안이어야 한다(자식이 둘 뜬다)", got)
+	}
+	o2, _, _, _ := newObs(t)
+	if got, err := Poke(o2.Root, testTarget(), now.Add(24*time.Hour)); err != nil || got != "" {
+		t.Fatalf("미래 예약 %q %v", got, err)
+	}
+	if got, _ := Poke(o2.Root, testTarget(), now); got != "" {
+		t.Fatalf("먼 미래 기록이 지금 예약을 막았다: %q", got)
+	}
+}
+
 // 상태 잠금 안의 같은 좌표 재판정(두 겹 가운데 안 겹): 대상 판정을 지난 뒤 다른 클론이 같은 프로젝트의 단서를 남기면 PUT 0.
 func TestClaimRecheckedInsideTheLock(t *testing.T) {
 	o, g, s, _ := newObs(t)

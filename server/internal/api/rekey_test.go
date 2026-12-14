@@ -6,10 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
-// rekey 표면 — 훅이 /clear·compact 로 갈린 대화의 새 cc 를 카드에 반영하는 경로다.
+// rekey 표면 — 아무것도 안 든 카드의 cc 를 옮기는 경로다. 지금 훅은 부르지 않고(/clear 는 언제나 새 카드), 남은 호출자는 옛 linux 훅이다.
 //
 // ★ 소비자 좌표계로만 단정한다: HTTP 상태코드·응답 본문, 그리고 저장소를 직접 쳐서
 // "정말 옮겨졌는가"를 본다(렌더된 문자열이 아니라).
@@ -110,5 +111,37 @@ func TestRekeyOfACardHoldingWorkIs409AndNotReplayed(t *testing.T) {
 	}
 	if got, _ := e.st.GetSession(ctx, sess); got.CCSessionID != "cc-new" {
 		t.Fatalf("저장소의 cc = %q, want cc-new", got.CCSessionID)
+	}
+}
+
+// ★ 비었을 때만 닫기(POST /sessions/{id}/close-idle - /clear 의 SessionEnd 훅): 레인을 든 카드는 409 session_holds_work 이고 열린 채다. 그
+// 거절은 멱등 표에 남지 않는다 - 레인을 푼 뒤 같은 키의 재시도는 옛 409 를 재생하지 않고 닫는다.
+func TestCloseIdleOfACardHoldingALaneIs409AndNotReplayed(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	sess := e.openSession("cc-idle")
+	if _, err := e.st.AcquireResource(ctx, testProject, "lane", store.Holder{SessionID: sess}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	res := e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/close-idle", map[string]any{"why": "/clear"}, withKey("ci-key-1"))
+	if res.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409\n%s", res.Code, res.Body.String())
+	}
+	if got := errorOf(t, res)["code"]; got != store.CodeSessionHoldsWork {
+		t.Fatalf("code = %v, want %s", got, store.CodeSessionHoldsWork)
+	}
+	if got, _ := e.st.GetSession(ctx, sess); got.State == model.SessionDone {
+		t.Fatal("거절인데 카드가 닫혔다")
+	}
+
+	if err := e.st.ReleaseResource(ctx, testProject, "lane", store.Holder{SessionID: sess}); err != nil {
+		t.Fatal(err)
+	}
+	res = e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/close-idle", map[string]any{"why": "/clear"}, withKey("ci-key-1"))
+	if res.Code != http.StatusOK {
+		t.Fatalf("레인을 푼 뒤 같은 키의 재시도 = %d, want 200(옛 409 재생 금지)\n%s", res.Code, res.Body.String())
+	}
+	if got, _ := e.st.GetSession(ctx, sess); got.State != model.SessionDone {
+		t.Fatalf("빈 카드가 %q 다 - 닫혀야 한다", got.State)
 	}
 }

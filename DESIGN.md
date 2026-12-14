@@ -577,7 +577,8 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   묶음(넘기기 앞 판이 남긴 것 - 그 사이 받을 대화가 바뀌었는지 증명 못 함), `turn_changed` · `receiver_changed` 결과는 다시 보내지 않고
   인계한다. 이 판정은 「아직 준비 안 됨」 재전송보다 앞이다. 세대가 실린 묶음을 표지 없는 서버(같은 주소가 39 에서 38 로 내려간 판)에 다시
   태울 때는 차례 조건만으로 낮춰 보내지 않고 인계한다 - 그 사이 넘겨졌다 되돌아온 차례를 세대를 잰 판이라면 거절했을 옛 보고로 닫는다.
-  **대화 증명**(2026-12-11): 세션 행은 /clear 를 지나도 같은 id 로 이어진다(rekey 는 cc 만 바꾼다). 그래서 행의 지금 cc 만으로 쓴 대화를 재면
+  **대화 증명**(2026-12-11): 옛 판 · 옛 linux 훅에서는 세션 행이 /clear 를 지나도 같은 id 로 이어졌다(rekey 는 cc 만 바꾼다 - 지금 훅은
+  /clear 마다 새 카드를 연다). 그래서 행의 지금 cc 만으로 쓴 대화를 재면
   /clear 전 대화 A 가 보낸 늦은 요청이 그 사이 같은 행으로 넘겨받은 새 대화 B 의 쓰기로 읽혀 넘겨진 카드를 닫는다. 관문이 걸리는 쓰기(pick ·
   finish · 꼬리표 · 손 확인, 추천의 미리 보기 `GET /items/next` 도)는 선택 칸 `session_cc`(요청을 만들 때 본 그 `session_id` 행의 cc - 원값,
   앞뒤 공백 · `session_id` 없이 실으면 400 `bad_session_cc`)를 싣는다. 관문은 그것을 쓴 대화로 잰다(`judge.WriterOf`): 지금 cc 와 다르면 그
@@ -2060,9 +2061,15 @@ mcp 신호(`Tx.Beat`)는 state 를 안 건드려, 신호를 보내면서도 안 
 레인 · 줄 행이 통째로 새 대화의 것이 됐다 - 남의 대화의 선점을 사람 회수 없이 넘기는 길이었다. 지금 MCP 는 창 비콘을 심지 않고 훅은 남은
 옛 비콘 파일을 치우기만 한다(`pruneWindows`). MCP 가 지금 대화를 따라가는 통로는 대화 비콘이다(매 도구 호출 읽는다).
 
-옛 카드는 `SessionEnd(clear)` 가 선점이 없으면 닫는다. **「보유물이 남는다」와 「카드가 열린 채 남는다」는 다르다:** 선점을 든 카드는 열린 채
-남아 그 선점을 보이고, 레인 · 줄 행만 든 카드는 닫히되(닫기 관문은 선점만 본다) 그 행은 닫힌 카드에 남는다 - 사람이 `fd lane release` 로
-푼다. 닫기 관문을 레인 · 줄 행까지 넓히는 것은 모든 닫기 길의 뜻을 바꾸는 일이라 따로 정한다.
+옛 카드는 `SessionEnd(clear)` 가 **아무것도 안 들었을 때만** 닫는다(`POST /sessions/{id}/close-idle` - 살아 있는 선점 · 레인 · 줄 행을
+모든 프로젝트에서 세는 것과 닫기가 한 쓰기 잠금 안, 그 카드를 연 기기만). 무언가 든 카드는 열린 채 남아 보드 카드 목록에서 점유자로
+보인다 - 레인을 든 채 닫히면 레인 절에는 그 id 가 나오는데 카드 목록에는 없어 뒤에 선 세션이 누구를 기다리는지 따라갈 길이 없었다.
+사람의 닫기(`fd close` · PATCH)의 관문은 그대로 선점만 본다. 옛 서버(그 경로가 없어 404)면 훅은 PATCH 닫기로 떨어진다 - 옛 판 거동 그대로다.
+
+MCP 는 이 프로세스가 대화를 따라 떠나 온 카드를 안다. 보드는 그 카드를 cc 가 갈린 쌍둥이(⚠)에서 빼 「이 창의 앞 대화 카드」 한 줄로 따로
+말한다 - /clear 뒤 선점을 든 채 남은 앞 카드는 정상 상태이고, 닫기가 거절될 `fd close` 를 권하지 않는다. 대화 비콘을 못 읽는 MCP
+(대화 비콘은 linux · darwin 만 · `FD_HUMAN_DRIVEN=legacy` · 창 좌표 불일치 · 훅이 비콘을 안 씀)는 기동 때 cc 로 남는데, 그 까닭을 첫
+도구 호출 본문 끝에 한 번 말한다.
 
 서버 rekey(`POST /sessions/{id}/rekey`)는 옛 훅의 호환으로 남되 **아무것도 안 든 카드만** 옮긴다. 쓰기 잠금 하나에서 주체를 다시 재고
 (철회 · 끄기는 401), 카드 인가(그 카드를 연 기기만)를 다시 재고, 모든 프로젝트의 보유물(살아 있는 선점 · 레인 · 줄 행)을 센다 - 하나라도
@@ -2435,6 +2442,7 @@ GET    /sessions?machine&worktree&cc   (조회 전용 — 3중키. 없으면 404
 GET    /sessions?id=<카드>             (카드 id 로 지목 — 좌표 해석이 없는 유일한 축. 선점을 함께 낸다)
 POST   /sessions/{id}/signals       POST   /sessions/{id}/workspaces  ← 클라이언트 0건(아래)
 POST   /sessions/{id}/rekey         (옛 훅 호환 — 아무것도 안 든 카드의 cc 만 옮긴다. 선점 · 레인 · 줄 행을 든 카드는 409 rekey_holds_work)
+POST   /sessions/{id}/close-idle    (훅 전용 — /clear 로 끝난 대화의 카드를 아무것도 안 들었을 때만 닫는다. 셈과 닫기가 한 쓰기 잠금. 그 카드를 연 기기만. 선점 409 session_holds_claims · 레인 · 줄 행 409 session_holds_work. 옛 서버는 404 라 훅이 PATCH 닫기로 떨어진다)
 GET    /inbox?project[&view=notifications][&for_cc][&queue=hide]  (계정 기기 토큰만: 내 계정의 미확인 알림 · 사람 차례에서 돌아온 카드 · 최근 사람 노트 한 장 - `fd inbox`. view 는 없어도 notifications 와 같은 응답. for_cc(부른 대화의 cc, 원값 하나)를 실으면 그 대화의 몫으로 가르고 scope 를 싣는다. queue=hide 를 함께 실으면 대기열(받을 세션 없음) 몫도 숨기고 scope.queued 로 센다. 위에서 먼저 걸린 것: 알림 표면 인가 403 notification_forbidden(모든 /inbox 요청에 질의 해석보다 먼저) → 깨진 질의 400 bad_query → item · machine · legacy 키가 하나라도 있으면 410 inbox_gone → view 가 notifications 하나가 아니면 400 bad_view → project 가 앞뒤 공백 없는 값 하나가 아니면 400 bad_project → for_cc 두 번 · 빈 값 · 앞뒤 공백 400 bad_query → queue 가 hide 하나가 아니거나 for_cc 없이 실림 400 bad_query → 이 기계에 없는 대화 404 not_found. 옛 받는 곳 적기 · 지우기(/sessions/{id}/inbox 의 PUT · DELETE - 라우트 없음 404 no_route)와 카드별 받는 세션 조회는 0.104 에서 걷었다. 아래 「알림 원장」 · 「처리 자격 관문」)
 GET    /notifications?project&state&limit&before  GET /notifications/{id}  POST /notifications/{id}/ack {session_id?}  (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 내 계정이 받는 알림 목록(state=unacked · all) · 하나 · 손 확인. 남의 알림은 404. 손 확인의 session_id 는 그 세션을 연 기기만(403 session_not_yours, 없는 세션 404). 아래 「알림 원장」)
 GET    /stream                       (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 기기 SSE - 내 계정의 새 알림 힌트. 첫 프레임 ready(v 2), Last-Event-ID 재생, 20초 ping, id 줄 없는 plan 프레임(이 기기의 시도 목록 다시 읽기), 기기 철회 · 토큰 교체 · 계정 끄기 · 역할 바꾸기의 커밋 뒤에 끊긴다. 아래 「기기 스트림」)

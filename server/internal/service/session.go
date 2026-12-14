@@ -789,11 +789,38 @@ func (s *Service) SetState(ctx context.Context, sessionID string, st model.Sessi
 	if err := s.authorizeSessionState(ctx, sessionID, st, why); err != nil {
 		return err
 	}
+	return s.setState(ctx, sessionID, st, why, false)
+}
+
+// CloseIdle 은 카드를 **아무것도 안 들었을 때만** 닫는다(POST /sessions/{id}/close-idle - /clear 의 SessionEnd 훅이 부른다).
+//
+// ★ 닫기 관문(SetState)은 선점만 본다 - 레인 · 줄 행만 든 카드를 닫으면 그 행이 닫힌 카드에 남아 보드 카드 목록에서 점유자가 사라진다
+// (뒤에 선 세션은 `fd lane wait` 에서 선다). 사람이 치는 `fd close` 의 뜻은 그대로 두고, 대화가 끝나 저절로 닫는 길만 좁힌다. 셈(선점 ·
+// 레인 · 줄 행, 모든 프로젝트 - store.Tx.CardHolds)과 닫기가 같은 쓰기 잠금 안이다 - 셈 뒤 닫기 전에 줄 서기가 끼지 못한다. 거절은
+// 아무것도 안 쓴다(409 session_holds_work - 선점만이면 기존 session_holds_claims).
+//
+// ★ 전용 경로인 까닭: 옛 서버는 모르는 칸을 버리므로 PATCH 에 조건 칸을 얹으면 옛 서버가 조건 없이 닫는다. 이 경로는 옛 서버에서 404 다.
+//
+// ★ 인가는 그 카드를 연 기기만이다(actOnSession) - 남의 카드 닫기(CanCloseCard - 사람이 사유를 달아)는 이 길에 없다. 부르는 쪽은 떠나는
+// 대화의 훅 하나다.
+func (s *Service) CloseIdle(ctx context.Context, sessionID, why string) error {
+	if err := s.actOnSession(ctx, sessionID, "session close-idle"); err != nil {
+		return err
+	}
+	return s.setState(ctx, sessionID, model.SessionDone, why, true)
+}
+
+// setState 는 SetState · CloseIdle 의 몸이다. idleOnly 면 done 으로 바꾸기 전에 카드의 보유물 전부(선점 · 레인 · 줄 행)를 같은 잠금 안에서
+// 센다 - 아니면 선점만 센다(사람의 닫기 관문). 인가는 부르는 쪽(공개 메서드)의 첫 문장이다 - 길마다 다르다.
+func (s *Service) setState(ctx context.Context, sessionID string, st model.SessionState, why string, idleOnly bool) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return &RefusedError{What: "session state", Reason: "session_id 가 비었다"}
 	}
 	if err := store.ValidateSessionState(st, why); err != nil {
 		return &RefusedError{What: "session state", Reason: err.Error()}
+	}
+	if s.stateGap != nil {
+		s.stateGap() // 시험의 끼움 자리 - 인가 뒤, 쓰기 잠금 앞
 	}
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
 		sess, err := t.GetSession(sessionID)
@@ -810,6 +837,15 @@ func (s *Service) SetState(ctx context.Context, sessionID string, st model.Sessi
 			}
 			if len(held) > 0 {
 				return &store.SessionHoldsClaimsError{SessionID: sessionID, Items: held}
+			}
+			if idleOnly {
+				holds, err := t.CardHolds(sessionID)
+				if err != nil {
+					return err
+				}
+				if !holds.Empty() {
+					return &store.SessionHoldsWorkError{SessionID: sessionID, Holds: holds}
+				}
 			}
 		}
 		t.LogEvent("session.state", sess.Project, sessionID, map[string]any{
@@ -835,8 +871,10 @@ func (s *Service) SetState(ctx context.Context, sessionID string, st model.Sessi
 // 하나에서 하고(store.Tx.RekeyChecked) 무언가 든 카드는 409(rekey_holds_work, 원장 변화 0)로 거절한다. 옛 훅은 거절을 경고로 삼키고
 // 새 cc 로 새 카드를 연다.
 //
-// 인가는 두 번이다: 맨 앞 actOnSession(잠금 밖 - 빠른 거절)과 잠금 안 재판정(주체를 다시 재고 - 철회는 401 - 카드 인가를 다시 잰다).
-// 잠금 밖 판정만으로 쓰면 그 사이 철회된 토큰의 rekey 가 선다.
+// 인가는 두 번이다: 맨 앞 actOnSession(세션 몫 쓰기의 공통 관문 - 거절은 원장 변화 0, authz_test 의 감사가 첫 문장으로 요구한다)과 잠금 안
+// 재판정(주체를 다시 재고 - 철회는 401 - 카드 인가를 다시 잰다). ★ 카드 인가의 두 판정은 **등가**다: CanActOnSession 은 주체의 기기와
+// 세션의 machine_id 만 보고 machine_id 를 바꾸는 쓰기는 없다 - 그래서 잠금 안 카드 인가를 빼는 변이는 어떤 시험으로도 못 죽인다. 잠금 안
+// 몫의 실제 일은 철회(RequireActor)이고, 카드 인가는 같은 함수를 한 번 더 지나는 방어다.
 //
 // ★ 빈 cc 는 여기서 미리 거절한다. store.Rekey 도 같은 것을 막지만 그 오류는 평범한 fmt.Errorf 라 ClassifyError 화이트리스트에 안 걸리고
 // 500 으로 접힌다 - SetState 의 session_id 빈값 검사와 같은 자리에서 RefusedError 로 미리 접는다.
@@ -888,11 +926,11 @@ func (s *Service) FindSession(ctx context.Context, machineID, worktree, ccSessio
 
 // SessionByID 는 카드 한 장을 **id 로** 읽는다. 좌표 해석이 없다.
 //
-// ★ 왜 3중키 조회 옆에 이것이 따로 필요한가. cc 축은 rekey 를 못 견딘다 —
-// `/clear` 가 오면 훅이 카드의 cc 를 새 값으로 옮기는데(Rekey 는 cc 컬럼만 UPDATE 한다)
-// 이미 뜬 MCP 프로세스의 environ 은 안 바뀐다. 그러면 그 프로세스가 인쇄한 cc 는
-// **어떤 카드도 갖지 않은 값**이 되고 3중키 조회는 아무것도 못 찾는다.
-// id 는 그 전환을 건너 보존되므로(설계 제약 ⑥) 사람이 카드를 지목할 수 있는 축은 그것뿐이다.
+// ★ 왜 3중키 조회 옆에 이것이 따로 필요한가. cc 축은 입구마다 갈린다 — 이미 뜬 프로세스의
+// environ 은 /clear 를 넘어 처음 대화의 cc 로 남고, 옛 판의 훅은 카드의 cc 를 새 값으로 옮기기도
+// 했다(rekey). 그러면 어떤 프로세스가 인쇄한 cc 는 **어떤 카드도 갖지 않은 값**일 수 있고
+// 3중키 조회는 엉뚱한 것을 찾거나 아무것도 못 찾는다. 카드 id 는 바뀌지 않으므로(설계 제약 ⑥)
+// 사람이 카드를 지목할 수 있는 축은 그것뿐이다.
 //
 // FindSession 과 같은 이유로 파생(branch·head·ahead)을 안 붙인다 — 이 조회를 부르는 자리가
 // 원하는 것은 "그 카드가 있느냐"와 **그것이 무엇을 쥐고 있느냐**뿐이다.

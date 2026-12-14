@@ -65,6 +65,7 @@ func sessionWriteCases() []sessionWriteCase {
 			plain(map[string]any{"kind": "ask_mark", "mark": map[string]any{"cc": "cc-stolen", "shape": "yesno", "text": "남의 질문"}})},
 		{"POST /api/v1/sessions/{id}/workspaces", http.MethodPost, onSess("/workspaces"), plain(map[string]any{"project": testProject, "path": "/srv/other", "is_primary": false})},
 		{"POST /api/v1/sessions/{id}/rekey", http.MethodPost, onSess("/rekey"), plain(map[string]any{"cc_session_id": "cc-stolen"})},
+		{"POST /api/v1/sessions/{id}/close-idle", http.MethodPost, onSess("/close-idle"), plain(map[string]any{"why": "남이 닫았다"})},
 		{"POST /api/v1/sessions/{id}/prescriptions", http.MethodPost, onSess("/prescriptions"), plain(map[string]any{})},
 		{"POST /api/v1/items", http.MethodPost, fixed("/api/v1/items"), withSess(map[string]any{"id": "x-1", "title": "t", "body": "b"})},
 		{"POST /api/v1/items/{id}/claim", http.MethodPost, fixed(item + "/claim"), withSess(nil)},

@@ -298,6 +298,11 @@ type patchStateReq struct {
 	Why   string `json:"why"`
 }
 
+// closeIdleReq 는 POST /api/v1/sessions/{id}/close-idle 의 본문이다(internal/api 의 closeIdleRequest 와 같은 칸).
+type closeIdleReq struct {
+	Why string `json:"why"`
+}
+
 // labelPath 는 항목의 꼬리표를 고치는 표면이다.
 func labelPath(itemID string) string {
 	return "/api/v1/items/" + urlPath(itemID) + "/label"

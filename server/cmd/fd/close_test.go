@@ -110,7 +110,7 @@ func TestCloseRefusesRatherThanMintingACard(t *testing.T) {
 // 재현 조건은 실물 그대로다: `/clear` 가 오면 훅이 카드의 cc 를 새 값으로 rekey 하는데,
 // 이미 뜬 MCP 프로세스의 environ 은 안 바뀐다(mcpsrv/drift.go 머리말의 실측).
 // 그래서 3중키 조회는 **아무것도 못 찾고**, cc 축으로는 그 카드에 손이 닿지 않는다.
-// 카드 id 는 rekey 를 건너 보존되므로(store.Rekey 는 cc 컬럼만 UPDATE 한다) 그 축만 남는다.
+// 카드 id 는 바뀌지 않으므로(옛 판의 rekey 도 cc 컬럼만 UPDATE 했다) 그 축만 남는다.
 func TestCloseBySessionIDClosesCardWhoseCCMovedAway(t *testing.T) {
 	h := newHarness(t)
 	if code, out := h.run("", "open"); code != 0 {

@@ -104,21 +104,66 @@ func TestReadConvBeaconFollowsOnlyThisWindow(t *testing.T) {
 	}
 }
 
+// ★ 못 따라가는 갈래는 까닭을 함께 낸다(off) - 조용히 옛 거동으로 떨어지지 않는다(mcpsrv 가 첫 호출에 한 번 말한다).
 func TestMCPConversationNeedsAWindow(t *testing.T) {
-	if f := convAppOf(t, nil).mcpConversation(1); f != nil {
-		t.Error("부모가 init(1)인데 대화를 따라간다")
-	}
-	if f := convAppOf(t, nil).mcpConversation(0); f != nil {
-		t.Error("부모 pid 가 없는데 대화를 따라간다")
+	for _, c := range []struct {
+		name string
+		ppid int
+		env  map[string]string
+		want string
+	}{
+		{"부모가 init", 1, nil, "부모 프로세스(하네스)를 못 가렸다"},
+		{"부모 pid 없음", 0, nil, "부모 프로세스(하네스)를 못 가렸다"},
+		{"끄는 손잡이", os.Getpid(), map[string]string{EnvHumanDriven: "legacy"}, "=legacy 라 훅이 대화 비콘을 안 쓴다"},
+	} {
+		if f, off := convAppOf(t, c.env).mcpConversation(c.ppid); f != nil || !strings.Contains(off, c.want) {
+			t.Errorf("%s: 따라가기 %v · 까닭 %q - nil · %q 여야 한다", c.name, f != nil, off, c.want)
+		}
 	}
 	if _, err := window.LaunchedOf(os.Getpid()); err != nil {
-		t.Skipf("이 플랫폼은 프로세스 시작 시각을 못 읽는다: %v", err)
+		if f, off := convAppOf(t, nil).mcpConversation(os.Getpid()); f != nil || !strings.Contains(off, "대화 비콘이 없다(linux · darwin 만)") {
+			t.Errorf("시작 시각을 못 읽는 플랫폼: 따라가기 %v · 까닭 %q", f != nil, off)
+		}
+		return
 	}
-	if f := convAppOf(t, map[string]string{EnvHumanDriven: "legacy"}).mcpConversation(os.Getpid()); f != nil {
-		t.Error("끄는 손잡이(legacy)인데 대화를 따라간다 - 그때 훅은 비콘을 안 쓴다")
+	if f, off := convAppOf(t, nil).mcpConversation(os.Getpid()); f == nil || off != "" {
+		t.Errorf("창 좌표를 지을 수 있는데 따라가기 %v · 까닭 %q", f != nil, off)
 	}
-	if f := convAppOf(t, nil).mcpConversation(os.Getpid()); f == nil {
-		t.Error("창 좌표를 지을 수 있는데 대화를 안 따라간다")
+}
+
+// ★ 비콘을 못 읽은 까닭을 가른다: 이 기기 비콘이 하나도 없음(훅이 안 씀) · 다른 창 비콘만 있음(좌표 불일치) · 이 좌표의 파일은 있는데 못
+// 읽음(꼴 · 판). 그리고 판(V)이 다른 비콘은 따라가지 않는다.
+func TestConvMissReasonTellsWhy(t *testing.T) {
+	a := convAppOf(t, nil)
+	k := window.Key{MachineID: a.machine, ClaudePID: 4242, Started: "start-1"}
+	if got := a.convMissReason(k); !strings.Contains(got, "폴더가 없다") {
+		t.Errorf("폴더 없음: %q", got)
+	}
+	fakeHarness(t, 777, "start-other")
+	a.touchConvBeacon("cc-other-window")
+	if got := a.convMissReason(k); !strings.Contains(got, "다른 창 비콘 1개는 있는데 이 창 좌표(하네스 pid 4242)의 비콘이 없다") {
+		t.Errorf("좌표 불일치: %q", got)
+	}
+	d, err := a.openConvs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	b := window.ConvBeaconOf(k, "cc-v2")
+	b.V = window.ConvBeaconV + 1
+	buf, _ := json.Marshal(b)
+	if err := d.writeAtomic(k.FileName(), buf); err != nil {
+		t.Fatal(err)
+	}
+	if cc, ok := a.readConvBeacon(k); ok {
+		t.Errorf("판이 다른 비콘을 (%q) 로 따라갔다", cc)
+	}
+	if got := a.convMissReason(k); !strings.Contains(got, "이 창의 대화 비콘을 못 읽었다") {
+		t.Errorf("판이 다른 비콘: %q", got)
+	}
+	other := window.Key{MachineID: "other-machine", ClaudePID: 1, Started: "s"}
+	if got := convAppOf(t, nil).convMissReason(other); !strings.Contains(got, "폴더가 없다") {
+		t.Errorf("다른 앱(빈 상태): %q", got)
 	}
 }
 
@@ -147,35 +192,7 @@ func TestRunMCPFollowsTheConversationBeacon(t *testing.T) {
 	fakeHarness(t, ppid, started)
 	app.touchConvBeacon("cc-mcp-old")
 
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	done := make(chan int, 1)
-	go func() {
-		done <- runMCP(ctx, app, quietLogger(), inR, outW)
-		_ = outW.Close()
-	}()
-	lines := bufio.NewReader(outR)
-	ask := func(name string, args map[string]any) string {
-		t.Helper()
-		if _, err := io.WriteString(inW, mcpCall(name, args)+"\n"); err != nil {
-			t.Fatalf("%s 요청을 못 보냈다: %v", name, err)
-		}
-		line, err := lines.ReadString('\n')
-		if err != nil {
-			t.Fatalf("%s 응답을 못 읽었다: %v", name, err)
-		}
-		var f mcpFrame
-		if err := json.Unmarshal([]byte(line), &f); err != nil {
-			t.Fatalf("%s 응답 프레임: %v\n%s", name, err, line)
-		}
-		body, isErr := mcpText(t, f)
-		if isErr {
-			t.Fatalf("%s 실패:\n%s", name, body)
-		}
-		return body
-	}
+	ask, stop := driveRunMCP(t, app)
 	db := h.st.DB()
 	signalAt := func(cc string) string {
 		t.Helper()
@@ -226,8 +243,94 @@ func TestRunMCPFollowsTheConversationBeacon(t *testing.T) {
 		t.Error("새 대화의 MCP 신호가 안 남았다")
 	}
 
-	_ = inW.Close()
-	if code := <-done; code != 0 {
-		t.Fatalf("runMCP 종료 코드 %d", code)
+	stop()
+}
+
+// driveRunMCP 는 운영 진입점 runMCP 를 띄우고 도구 하나를 부르는 함수와 끝내는 함수를 준다(끝내기는 종료 코드 0 을 잰다).
+func driveRunMCP(t *testing.T, app *App) (ask func(name string, args map[string]any) string, stop func()) {
+	t.Helper()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	done := make(chan int, 1)
+	go func() {
+		done <- runMCP(ctx, app, quietLogger(), inR, outW)
+		_ = outW.Close()
+	}()
+	lines := bufio.NewReader(outR)
+	ask = func(name string, args map[string]any) string {
+		t.Helper()
+		if _, err := io.WriteString(inW, mcpCall(name, args)+"\n"); err != nil {
+			t.Fatalf("%s 요청을 못 보냈다: %v", name, err)
+		}
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			t.Fatalf("%s 응답을 못 읽었다: %v", name, err)
+		}
+		var f mcpFrame
+		if err := json.Unmarshal([]byte(line), &f); err != nil {
+			t.Fatalf("%s 응답 프레임: %v\n%s", name, err, line)
+		}
+		body, isErr := mcpText(t, f)
+		if isErr {
+			t.Fatalf("%s 실패:\n%s", name, body)
+		}
+		return body
+	}
+	stop = func() {
+		t.Helper()
+		defer cancel()
+		_ = inW.Close()
+		if code := <-done; code != 0 {
+			t.Fatalf("runMCP 종료 코드 %d", code)
+		}
+	}
+	return ask, stop
+}
+
+// ★ 운영 진입점이 「따라가기 없음」의 까닭을 mcpsrv 에 넘긴다: 끄는 손잡이(legacy)로 띄운 MCP 의 첫 호출은 그 까닭을 한 번 말한다. mcp.go 에서
+// WithConversationOff 를 빼면 이 시험이 빨개진다.
+func TestRunMCPSaysWhyItDoesNotFollow(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "cc-mcp-legacy")
+	t.Setenv("CLAUDE_PROJECT_DIR", dir)
+	t.Chdir(dir)
+	env := map[string]string{EnvHumanDriven: "legacy", "CLAUDE_CODE_SESSION_ID": "cc-mcp-legacy"}
+	for k, v := range h.env {
+		env[k] = v
+	}
+	app := newApp(envOf(env), quietLogger(), dir, strings.NewReader(""))
+	ask, stop := driveRunMCP(t, app)
+	defer stop()
+	if body := ask("board", map[string]any{}); !strings.Contains(body, "이 MCP 는 이 창의 대화를 따라가지 못한다("+EnvHumanDriven+"=legacy") {
+		t.Errorf("첫 호출이 따라가기 없음의 까닭을 말하지 않는다:\n%s", body)
+	}
+	if body := ask("board", map[string]any{}); strings.Contains(body, "따라가지 못한다") {
+		t.Errorf("둘째 호출이 또 말한다:\n%s", body)
+	}
+}
+
+// ★ 운영 진입점이 비콘을 못 읽은 까닭도 넘긴다: 창 좌표는 지었는데 이 창의 비콘이 없으면 첫 호출이 그 까닭(여기서는 이 기기에 비콘 폴더가
+// 없다)을 한 번 말한다. mcp.go 에서 WithConversationMiss 를 빼면 이 시험이 빨개진다.
+func TestRunMCPSaysWhyItCannotReadTheBeacon(t *testing.T) {
+	ppid := os.Getppid()
+	if _, err := window.LaunchedOf(ppid); err != nil || ppid <= 1 {
+		t.Skipf("이 플랫폼 · 실행에서는 부모 프로세스의 시작 시각을 못 읽는다: %v", err)
+	}
+	h := newHarness(t)
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "cc-mcp-nobeacon")
+	t.Setenv("CLAUDE_PROJECT_DIR", dir)
+	t.Chdir(dir)
+	env := map[string]string{"CLAUDE_CODE_SESSION_ID": "cc-mcp-nobeacon"}
+	for k, v := range h.env {
+		env[k] = v
+	}
+	app := newApp(envOf(env), quietLogger(), dir, strings.NewReader(""))
+	ask, stop := driveRunMCP(t, app)
+	defer stop()
+	if body := ask("board", map[string]any{}); !strings.Contains(body, "따라가지 못한다(이 기기에 대화 비콘 폴더가 없다") {
+		t.Errorf("첫 호출이 비콘을 못 읽은 까닭을 말하지 않는다:\n%s", body)
 	}
 }

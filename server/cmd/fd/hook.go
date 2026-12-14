@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 	"github.com/kweiza/flightdeck/internal/window"
 )
 
@@ -866,15 +868,28 @@ func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
 	// (patchStateReq, wire.go) — 프로젝트 좌표가 요청에 없다. hookStop·beatFromHook 과
 	// 같은 이유로 이 쓰기는 a.proj.ID 를 안 읽는다.
 	//
-	// ★ 선점을 든 카드는 안 닫는다. 닫힌 카드는 보드에서 빠져 그 선점이 통째로 안 보이게 되고,
-	// 그러면 항목을 아무도 못 집는데 누가 잡았는지도 안 보인다. 레인 · 줄 행만 든 카드는 닫힌다(닫기 관문은 선점만 본다) -
-	// 그 행은 닫힌 카드에 남고 사람이 푼다(fd lane release).
+	// ★ **아무것도 안 든 카드만 닫는다**(선점 · 레인 · 줄 행 - 모든 프로젝트). 닫힌 카드는 보드 카드 목록에서 빠져 그 점유자가 안 보이게
+	// 되고, 그러면 항목 · 레인을 아무도 못 집는데 누가 잡았는지도 안 보인다(레인이면 뒤에 선 세션 전원이 fd lane wait 에서 선다). 셈과
+	// 닫기는 서버의 한 쓰기 잠금 안이다(CloseIdleSession - service.CloseIdle). 선점은 응답에 이미 있어 미리 거른다(쓰기 한 번을 아낀다).
+	//
+	// 옛 서버(그 경로가 없다)면 옛 닫기로 떨어진다 - 옛 서버의 닫기 관문(선점만)이 옛 거동 그대로다. 옛 서버에서 레인 · 줄 행만 든 카드는
+	// 닫히는 것이 그 판의 규율이었다.
 	if len(res.Claims) > 0 {
 		a.log.Info("session-end: 선점이 남아 있어 카드를 안 닫는다",
 			"session_id", clip(res.Session.ID, 64), "claims", len(res.Claims))
 		return
 	}
-	if _, cerr := a.CloseSession(ctx, res.Session.ID, "/clear"); cerr != nil {
+	_, old, cerr := a.CloseIdleSession(ctx, res.Session.ID, "/clear")
+	if old {
+		a.log.Info("session-end: 옛 서버라 비었을 때만 닫기가 없다 - 옛 닫기로 닫는다", "session_id", clip(res.Session.ID, 64))
+		_, cerr = a.CloseSession(ctx, res.Session.ID, "/clear")
+	}
+	var ae *APIError
+	switch {
+	case cerr == nil:
+	case errors.As(cerr, &ae) && (ae.Code == store.CodeSessionHoldsWork || ae.Code == store.CodeSessionHoldsClaims):
+		a.log.Info("session-end: 보유물이 남아 있어 카드를 안 닫는다", "session_id", clip(res.Session.ID, 64), "code", ae.Code)
+	default:
 		a.log.Warn("session-end: 카드를 못 닫았다",
 			"session_id", clip(res.Session.ID, 64), "error", cerr.Error())
 	}

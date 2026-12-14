@@ -145,6 +145,9 @@ func (e *ClaimHeldError) Guidance() string {
 	return "그 세션에 물어라 — 회수는 사람만 할 수 있고 사유가 필수다."
 }
 
+// CodeSessionHoldsClaims 는 선점을 든 카드를 닫으려 한 거절 코드다(409, SessionHoldsClaimsError).
+const CodeSessionHoldsClaims = "session_holds_claims"
+
 // SessionHoldsClaimsError 는 살아 있는 선점을 든 카드를 닫으려 한 것이다(409). 닫힌 카드는 ListLive 에서 빠져 그 선점이 보드에서
 // 사라진다 - 항목은 아무도 못 집는데 누가 잡았는지도 안 보인다. 선점을 먼저 반납(finish · pick leave)하거나 회수한 뒤 닫는다.
 type SessionHoldsClaimsError struct {

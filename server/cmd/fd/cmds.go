@@ -715,15 +715,15 @@ func (a *App) runClose(ctx context.Context, args []string, out io.Writer) int {
 	// "안 줬다"와 구분되지 않아 조용히 id 갈래로 흐른다 — LandExitCode 위 주석의 그 함정이다.
 	if set["session"] && set["cc-session"] {
 		fmt.Fprintln(out, "안 닫았다 — --session 과 --cc-session 은 함께 못 준다. 카드를 지목하는 축이 둘이면 어느 쪽이 닫혔는지 알 수 없다.")
-		fmt.Fprintln(out, "카드 id 를 안다면 --session 하나만 줘라 — 그 축은 /clear 를 건너 보존된다.")
+		fmt.Fprintln(out, "카드 id 를 안다면 --session 하나만 줘라 — 카드 id 는 바뀌지 않는다(cc 는 대화마다 다르다).")
 		return 2
 	}
 
 	// ★ **카드 id 가 오면 좌표를 아예 안 푼다.** 아래 cc 갈래는 (machine, worktree, cc)
-	// 셋을 이 프로세스에서 풀어 카드를 찾는데, 그 셋 중 cc 는 rekey 로 갈린다 —
-	// `/clear` 뒤에 배너가 인쇄한 cc 는 어떤 카드도 갖지 않은 값이고, 사람이 그 값으로
-	// 할 수 있는 일은 하나도 없었다. id 는 그 전환을 건너 보존되므로 그 축으로 지목하면
-	// 세 입구가 갈려도 같은 카드를 가리킨다.
+	// 셋을 이 프로세스에서 풀어 카드를 찾는데, 그 셋 중 cc 는 입구마다 다르게 풀릴 수 있다 —
+	// 이 프로세스의 환경 cc 는 /clear 를 넘어 처음 대화의 값으로 남을 수 있고(옛 판에서는 rekey 로
+	// 카드의 cc 가 바뀌기도 했다), 그 값으로 지목하면 엉뚱한 카드가 열리거나 없는 카드를 묻는다.
+	// 카드 id 는 바뀌지 않으므로 그 축으로 지목하면 세 입구가 갈려도 같은 카드를 가리킨다.
 	if id := strings.TrimSpace(*card); id != "" {
 		sess, claims, err := a.SessionByID(ctx, id)
 		if err != nil {

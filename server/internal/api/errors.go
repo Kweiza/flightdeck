@@ -414,9 +414,21 @@ func ClassifyError(err error) Classified {
 	if errors.As(err, &holds) {
 		return Classified{
 			Status:   http.StatusConflict,
-			Code:     "session_holds_claims",
+			Code:     store.CodeSessionHoldsClaims,
 			Message:  holds.Error(),
 			Guidance: "선점을 먼저 풀어라 - 그 세션이면 fd finish <항목> 이나 fd pick --leave \"사유\", 남의 세션이면 사유를 달아 회수(fd claim release --item <항목> --reason \"…\")한 뒤 닫아라.",
+		}
+	}
+
+	// 레인 · 줄 행을 든 카드를 비었을 때만 닫기로 닫으려 했다(service.CloseIdle - 잠금 안 보유물 셈). 아무것도 쓰기 전의 거절이고 카드는 열린 채
+	// 점유자로 보인다 - 보유물을 풀면 같은 요청이 선다(notReadyCodes).
+	var idleWork *store.SessionHoldsWorkError
+	if errors.As(err, &idleWork) {
+		return Classified{
+			Status:   http.StatusConflict,
+			Code:     store.CodeSessionHoldsWork,
+			Message:  idleWork.Error(),
+			Guidance: "이 카드는 레인 · 랜딩 줄을 든 채라 열어 둔다 - 그 세션이 land 를 끝내거나(land result) 사람이 fd lane release --row <행> --reason \"…\" 로 푼 뒤에 닫힌다.",
 		}
 	}
 
@@ -428,7 +440,7 @@ func ClassifyError(err error) Classified {
 			Status:   http.StatusConflict,
 			Code:     store.CodeRekeyHoldsWork,
 			Message:  holdsWork.Error(),
-			Guidance: "/clear 뒤의 새 대화는 새 카드로 연다 - 옛 카드의 선점 · 레인 · 줄 행은 옛 카드에 남는다(사람 회수 · fd lane release 로 푼다).",
+			Guidance: "/clear 뒤의 새 대화는 새 카드로 연다 - 옛 카드의 선점 · 레인 · 줄 행은 옛 카드에 남는다. 풀려면 선점은 사유를 달아 회수(fd claim release --item <항목> --reason \"…\"), 레인 · 줄 행은 fd lane release.",
 		}
 	}
 

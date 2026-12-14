@@ -1,5 +1,10 @@
 package mcpsrv
 
+import (
+	"slices"
+	"strings"
+)
+
 // 같은 워크트리에 cc 가 다른 카드가 여러 장 — **합치지 않는다. 여기는 그 사실과 정리할 명령을 말한다.**
 //
 // ★ 밑에 깔린 사실은 실측이고 지금도 참이다(2026-08-04, drift_test.go 머리에 방법과 값이 있다):
@@ -16,7 +21,9 @@ package mcpsrv
 //  1. **이 창의 앞 대화** — 선점을 든 채 남은 카드(SessionEnd 가 선점 든 카드는 안 닫는다)이거나, 아직 닫히지 않은 카드.
 //  2. **같은 워크트리에 열린 다른 창** — 다른 claude 프로세스의 대화다.
 //
-// 어느 쪽도 합쳐지지 않고 합쳐지면 안 된다. 이 계층은 둘을 못 가른다 - 그래서 문구가 두 갈래를 그대로 말하고 사람이 가른다(RenderDrift).
+// 어느 쪽도 합쳐지지 않고 합쳐지면 안 된다. **이 프로세스가 대화를 따라 떠나 온 카드**(Server.prior)는 1 이 확실하다 - 그것은 쌍둥이에서
+// 빼 ⚠ 없는 한 줄로 따로 말한다(SplitPrior · RenderPriorCards): /clear 뒤 선점을 든 채 남은 앞 카드는 설계상 정상이고, 닫기는 선점이
+// 있으면 거절되므로 `fd close` 를 권하지 않는다. 나머지는 이 계층이 둘을 못 가른다 - 문구가 두 갈래를 그대로 말하고 사람이 가른다(RenderDrift).
 // 기준점은 이 프로세스가 관측한 정체가 아니라 **실제로 연 카드**다(DriftedTwins) — 대화를 따라가면 그 둘은 정상적으로 갈린다.
 
 // LiveIdentity 는 살아 있는 세션 하나의 좌표다. 표류 판정에 필요한 것만 담는다.
@@ -25,12 +32,14 @@ type LiveIdentity struct {
 	MachineID   string
 	Worktree    string
 	CCSessionID string
+	Claims      []string // 그 카드가 쥔 선점 항목 id(보드 응답의 것 - 표시 전용)
 }
 
 // CoordinateTwin 은 나와 **같은 (machine, worktree)** 인데 cc 가 갈린 세션이다.
 type CoordinateTwin struct {
 	SessionID   string
 	CCSessionID string
+	Claims      []string
 }
 
 // DriftedTwins 는 표류한 쌍둥이를 찾는다. 순수 함수다.
@@ -65,7 +74,7 @@ func DriftedTwins(mine LiveIdentity, live []LiveIdentity) []CoordinateTwin {
 		if l.MachineID != mine.MachineID || l.Worktree != mine.Worktree {
 			continue
 		}
-		out = append(out, CoordinateTwin{SessionID: l.SessionID, CCSessionID: l.CCSessionID})
+		out = append(out, CoordinateTwin{SessionID: l.SessionID, CCSessionID: l.CCSessionID, Claims: l.Claims})
 	}
 	return out
 }
@@ -115,6 +124,59 @@ func RenderDrift(twins []CoordinateTwin, mineID, mineCC string) string {
 		// 살아 있는 다른 창이 보드에서 사라진다. 선점을 든 앞 대화의 카드는 닫기가 거절된다(선점을 먼저 푼다).
 		"  닫기 전에 어느 쪽인지 가려라 — 살아 있는 다른 창을 닫으면 그 창이 보드에서 사라지고, 선점을 든 카드는 선점을 먼저 풀어야 닫힌다."
 	return s
+}
+
+// SplitPrior 는 쌍둥이를 이 프로세스가 앞서 열었다가 대화를 따라 떠나 온 카드(prior 에 있는 id)와 나머지로 가른다. 순수 함수다. 순서는
+// 받은 순서 그대로다.
+func SplitPrior(twins []CoordinateTwin, prior []string) (mine, others []CoordinateTwin) {
+	for _, t := range twins {
+		if slices.Contains(prior, t.SessionID) {
+			mine = append(mine, t)
+		} else {
+			others = append(others, t)
+		}
+	}
+	return mine, others
+}
+
+// priorClaimLimit 는 앞 대화 카드 줄이 이름까지 적는 선점 수다(수는 전부 센다). 고정분이라 짧게 둔다(driftTwinLimit 와 같은 까닭).
+const priorClaimLimit = 3
+
+// RenderPriorCards 는 이 창의 앞 대화 카드들의 줄이다(없으면 빈 글). 순수 함수다.
+//
+// ★ ⚠ 를 달지 않는다 - 결함이 아니라 /clear 뒤의 정상 상태다. `fd close` 도 권하지 않는다 - 선점을 든 카드는 닫기가 거절되고, 선점이 없는
+// 카드는 SessionEnd(clear)가 닫는다(그 뒤의 보드에는 안 보인다). 앞 대화의 선점을 푸는 길(사유를 단 회수)은 틀 명령으로만 싣는다 - 붙여
+// 넣어도 자리표시(<항목>)에서 멈춘다.
+func RenderPriorCards(prior []CoordinateTwin) string {
+	if len(prior) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, t := range prior {
+		if i >= driftTwinLimit {
+			b.WriteString("  앞 대화 카드 " + itoa(len(prior)-driftTwinLimit) + "장 더\n")
+			break
+		}
+		b.WriteString("이 창의 앞 대화(/clear · 재개 전) 카드: " + clip(t.SessionID, 64))
+		switch n := len(t.Claims); {
+		case n == 0:
+			b.WriteString(" - 든 선점 없음\n")
+		default:
+			ids := t.Claims
+			if n > priorClaimLimit {
+				ids = ids[:priorClaimLimit]
+			}
+			b.WriteString(" - 선점 " + itoa(n) + "건(" + clip(strings.Join(ids, ", "), 200))
+			if n > priorClaimLimit {
+				b.WriteString(" 외")
+			}
+			b.WriteString(")은 그 카드에 남았다\n")
+		}
+	}
+	if slices.ContainsFunc(prior, func(t CoordinateTwin) bool { return len(t.Claims) > 0 }) {
+		b.WriteString("  앞 대화의 선점은 이 대화의 것이 아니다 - 이어서 하려면 사유를 달아 회수한다: fd claim release --item <항목> --reason \"…\"\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // itoa 는 작은 수 하나를 적는다. strconv 를 위해 import 를 늘리지 않는다.

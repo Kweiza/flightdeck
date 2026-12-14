@@ -509,6 +509,9 @@ var knownCliDoWrites = map[string]cliDoException{
 	"CloseSession": {"Client.Write 의 정책표(JudgeOffline·IdempotencyStable)가 이 명령을 몰라 거절한다. 이유가 하나 더 있다 — " +
 		"닫기는 **지금의 사실**이지 나중에 재생할 사실이 아니다(app.go 의 CloseSession 주석). " +
 		"오프라인 큐에 쌓아 두면 그 사이 되살아나 일하고 있는 세션을 나중에 다시 죽인다."},
+	"CloseIdleSession": {"CloseSession 과 같은 까닭이다 - 비었을 때만 닫기는 /clear 로 끝난 대화의 SessionEnd 훅이 **지금의 사실**로 한 번 부른다. " +
+		"오프라인 큐에 쌓아 재생하면 그 사이 레인 · 줄 행을 든 카드를 나중에 닫으려 들고(서버가 거절하지만 쓸모없는 재생이다), 정책표(JudgeOffline · " +
+		"IdempotencyStable)는 이 명령을 몰라 거절한다. 옛 서버(404)면 부르는 쪽이 CloseSession 으로 떨어진다."},
 	"runAdminBootstrap": {"응답이 비밀(일회용 로그인 코드)이라 서버가 이 경로를 멱등 표에 안 넣는다(api.JudgeSecretResponse) - " +
 		"Client.Write 의 멱등 키는 아무 뜻이 없고, 오프라인 큐에 쌓으면 재생 때 코드가 아무도 안 보는 응답으로 사라진다. " +
 		"부트스트랩은 사람이 한 번 손으로 부르는 일이라 미도달이면 그 자리에서 실패를 보이는 것이 맞다. " +
