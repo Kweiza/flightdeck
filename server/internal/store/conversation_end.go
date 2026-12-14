@@ -1,0 +1,216 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/judge"
+)
+
+// 대화의 끝 관측(증분 046 의 conversation_end)이다 - 끝 보고를 적는 자리(ReportEnd)와 쥔 대화의 끝 · 창 후계를 계측용으로 읽는 자리
+// (HolderEndFacts)가 이 파일 하나다. 표 뜻은 046_conversation_window.sql 이 정본이다.
+//
+// ★ 끝은 표시 · 계측 전용이다. 이 파일은 방문을 닫지 않고(left_seq 를 안 쓴다) 넘겨받기 재료(TakeFacts)에 아무것도 더하지 않는다 - 끝 표지가
+//   있어도 없어도 넘겨받기 · 회수 판정은 같다(judge.TakeVerdict 는 끝을 모른다).
+// ★ 범위는 서버가 인증한 기기 토큰의 기계 하나다. 보고가 댄 창 · 증표 · 방문 · 대화는 그 기계 안의 좌표일 뿐이고, 증표로 그 창을 증명하고
+//   그 방문이 그 창 · 그 대화의 것일 때만 받는다 - 다른 기기 · 다른 창 · 다른 대화의 방문을 끝으로 적지 못한다.
+
+// ErrConversationUnknown 은 끝 보고가 가리킨 창 · 방문을 그 기계에서 증명하지 못했다는 거절이다(창 행 없음 · 폐기 · 증표 틀림 · 방문 없음 ·
+// 그 방문이 그 창이나 그 대화의 것이 아님). 「없음」과 「남의 것」을 가르지 않는 한 오류다(404). 아무것도 안 쓴다.
+var ErrConversationUnknown = errors.New("그 창 · 방문을 이 기기에서 증명하지 못했다")
+
+// EndReport 는 끝 보고 하나다: 대화 CC 가 창 Window(증표 Window.Cred 로 증명)의 방문 Visit 에서 How 갈래로 끝났다. Visit 이 0 이면 기기의
+// 증표 파일에 그 대화의 방문이 없었다(표지 없이 계측만). Reason 은 종료 사유(표시 · 계측 - 비면 없음).
+type EndReport struct {
+	CC     string
+	Window LaunchWindow
+	Visit  int64
+	How    string
+	Reason string
+}
+
+// EndResult 는 끝 보고를 적은 결과다. Marked 는 끝 표지를 새로 적었다, Duplicate 는 같은 (기계, 방문, 갈래) 표지가 이미 있었다, Stale 은 그
+// 방문이 그 대화의 최신 방문이 아니라(같은 대화가 다시 열린 뒤 도착한 앞 방문의 보고) 표지 없이 계측만 남겼다, NoVisit 은 방문 번호 없이 와
+// 계측만 남겼다.
+type EndResult struct {
+	Marked, Duplicate, Stale, NoVisit bool
+}
+
+// 끝 관측 문장이다. 모두 색인을 탄다(conversation_end 기본 열쇠 · conversation_visit 기본 열쇠 · conversation_visit_by_cc · session_by_conversation ·
+// claim_live_by_session) - 전역 쓰기 잠금 안의 질의다(TestWindowQueriesUseIndexes).
+const (
+	visitByKeyQuery = `SELECT ` + visitCols + ` FROM conversation_visit WHERE machine_id = ? AND entered_seq = ?`
+	visitEndsQuery  = `SELECT how, seq, ended_at FROM conversation_end WHERE machine_id = ? AND entered_seq = ? ORDER BY seq`
+	insertEndSQL    = `INSERT INTO conversation_end(machine_id, entered_seq, how, reason, seq, ended_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (machine_id, entered_seq, how) DO NOTHING`
+	// conversationHeldQuery 는 기계의 대화 하나의 카드들이 쥔 살아 있는 선점 수다(끝날 때 선점을 든 방문의 계측).
+	conversationHeldQuery = `SELECT count(*) FROM session s JOIN claim c ON c.session_id = s.id AND c.released_at IS NULL
+		WHERE s.machine_id = ? AND s.cc_session_id = ?`
+	// elsewhereEndedQuery 는 대화의 최신 방문(순번 ?) 말고 열린 방문의 수와, 그 가운데 끝 표지가 있는 수다(넘겨받기 holder_open_elsewhere
+	// 거절의 계측 - 끝 보고가 방문을 닫았다면 섰을 넘겨받기).
+	elsewhereEndedQuery = `SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM conversation_end e
+		WHERE e.machine_id = v.machine_id AND e.entered_seq = v.entered_seq))
+		FROM conversation_visit v WHERE v.machine_id = ? AND v.cc_session_id = ? AND v.entered_seq <> ? AND v.left_seq IS NULL`
+)
+
+// ReportEnd 는 이 Tx 주체(다시 잰 기기 토큰)의 기기에서 온 끝 보고 r 을 적는다:
+//
+//   - 주체가 기기 토큰이 아니거나 창을 증명하지 못하면(행 없음 · 폐기 · 증표 틀림) ErrConversationUnknown - 쓰기 0.
+//   - 방문 번호가 없으면 표지 없이 계측 사건 하나(conversation.ended{no_visit}).
+//   - 그 방문이 없거나 그 창 · 그 대화의 것이 아니면 ErrConversationUnknown - 쓰기 0.
+//   - 그 방문이 그 대화의 최신 방문이 아니면 표지 없이 계측 사건 하나(conversation.ended{stale}) - 늦게 온 앞 방문의 끝이 살아 있는 다음 방문을
+//     끝으로 보이지 못한다.
+//   - 그 밖은 끝 표지(기계, 방문, 갈래) 한 행을 ON CONFLICT DO NOTHING 으로 적고, 새로 적었을 때만 같은 Tx 사건 conversation.ended 하나.
+//
+// 사건은 모두 업무 Tx 안 INSERT 라(insertCommittedEvent) 표지와 함께 커밋되거나 함께 사라진다. 방문을 닫지 않는다.
+func (t *Tx) ReportEnd(r EndReport, at time.Time) (EndResult, error) {
+	at = atStamp(at)
+	oa, err := t.ownerAuth(at)
+	if err != nil {
+		return EndResult{}, err
+	}
+	machine := oa.Machine
+	if machine == "" {
+		return EndResult{}, ErrConversationUnknown
+	}
+	switch proof, err := t.proveWindow(machine, r.Window); {
+	case err != nil:
+		return EndResult{}, err
+	case proof != judge.WindowProven:
+		return EndResult{}, ErrConversationUnknown
+	}
+	event := map[string]any{"machine": machine, "how": r.How, "visit": r.Visit}
+	if r.Reason != "" {
+		event["reason"] = r.Reason
+	}
+	if r.Visit <= 0 {
+		event["no_visit"] = true
+		return EndResult{NoVisit: true}, t.insertCommittedEvent("conversation.ended", event)
+	}
+	v, err := visitRow(t, visitByKeyQuery, "끝 보고의 방문", machine, r.Visit)
+	if err != nil {
+		return EndResult{}, err
+	}
+	if v == nil || v.Window != r.Window.Window || v.CC != r.CC {
+		return EndResult{}, ErrConversationUnknown
+	}
+	latest, err := t.latestVisit(machine, r.CC)
+	if err != nil {
+		return EndResult{}, err
+	}
+	if latest == nil || latest.Seq != v.Seq {
+		event["stale"] = true
+		return EndResult{Stale: true}, t.insertCommittedEvent("conversation.ended", event)
+	}
+	n, err := t.clockNext()
+	if err != nil {
+		return EndResult{}, err
+	}
+	res, err := t.tx.ExecContext(t.ctx, insertEndSQL, machine, v.Seq, r.How, nullStr(r.Reason), n, fmtTime(at))
+	if err != nil {
+		return EndResult{}, fmt.Errorf("끝 표지 기록 실패: %w", err)
+	}
+	if k, err := res.RowsAffected(); err != nil {
+		return EndResult{}, fmt.Errorf("끝 표지 기록 결과 읽기 실패: %w", err)
+	} else if k == 0 {
+		return EndResult{Duplicate: true}, nil
+	}
+	var held int
+	if err := t.tx.QueryRowContext(t.ctx, conversationHeldQuery, machine, r.CC).Scan(&held); err != nil {
+		return EndResult{}, fmt.Errorf("끝난 대화의 선점 셈 실패: %w", err)
+	}
+	event["held"] = held
+	return EndResult{Marked: true}, t.insertCommittedEvent("conversation.ended", event)
+}
+
+// HolderEndFacts 는 카드 holder 의 대화(그 카드 행의 기계 · 지금 cc)의 끝 관측과 창 후계 재료다 - 계측 전용(사람 회수의 claim.reclaim payload ·
+// 넘겨받기 거절의 item.claim.fail). 판정 재료가 아니다(넘겨받기 · 회수는 이것을 안 읽는다).
+type HolderEndFacts struct {
+	// Latest 는 그 대화의 최신 방문(없으면 nil - 창 기록 없음), LeftAt 은 그 방문이 닫혔을 때의 떠남 시각, Marks 는 그 방문의 끝 표지다.
+	Latest *judge.Visit
+	LeftAt time.Time
+	Marks  []judge.VisitEnd
+	// Successor 는 Latest 의 창의 지금 열린 방문을 요청 쪽으로 세운 넘겨받기 재료다(judge.WindowSuccessor). nil 이면 모름(최신 방문이 없거나
+	// 창을 증명 못 한 띄움이다).
+	Successor *judge.TakeFacts
+	// ElsewhereOpen 은 최신 방문 말고 열린 방문의 수, ElsewhereEnded 는 그 가운데 끝 표지가 있는 수다.
+	ElsewhereOpen, ElsewhereEnded int
+}
+
+// HolderEndFacts 는 카드 holder 의 HolderEndFacts 를 이 Tx 에서 읽는다. 기계는 카드 행의 것이다(사람 회수의 주체는 기기가 아닐 수 있다 - 카드
+// 행의 기계는 그 카드를 연 기기 토큰이 정한 서버 값이다). 카드가 없거나 대화가 없으면 영값(모름)이다. 읽기만 한다.
+func (t *Tx) HolderEndFacts(holder string) (HolderEndFacts, error) {
+	var out HolderEndFacts
+	conv, ok, err := t.sessionConversation(holder)
+	if err != nil || !ok || conv.Machine == "" || conv.CC == "" {
+		return out, err
+	}
+	machine, cc := conv.Machine, conv.CC
+	if out.Latest, err = t.latestVisit(machine, cc); err != nil || out.Latest == nil {
+		return out, err
+	}
+	hv := out.Latest
+	if out.Marks, err = t.visitEnds(machine, hv.Seq); err != nil {
+		return out, err
+	}
+	if !hv.Open() {
+		var left sql.NullString
+		if err := t.tx.QueryRowContext(t.ctx, `SELECT left_at FROM conversation_visit WHERE machine_id = ? AND entered_seq = ?`,
+			machine, hv.Seq).Scan(&left); err != nil {
+			return out, fmt.Errorf("방문 떠남 시각 읽기 실패: %w", err)
+		}
+		if left.Valid {
+			out.LeftAt, _ = parseTime(left.String)
+		}
+	}
+	if err := t.tx.QueryRowContext(t.ctx, elsewhereEndedQuery, machine, cc, hv.Seq).Scan(&out.ElsewhereOpen, &out.ElsewhereEnded); err != nil {
+		return out, fmt.Errorf("다른 곳에 열린 방문의 끝 읽기 실패: %w", err)
+	}
+	if hv.Window == "" {
+		return out, nil
+	}
+	out.Successor, err = t.successorFacts(machine, hv, out.ElsewhereOpen > 0)
+	return out, err
+}
+
+// successorFacts 는 대화의 최신 방문 hv 의 창에 지금 열린 방문을 요청 쪽으로 세운 넘겨받기 재료다. 요청 쪽 증명(증표)은 그 창이 폐기 안
+// 됐다는 것으로 대신한다(그 창의 지금 방문은 제 증표를 가졌다). 열린 방문이 없으면 Current 가 nil 이라 판정이 거절한다.
+func (t *Tx) successorFacts(machine string, hv *judge.Visit, openElsewhere bool) (*judge.TakeFacts, error) {
+	credSHA, found, err := t.windowCred(machine, hv.Window)
+	if err != nil || !found {
+		return nil, err
+	}
+	f := &judge.TakeFacts{RequesterOwned: true, HolderOwned: true, Window: judge.WindowRevoked, WindowID: hv.Window,
+		HolderCC: hv.CC, HolderLatest: hv, HolderOpenElsewhere: openElsewhere}
+	if !credSHA.Valid {
+		return f, nil
+	}
+	f.Window = judge.WindowProven
+	cur, err := t.openVisit(machine, hv.Window)
+	if err != nil || cur == nil {
+		return f, err
+	}
+	f.Current, f.RequesterCC, f.RequestVisit = cur, cur.CC, cur.Seq
+	if f.RequesterLatest, err = t.latestVisit(machine, cur.CC); err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+// visitEnds 는 기계 machine 의 방문 seq 의 끝 표지다(순번 순).
+func (t *Tx) visitEnds(machine string, seq int64) ([]judge.VisitEnd, error) {
+	var out []judge.VisitEnd
+	err := eachRow(t.ctx, t.tx, visitEndsQuery, []any{machine, seq}, "방문의 끝 표지", func(r *rowSet) error {
+		var e judge.VisitEnd
+		var at string
+		if err := r.Scan(&e.How, &e.Seq, &at); err != nil {
+			return err
+		}
+		e.At, _ = parseTime(at)
+		out = append(out, e)
+		return nil
+	})
+	return out, err
+}

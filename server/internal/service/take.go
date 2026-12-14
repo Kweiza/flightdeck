@@ -61,6 +61,9 @@ const takeReleaseReason = "take: 같은 창의 다음 방문이 넘겨받았다"
 // TakeRefusedError 는 넘겨받기 거절이다(409). Why 는 judge 의 사유 코드(nothing_to_take 포함)다. 아무것도 쓰기 전이다(Tx 가 되감긴다).
 type TakeRefusedError struct {
 	Why, Project, Item string
+	// end 는 쥔 쪽 판정(judge.TakeVerdict)에서 거절됐을 때 그 순간 쥔 대화의 끝 관측이다(계측 전용 - item.claim.fail 의 holder_end ·
+	// holder_elsewhere_*, 응답에는 안 싣는다). 요청 쪽 · 빈 항목 거절이면 nil 이다(쥔 대화를 보기 전이다).
+	end *holderEndObs
 }
 
 // Code 는 409 의 코드다(nothing_to_take 는 따로).
@@ -164,7 +167,7 @@ func (s *Service) Take(ctx context.Context, in TakeInput) (PickResult, error) {
 			about := failAbout{Item: in.ItemID, Take: true}
 			var refused *TakeRefusedError
 			if errors.As(err, &refused) {
-				about.Why = refused.Why
+				about.Why, about.HolderEnd = refused.Why, refused.end
 			}
 			s.logFail(ctx, "item.claim", in.Project, in.SessionID, err, about)
 		}
@@ -227,7 +230,12 @@ func (s *Service) takeUnderLock(ctx context.Context, t *store.Tx, in TakeInput, 
 		return err
 	}
 	if ok, why := judge.TakeVerdict(f); !ok {
-		return takeRefused(why, in)
+		// 거절 계측에 그 순간 쥔 대화의 끝 관측을 싣는다(판정은 이미 끝났다 - 끝은 판정 재료가 아니다).
+		obs, err := holderEndOf(t, holder, now)
+		if err != nil {
+			return err
+		}
+		return &TakeRefusedError{Why: why, Project: in.Project, Item: in.ItemID, end: &obs}
 	}
 	// D. 회수 인가 - 사람 회수와 같은 함수(대체가 아니라 더한 관문이다).
 	if err := s.authorizeReclaimTx(ctx, t, req.who, holder, "claim take"); err != nil {

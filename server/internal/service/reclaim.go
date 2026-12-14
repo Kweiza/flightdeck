@@ -198,6 +198,15 @@ func (s *Service) Reclaim(ctx context.Context, in ReclaimInput) (TxOutcome[Claim
 				return err
 			}
 			w := reclaimWrite{Project: project, Item: itemID, Holder: holder, Reason: reason, Who: who, Claimed: claimed}
+			// 계측(2주 뒤 넘겨받기 자격을 다시 정할 재료): 그 순간 쥔 대화의 끝 관측 · 그 창에 넘겨받을 수 있는 다음 방문이 있었나. 판정에는
+			// 안 쓴다(회수는 이미 인가됐다).
+			if holder != "" {
+				obs, err := holderEndOf(t, holder, now)
+				if err != nil {
+					return err
+				}
+				w.Measure = obs.reclaimPayload()
+			}
 			reserveReclaim(t, w)
 			if lerr != nil {
 				return lerr
@@ -243,6 +252,8 @@ type reclaimWrite struct {
 	Now                           time.Time
 	// Take 는 넘겨받기(pick --take)의 근거다 - nil 이면 사람의 회수다. 판단 제목 · 본문이 이것으로 갈린다(reclaimBody).
 	Take *takeEvidence
+	// Measure 는 사람 회수의 시도 사건(reserveReclaim)에 더할 계측 칸이다(holderEndObs.reclaimPayload - 비면 없음).
+	Measure map[string]any
 }
 
 // takeEvidence 는 넘겨받기 판단 본문의 근거다: 넘겨받은 카드, 쥔 대화의 최신 방문 · 넘겨받은 창의 지금 방문 순번, 쥔 대화의 그 창 떠남 ·
@@ -258,9 +269,11 @@ type takeEvidence struct {
 // holder 는 트랜잭션 안 정체다: 살아 있는 선점이 없으면 **빈 값** — 반납된 옛 점유자를 실으면 실패 시도가 옛 세션의 것으로 읽힌다.
 // 회수(Reclaim)와 넘기기(Handoff)가 같이 부른다.
 func reserveReclaim(t *store.Tx, w reclaimWrite) {
-	t.LogEvent("claim.reclaim", w.Project, "", store.ActorPayload(w.Who, w.Claimed, map[string]any{
-		"item": w.Item, "holder": clip(w.Holder, 64), "bytes": len(w.Reason),
-	}))
+	payload := map[string]any{"item": w.Item, "holder": clip(w.Holder, 64), "bytes": len(w.Reason)}
+	for k, v := range w.Measure {
+		payload[k] = v
+	}
+	t.LogEvent("claim.reclaim", w.Project, "", store.ActorPayload(w.Who, w.Claimed, payload))
 }
 
 // reclaimTx 는 선점 회수의 쓰기다: 강제 반납과 「선점 회수」 판단(kind decision) 한 줄. 회수(Reclaim)와 넘기기(Handoff - 쥔 카드를 넘기며

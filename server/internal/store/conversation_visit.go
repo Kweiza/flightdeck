@@ -534,17 +534,28 @@ func (t *Tx) proveWindow(machine string, w LaunchWindow) (judge.WindowProof, err
 	if !judge.WindowIDShape.MatchString(w.Window) {
 		return judge.WindowUnknown, nil
 	}
-	var credSHA sql.NullString
-	switch err := t.tx.QueryRowContext(t.ctx, `SELECT cred_sha FROM conversation_window WHERE machine_id = ? AND window_id = ?`,
-		machine, w.Window).Scan(&credSHA); {
-	case errors.Is(err, sql.ErrNoRows):
-		return judge.WindowUnknown, nil
+	credSHA, found, err := t.windowCred(machine, w.Window)
+	switch {
 	case err != nil:
-		return 0, fmt.Errorf("창 행 읽기 실패: %w", err)
+		return 0, err
+	case !found:
+		return judge.WindowUnknown, nil
 	case !credSHA.Valid:
 		return judge.WindowRevoked, nil
 	case !credMatches(credSHA.String, w.Cred):
 		return judge.WindowMismatch, nil
 	}
 	return judge.WindowProven, nil
+}
+
+// windowCred 는 기계 machine 의 창 window 행의 증표 지문이다(found 가 거짓이면 행이 없다, 지문이 NULL 이면 폐기된 창이다).
+func (t *Tx) windowCred(machine, window string) (sha sql.NullString, found bool, err error) {
+	switch err := t.tx.QueryRowContext(t.ctx, `SELECT cred_sha FROM conversation_window WHERE machine_id = ? AND window_id = ?`,
+		machine, window).Scan(&sha); {
+	case errors.Is(err, sql.ErrNoRows):
+		return sha, false, nil
+	case err != nil:
+		return sha, false, fmt.Errorf("창 행 읽기 실패: %w", err)
+	}
+	return sha, true, nil
 }

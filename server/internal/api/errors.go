@@ -268,6 +268,12 @@ func ClassifyError(err error) Classified {
 		return Classified{Status: markRefused.Status, Code: markRefused.Code, Message: markRefused.Error(), Guidance: markRefused.Guidance}
 	}
 
+	// 끝 보고의 거절(service.ConversationEnded - 400 꼴 · 403 기기 토큰 아님 · 404 그 기기에서 증명 못 한 창 · 방문). 늘 쓰기 0 이다.
+	var convEnd *service.ConversationEndError
+	if errors.As(err, &convEnd) {
+		return Classified{Status: convEnd.Status, Code: convEnd.Code, Message: convEnd.Error(), Guidance: convEnd.Guidance}
+	}
+
 	var delivery *service.DeliveryRefusedError
 	if errors.As(err, &delivery) {
 		return Classified{Status: delivery.Status, Code: delivery.Code, Message: delivery.Error(), Guidance: delivery.Guidance}

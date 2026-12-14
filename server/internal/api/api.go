@@ -450,6 +450,8 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/v1/sessions/{id}/rekey", s.handleRekey)
 	// 훅 전용 — /clear 로 끝난 대화의 카드를 아무것도 안 들었을 때만 닫는다(service.CloseIdle).
 	mux.HandleFunc("POST /api/v1/sessions/{id}/close-idle", s.handleCloseIdle)
+	// 훅 · fd agent 전용 — 기기가 본 대화(방문)의 끝을 적는다(표시 · 계측 전용 - 방문 · 선점 · 넘겨받기 자격을 안 바꾼다). 기기 토큰만.
+	mux.HandleFunc("POST /api/v1/conversations/ended", s.handleConversationEnded)
 	// 처방은 턴마다 돈다. **세션 카드 파생을 안 도는 표면이다** — /notices 와 같은 이유(설계 §6).
 	mux.HandleFunc("POST /api/v1/sessions/{id}/prescriptions", s.handlePrescriptions)
 	// 수신함: 그 프로젝트의 내 알림(view=notifications 하나 - 계약은 handlers_inbox.go 머리말). 알림 표면이라 계정 기기 토큰만.

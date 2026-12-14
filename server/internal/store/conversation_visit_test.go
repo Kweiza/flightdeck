@@ -412,7 +412,9 @@ func TestWindowQueriesUseIndexes(t *testing.T) {
 	pgExec(t, s, `INSERT INTO item(project, id, title, body, created_at) SELECT 'p', 'i' || i, 't', 'b', `+ts+` FROM generate_series(1, 20000) AS i`)
 	pgExec(t, s, `INSERT INTO claim(project, item_id, session_id, at, released_at) SELECT 'p', 'i' || i, 's' || (i % 200 + 1), `+ts+`, `+ts+`
 		FROM generate_series(1, 20000) AS i`)
-	for _, tb := range []string{"conversation_window", "conversation_visit", "claim"} {
+	pgExec(t, s, `INSERT INTO conversation_end(machine_id, entered_seq, how, seq, ended_at)
+		SELECT 'm-a', i, 'session_end', i + 300000, `+ts+` FROM generate_series(1, 5000) AS i`)
+	for _, tb := range []string{"conversation_window", "conversation_visit", "conversation_end", "claim"} {
 		pgExec(t, s, `ANALYZE `+tb)
 	}
 	c, err := s.db.raw.Conn(ctx)
@@ -442,6 +444,11 @@ func TestWindowQueriesUseIndexes(t *testing.T) {
 		{"기계가 아는 대화", conversationOnMachineQuery, `('m-a', 'cc-1', 'm-a', 'cc-1', 'm-a', 'cc-1')`, "session", "session_by_conversation"},
 		{"카드의 살아 있는 선점", cardClaimsQuery, `('s1')`, "claim", "claim_live_by_session"},
 		{"다른 창에 열린 방문", openElsewhereQuery, `('m-a', 'cc-1', 1)`, "conversation_visit", "conversation_visit_by_cc"},
+		{"끝 보고의 방문", visitByKeyQuery, `('m-a', 1)`, "conversation_visit", "conversation_visit_pkey"},
+		{"방문의 끝 표지", visitEndsQuery, `('m-a', 1)`, "conversation_end", "conversation_end_pkey"},
+		{"끝난 대화의 선점", conversationHeldQuery, `('m-a', 'cc-1')`, "session", "session_by_conversation"},
+		{"끝난 대화의 카드 선점", conversationHeldQuery, `('m-a', 'cc-1')`, "claim", "claim_live_by_session"},
+		{"다른 곳에 열린 방문의 끝", elsewhereEndedQuery, `('m-a', 'cc-1', 1)`, "conversation_visit", "conversation_visit_by_cc"},
 		{"정리할 창의 대화", windowConversationsQuery, `('m-a', 'w0000000000000001', '2026-01-01T00:00:00.000000Z')`, "conversation_visit",
 			"conversation_visit_by_window"},
 	} {

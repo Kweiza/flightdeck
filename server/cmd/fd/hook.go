@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
@@ -866,6 +867,9 @@ func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
 	turn := a.receiverTurn(p)
 	defer turn.close()
 	a.registerReceiver(ctx, turn, regEventEnd, "", nil)
+	// 이 창의 방문이 끝났다는 관측을 서버에 알린다(사유 무관 - 표시 · 계측 전용, conv_end.go). 대화는 페이로드의 session_id 뿐이다(환경
+	// 변수는 /clear 를 넘어 처음 대화로 남을 수 있다 - beaconCC).
+	a.reportConversationEnd(ctx, a.harnessWindow(), beaconCC(p), judge.EndSessionEnd, p.Reason)
 	if p.Reason != "clear" {
 		a.log.Debug("session-end: clear 가 아니라 카드는 안 닫는다", "reason", clip(p.Reason, 40))
 		return

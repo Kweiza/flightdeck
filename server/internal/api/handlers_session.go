@@ -460,3 +460,29 @@ func (s *server) handlePrescriptions(w http.ResponseWriter, r *http.Request) {
 	}
 	s.writeJSON(w, r, http.StatusOK, res)
 }
+
+// conversationEndedRequest 는 POST /api/v1/conversations/ended 의 본문이다(service.ConversationEndInput 과 같은 칸).
+type conversationEndedRequest struct {
+	SessionCC  string `json:"session_cc"`
+	Window     string `json:"window"`
+	WindowCred string `json:"window_cred"`
+	Visit      int64  `json:"visit"`
+	How        string `json:"how"`
+	Reason     string `json:"reason"`
+}
+
+// handleConversationEnded 는 기기가 본 대화의 끝을 적는다(service.ConversationEnded - 표시 · 계측 전용). 기기 토큰만이고, 그 기기의 창 · 방문만
+// 적는다(아니면 404 conversation_unknown).
+func (s *server) handleConversationEnded(w http.ResponseWriter, r *http.Request) {
+	var req conversationEndedRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	res, err := s.svc.ConversationEnded(r.Context(), service.ConversationEndInput{SessionCC: req.SessionCC, Window: req.Window,
+		WindowCred: req.WindowCred, Visit: req.Visit, How: req.How, Reason: req.Reason})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, res)
+}
