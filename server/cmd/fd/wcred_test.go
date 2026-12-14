@@ -190,9 +190,9 @@ func TestSessionStartKeepsWindowCredOnlyInItsFile(t *testing.T) {
 	out1, log1 := r.launch("cc-a", "startup")
 	first := r.open(0)
 	win := windowIDOf(r.k.ClaudePID, r.k.Started)
-	if str(first, "window") != win || str(first, "window_cred") != "" || first["attended"] == nil {
-		t.Fatalf("첫 띄움 본문 = window %q cred %q attended %v, want %q · 빈 증표 · 띄움 관측", str(first, "window"), str(first, "window_cred"),
-			first["attended"], win)
+	if str(first, "window") != win || str(first, "window_cred") != "" || first["attended"] == nil || first["launched"] != true {
+		t.Fatalf("첫 띄움 본문 = window %q cred %q attended %v launched %v, want %q · 빈 증표 · 띄움 관측 · 띄움 표시", str(first, "window"),
+			str(first, "window_cred"), first["attended"], first["launched"], win)
 	}
 	f, ok := r.file()
 	if !ok || f.Cred != cred || f.Window != win || len(f.Visits) != 1 || f.Visits[0] != (wcredVisit{CC: "cc-a", Visit: 11}) {

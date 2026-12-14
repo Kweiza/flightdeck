@@ -435,7 +435,7 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 	}
 	a.cli.Session = sess.ID
 	req := claimReq{Project: a.TargetProject(*project), SessionID: sess.ID, SessionCC: sess.CC}
-	req.Window, req.WindowCred = a.claimProof(a.harnessWindow()) // 남의 선점 거절에 넘겨받기 한 줄이 서게(표시 전용)
+	req.Window, req.WindowCred, req.Visit = a.claimProof(a.harnessWindow(), sess.CC) // 남의 선점 거절에 넘겨받기 한 줄이 서게(표시 전용)
 	if len(itemIDs) > 1 {
 		req.ItemIDs = itemIDs // 선두 포함 전체 순서 — 경로는 선두(itemIDs[0])로 보낸다
 	}

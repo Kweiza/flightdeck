@@ -269,6 +269,8 @@ type claimRequest struct {
 	// `--take` 한 줄을 덧붙인다(service.markTakeable). 선점 판정에는 안 쓴다 - 옛 서버는 이 칸을 버리고 표시가 없을 뿐이다.
 	Window     string `json:"window,omitempty"`
 	WindowCred string `json:"window_cred,omitempty"`
+	// Visit 는 요청 창의 지금 방문 순번이다(선택 - 표시 전용, service.PickInput.Visit). 비면 넘겨받기 한 줄이 서지 않는다.
+	Visit int64 `json:"visit,omitempty"`
 }
 
 // handleClaimItem 은 지정한 항목을 선점하거나 **맥락을 다시 낸다**(재개 경로).
@@ -317,7 +319,7 @@ func (s *server) handleClaimItem(w http.ResponseWriter, r *http.Request) {
 	if len(req.ItemIDs) > 0 {
 		in = service.PickInput{Project: req.Project, SessionID: req.SessionID, SessionCC: req.SessionCC, ItemIDs: req.ItemIDs}
 	}
-	in.Window = store.LaunchWindow{Window: req.Window, Cred: req.WindowCred}
+	in.Window, in.Visit = store.LaunchWindow{Window: req.Window, Cred: req.WindowCred}, req.Visit
 	// 거절 구성원이 있는 묶음의 200 은 서비스가 이 키 · 지문으로 영속 공통 표에 남긴다(service.sealPartialClaim) - 미들웨어는 이 라우트를
 	// 메모리 표에만 남기므로(JudgePersistIdempotency), 재기동 뒤 같은 키는 그 기록을 영속 조회로 찾아 재생한다.
 	key, fp := idemTxCallOf(r.Context())
@@ -341,14 +343,16 @@ func (s *server) publishPick(r *http.Request, project, sessionID string, res ser
 	s.publish(r, "item."+string(res.Mode), project, sessionID, payload)
 }
 
-// takeRequest 는 POST /api/v1/items/{id}/take 의 본문이다: 요청 카드 · 그 대화와 이 창의 좌표 · 증표. 항목은 경로의 하나뿐이다(묶음 ·
-// 반납 · 회수 사유 칸이 없다 - 넘겨받기는 항목 하나를 지목해서만).
+// takeRequest 는 POST /api/v1/items/{id}/take 의 본문이다: 요청 카드 · 그 대화와 이 창의 좌표 · 증표 · 지금 방문 순번(클라이언트가 호출을
+// 시작할 때 증표 파일에서 읽은 그 대화의 방문 - 필수, service.TakeInput.Visit). 항목은 경로의 하나뿐이다(묶음 · 반납 · 회수 사유 칸이 없다 -
+// 넘겨받기는 항목 하나를 지목해서만).
 type takeRequest struct {
 	Project    string `json:"project"`
 	SessionID  string `json:"session_id"`
 	SessionCC  string `json:"session_cc"`
 	Window     string `json:"window"`
 	WindowCred string `json:"window_cred"`
+	Visit      int64  `json:"visit"`
 }
 
 // handleTakeItem 은 같은 창의 앞 대화가 쥔 선점 하나를 넘겨받는다(service.Take). 응답은 지정 pick 과 같은 꼴에 taken_from 을 싣는다.
@@ -362,7 +366,7 @@ func (s *server) handleTakeItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.svc.Take(r.Context(), service.TakeInput{Project: req.Project, SessionID: req.SessionID, SessionCC: req.SessionCC,
-		ItemID: r.PathValue("id"), Window: store.LaunchWindow{Window: req.Window, Cred: req.WindowCred}})
+		ItemID: r.PathValue("id"), Window: store.LaunchWindow{Window: req.Window, Cred: req.WindowCred}, Visit: req.Visit})
 	if err != nil {
 		s.fail(w, r, err)
 		return

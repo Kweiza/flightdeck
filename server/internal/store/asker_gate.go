@@ -42,9 +42,21 @@ var seenUpsert = map[seenCol]string{
 // ★ 열쇠는 쓰는 순간의 cc 다. /clear 뒤의 rekey 는 세션 행의 cc 만 바꾸므로, 그 뒤의 관측은 새 대화의 행에 쌓이고 옛 대화의 행은 마지막
 // 시각 그대로 남아 유예를 다 받는다. 세션 done · 기기 목록에서 빠짐은 이 행을 안 건드린다.
 func (t *Tx) seeConversation(sessionID string, col seenCol, at time.Time) error {
+	return t.seeConversationAs(sessionID, "", col, at)
+}
+
+// seeConversationAs 는 seeConversation 에 대화 cc 를 댄 것이다: cc 가 비지 않으면 카드 행의 지금 cc 대신 그 대화로 적는다(기계는 늘 카드 행의
+// 것 - 신호를 낸 호출이 시작 때 확정한 대화, Tx.BeatAs). 비면 카드 행의 지금 cc 다(옛 클라이언트 · 훅의 신호).
+func (t *Tx) seeConversationAs(sessionID, cc string, col seenCol, at time.Time) error {
 	conv, ok, err := t.sessionConversation(sessionID)
-	if err != nil || !ok || conv.Machine == "" || conv.CC == "" {
+	if err != nil || !ok {
 		return err
+	}
+	if cc != "" {
+		conv.CC = cc
+	}
+	if conv.Machine == "" || conv.CC == "" {
+		return nil
 	}
 	if _, err := t.tx.ExecContext(t.ctx, seenUpsert[col], conv.Machine, conv.CC, fmtTime(at)); err != nil {
 		return fmt.Errorf("대화 관측 기록 실패(session=%q): %w", clip(sessionID, 64), err)

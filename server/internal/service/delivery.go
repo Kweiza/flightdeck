@@ -93,6 +93,11 @@ func (s *Service) DeliveryEmitted(ctx context.Context, in DeliveryInput) (TxOutc
 				if err := t.SetDeliveryEmitted(d.ID, s.now()); err != nil {
 					return err
 				}
+				// 대화를 증명한 쓰기는 그 대화의 떠난 뒤 신호로도 센다(넘겨받기의 holder_signaled 재료 - store.Tx.NoteWriteAfterLeave). 바뀐
+				// 것이 있을 때만 - 재생(replayTxIdem) · 끝난 줄의 되풀이는 안 센다.
+				if err := t.NoteWriteAfterLeave(in.Session, in.SessionCC, s.now()); err != nil {
+					return err
+				}
 			}
 			if err := s.deliveryReread(t, d.ID, &out); err != nil {
 				return err
@@ -158,6 +163,10 @@ func (s *Service) deliveryReceiveTx(t *store.Tx, p auth.Principal, in DeliveryIn
 	}
 	now := s.now()
 	if err := t.SetDeliveryReceived(d.ID, step.Next, in.Receipt, now); err != nil {
+		return err
+	}
+	// 대화를 증명한 쓰기는 그 대화의 떠난 뒤 신호로도 센다(store.Tx.NoteWriteAfterLeave) - 바뀐 것이 있을 때만(위 Unchanged 갈래는 안 온다).
+	if err := t.NoteWriteAfterLeave(in.Session, in.SessionCC, now); err != nil {
 		return err
 	}
 	if s.deliveryCloseGap != nil {

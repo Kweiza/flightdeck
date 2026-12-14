@@ -360,8 +360,28 @@ func (c *Client) open(ctx context.Context, method, path string, body any, idem s
 			return nil, fmt.Errorf("요청 직렬화 실패: %w", err)
 		}
 		rdr, size, ctype = bytes.NewReader(buf), int64(len(buf)), "application/json"
+		if carriesWindowCred(buf) {
+			return c.send(ctx, withinBaseClient(c.HTTP, c.URL), method, path, rdr, size, ctype, idem, hdr)
+		}
 	}
 	return c.send(ctx, c.HTTP, method, path, rdr, size, ctype, idem, hdr)
+}
+
+// windowCredField 는 창 증표를 실은 JSON 본문의 바이트 꼴이다(칸 이름 · 따옴표 · 증표 접두). JSON 글 값 안의 따옴표는 늘 이스케이프되므로 이
+// 꼴은 실제 window_cred 칸에서만 나온다(남의 글이 같은 글자를 담아도 `\"` 꼴이라 안 맞는다 - 맞아도 더 엄격해질 뿐이다).
+var windowCredField = []byte(`"window_cred":"` + string(auth.WindowCred))
+
+// carriesWindowCred 는 요청 본문 buf 가 창 증표를 싣는가다(세션 열기 · 일반 선점 · 넘겨받기). 순수 함수다. 증표를 싣는 요청은 서버 기준 URL
+// 밖으로 가는 리다이렉트를 따라가지 않는다(withinBaseClient) - 증표 범위가 기준 URL 이므로 전송도 그 안에서만이다. 본문의 꼴로 가르는
+// 까닭: 증표를 싣는 요청 꼴(sessionReq · claimReq · takeReq)마다 부르는 자리에서 따로 고르면 새 자리가 빠질 때 조용히 샌다.
+func carriesWindowCred(buf []byte) bool { return bytes.Contains(buf, windowCredField) }
+
+// withinBaseClient 는 hc 에 기준 경로 밖 리다이렉트 거절(checkRedirectWithin - base 의 출처 + 기준 경로)을 건 사본이다. 전송(연결 · 프록시 ·
+// TLS 고정)은 hc 의 것 그대로 함께 쓴다.
+func withinBaseClient(hc *http.Client, base string) *http.Client {
+	cp := *hc
+	cp.CheckRedirect = checkRedirectWithin(base)
+	return &cp
 }
 
 // send 는 open 의 전송 몸통이다: 본문 rdr(size 바이트 - 음수면 모름)을 형식 ctype 으로 hc 에 실어 보낸다. 자격증명 · 평문 거절 · 리다이렉트 ·

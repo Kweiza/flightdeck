@@ -236,9 +236,11 @@ func (b *mcpBackend) OpenSession(ctx context.Context, in service.OpenSessionInpu
 // (옛 훅의 rekey) 이 요청은 바뀌기 전 대화가 만든 것이고, 그 사실 그대로 서버가 Past 로 잰다(judge.WriterOf). 행을 다시 읽어 싣으면 옛 대화의
 // 요청이 새 대화의 것으로 원장에 남는다.
 
-func (b *mcpBackend) Beat(ctx context.Context, sessionID string, kind model.SignalKind, paths []string) error {
+// BeatAs 는 도구 호출 신호다 - 그 호출의 대화 cc 를 싣는다(서버가 그 대화로 관측 · 방문 쪽을 적는다). 옛 서버는 그 칸을 버린다(카드 행의
+// 지금 cc 로 적는다 - 지금까지의 거동).
+func (b *mcpBackend) BeatAs(ctx context.Context, sessionID, cc string, kind model.SignalKind, paths []string) error {
 	_, err := b.write(ctx, "beat", "/api/v1/sessions/"+urlPath(sessionID)+"/signals",
-		beatReq{Kind: string(kind), Paths: paths})
+		beatReq{Kind: string(kind), Paths: paths, SessionCC: strings.TrimSpace(cc)})
 	return err
 }
 
@@ -277,7 +279,7 @@ func (b *mcpBackend) Pick(ctx context.Context, in service.PickInput) (service.Pi
 		// ★ 공유 상태를 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절을 보라.
 		b.app.cli.Session = in.SessionID
 		req := claimReq{Project: in.Project, SessionID: in.SessionID, SessionCC: strings.TrimSpace(in.SessionCC), ItemIDs: in.ItemIDs}
-		req.Window, req.WindowCred = b.app.claimProof(b.win)
+		req.Window, req.WindowCred, req.Visit = b.app.claimProof(b.win, req.SessionCC)
 		raw, err := b.write(ctx, "pick", "/api/v1/items/"+urlPath(in.ItemIDs[0])+"/claim", req)
 		if err != nil {
 			return r, err
@@ -311,7 +313,7 @@ func (b *mcpBackend) Pick(ctx context.Context, in service.PickInput) (service.Pi
 	// ★ 공유 상태를 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절을 보라.
 	b.app.cli.Session = in.SessionID
 	req := claimReq{Project: in.Project, SessionID: in.SessionID, SessionCC: strings.TrimSpace(in.SessionCC)}
-	req.Window, req.WindowCred = b.app.claimProof(b.win) // 남의 선점 거절에 넘겨받기 한 줄이 서게(표시 전용)
+	req.Window, req.WindowCred, req.Visit = b.app.claimProof(b.win, req.SessionCC) // 남의 선점 거절에 넘겨받기 한 줄이 서게(표시 전용)
 	raw, err := b.write(ctx, "pick", "/api/v1/items/"+urlPath(in.ItemID)+"/claim", req)
 	if err != nil {
 		return r, err
@@ -323,12 +325,18 @@ func (b *mcpBackend) Pick(ctx context.Context, in service.PickInput) (service.Pi
 	return r, nil
 }
 
-// Take 는 pick(take: true)다 - 이 창(기동 때 지은 b.win)의 증표를 실어 넘겨받기 전용 경로로 보낸다(sendTake). 증표가 없으면 보내지 않고
-// 거절한다(요청 0). in.Window 는 쓰지 않는다 - 창은 이 프로세스가 잰 것만이다.
+// Take 는 pick(take: true)다 - 이 창(기동 때 지은 b.win)의 증표와 이 호출의 대화(in.SessionCC - 호출 시작 때 확정한 쌍)의 방문 순번을 실어
+// 넘겨받기 전용 경로로 보낸다(sendTake). 증표 · 방문은 이 호출에서 한 번 읽은 파일의 것이다. 증표나 방문이 없으면 보내지 않고 거절한다
+// (요청 0). in.Window · in.Visit 은 쓰지 않는다 - 창은 이 프로세스가 잰 것만이다.
 func (b *mcpBackend) Take(ctx context.Context, in service.TakeInput) (service.PickResult, error) {
 	var r service.PickResult
 	project := b.app.TargetProject(in.Project)
-	win, cred, why := b.app.takeProof(b.win)
+	cc := strings.TrimSpace(in.SessionCC)
+	win, f, why := b.app.takeProof(b.win)
+	visit := f.visitOf(cc)
+	if why == "" && visit == 0 {
+		why = takeNoVisit
+	}
 	if why != "" {
 		reason, guidance := takeNoProof(why, project, in.ItemID)
 		return r, &service.RefusedError{What: "pick", Reason: reason, Guidance: guidance}
@@ -336,7 +344,7 @@ func (b *mcpBackend) Take(ctx context.Context, in service.TakeInput) (service.Pi
 	// ★ 공유 상태를 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절을 보라.
 	b.app.cli.Session = in.SessionID
 	res, err := b.app.sendTake(ctx, takeReq{Item: in.ItemID, Project: in.Project, SessionID: in.SessionID,
-		SessionCC: strings.TrimSpace(in.SessionCC), Window: win, WindowCred: cred})
+		SessionCC: cc, Window: win, WindowCred: f.Cred, Visit: visit})
 	raw, err := b.settle("pick", res, err)
 	if err != nil {
 		return r, err

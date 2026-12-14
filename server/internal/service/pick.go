@@ -55,6 +55,9 @@ type PickInput struct {
 	// Window 는 요청이 실은 창 좌표 · 증표다(선택 - 넘겨받기를 아는 클라이언트만 싣는다). 일반 pick 은 이것으로 아무것도 판정하지 않는다:
 	// 남의 선점 거절(claim_held)이 이 창의 앞 대화가 쥔 선점이면 처방에 `--take` 한 줄을 덧붙일 뿐이다(markTakeable - 표시 전용).
 	Window store.LaunchWindow
+	// Visit 는 요청이 실은 이 창의 지금 방문 순번이다(창 증표 파일에서 읽은 그 대화의 방문 - judge.TakeFacts.RequestVisit). Window 와 같은 표시
+	// 전용이고, 비면 넘겨받기 한 줄이 서지 않는다.
+	Visit int64
 }
 
 // PickResult 는 pick 한 번의 결과다.

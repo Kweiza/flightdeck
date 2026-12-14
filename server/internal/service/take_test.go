@@ -3,6 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -54,8 +57,23 @@ func newTakeFix(t *testing.T) takeFix {
 	return f
 }
 
+// take 는 요청이 그 창의 지금 방문 순번을 댄 넘겨받기다(제 방문 파일을 읽은 클라이언트) - 요청이 댄 방문이 지금 방문이 아닌 갈래(A7)는
+// takeAt 으로 따로 잰다(TestTakeRefusesAStaleVisit).
 func (f takeFix) take(c context.Context, sess, cc, item string, w store.LaunchWindow) (PickResult, error) {
-	return f.s.Take(c, TakeInput{Project: "p", SessionID: sess, SessionCC: cc, ItemID: item, Window: w})
+	return f.takeAt(c, sess, cc, item, w, f.visitNow(w.Window))
+}
+
+func (f takeFix) takeAt(c context.Context, sess, cc, item string, w store.LaunchWindow, visit int64) (PickResult, error) {
+	return f.s.Take(c, TakeInput{Project: "p", SessionID: sess, SessionCC: cc, ItemID: item, Window: w, Visit: visit})
+}
+
+// visitNow 는 창 win 의 지금(가장 늦은) 방문 순번이다. 창에 방문이 없으면 1 이다(꼴은 맞고 어느 방문도 아닌 값).
+func (f takeFix) visitNow(win string) int64 {
+	var n int64
+	if err := f.st.DB().QueryRow(`SELECT COALESCE(max(entered_seq), 1) FROM conversation_visit WHERE window_id = $1`, win).Scan(&n); err != nil {
+		return 1
+	}
+	return n
 }
 
 // takeLedger 는 항목 하나의 넘겨받기 자국이다: 지금 쥔 카드 · 반납 사유 · 판단 · 성공 사건 · item.claim · 넘겨받기 실패 계측, 그리고 실패
@@ -275,7 +293,8 @@ func TestTakeChecksTheRequesterBeforeTheClaim(t *testing.T) {
 	if _, err := f.take(f.devA, f.r, "cc-r", "free", store.LaunchWindow{Window: takeWinID}); refusedWhy(err) != judge.TakeWindowUnproven {
 		t.Fatalf("빈 항목 + 증표 없음 = %v", err)
 	}
-	if _, err := f.s.Take(f.devA, TakeInput{Project: "nope", SessionID: f.r, SessionCC: "cc-r", ItemID: "free", Window: f.win}); err == nil ||
+	if _, err := f.s.Take(f.devA, TakeInput{Project: "nope", SessionID: f.r, SessionCC: "cc-r", ItemID: "free", Window: f.win,
+		Visit: f.visitNow(takeWinID)}); err == nil ||
 		refusedWhy(err) != "" {
 		t.Fatalf("빈 항목 + 범위 밖 = %v - 범위 관문의 거절이어야 한다", err)
 	}
@@ -302,6 +321,7 @@ func TestTakeChecksTheRequesterBeforeTheClaim(t *testing.T) {
 		"항목 없음": {Project: "p", SessionID: f.r, SessionCC: "cc-r", Window: f.win},
 		"창 꼴":   {Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "t", Window: store.LaunchWindow{Window: "W-bad"}},
 		"증표 꼴":  {Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "t", Window: store.LaunchWindow{Window: takeWinID, Cred: "fdd_x"}},
+		"방문 없음": {Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "t", Window: f.win},
 	} {
 		var bad *RefusedError
 		if _, err := f.s.Take(f.devA, in); !errors.As(err, &bad) {
@@ -620,10 +640,18 @@ func TestTakeAfterOldMCPSignalNeedsANewVisit(t *testing.T) {
 // 일반 pick 이 창을 실어 남의 선점에 막히면, 넘겨받기가 설 때만 409 처방에 --take 한 줄이 붙는다.
 func TestPickHeldAdvisesTakeOnlyWhenTakeable(t *testing.T) {
 	f := newTakeFix(t)
-	_, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "t", Window: f.win})
+	cur := f.visitNow(takeWinID)
+	_, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "t", Window: f.win, Visit: cur})
 	var held *store.ClaimHeldError
 	if !errors.As(err, &held) || !held.Takeable || !strings.Contains(held.Guidance(), "--take") {
 		t.Fatalf("적격 409 = %v takeable=%v", err, held != nil && held.Takeable)
+	}
+	// 방문을 안 실었거나 지금 방문이 아닌 방문을 실은 pick 은 --take 를 권하지 않는다 - 그 넘겨받기는 visit 400 · stale_visit 로 선다.
+	for _, v := range []int64{0, cur - 1} {
+		_, err = f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "t", Window: f.win, Visit: v})
+		if !errors.As(err, &held) || held.Takeable || strings.Contains(held.Guidance(), "--take") {
+			t.Fatalf("방문 %d 의 409 = %v", v, err)
+		}
 	}
 	_, err = f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "t"})
 	if !errors.As(err, &held) || held.Takeable || strings.Contains(held.Guidance(), "--take") {
@@ -716,5 +744,179 @@ func TestTakeRacesSerializeUnderTheWriteLock(t *testing.T) {
 				t.Fatalf("성공 사건 %d", l.takes)
 			}
 		})
+	}
+}
+
+// A7: 요청이 댄 방문 순번이 그 창의 지금 방문이 아니면 stale_visit 다(쓰기 0, 실패 계측 하나). R 이 창에 들어온 뒤(방문 v1) H 가 돌아왔다가
+// R 이 다시 들어오면(v3) v1 을 실은 늦은 요청(호출을 v1 때 시작한 MCP · CLI)은 R 이 지금 방문이어도 서면 안 된다 - 그 사이 H 의 방문이
+// 끼었기 때문이다. v3 을 실은 요청은 선다.
+func TestTakeRefusesAStaleVisit(t *testing.T) {
+	f := newTakeFix(t)
+	v1 := f.visitNow(takeWinID)
+	f.launch(t, f.devA, "cc-h", f.win.Cred)
+	f.launch(t, f.devA, "cc-r", f.win.Cred)
+	v3 := f.visitNow(takeWinID)
+	if v3 <= v1 {
+		t.Fatalf("돌아온 R 의 방문 %d <= 처음 방문 %d", v3, v1)
+	}
+	before := f.ledgerOf(t, "t")
+	if _, err := f.takeAt(f.devA, f.r, "cc-r", "t", f.win, v1); refusedWhy(err) != judge.TakeStaleVisit {
+		t.Fatalf("앞 방문의 늦은 요청 = %v(기대 stale_visit)", err)
+	}
+	got := f.ledgerOf(t, "t")
+	if got.holder != f.h || got.judgments != before.judgments || got.takes != 0 || got.claims != before.claims || got.takeFail != before.takeFail+1 {
+		t.Fatalf("stale_visit 자국 %+v(앞 %+v)", got, before)
+	}
+	if res, err := f.takeAt(f.devA, f.r, "cc-r", "t", f.win, v3); err != nil || res.TakenFrom.Card != f.h {
+		t.Fatalf("지금 방문의 요청 = %+v %v", res.TakenFrom, err)
+	}
+}
+
+// 띄움(Launched)은 사람 손 판정(Attended)과 따로다: 사람 손을 몰라도 띄움이면 그 창의 방문을 남긴다(증표가 맞으면 증명된 방문, 없으면
+// 증명 안 된 방문). 띄움이 아닌 일반 열기(MCP · CLI)는 방문을 안 남긴다. 옛 클라이언트(Launched 를 모른다)는 Attended 를 실은 열기만 띄움이다.
+func TestLaunchRecordsAVisitWithoutAttended(t *testing.T) {
+	f := newTakeFix(t)
+	visitsOf := func(cc string) int {
+		return countRows(t, f.st, `SELECT count(*) FROM conversation_visit WHERE cc_session_id = $1`, cc)
+	}
+	open := func(cc string, launched bool, attended *bool, cred string) SessionResult {
+		res, err := f.s.OpenSession(f.devA, OpenSessionInput{Project: "p", ProjectPath: f.repo, MachineID: "claimed", Hostname: "h", Worktree: f.repo,
+			CCSessionID: cc, Harness: model.HarnessClaude, Launched: launched, Attended: attended, Window: takeWinID, WindowCred: cred})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := open("cc-l", true, nil, f.win.Cred); res.Visit <= 0 || visitsOf("cc-l") != 1 {
+		t.Fatalf("사람 손 없는 증명된 띄움 = 방문 %d · 행 %d", res.Visit, visitsOf("cc-l"))
+	}
+	if open("cc-m", false, nil, f.win.Cred); visitsOf("cc-m") != 0 {
+		t.Fatalf("일반 열기가 방문 %d 행을 남겼다", visitsOf("cc-m"))
+	}
+	no := false
+	if res := open("cc-o", false, &no, f.win.Cred); res.Visit <= 0 || visitsOf("cc-o") != 1 {
+		t.Fatalf("옛 클라이언트의 띄움(사람 손만) = 방문 %d · 행 %d", res.Visit, visitsOf("cc-o"))
+	}
+	// 증표 없는 띄움은 창을 폐기하므로 마지막에 잰다.
+	if res := open("cc-u", true, nil, ""); res.Visit != 0 || visitsOf("cc-u") != 1 {
+		t.Fatalf("사람 손 없는 증표 없는 띄움 = 방문 %d · 행 %d(증명 안 된 방문 하나여야 한다)", res.Visit, visitsOf("cc-u"))
+	}
+}
+
+// 선점을 잃은 카드의 발자국 정리는 길(넘겨받기 · 사람 회수)마다 같고, 지우는 것은 그 카드의 선언 발자국(origin=claimed)뿐이다: 그 카드가
+// 같은 경로에 남긴 관측 발자국(실제로 만진 흔적), 그 카드에 남은 선점이 선언한 같은 경로, 제3 카드의 같은 경로 선언 발자국은 그대로다. 보드
+// 넘기기는 같은 회수 쓰기(reclaimTx)를 지난다(TestOnlyReclaimTxForceReleasesClaims 가 소스에서 잠근다).
+func TestClaimLossKeepsFootprintsItDoesNotOwn(t *testing.T) {
+	rows := func(t *testing.T, f takeFix, sess string) string {
+		t.Helper()
+		r, err := f.st.DB().Query(`SELECT path || ':' || origin FROM footprint WHERE session_id = $1 ORDER BY path, origin`, sess)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		var out []string
+		for r.Next() {
+			var s string
+			if err := r.Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, s)
+		}
+		if err := r.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(out, ",")
+	}
+	release := map[string]func(t *testing.T, f takeFix){
+		"넘겨받기": func(t *testing.T, f takeFix) {
+			if _, err := f.take(f.devA, f.r, "cc-r", "fp", f.win); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"사람 회수": func(t *testing.T, f takeFix) {
+			if _, err := f.s.ReclaimClaim(f.devA, "p", "fp", "", "사람이 푼다"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for path, rel := range release {
+		for _, keep := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s 남은 선점 %v", path, keep), func(t *testing.T) {
+				f := newTakeFix(t)
+				addItem(t, f.s, "p", "fp", []string{"a/x.go", "b/y.go"}, nil)
+				if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.h, ItemID: "fp"}); err != nil {
+					t.Fatal(err)
+				}
+				if keep {
+					addItem(t, f.s, "p", "keep", []string{"b/y.go"}, nil)
+					if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.h, ItemID: "keep"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				at := time.Now().UTC().Format(model.StampLayout)
+				rawExec(t, f.st, `INSERT INTO footprint(session_id, path, origin, first_at, last_at) VALUES ('`+f.h+`', 'a/x.go', 'observed', '`+at+`', '`+at+`')`)
+				addItem(t, f.s, "p", "third", []string{"a/x.go"}, nil)
+				if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a1, ItemID: "third"}); err != nil {
+					t.Fatal(err)
+				}
+				thirdBefore := rows(t, f, f.a1)
+				rel(t, f)
+				want := "a/x.go:observed"
+				if keep {
+					want += ",b/y.go:claimed"
+				}
+				if got := rows(t, f, f.h); got != want {
+					t.Fatalf("선점을 잃은 카드의 발자국 %q - 기대 %q", got, want)
+				}
+				if got := rows(t, f, f.a1); got != thirdBefore || !strings.Contains(got, "a/x.go:claimed") {
+					t.Fatalf("제3 카드의 발자국 %q → %q", thirdBefore, got)
+				}
+			})
+		}
+	}
+}
+
+// 쥔 대화가 떠난 뒤 대화를 밝히고 한 pick 이 거절되면(끝난 항목) 떠난 뒤 쓰기 표시도 그 Tx 와 함께 되감긴다 - 아무것도 안 쓴 요청은 살아
+// 있다는 증거로 세지 않는다. 그 뒤 넘겨받기는 선다.
+func TestRefusedPickLeavesNoWriteAfterLeave(t *testing.T) {
+	f := newTakeFix(t)
+	addItem(t, f.s, "p", "e", nil, nil)
+	rawExec(t, f.st, `UPDATE item SET state = 'done', close_reason = '끝', closed_at = created_at WHERE project = 'p' AND id = 'e'`)
+	if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.h, SessionCC: "cc-h", ItemID: "e"}); err == nil {
+		t.Fatal("끝난 항목의 pick 이 섰다")
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM conversation_visit WHERE cc_session_id = 'cc-h' AND last_signal_seq IS NOT NULL`); n != 0 {
+		t.Fatalf("거절된 pick 이 떠난 뒤 쓰기 %d 행을 남겼다", n)
+	}
+	if res, err := f.take(f.devA, f.r, "cc-r", "t", f.win); err != nil || res.TakenFrom.Card != f.h {
+		t.Fatalf("거절된 pick 뒤 넘겨받기 = %v", err)
+	}
+}
+
+// 선점을 강제로 푸는 원장 쓰기(Tx.ForceReleaseClaim)를 부르는 자리는 소스에서 잠근다: 남의 선점을 푸는 길(넘겨받기 · 사람 회수 · 보드
+// 넘기기)은 모두 회수 쓰기(reclaimTx) 한 자리를 지나 발자국 정리(keepClaimedFootprints) · 판단을 같이 남긴다. 그 밖의 두 자리는 제 선점
+// 놓기(LeaveClaim)와 항목 폐기(DropItem)다 - 둘은 선언 발자국을 지금 정리하지 않는다(알려진 차이, 넘겨받기 범위 밖). 새 자리가 원시를 바로
+// 부르면 빨갛다.
+func TestOnlyReclaimTxForceReleasesClaims(t *testing.T) {
+	_, self, _, _ := runtime.Caller(0)
+	_, funcs, _ := auditConvWrites(t, filepath.Dir(self))
+	callersOf := func(name string) string {
+		var out []string
+		for fn, f := range funcs {
+			if f.calls[name] {
+				out = append(out, fn)
+			}
+		}
+		slices.Sort(out)
+		return strings.Join(out, ",")
+	}
+	if got := callersOf("ForceReleaseClaim"); got != "DropItem,LeaveClaim,reclaimTx" {
+		t.Fatalf("ForceReleaseClaim 을 부르는 service 함수 %s", got)
+	}
+	if got := callersOf("keepClaimedFootprints"); got != "reclaimTx" {
+		t.Fatalf("keepClaimedFootprints 를 부르는 service 함수 %s - 회수 쓰기 한 자리여야 한다", got)
+	}
+	if got := callersOf("reclaimTx"); got != "Reclaim,takeUnderLock,writeHandoff" {
+		t.Fatalf("reclaimTx 를 부르는 자리 %s - 사람 회수 · 넘겨받기 · 보드 넘기기여야 한다", got)
 	}
 }

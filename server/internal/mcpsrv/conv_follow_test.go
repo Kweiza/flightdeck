@@ -51,6 +51,7 @@ type recBackend struct {
 	mu      sync.Mutex
 	opens   []string // OpenSession 의 cc
 	beats   []string // Beat 의 카드
+	beatCCs []string // Beat 가 실은 대화(호출이 확정한 cc)
 	writes  []string // "동사 카드 cc"
 	failCC  string   // 이 cc 로 여는 것은 failErr 로 실패한다
 	failErr error
@@ -71,11 +72,12 @@ func (r *recBackend) OpenSession(ctx context.Context, in service.OpenSessionInpu
 	return r.Backend.OpenSession(ctx, in)
 }
 
-func (r *recBackend) Beat(ctx context.Context, sessionID string, kind model.SignalKind, paths []string) error {
+func (r *recBackend) BeatAs(ctx context.Context, sessionID, cc string, kind model.SignalKind, paths []string) error {
 	r.mu.Lock()
 	r.beats = append(r.beats, sessionID)
+	r.beatCCs = append(r.beatCCs, cc)
 	r.mu.Unlock()
-	return r.Backend.Beat(ctx, sessionID, kind, paths)
+	return r.Backend.BeatAs(ctx, sessionID, cc, kind, paths)
 }
 
 func (r *recBackend) wrote(verb, session, cc string) {
@@ -113,7 +115,7 @@ func (r *recBackend) take() (opens, beats, writes []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	opens, beats, writes = r.opens, r.beats, r.writes
-	r.opens, r.beats, r.writes = nil, nil, nil
+	r.opens, r.beats, r.writes, r.beatCCs = nil, nil, nil, nil
 	return
 }
 
@@ -334,6 +336,77 @@ func TestConversationSwitchFailureWritesNothing(t *testing.T) {
 	opens, beats, _ := rb.take()
 	if strings.Join(opens, ",") != "cc-b" || strings.Join(beats, ",") != "cached-b" {
 		t.Fatalf("새 cc 캐시: 열기 %v 신호 %v - 열기 [cc-b] · 신호 [cached-b] 여야 한다", opens, beats)
+	}
+}
+
+// ★ 확인한 새 대화의 열기가 실패한 뒤 다음 호출이 비콘을 못 읽어도(비콘 없음) 옛 카드로 돌아가지 않는다 - 그 새 대화를 다시 열려 하고, 또
+// 실패하면 신호 0 · 쓰기 0 이다. 그 카드를 열면 풀린다. 유효한 비콘이 옛 대화를 다시 보여 주면(사람이 그 대화로 돌아왔다) 옛 카드로 간다.
+func TestSwitchingConversationSurvivesAMissingBeacon(t *testing.T) {
+	conv := &convProbe{cc: "cc-a", ok: true}
+	s, rb, svc, repo := newFollowServer(t, conv)
+	addItems(t, svc, s, repo, "s1")
+	if body, isErr := callTool(t, s, "board", map[string]any{}); isErr {
+		t.Fatalf("첫 board 실패:\n%s", body)
+	}
+	cardA := cardOfCC(t, svc, s, "cc-a")
+	rb.take()
+	rb.mu.Lock()
+	rb.failCC, rb.failErr = "cc-b", errors.New("서버가 열기를 거절했다")
+	rb.mu.Unlock()
+	conv.set("cc-b", true)
+	if _, isErr := callTool(t, s, "pick", map[string]any{"item_id": "s1"}); !isErr {
+		t.Fatal("새 카드를 못 열었는데 성공으로 냈다")
+	}
+	rb.take()
+
+	conv.set("", false) // 다음 호출은 비콘을 못 읽는다
+	body, isErr := callTool(t, s, "pick", map[string]any{"item_id": "s1"})
+	opens, beats, writes := rb.take()
+	if !isErr || strings.Join(opens, ",") != "cc-b" || len(beats) != 0 || len(writes) != 0 {
+		t.Fatalf("비콘 없는 다음 호출: 실패 %v 열기 %v 신호 %v 쓰기 %v - 새 대화 cc-b 를 다시 열려 하고 옛 카드 %s 로 쓰면 안 된다:\n%s",
+			isErr, opens, beats, writes, cardA, body)
+	}
+
+	rb.mu.Lock()
+	rb.failCC = "" // 이제 열린다
+	rb.mu.Unlock()
+	if body, isErr := callTool(t, s, "board", map[string]any{}); isErr {
+		t.Fatalf("열기가 되는 호출 실패:\n%s", body)
+	}
+	rb.mu.Lock()
+	beatCCs := rb.beatCCs
+	rb.mu.Unlock()
+	opens, beats, _ = rb.take()
+	cardB := cardOfCC(t, svc, s, "cc-b")
+	if strings.Join(opens, ",") != "cc-b" || strings.Join(beats, ",") != cardB || strings.Join(beatCCs, ",") != "cc-b" {
+		t.Fatalf("열기가 된 호출: 열기 %v 신호 %v(대화 %v) - 새 카드 %s · 대화 cc-b 여야 한다", opens, beats, beatCCs, cardB)
+	}
+	if callTool(t, s, "board", map[string]any{}); len(rb.opens) != 0 {
+		t.Fatalf("연 뒤의 비콘 없는 호출이 다시 열었다: %v", rb.opens)
+	}
+	rb.take()
+
+	// 다시: 전환 실패 뒤 유효한 비콘이 옛 대화(cc-b)를 보여 주면 그 카드로 간다.
+	rb.mu.Lock()
+	rb.failCC, rb.failErr = "cc-c", errors.New("서버가 열기를 거절했다")
+	rb.mu.Unlock()
+	conv.set("cc-c", true)
+	callTool(t, s, "board", map[string]any{})
+	rb.take()
+	conv.set("cc-b", true)
+	if body, isErr := callTool(t, s, "board", map[string]any{}); isErr {
+		t.Fatalf("옛 대화로 돌아온 호출 실패:\n%s", body)
+	}
+	if _, beats, _ := rb.take(); strings.Join(beats, ",") != cardB {
+		t.Fatalf("옛 대화로 돌아온 호출의 신호 %v - 카드 %s 여야 한다", beats, cardB)
+	}
+	// 유효한 비콘이 전환을 풀었으니 다음 비콘 없는 호출은 cc-c 를 다시 열려 하지 않고 지금 카드로 간다.
+	conv.set("", false)
+	if body, isErr := callTool(t, s, "board", map[string]any{}); isErr {
+		t.Fatalf("풀린 뒤 비콘 없는 호출 실패:\n%s", body)
+	}
+	if opens, beats, _ := rb.take(); len(opens) != 0 || strings.Join(beats, ",") != cardB {
+		t.Fatalf("풀린 뒤 비콘 없는 호출: 열기 %v 신호 %v - 열기 0 · 카드 %s 여야 한다", opens, beats, cardB)
 	}
 }
 

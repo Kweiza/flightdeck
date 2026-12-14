@@ -785,3 +785,86 @@ func TestOpenDeliveryOfAnAlreadyDroppedCardIsNotDelivered(t *testing.T) {
 		t.Fatalf("거절한 수령이 카드를 바꿨다(%s)", it.State)
 	}
 }
+
+// leaveWindow 는 기계 m 의 대화 cc-p(카드 left)를 한 창에 띄운 뒤 같은 창에 대화 cc-s(카드 next)를 띄워, cc-p 의 방문을 떠난 방문으로 만든다.
+// 돌려주는 것은 cc-p 방문의 떠난 뒤 신호 순번을 읽는 함수다(없으면 0).
+func leaveWindow(t *testing.T, st *store.Store, left, next string) func() int64 {
+	t.Helper()
+	const win = "w0000000000000dd1"
+	var cred string
+	if err := st.Tx(ownerDevice(), func(tx *store.Tx) error {
+		e, err := tx.EnterWindow(left, store.LaunchWindow{Window: win}, time.Now())
+		if err != nil {
+			return err
+		}
+		cred = e.Cred
+		_, err = tx.EnterWindow(next, store.LaunchWindow{Window: win, Cred: cred}, time.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if cred == "" {
+		t.Fatal("전제: 첫 띄움이 증표를 못 받았다")
+	}
+	return func() int64 {
+		return int64(countRows(t, st, `SELECT COALESCE(max(last_signal_seq), 0) FROM conversation_visit WHERE cc_session_id = 'cc-p' AND left_seq IS NOT NULL`))
+	}
+}
+
+// 전달 보고(출력 시도 · 수령)는 대화를 증명한 쓰기라 그 대화가 창을 떠난 뒤면 떠난 뒤 신호로도 센다(넘겨받기의 holder_signaled 재료) -
+// 실제로 바뀐 것이 있을 때만이다. 같은 키의 재생 · 끝난 줄의 되풀이(Unchanged)는 표시를 다시 올리지 않는다.
+func TestDeliveryReportsCountAsWritesAfterLeave(t *testing.T) {
+	f := newAckFixture(t)
+	proj, sub := f.id["proj"], f.id["sub"]
+	f.askCard(t, "p", "dl", proj)
+	f.beat(t, proj)
+	f.chooseOn(t, "p", "dl", "가")
+	sig := leaveWindow(t, f.st, proj, sub)
+	if n := sig(); n != 0 {
+		t.Fatalf("전제: 떠난 직후 신호 순번 %d", n)
+	}
+	in := deliveryIn(oneDelivery(t, f.st, "dl").id, proj, "cc-p")
+	in.Idem = TxIdem{Key: "k-e", FP: "fp-e", ContentType: "application/json; charset=utf-8", TTL: time.Hour, Max: 64}
+	if _, err := f.s.DeliveryEmitted(ownerDevice(), in); err != nil {
+		t.Fatal(err)
+	}
+	emitted := sig()
+	if emitted == 0 {
+		t.Fatal("떠난 대화의 출력 시도가 떠난 뒤 쓰기로 안 섰다")
+	}
+	if out, err := f.s.DeliveryEmitted(ownerDevice(), in); err != nil || !out.Replayed || sig() != emitted {
+		t.Fatalf("같은 키 재생 = %+v %v · 순번 %d → %d - 재생은 표시를 안 올린다", out.Replayed, err, emitted, sig())
+	}
+	rin := deliveryIn(in.ID, proj, "cc-p")
+	rin.Receipt = "transcript"
+	if _, err := deliveryReceived(f.s, ownerDevice(), rin); err != nil {
+		t.Fatal(err)
+	}
+	received := sig()
+	if received <= emitted {
+		t.Fatalf("떠난 대화의 수령 = 순번 %d(출력 시도 %d) - 더 늦은 순번이어야 한다", received, emitted)
+	}
+	if out, err := deliveryEmitted(f.s, ownerDevice(), deliveryIn(in.ID, proj, "cc-p")); err != nil || !out.Unchanged || sig() != received {
+		t.Fatalf("끝난 줄의 출력 시도 = unchanged %v %v · 순번 %d → %d", out.Unchanged, err, received, sig())
+	}
+}
+
+// 채팅 답도 대화를 증명한 쓰기라 그 대화가 창을 떠난 뒤면 떠난 뒤 신호로 센다. 보드 고름(세션 없음)은 어느 대화의 쓰기도 아니라 안 센다.
+func TestChatAnswerCountsAsAWriteAfterLeave(t *testing.T) {
+	f := newAckFixture(t)
+	proj, sub := f.id["proj"], f.id["sub"]
+	f.askCard(t, "p", "board", proj)
+	f.askCard(t, "p", "chat", proj)
+	f.beat(t, proj)
+	sig := leaveWindow(t, f.st, proj, sub)
+	f.chooseOn(t, "p", "board", "가")
+	if n := sig(); n != 0 {
+		t.Fatalf("보드 고름이 물은 대화의 떠난 뒤 신호 %d 를 남겼다", n)
+	}
+	if _, err := actResult(f.s.HumanAct(ownerDevice(), f.chatIn(t, "chat", board.ActChoose, "가", proj, "cc-p", 1))); err != nil {
+		t.Fatalf("떠난 대화의 채팅 답: %v", err)
+	}
+	if n := sig(); n == 0 {
+		t.Fatal("떠난 대화의 채팅 답이 떠난 뒤 쓰기로 안 섰다")
+	}
+}

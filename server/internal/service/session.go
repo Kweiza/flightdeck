@@ -47,15 +47,23 @@ type OpenSessionInput struct {
 	// 갈래) 계산에도 쓴다. 정규형 검사(judge.CanonicalLaunchRel)에 걸리면 생략으로 친다(세션 열기는 거절하지 않는다 - launchObservation).
 	LaunchRel *string
 	Attended  *bool
-	// Window · WindowCred 는 띄운 창(하네스 프로세스)의 식별과 그 창에 앞서 발급된 증표다(증분 046). 띄움 관측(Attended)을 실은 기기 토큰
-	// 주체의 열기에서만 읽는다(store.Tx.EnterWindow) - 그 밖 열기는 창 · 방문을 건드리지 않는다. 둘 다 기기 신고값이고 꼴이 틀려도 열기를
-	// 거절하지 않는다(창을 증명하지 못한 띄움으로 적힌다).
+	// Launched 는 이 열기가 띄움(SessionStart 훅)이라는 표시다 - 사람 손 판정(Attended)과 따로 싣는다. 띄움이면 사람 손을 못 가렸어도
+	// (Attended 생략) 그 창의 방문을 적는다(store.Tx.EnterWindow - 증명된 방문 또는 증명 안 된 방문). 사람 손을 몰라 방문을 안 적으면 그
+	// 대화가 다른 창에서 재개된 사실이 원장에 없어, 앞 창의 후계가 그 대화의 선점을 넘겨받는다. 옛 클라이언트(이 칸을 모른다)는 Attended 를
+	// 실은 열기만 띄움으로 친다(지금까지의 규칙).
+	Launched bool
+	// Window · WindowCred 는 띄운 창(하네스 프로세스)의 식별과 그 창에 앞서 발급된 증표다(증분 046). 띄움(Launched · Attended)인 기기 토큰
+	// 주체의 열기에서만 읽는다(store.Tx.EnterWindow) - 그 밖 열기(MCP · CLI 의 일반 열기)는 창 · 방문을 건드리지 않는다. 둘 다 기기 신고값이고
+	// 꼴이 틀려도 열기를 거절하지 않는다(창을 증명하지 못한 띄움으로 적힌다).
 	Window     string
 	WindowCred string
 	// ClientDeadline 은 요청한 클라이언트의 HTTP 기한이 끝나는 때다(api 가 요청 머리 FD-Client-Timeout-Ms 로 짓는다). 제로값은
 	// 모름이다. 배너 갈래 읽기(launchPlace)의 하위 기한만 이 값을 본다 - 세션 열기 본체는 이 기한으로 끊지 않는다.
 	ClientDeadline time.Time
 }
+
+// launch 는 이 열기가 띄움인가다: 띄움 표시(Launched)를 실었거나, 그 칸을 모르는 옛 클라이언트가 사람 손 판정(Attended)을 실었다.
+func (in OpenSessionInput) launch() bool { return in.Launched || in.Attended != nil }
 
 // SessionResult 는 세션 하나를 연 결과다.
 type SessionResult struct {
@@ -388,8 +396,10 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 			if err := t.MarkLaunched(sess.ID, in.LaunchRel, *in.Attended, now); err != nil {
 				return err
 			}
-			// 같은 띄움을 그 창의 증표 · 방문에 적는다(증분 046 - 기기 토큰 주체만, 판정은 store 안에서 다시 잰 주체로). 순번은 이 쓰기 잠금
-			// 안에서 나온다 - 위 now(잠금 전 시각)는 표시 칸에만 들어간다.
+		}
+		// 같은 띄움을 그 창의 증표 · 방문에 적는다(증분 046 - 기기 토큰 주체만, 판정은 store 안에서 다시 잰 주체로). 사람 손 판정과 따로다 -
+		// 사람 손을 몰라도 띄움이면 방문을 남긴다(Launched). 순번은 이 쓰기 잠금 안에서 나온다 - 위 now(잠금 전 시각)는 표시 칸에만 들어간다.
+		if in.launch() {
 			if entry, err = t.EnterWindow(sess.ID, store.LaunchWindow{Window: in.Window, Cred: in.WindowCred}, now); err != nil {
 				return err
 			}
@@ -629,7 +639,16 @@ func (s *Service) Beat(ctx context.Context, sessionID string, kind model.SignalK
 	if err := s.actOnSession(ctx, sessionID, "beat"); err != nil {
 		return err
 	}
-	return s.beat(ctx, sessionID, kind, paths, nil)
+	return s.beat(ctx, sessionID, "", kind, paths, nil)
+}
+
+// BeatAs 는 Beat 에 신호를 낸 대화 cc 를 댄 것이다(MCP 의 도구 호출 신호 - mcpsrv.Backend). cc 가 비지 않으면 대화 관측 · 방문 쪽 기록을
+// 카드 행의 지금 cc 가 아니라 그 대화로 적는다(store.Tx.BeatAs). 비면 Beat 와 같다.
+func (s *Service) BeatAs(ctx context.Context, sessionID, cc string, kind model.SignalKind, paths []string) error {
+	if err := s.actOnSession(ctx, sessionID, "beat"); err != nil {
+		return err
+	}
+	return s.beat(ctx, sessionID, cc, kind, paths, nil)
 }
 
 // PromptHead 는 prompt 신호에 함께 실은 사람 프롬프트 앞부분이다(훅이 사람 출처 · 사람 손 「예」일 때만 싣는다). Seq 는 그 대화의 접수
@@ -639,17 +658,18 @@ type PromptHead struct {
 	Head string
 }
 
-// BeatPrompt 는 Beat 에 프롬프트 앞부분(head - prompt 신호만)을 더한 것이다. 앞부분은 신호와 같은 Tx 의 사건 한 줄
-// (store.EventSessionPromptHead)이고 대화는 세션 행의 지금 cc 다(요청이 대지 않는다). 가린 뒤 빈 글이면 사건을 안 쓴다.
-func (s *Service) BeatPrompt(ctx context.Context, sessionID string, kind model.SignalKind, paths []string, head *PromptHead) error {
+// BeatPrompt 는 BeatAs 에 프롬프트 앞부분(head - prompt 신호만)을 더한 것이다(REST 신호 경로). 앞부분은 신호와 같은 Tx 의 사건 한 줄
+// (store.EventSessionPromptHead)이고 그 사건의 대화는 세션 행의 지금 cc 다(훅이 보내고 cc 를 대지 않는다). 가린 뒤 빈 글이면 사건을 안 쓴다.
+// cc 는 신호를 낸 대화다(MCP 신호만 싣는다 - 비면 카드 행의 지금 cc).
+func (s *Service) BeatPrompt(ctx context.Context, sessionID, cc string, kind model.SignalKind, paths []string, head *PromptHead) error {
 	if err := s.actOnSession(ctx, sessionID, "beat"); err != nil {
 		return err
 	}
-	return s.beat(ctx, sessionID, kind, paths, head)
+	return s.beat(ctx, sessionID, cc, kind, paths, head)
 }
 
-// beat 는 Beat · BeatPrompt 의 본문이다(인가는 부른 쪽이 먼저 했다).
-func (s *Service) beat(ctx context.Context, sessionID string, kind model.SignalKind, paths []string, head *PromptHead) error {
+// beat 는 Beat · BeatAs · BeatPrompt 의 본문이다(인가는 부른 쪽이 먼저 했다).
+func (s *Service) beat(ctx context.Context, sessionID, cc string, kind model.SignalKind, paths []string, head *PromptHead) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return &RefusedError{What: "beat", Reason: "session_id 가 비었다"}
 	}
@@ -762,7 +782,7 @@ func (s *Service) beat(ctx context.Context, sessionID string, kind model.SignalK
 			"rejected": len(rejected), "outside": len(outside),
 			"dropped_paths": droppedPaths,
 		})
-		if err := t.Beat(sessionID, kind, now); err != nil {
+		if err := t.BeatAs(sessionID, cc, kind, now); err != nil {
 			return err
 		}
 		if head != nil {
@@ -814,7 +834,7 @@ func (s *Service) SetState(ctx context.Context, sessionID string, st model.Sessi
 	if err := s.authorizeSessionState(ctx, sessionID, st, why); err != nil {
 		return err
 	}
-	_, err := s.setState(ctx, sessionID, st, why, false)
+	_, err := s.setState(ctx, sessionID, st, why, nil)
 	return err
 }
 
@@ -828,20 +848,40 @@ func (s *Service) SetState(ctx context.Context, sessionID string, st model.Sessi
 // ★ 전용 경로인 까닭: 옛 서버는 모르는 칸을 버리므로 PATCH 에 조건 칸을 얹으면 옛 서버가 조건 없이 닫는다. 이 경로는 옛 서버에서 404 다.
 //
 // ★ 인가는 그 카드를 연 기기만이다(actOnSession) - 남의 카드 닫기(CanCloseCard - 사람이 사유를 달아)는 이 길에 없다. 부르는 쪽은 떠나는
-// 대화의 훅 하나다.
+// 대화의 훅 하나다. 잠금 밖 인가는 빠른 거절일 뿐이고, 쓰기 잠금 안에서 지금 주체(철회된 토큰 · 사라진 기기는 401)와 그 카드의 인가를
+// 다시 잰다(store.Tx.RekeyChecked 와 같은 꼴) - 잠금 밖 인가와 닫기 사이에 토큰이 철회돼도 옛 요청이 카드를 닫지 못한다.
+//
+// ★ cc 는 그 종료 훅이 본 끝난 대화다(비면 옛 클라이언트 - 대조 없음). 훅은 비동기라 늦게 닿는다: 그 사이 빈 카드가 다른 대화로 옮겨졌으면
+// (rekey) 카드 행의 지금 cc 가 다르다 - 그 카드는 이제 다른 대화의 것이라 닫지 않는다(409 session_conversation_moved, 쓰기 0). 대조도 잠금
+// 안 다시 읽은 행으로 한다.
 //
 // changed 는 이 호출이 카드를 실제로 닫았는가다 - 이미 닫혀 있었으면(쓰기 0) 거짓이고, API 는 그때 상태 알림(SSE)을 다시 내지 않는다.
-func (s *Service) CloseIdle(ctx context.Context, sessionID, why string) (changed bool, err error) {
+func (s *Service) CloseIdle(ctx context.Context, sessionID, cc, why string) (changed bool, err error) {
 	if err := s.actOnSession(ctx, sessionID, "session close-idle"); err != nil {
 		return false, err
 	}
-	return s.setState(ctx, sessionID, model.SessionDone, why, true)
+	return s.setState(ctx, sessionID, model.SessionDone, why, &idleClose{cc: strings.TrimSpace(cc)})
 }
 
-// setState 는 SetState · CloseIdle 의 몸이다. idleOnly 면 done 으로 바꾸기 전에 카드의 보유물 전부(선점 · 레인 · 줄 행)를 같은 잠금 안에서
-// 센다 - 아니면 선점만 센다(사람의 닫기 관문). 인가는 부르는 쪽(공개 메서드)의 첫 문장이다 - 길마다 다르다. changed 는 상태를 실제로
-// 적었는가다(idleOnly 의 이미 닫힌 카드만 거짓으로 성공한다).
-func (s *Service) setState(ctx context.Context, sessionID string, st model.SessionState, why string, idleOnly bool) (changed bool, err error) {
+// idleClose 는 비었을 때만 닫기(CloseIdle)의 잠금 안 조건이다: 종료 훅이 본 대화 cc(비면 대조 없음).
+type idleClose struct{ cc string }
+
+// CodeSessionConversationMoved 는 종료 훅이 본 대화와 카드 행의 지금 대화가 달라 비었을 때만 닫기를 거절한 코드다(409, 쓰기 0).
+const CodeSessionConversationMoved = "session_conversation_moved"
+
+// SessionConversationMovedError 는 늦게 닿은 종료 훅의 닫기가 그 사이 다른 대화로 옮겨진 카드를 가리킨 거절이다(CloseIdle). 아무것도 안 썼다.
+type SessionConversationMovedError struct{ SessionID string }
+
+func (e *SessionConversationMovedError) Error() string {
+	return "카드 " + clip(e.SessionID, 64) + " 는 종료 훅이 본 대화의 것이 아니다(그 사이 다른 대화로 옮겨졌다) - 닫지 않는다"
+}
+
+// setState 는 SetState · CloseIdle 의 몸이다. idle 이 있으면(비었을 때만 닫기) 잠금 안에서 지금 주체 · 카드 인가 · 훅이 본 대화를 다시 재고,
+// done 으로 바꾸기 전에 카드의 보유물 전부(선점 · 레인 · 줄 행)를 같은 잠금 안에서 센다 - 아니면 선점만 센다(사람의 닫기 관문). 잠금 밖
+// 인가는 부르는 쪽(공개 메서드)의 첫 문장이다 - 길마다 다르다. changed 는 상태를 실제로 적었는가다(idle 의 이미 닫힌 카드만 거짓으로
+// 성공한다).
+func (s *Service) setState(ctx context.Context, sessionID string, st model.SessionState, why string, idle *idleClose) (changed bool, err error) {
+	idleOnly := idle != nil
 	if strings.TrimSpace(sessionID) == "" {
 		return false, &RefusedError{What: "session state", Reason: "session_id 가 비었다"}
 	}
@@ -857,10 +897,24 @@ func (s *Service) setState(ctx context.Context, sessionID string, st model.Sessi
 		if err != nil {
 			return err
 		}
+		if idleOnly {
+			// 지금 주체 · 그 카드의 인가를 이 잠금 안에서 다시 잰다(RekeyChecked 와 같은 꼴) - 잠금 밖 인가 뒤 철회된 토큰의 요청이 닫지 못한다.
+			now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
+			if err != nil {
+				return err
+			}
+			if err := sessionPermit("session close-idle")(now, sess); err != nil {
+				return err
+			}
+		}
 		// 비었을 때만 닫기는 참 멱등이다 - 이미 닫힌 카드면 아무것도 안 쓰고 성공한다(같은 /clear 의 SessionEnd 가 두 번 와도 이벤트가
 		// 겹쳐 쌓이지 않는다). 사람의 닫기(PATCH)는 예전 그대로 매번 적는다.
 		if idleOnly && sess.State == model.SessionDone {
 			return nil
+		}
+		// 늦게 닿은 종료 훅이 본 대화가 카드 행의 지금 대화가 아니면(그 사이 rekey) 닫지 않는다.
+		if idleOnly && idle.cc != "" && sess.CCSessionID != idle.cc {
+			return &SessionConversationMovedError{SessionID: sessionID}
 		}
 		// ★ 선점을 든 카드는 어느 길로도 안 닫는다(설계 §4 「세션은 어떻게 닫히나」). CLI(fd close)와 훅이 미리 보지만 서버는 그것에
 		//   기대지 않는다 - 남의 카드 닫기(CanCloseCard)가 열린 뒤로는 다른 기기 · 화면이 선점 중인 카드를 닫을 수 있다. done 을 쓰는
@@ -892,8 +946,10 @@ func (s *Service) setState(ctx context.Context, sessionID string, st model.Sessi
 		changed = true
 		return nil
 	})
-	if err != nil && idleOnly && holdsRefusal(err) {
-		// 무언가 든 카드를 /clear 가 열어 두는 것은 설계상 정상이다(레인을 든 채 /clear 할 때마다) - 실패 이벤트로 원장에 쌓지 않는다.
+	var moved *SessionConversationMovedError
+	if err != nil && idleOnly && (holdsRefusal(err) || errors.As(err, &moved)) {
+		// 무언가 든 카드를 /clear 가 열어 두는 것은 설계상 정상이다(레인을 든 채 /clear 할 때마다) - 실패 이벤트로 원장에 쌓지 않는다. 늦은
+		// 종료 훅이 다른 대화로 옮겨진 카드를 가리킨 것도 같다(그 카드는 이제 다른 대화의 것이다).
 		s.log.InfoContext(ctx, "든 것이 있어 카드를 열어 둔다",
 			"session_id", clip(sessionID, 64), "error", err.Error())
 		return false, err

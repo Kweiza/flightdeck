@@ -24,13 +24,16 @@ import (
 // ★ 요청 쪽을 쥔 선점보다 먼저 잰다 - 빈 항목을 먼저 가르면 주체 · 대화 · 범위 · 창 검사 없이 다른 길로 내려간다. 빈 항목은 거절이다
 //   (nothing_to_take - 이 경로는 넘겨받기 한 뜻만 가진다, 일반 선점은 claim 경로 하나).
 
-// TakeInput 은 넘겨받기 한 번이다. Window 는 요청이 댄 창 좌표 · 증표(기기 신고값 - 서버가 원장의 지문과 맞댄다)다.
+// TakeInput 은 넘겨받기 한 번이다. Window 는 요청이 댄 창 좌표 · 증표(기기 신고값 - 서버가 원장의 지문과 맞댄다)다. Visit 는 클라이언트가
+// 호출을 시작할 때 그 창의 증표 파일에서 읽은 그 대화의 방문 순번이다(필수 - 잠금 안에서 그 창의 지금 방문과 맞댄다, judge.TakeRequester 의
+// A7). 같은 대화가 창을 떠났다 돌아온 뒤 도착한 앞 방문의 늦은 요청을 가른다.
 type TakeInput struct {
 	Project   string
 	SessionID string
 	SessionCC string
 	ItemID    string
 	Window    store.LaunchWindow
+	Visit     int64
 }
 
 // TakenFrom 은 넘겨받기가 선점을 넘겨받은 앞 카드다(응답 전용 - 워크트리 이름을 싣는다). 레인 · 랜딩 줄 행은 카드 단위라 옮기지 않는다 -
@@ -102,9 +105,10 @@ func (r txScope) WorkspaceRoster(_ context.Context, project string) (string, []m
 	return r.t.WorkspaceRoster(project)
 }
 
-// takeShape 는 잠금 밖 꼴 관문이다(쓰기 0): 프로젝트 · 카드 · 항목이 비지 않고, 창은 비었거나 정규형이고, 증표는 비었거나 창 증표 꼴이다.
-// 꼴이 틀린 요청은 시도가 아니다(400 - 실패 계측도 없다). 빈 창 · 빈 증표는 꼴 오류가 아니라 「증명 못 함」이다(잠금 안 no_window ·
-// window_unproven).
+// takeShape 는 잠금 밖 꼴 관문이다(쓰기 0): 프로젝트 · 카드 · 항목이 비지 않고, 방문 순번이 있고, 창은 비었거나 정규형이고, 증표는
+// 비었거나 창 증표 꼴이다. 꼴이 틀린 요청은 시도가 아니다(400 - 실패 계측도 없다). 빈 창 · 빈 증표는 꼴 오류가 아니라 「증명 못 함」이다
+// (잠금 안 no_window · window_unproven). 방문 순번이 없는 요청은 거절이다 - 이 경로는 처음 나가는 판부터 방문을 실으므로 그것을 안 싣는
+// 클라이언트가 없고, 빼고 받으면 앞 방문의 늦은 요청을 가를 재료가 없다.
 func takeShape(in TakeInput) error {
 	bad := func(reason string) error { return &RefusedError{What: "take", Reason: reason} }
 	switch {
@@ -114,6 +118,8 @@ func takeShape(in TakeInput) error {
 		return bad("session_id 가 비었다 - 넘겨받기는 그 창의 지금 대화 카드로만 한다")
 	case in.ItemID == "":
 		return bad("넘겨받을 항목 id 가 비었다")
+	case in.Visit <= 0:
+		return bad("visit 이 비었다 - 넘겨받기는 호출을 시작할 때 이 창의 증표 파일에서 읽은 지금 방문 순번을 싣는다")
 	case in.Window.Window != "" && !judge.WindowIDShape.MatchString(in.Window.Window):
 		return bad("window 꼴이 틀렸다")
 	}
@@ -216,7 +222,7 @@ func (s *Service) takeUnderLock(ctx context.Context, t *store.Tx, in TakeInput, 
 	}
 
 	// C. 쥔 쪽 - 같은 Tx 의 재료로 판정 하나(judge.TakeVerdict - 요청 쪽 줄도 다시 지난다).
-	f, err := t.TakeFacts(store.TakeInput{Requester: in.SessionID, Holder: holder, Window: in.Window})
+	f, err := t.TakeFacts(store.TakeInput{Requester: in.SessionID, Holder: holder, Window: in.Window, Visit: in.Visit})
 	if err != nil {
 		return err
 	}
@@ -310,7 +316,7 @@ func (s *Service) takeRequesterUnderLock(ctx context.Context, t *store.Tx, in Ta
 	if err != nil {
 		return takeRequester{}, err
 	}
-	rf, err := t.TakeFacts(store.TakeInput{Requester: in.SessionID, Window: in.Window})
+	rf, err := t.TakeFacts(store.TakeInput{Requester: in.SessionID, Window: in.Window, Visit: in.Visit})
 	if err != nil {
 		return takeRequester{}, err
 	}
@@ -331,7 +337,7 @@ func (s *Service) takeRequesterUnderLock(ctx context.Context, t *store.Tx, in Ta
 	if err != nil {
 		return takeRequester{}, err
 	}
-	// A5 · A6 창 증명 · 지금 방문.
+	// A5 · A6 · A7 창 증명 · 지금 방문 · 요청이 댄 방문.
 	if why := judge.TakeRequester(rf); why != "" {
 		return takeRequester{}, takeRefused(why, in)
 	}
@@ -370,19 +376,19 @@ func takenFrom(t *store.Tx, project, holder, holderCC string) (*TakenFrom, error
 	return out, nil
 }
 
-// markTakeable 은 일반 pick 의 남의 선점 거절(claim_held)에 넘겨받기 한 줄을 붙일지 잰다(표시 전용): 요청이 창 좌표를 실었고, 넘겨받기와
+// markTakeable 은 일반 pick 의 남의 선점 거절(claim_held)에 넘겨받기 한 줄을 붙일지 잰다(표시 전용): 요청이 창 좌표 · 방문을 실었고, 넘겨받기와
 // 같은 관문(takeRequesterUnderLock · judge.TakeVerdict)이 이 Tx 의 재료로 설 때만이다. 판정 재료를 못 읽으면 줄 없이 원래 거절 그대로다
 // (표시가 거절을 바꾸지 않는다). 늘 받은 err 를 돌려준다.
 func (s *Service) markTakeable(ctx context.Context, t *store.Tx, in PickInput, held *store.ClaimHeldError) error {
 	err := error(held)
-	if in.Window.Window == "" || held.Sibling || held.SameCard || held.Undisclosed {
+	if in.Window.Window == "" || in.Visit <= 0 || held.Sibling || held.SameCard || held.Undisclosed {
 		return err
 	}
-	tin := TakeInput{Project: in.Project, SessionID: in.SessionID, SessionCC: in.SessionCC, ItemID: in.ItemID, Window: in.Window}
+	tin := TakeInput{Project: in.Project, SessionID: in.SessionID, SessionCC: in.SessionCC, ItemID: in.ItemID, Window: in.Window, Visit: in.Visit}
 	if _, rerr := s.takeRequesterUnderLock(ctx, t, tin, s.now()); rerr != nil {
 		return err
 	}
-	f, ferr := t.TakeFacts(store.TakeInput{Requester: in.SessionID, Holder: held.Holder, Window: in.Window})
+	f, ferr := t.TakeFacts(store.TakeInput{Requester: in.SessionID, Holder: held.Holder, Window: in.Window, Visit: in.Visit})
 	if ferr != nil {
 		return err
 	}

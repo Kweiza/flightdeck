@@ -504,11 +504,12 @@ func (a *App) CloseSession(ctx context.Context, sessionID, why string) (model.Se
 	return out.Session, nil
 }
 
-// CloseIdleSession 은 카드를 아무것도 안 들었을 때만 닫는다(POST /sessions/{id}/close-idle - 보유물 셈과 닫기가 서버의 한 쓰기 잠금 안).
-// 옛 서버(그 경로가 없다 - 404 · 405)면 old 가 참이고 아무것도 안 했다. 보유물이 있으면 409(session_holds_work · session_holds_claims) 오류다.
-func (a *App) CloseIdleSession(ctx context.Context, sessionID, why string) (closed model.Session, old bool, err error) {
+// CloseIdleSession 은 카드를 아무것도 안 들었을 때만 닫는다(POST /sessions/{id}/close-idle - 보유물 셈 · 대화 대조와 닫기가 서버의 한 쓰기
+// 잠금 안). cc 는 부르는 종료 훅이 본 끝난 대화다(카드가 그 사이 다른 대화로 옮겨졌으면 409 session_conversation_moved). 옛 서버(그 경로가
+// 없다 - 404 · 405)면 old 가 참이고 아무것도 안 했다. 보유물이 있으면 409(session_holds_work · session_holds_claims) 오류다.
+func (a *App) CloseIdleSession(ctx context.Context, sessionID, cc, why string) (closed model.Session, old bool, err error) {
 	raw, _, err := a.cli.do(ctx, "POST", "/api/v1/sessions/"+urlPath(sessionID)+"/close-idle",
-		closeIdleReq{Why: why}, FreshKey(a.cli.Session))
+		closeIdleReq{Why: why, SessionCC: cc}, FreshKey(a.cli.Session))
 	if err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) && OldServerStatus(ae) {

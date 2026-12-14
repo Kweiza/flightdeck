@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -162,5 +163,26 @@ func TestCloseIdleOfAClosedCardPublishesNothing(t *testing.T) {
 	noEvent(t, sub, "이미 닫힌 카드의 둘째 닫기")
 	if got, _ := body["session"].(map[string]any); got == nil || got["ID"] != sess {
 		t.Fatalf("둘째 닫기의 응답에 그 카드가 없다: %v", body)
+	}
+}
+
+// ★ 종료 훅이 본 대화(session_cc)가 카드의 지금 대화가 아니면 409 session_conversation_moved 이고 열린 채다 - 늦게 닿은 옛 대화의 종료 훅이
+// 그 사이 다른 대화로 옮겨진 카드를 닫지 않는다. 같은 대화의 닫기는 그대로 닫는다.
+func TestCloseIdleOfAMovedCardIs409(t *testing.T) {
+	e := newEnv(t, nil)
+	ctx := context.Background()
+	sess := e.openSession("cc-idle-old")
+	res := e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/close-idle", map[string]any{"why": "/clear", "session_cc": "cc-somebody-else"},
+		withKey("ci-moved-1"))
+	if res.Code != http.StatusConflict || errorOf(t, res)["code"] != service.CodeSessionConversationMoved {
+		t.Fatalf("다른 대화의 종료 훅 = %d %s", res.Code, res.Body.String())
+	}
+	if got, _ := e.st.GetSession(ctx, sess); got.State == model.SessionDone {
+		t.Fatal("거절인데 카드가 닫혔다")
+	}
+	e.okBody(t, e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/close-idle", map[string]any{"why": "/clear", "session_cc": "cc-idle-old"},
+		withKey("ci-moved-2")), "같은 대화의 닫기")
+	if got, _ := e.st.GetSession(ctx, sess); got.State != model.SessionDone {
+		t.Fatalf("같은 대화의 닫기 뒤 카드가 %q 다", got.State)
 	}
 }

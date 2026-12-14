@@ -101,6 +101,8 @@ func (f winFixture) clock(t *testing.T) int64 {
 	return pgCount(t, f.s, `SELECT COALESCE((SELECT n FROM conversation_clock WHERE id = 1), 0)`)
 }
 
+// facts 는 넘겨받기 재료다. 요청이 방문 순번을 안 댔으면(in.Visit 0) 그 창의 지금 방문을 댄 요청으로 친다 - 이 파일의 시험 대부분은 창 ·
+// 쥔 쪽 줄을 재고, 요청이 댄 방문(A7)은 그것을 명시한 시험이 따로 잰다(TestTakeRefusesStaleVisitAfterReturn).
 func (f winFixture) facts(t *testing.T, c context.Context, in TakeInput) judge.TakeFacts {
 	t.Helper()
 	var out judge.TakeFacts
@@ -110,6 +112,9 @@ func (f winFixture) facts(t *testing.T, c context.Context, in TakeInput) judge.T
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if in.Visit == 0 && out.Current != nil {
+		out.RequestVisit = out.Current.Seq
 	}
 	return out
 }
@@ -426,13 +431,18 @@ func TestWindowQueriesUseIndexes(t *testing.T) {
 		{"대화의 최신 방문", latestVisitQuery, `('m-a', 'cc-1')`, "conversation_visit", "conversation_visit_by_cc"},
 		{"창 행", `SELECT cred_sha FROM conversation_window WHERE machine_id = ? AND window_id = ?`, `('m-a', 'w0000000000000001')`,
 			"conversation_window", "conversation_window_pkey"},
-		{"오래된 창", staleWindowsQuery, `('2026-01-01T00:00:00.000000Z', 16)`, "conversation_window", "conversation_window_by_touched"},
-		{"오래전에 폐기된 창", revokedVisitWindowsQuery, `('2026-01-01T00:00:00.000000Z', 16)`, "conversation_window", "conversation_window_revoked"},
-		{"오래된 증명 안 된 방문", `SELECT machine_id, cc_session_id, entered_seq FROM conversation_visit WHERE window_id IS NULL AND entered_at < ?
-			ORDER BY entered_at, machine_id, entered_seq LIMIT ?`, `('2026-01-01T00:00:00.000000Z', 16)`, "conversation_visit", "conversation_visit_unproven"},
+		{"오래된 창", staleWindowsQuery, `('2026-01-01T00:00:00.000000Z', '2026-01-01T00:00:00.000000Z', 16)`, "conversation_window",
+			"conversation_window_by_touched"},
+		{"오래전에 폐기된 창", revokedVisitWindowsQuery, `('2026-01-01T00:00:00.000000Z', '2026-01-01T00:00:00.000000Z', 16)`,
+			"conversation_window", "conversation_window_revoked"},
+		{"오래된 증명 안 된 방문", staleUnprovenQuery, `('2026-01-01T00:00:00.000000Z', '2026-01-01T00:00:00.000000Z', 16)`, "conversation_visit",
+			"conversation_visit_unproven"},
+		{"열린 방문 활동", touchOpenVisitsSQL, `('2026-01-01T00:00:00.000000Z', 'm-a', 'cc-1', '2026-01-01T00:00:00.000000Z')`,
+			"conversation_visit", "conversation_visit_by_cc"},
 		{"카드의 살아 있는 선점", cardClaimsQuery, `('s1')`, "claim", "claim_live_by_session"},
 		{"다른 창에 열린 방문", openElsewhereQuery, `('m-a', 'cc-1', 1)`, "conversation_visit", "conversation_visit_by_cc"},
-		{"정리할 창의 대화", windowConversationsQuery, `('m-a', 'w0000000000000001')`, "conversation_visit", "conversation_visit_by_window"},
+		{"정리할 창의 대화", windowConversationsQuery, `('m-a', 'w0000000000000001', '2026-01-01T00:00:00.000000Z')`, "conversation_visit",
+			"conversation_visit_by_window"},
 	} {
 		t.Run(st.name, func(t *testing.T) {
 			bound, err := enginePG.bind(st.sql)
@@ -455,8 +465,9 @@ func TestWindowQueriesUseIndexes(t *testing.T) {
 			}
 			uses := false
 			plans[0].Plan.walk(func(n planNode) {
-				if n.Type == "Seq Scan" && n.Relation == st.rel {
-					t.Fatalf("%s 를 Seq Scan 으로 읽는다:\n%s", st.rel, raw)
+				// 정리 질의의 하위 질의(살아 있는 대화 - activeConvSQL)도 잰다: 창 · 방문 표는 어느 마디에서도 Seq Scan 이 아니다.
+				if n.Type == "Seq Scan" && (n.Relation == st.rel || n.Relation == "conversation_visit" || n.Relation == "conversation_window") {
+					t.Fatalf("%s 를 Seq Scan 으로 읽는다:\n%s", n.Relation, raw)
 				}
 				if n.Index == st.index {
 					uses = true
@@ -891,5 +902,63 @@ func TestTakeFactsMissingRequesterCard(t *testing.T) {
 	}
 	if got := f.verdict(t, f.devA, in); got != judge.TakeOtherDevice {
 		t.Fatalf("없는 요청 카드 = %s(기대 other_device)", got)
+	}
+}
+
+// 신호를 낸 대화(BeatAs 의 cc)로 방문을 적는다: 빈 카드가 다른 대화로 옮겨진(rekey) 뒤 도착한 옛 대화의 늦은 MCP 신호는 그 옛 대화의 떠난 뒤
+// 신호다 - 카드 행의 지금 cc(새 대화)로 적으면 옛 대화가 살아 있다는 증거를 잃는다. cc 를 안 댄 신호(옛 클라이언트 · 훅)는 카드 행의 cc 다.
+func TestBeatAsRecordsTheSignallingConversation(t *testing.T) {
+	f := newWinFixture(t)
+	h, hs := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+	f.launch(t, f.devA, "m-a", "cc-r", LaunchWindow{Window: winA, Cred: h.Cred}, winT0.Add(time.Second))
+	pgExec(t, f.s, `UPDATE session SET cc_session_id = 'cc-n' WHERE id = ?`, hs) // 그 카드가 새 대화로 옮겨졌다
+	hSig := func() int64 {
+		return pgCount(t, f.s, `SELECT COALESCE(last_signal_seq, 0) FROM conversation_visit WHERE cc_session_id = 'cc-h'`)
+	}
+	if err := f.s.Tx(f.devA, func(tx *Tx) error { return tx.Beat(hs, model.SignalMCP, winT0.Add(2*time.Second)) }); err != nil {
+		t.Fatal(err)
+	}
+	if n := hSig(); n != 0 {
+		t.Fatalf("cc 없는 신호가 옛 대화의 떠난 뒤 신호 %d 로 적혔다 - 카드 행의 지금 대화 것이어야 한다", n)
+	}
+	if err := f.s.Tx(f.devA, func(tx *Tx) error { return tx.BeatAs(hs, "cc-h", model.SignalMCP, winT0.Add(3*time.Second)) }); err != nil {
+		t.Fatal(err)
+	}
+	if n := hSig(); n == 0 {
+		t.Fatal("옛 대화(cc-h)가 밝힌 늦은 신호가 그 대화의 떠난 뒤 신호로 안 섰다")
+	}
+}
+
+// 정리는 마지막 활동(띄움 · 신호 중 늦은 것) 기준이다: 다른 창에서 재개해 계속 신호를 내는 대화 H 는 앞 창의 열린 방문이 30일 넘게 다시
+// 띄워지지 않아도 정리되지 않는다(holder_open_elsewhere 가 이어진다 - H 는 살아 있다). H 가 조용해지고 30일이 지나야 풀린다. 활동 시각은
+// 한 시간 단위로만 다시 적는다(신호마다 방문 행을 고치지 않는다).
+func TestPruneKeepsVisitsOfASignallingConversation(t *testing.T) {
+	f := newWinFixture(t)
+	_, hs := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0) // 창 A - 이 뒤로 다시 안 뜬다
+	b, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winB}, winT0.Add(24*time.Hour))
+	wb := LaunchWindow{Window: winB, Cred: b.Cred}
+	activeOf := func() string {
+		var s string
+		if err := f.s.db.QueryRowContext(context.Background(), `SELECT COALESCE(active_at, '-') FROM conversation_visit WHERE window_id = ? AND cc_session_id = 'cc-h'`,
+			winA).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	f.beat(t, f.devA, hs, winT0.Add(29*24*time.Hour)) // H 는 창 B 에서 계속 일한다(창 A 의 방문도 열린 채)
+	first := activeOf()
+	f.beat(t, f.devA, hs, winT0.Add(29*24*time.Hour+30*time.Minute))
+	if got := activeOf(); got != first || first == "-" {
+		t.Fatalf("한 시간 안의 신호가 활동 시각을 다시 적었다: %s → %s", first, got)
+	}
+	_, rs := f.launch(t, f.devA, "m-a", "cc-r", wb, winT0.Add(29*24*time.Hour+time.Hour)) // 창 B 의 /clear - H 는 조용해진다
+	in := TakeInput{Requester: rs, Holder: hs, Window: wb}
+	f.launch(t, f.devA, "m-a", "cc-r", wb, winT0.Add(31*24*time.Hour)) // 창 A 의 띄움 31일 뒤 정리를 부른다
+	if got := f.verdict(t, f.devA, in); got != judge.TakeHolderOpenElsewhere {
+		t.Fatalf("신호를 내는 H 의 창 A 방문이 띄움 31일 뒤 = %s(기대 holder_open_elsewhere)", got)
+	}
+	f.launch(t, f.devA, "m-a", "cc-r", wb, winT0.Add(60*24*time.Hour)) // H 의 마지막 신호 31일 뒤
+	if got := f.verdict(t, f.devA, in); got != "ok" {
+		t.Fatalf("조용해진 H 의 마지막 신호 31일 뒤 = %s - 방문 %q", got, f.visits(t, "m-a"))
 	}
 }

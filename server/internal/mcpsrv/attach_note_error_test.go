@@ -30,7 +30,7 @@ func (b *attachNoteFailBackend) AttachNote() string {
 	return n
 }
 
-func (b *attachNoteFailBackend) Beat(context.Context, string, model.SignalKind, []string) error {
+func (b *attachNoteFailBackend) BeatAs(context.Context, string, string, model.SignalKind, []string) error {
 	return nil
 }
 

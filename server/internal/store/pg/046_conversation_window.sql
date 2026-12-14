@@ -14,7 +14,8 @@
 --   한 행이다: 그 대화의 이전 자격을 무효화한다. 창마다 열린 방문은 하나다(conversation_visit_open - 코드 버그가 둘을 만들면 커밋이 실패한다).
 -- ★ 순서는 순번(seq)으로만 잰다: conversation_clock 의 한 행 카운터를 **쓰기 잠금 안에서** 하나 올려 얻는다(전역 쓰기 잠금이라 순번 순서 =
 --   커밋 순서). 방문 진입 · 떠남 · 창 폐기 · 떠난 뒤 신호(last_signal_seq - 최신 방문이 닫힌 대화의 신호) · 끝 표지가 순번을 받는다.
---   *_at 칸은 표시 · 정리 전용이다 - 권한 판정에 안 들어간다. 카운터 행은 이 증분이 넣지 않는다: 첫 순번 발급이 원장 시계의 마이크로초에서
+--   *_at 칸은 표시 · 정리 전용이다 - 권한 판정에 안 들어간다(active_at - 열린 방문의 마지막 신호 - 은 30일 정리가 살아 있는 대화를 가르는
+--   재료다). 카운터 행은 이 증분이 넣지 않는다: 첫 순번 발급이 원장 시계의 마이크로초에서
 --   세운다(store 의 clockNext) - 내림 왕복으로 비운 뒤에도 순번이 옛 값(기기 파일 · 사건에 남은 방문 번호)보다 작아지지 않는다.
 -- ★ 끝 표지(conversation_end)는 그 방문의 끝 관측(종료 훅 · 하네스 프로세스 사라짐)이다. 표시 · 계측 전용이고 넘겨받을 자격에 안 들어간다.
 --   seq 는 같은 방문의 창 떠남(left_seq)과 어느 쪽이 먼저 적혔나를 가르는 순번이다.
@@ -58,6 +59,8 @@ CREATE TABLE conversation_visit (
   left_at         text CHECK (left_at IS NULL OR left_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'),
   -- 떠난 뒤 신호의 시각(표시 · 계측 전용 - 넘겨받기 판단 본문과 거짓 막힘 계측이 읽는다). 판정은 last_signal_seq 만 본다.
   last_signal_at  text CHECK (last_signal_at IS NULL OR last_signal_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'),
+  -- 열린 방문의 마지막 신호 활동 시각(정리 전용 - 30일 정리가 마지막 띄움이 아니라 마지막 활동으로 잰다. 한 시간 넘게 낡았을 때만 다시 적는다).
+  active_at       text CHECK (active_at IS NULL OR active_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'),
   CHECK (window_id IS NOT NULL OR left_seq IS NULL),
   CHECK ((left_seq IS NULL) = (left_at IS NULL)),
   CHECK ((last_signal_seq IS NULL) = (last_signal_at IS NULL)),

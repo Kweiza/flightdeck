@@ -8,7 +8,7 @@ func TestTakeVerdict(t *testing.T) {
 	const w, other = "w00000000000000aa", "w00000000000000bb"
 	base := func() TakeFacts {
 		return TakeFacts{
-			RequesterOwned: true, Window: WindowProven, WindowID: w, RequesterCC: "cc-r",
+			RequesterOwned: true, Window: WindowProven, WindowID: w, RequesterCC: "cc-r", RequestVisit: 10,
 			Current:         &Visit{Seq: 10, Window: w, CC: "cc-r"},
 			RequesterLatest: &Visit{Seq: 10, Window: w, CC: "cc-r"},
 			HolderOwned:     true, HolderCC: "cc-h",
@@ -34,6 +34,12 @@ func TestTakeVerdict(t *testing.T) {
 		{"A6 요청 대화 모름", func(f *TakeFacts) { f.RequesterCC = "" }, TakeNotCurrent, true},
 		{"A6 요청 대화가 다른 곳에서 더 늦게 열림", func(f *TakeFacts) { f.RequesterLatest = &Visit{Seq: 12, CC: "cc-r"} }, TakeNotCurrent, true},
 		{"A6 요청 대화의 방문 없음", func(f *TakeFacts) { f.RequesterLatest = nil }, TakeNotCurrent, true},
+		// A7 - 같은 창이 R → H → R 로 돌아온 뒤 도착한 첫 R 방문의 늦은 요청(카드 · cc · 창 증표는 지금 방문과 같다).
+		{"A7 앞 방문의 늦은 요청", func(f *TakeFacts) { f.RequestVisit = 4 }, TakeStaleVisit, true},
+		{"A7 방문을 안 댐", func(f *TakeFacts) { f.RequestVisit = 0 }, TakeStaleVisit, true},
+		{"A7 지금 방문보다 큰 번호", func(f *TakeFacts) { f.RequestVisit = 11 }, TakeStaleVisit, true},
+		{"A6 이 A7 보다 먼저", func(f *TakeFacts) { f.Current = nil; f.RequestVisit = 4 }, TakeNotCurrent, true},
+		{"A5 가 A7 보다 먼저(옛 세대의 번호는 옛 증표와만)", func(f *TakeFacts) { f.Window = WindowMismatch; f.RequestVisit = 4 }, TakeWindowUnproven, true},
 		{"C1 남의 계정 · 기기 카드", func(f *TakeFacts) { f.HolderOwned = false }, TakeOtherDevice, false},
 		{"C2 쥔 대화 모름", func(f *TakeFacts) { f.HolderCC = "" }, TakeHolderUnseen, false},
 		{"C3 쥔 대화의 방문 없음", func(f *TakeFacts) { f.HolderLatest = nil }, TakeHolderUnseen, false},

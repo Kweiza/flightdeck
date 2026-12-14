@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -41,7 +42,7 @@ func TestCloseIdleRefusesACardHoldingAnything(t *testing.T) {
 			f := newRekeyFixture(t)
 			card := f.card(t, "cc-old")
 			c.hold(t, f, card)
-			changed, err := f.s.CloseIdle(ownerDevice(), card, "/clear")
+			changed, err := f.s.CloseIdle(ownerDevice(), card, "", "/clear")
 			if !errorsAsSame(err, c.want) || changed {
 				t.Fatalf("무언가 든 카드의 비었을 때만 닫기 = %v, want %T", err, c.want)
 			}
@@ -51,7 +52,7 @@ func TestCloseIdleRefusesACardHoldingAnything(t *testing.T) {
 	t.Run("빈 카드", func(t *testing.T) {
 		f := newRekeyFixture(t)
 		card := f.card(t, "cc-old")
-		if changed, err := f.s.CloseIdle(ownerDevice(), card, "/clear"); err != nil || !changed {
+		if changed, err := f.s.CloseIdle(ownerDevice(), card, "", "/clear"); err != nil || !changed {
 			t.Fatalf("빈 카드의 비었을 때만 닫기 = %v (닫음 %v)", err, changed)
 		}
 		if got, _ := f.st.GetSession(ctx(), card); got.State != model.SessionDone {
@@ -64,7 +65,7 @@ func TestCloseIdleRefusesACardHoldingAnything(t *testing.T) {
 		f := newRekeyFixture(t)
 		card := f.card(t, "cc-old")
 		for i, want := range []bool{true, false} {
-			if changed, err := f.s.CloseIdle(ownerDevice(), card, "/clear"); err != nil || changed != want {
+			if changed, err := f.s.CloseIdle(ownerDevice(), card, "", "/clear"); err != nil || changed != want {
 				t.Fatalf("%d번째 비었을 때만 닫기 = %v (닫음 %v, 기대 %v)", i+1, err, changed, want)
 			}
 		}
@@ -96,7 +97,7 @@ func TestCloseIdleCountsHoldsUnderTheWriteLock(t *testing.T) {
 		}
 	}
 	var work *store.SessionHoldsWorkError
-	if _, err := f.s.CloseIdle(ownerDevice(), card, "/clear"); !errors.As(err, &work) {
+	if _, err := f.s.CloseIdle(ownerDevice(), card, "", "/clear"); !errors.As(err, &work) {
 		t.Fatalf("틈에 줄 행이 끼었는데 비었을 때만 닫기 = %v, want SessionHoldsWorkError", err)
 	}
 	f.stillOpen(t, card)
@@ -132,4 +133,59 @@ func errorsAsSame(err, want error) bool {
 		return errors.As(err, &e)
 	}
 	return false
+}
+
+// ★ 비었을 때만 닫기도 인가를 잠금 안에서 다시 잰다(RekeyChecked 와 같은 꼴): 잠금 밖 인가 뒤 그 틈에 기기 토큰이 갈리면 401 이고 카드는
+// 열린 채다. 종료 훅이 본 대화(cc)가 카드 행의 지금 대화가 아니면(그 사이 rekey) 409 session_conversation_moved 이고 쓰기 0 이다(실패
+// 사건도 없다 - 늦은 훅의 정상 갈래다). cc 를 안 댄 옛 훅은 지금처럼 대조 없이 닫는다.
+func TestCloseIdleRechecksUnderTheWriteLock(t *testing.T) {
+	t.Run("틈에 철회된 토큰", func(t *testing.T) {
+		f := newRekeyFixture(t)
+		card := f.card(t, "cc-old")
+		f.s.stateGap = func() { rawExec(t, f.st, `UPDATE machine SET token_hash = 'th-rotated' WHERE id = 'm'`) }
+		if _, err := f.s.CloseIdle(ownerDevice(), card, "cc-old", "/clear"); !errors.Is(err, auth.ErrActorGone) {
+			t.Fatalf("철회된 토큰의 비었을 때만 닫기 = %v, want ErrActorGone(401)", err)
+		}
+		if got, _ := f.st.GetSession(ctx(), card); got.State == model.SessionDone {
+			t.Fatal("철회된 토큰이 카드를 닫았다")
+		}
+		if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'session.state' AND session_id = $1`, card); n != 0 {
+			t.Fatalf("거절인데 session.state 사건 %d건", n)
+		}
+	})
+	t.Run("틈에 다른 기기의 카드가 됨", func(t *testing.T) {
+		// 잠금 밖 인가 뒤 그 카드가 다른 기기(m2)의 것이 되면 잠금 안 카드 인가(sessionPermit)가 거절한다 - 지금 주체(m)는 그대로 유효하다.
+		f := newRekeyFixture(t)
+		card := f.card(t, "cc-old")
+		f.s.stateGap = func() { rawExec(t, f.st, `UPDATE session SET machine_id = 'm2' WHERE id = '`+card+`'`) }
+		var forbidden *SessionForbiddenError
+		if _, err := f.s.CloseIdle(ownerDevice(), card, "cc-old", "/clear"); !errors.As(err, &forbidden) {
+			t.Fatalf("다른 기기의 카드가 된 비었을 때만 닫기 = %v, want SessionForbiddenError(403)", err)
+		}
+		if got, _ := f.st.GetSession(ctx(), card); got.State == model.SessionDone {
+			t.Fatal("다른 기기의 카드를 닫았다")
+		}
+	})
+	t.Run("옮겨진 대화", func(t *testing.T) {
+		f := newRekeyFixture(t)
+		card := f.card(t, "cc-old")
+		if _, err := f.s.Rekey(ownerDevice(), card, "cc-new"); err != nil {
+			t.Fatal(err)
+		}
+		var moved *SessionConversationMovedError
+		if changed, err := f.s.CloseIdle(ownerDevice(), card, "cc-old", "/clear"); !errors.As(err, &moved) || changed {
+			t.Fatalf("옛 대화의 늦은 종료 훅 = %v (닫음 %v), want SessionConversationMovedError", err, changed)
+		}
+		f.stillOpen(t, card)
+		if changed, err := f.s.CloseIdle(ownerDevice(), card, "cc-new", "/clear"); err != nil || !changed {
+			t.Fatalf("지금 대화의 종료 훅 = %v (닫음 %v)", err, changed)
+		}
+	})
+	t.Run("cc 없는 옛 훅", func(t *testing.T) {
+		f := newRekeyFixture(t)
+		card := f.card(t, "cc-old")
+		if changed, err := f.s.CloseIdle(ownerDevice(), card, "", "/clear"); err != nil || !changed {
+			t.Fatalf("cc 없는 닫기 = %v (닫음 %v)", err, changed)
+		}
+	})
 }

@@ -388,12 +388,13 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	req := a.sessionReq(cc, "")
 	obs := a.launchObservation(ctx)
 	req.LaunchRel, req.Attended = obs.Rel, obs.Attended
-	// 띄움 관측을 실은 열기에만 이 창의 식별과 증표를 싣는다(wcred.go - 서버는 그 열기에서만 창 · 방문을 적는다). 창 좌표는 대화 비콘과
-	// 같은 한 번의 잼(convKey)이다. 증표 범위(서버 · 토큰)는 요청 전에 잰 값으로 파일에 적는다.
+	// 이 열기는 띄움이다 - 사람 손 판정(attended)과 따로 싣는다(launched). 사람 손을 못 가려 attended 를 빼도 서버는 이 띄움의 방문을 적는다
+	// (증명된 방문 또는 증명 안 된 방문) - 안 적으면 이 대화가 이 창에서 재개된 사실이 원장에 없어 앞 창의 후계가 이 대화의 선점을 넘겨받는다.
+	// 이 창의 식별과 증표도 싣는다(wcred.go - 서버는 띄움에서만 창 · 방문을 적는다). 창 좌표는 대화 비콘과 같은 한 번의 잼(convKey)이다. 증표
+	// 범위(서버 기준 URL)는 요청 전에 잰 값으로 파일에 적는다.
 	credScope := a.credScope()
-	if req.Attended != nil {
-		req.Window, req.WindowCred = a.windowProof(convKey)
-	}
+	req.Launched = true
+	req.Window, req.WindowCred = a.windowProof(convKey)
 	res, stale, err := a.openSession(ctx, req, func() time.Duration { return hookBudgetAt(sessionRetryBudget, a.now().Sub(hookBegan)) })
 	// 서버에서 새로 받은 응답만 증표 파일에 적는다 - 캐시(stale)에는 증표가 없고 그 방문 번호는 지금 것이 아니다.
 	if err == nil && !stale && req.Window != "" {
@@ -406,6 +407,7 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 		}
 	} else {
 		in.SessionID, in.Created, in.Claims = res.Session.ID, res.Created, res.Claims
+		in.ClaimsUnread = derivedFailed(res.Derived, "claims")
 		in.ConvClaims = mcpsrv.ConversationClaimsLine(res.ConversationClaims)
 		if stale {
 			in.Notice = strings.TrimSpace(in.Notice + " 이 세션 정보는 캐시다 — 서버에 아직 등록되지 않았다.")
@@ -889,7 +891,8 @@ func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
 			"session_id", clip(res.Session.ID, 64), "claims", len(res.Claims))
 		return
 	}
-	_, old, cerr := a.CloseIdleSession(ctx, res.Session.ID, "/clear")
+	// 이 훅이 본 끝난 대화(cc)를 함께 싣는다 - 비동기 훅이 늦게 닿는 사이 그 카드가 다른 대화로 옮겨졌으면 서버가 닫지 않는다.
+	_, old, cerr := a.CloseIdleSession(ctx, res.Session.ID, cc, "/clear")
 	if old {
 		a.log.Info("session-end: 옛 서버라 비었을 때만 닫기가 없다 - 옛 닫기로 닫는다", "session_id", clip(res.Session.ID, 64))
 		_, cerr = a.CloseSession(ctx, res.Session.ID, "/clear")
@@ -897,8 +900,9 @@ func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
 	var ae *APIError
 	switch {
 	case cerr == nil:
-	case errors.As(cerr, &ae) && (ae.Code == store.CodeSessionHoldsWork || ae.Code == store.CodeSessionHoldsClaims):
-		a.log.Info("session-end: 보유물이 남아 있어 카드를 안 닫는다", "session_id", clip(res.Session.ID, 64), "code", ae.Code)
+	case errors.As(cerr, &ae) && (ae.Code == store.CodeSessionHoldsWork || ae.Code == store.CodeSessionHoldsClaims ||
+		ae.Code == service.CodeSessionConversationMoved):
+		a.log.Info("session-end: 보유물이 남았거나 다른 대화의 카드라 안 닫는다", "session_id", clip(res.Session.ID, 64), "code", ae.Code)
 	default:
 		a.log.Warn("session-end: 카드를 못 닫았다",
 			"session_id", clip(res.Session.ID, 64), "error", cerr.Error())
@@ -914,6 +918,16 @@ func (a *App) bindHookCWD(p HookPayload) {
 	if strings.TrimSpace(p.CWD) != "" {
 		a.bindProject(resolveProject(a.env, p.CWD))
 	}
+}
+
+// derivedFailed 는 파생 결과 d 에 이름이 axis 인 실패가 있나다. 순수 함수다.
+func derivedFailed(d service.Derived, axis string) bool {
+	for _, f := range d.Failures {
+		if f.Axis == axis {
+			return true
+		}
+	}
+	return false
 }
 
 // beatOf 는 신호 요청 본문이다(head 가 있으면 그 앞부분 · 순번을 싣는다).

@@ -433,6 +433,18 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 늦게 닿은 종료 훅의 비었을 때만 닫기가 그 사이 다른 대화로 옮겨진 카드를 가리켰다(service.CloseIdle - 잠금 안 대조). 아무것도 쓰기 전의
+	// 거절이다. 카드는 이제 다른 대화의 것이라 이 요청은 다시 보내도 서지 않는다(멱등 제외 목록에 안 둔다 - 훅은 새 키로 보낸다).
+	var moved *service.SessionConversationMovedError
+	if errors.As(err, &moved) {
+		return Classified{
+			Status:   http.StatusConflict,
+			Code:     service.CodeSessionConversationMoved,
+			Message:  moved.Error(),
+			Guidance: "할 것이 없다 - 그 카드는 지금 대화의 것이라 열어 둔다.",
+		}
+	}
+
 	// 무언가 든 카드를 rekey 하려 했다(service.Rekey - 잠금 안 보유물 셈). 아무것도 쓰기 전의 거절이고, 보유물을 풀면 같은 요청이 선다 -
 	// 멱등 표에 안 남긴다(notReadyCodes). 옛 훅은 이 거절을 경고로 삼키고 새 cc 로 새 카드를 연다.
 	var holdsWork *store.CardHoldsWorkError

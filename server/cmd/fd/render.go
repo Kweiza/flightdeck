@@ -30,12 +30,15 @@ type SessionStartInput struct {
 	Claims    []string
 	// ConvClaims 는 같은 대화의 다른 카드가 쥔 선점 줄이다(mcpsrv.ConversationClaimsLine - 없으면 빈 글). Claims 와 따로다.
 	ConvClaims string
-	Board      string // mcpsrv.RenderBoard 결과. 캐시라면 그 사실은 Banner 가 나른다
-	BoardStale bool
-	Asks       []model.Judgment
-	Blocked    []model.Judgment
-	Pending    int    // 아웃박스에 남아 있는 판단 수 — 고정 자리 + 옛 채널 자리 합계(hookSessionStart 참고)
-	Notice     string // 도구가 스스로 못 한 것(예: machine-id 를 못 적었다)
+	// ClaimsUnread 는 서버가 이 카드의 선점 목록을 못 읽었다는 것이다(세션 열기 응답의 파생 실패 claims - 창 증표를 발급한 열기가 커밋 뒤 꼬리
+	// 읽기에 실패하면 2xx 로 접는다). 그때 Claims 가 빈 것은 「쥔 것 없음」이 아니다.
+	ClaimsUnread bool
+	Board        string // mcpsrv.RenderBoard 결과. 캐시라면 그 사실은 Banner 가 나른다
+	BoardStale   bool
+	Asks         []model.Judgment
+	Blocked      []model.Judgment
+	Pending      int    // 아웃박스에 남아 있는 판단 수 — 고정 자리 + 옛 채널 자리 합계(hookSessionStart 참고)
+	Notice       string // 도구가 스스로 못 한 것(예: machine-id 를 못 적었다)
 	// PastAsks 는 /clear 배너 한 줄이다(pastAsksBanner - 옛 대화가 물은 카드). 없으면 빈 글.
 	PastAsks string
 	// FirstLineTail 은 첫 줄(세션 줄) 끝에 붙는 꼬리다 - 조정 세션의 서브 프로젝트 낡음(subprojectBannerTail). 없으면 빈 글.
@@ -72,7 +75,9 @@ func RenderSessionStart(in SessionStartInput) string {
 	} else {
 		fmt.Fprintf(&b, "flightdeck 세션 미등록 — 서버에 닿으면 등록된다(%s)%s\n", clip(in.ServerURL, 120), in.FirstLineTail)
 	}
-	if len(in.Claims) > 0 {
+	if in.ClaimsUnread {
+		b.WriteString("내 선점: 못 읽었다 — 서버가 이 카드의 선점 목록을 못 읽었다(없다는 뜻이 아니다 - board 로 다시 본다)\n")
+	} else if len(in.Claims) > 0 {
 		fmt.Fprintf(&b, "내 선점: %s — 이 세션은 이미 이것을 쥐고 있다\n", strings.Join(in.Claims, " "))
 	} else if in.ConvClaims == "" {
 		b.WriteString("내 선점: 없음 — 무엇을 집을지는 pick 이 고른다\n")

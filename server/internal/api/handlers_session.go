@@ -36,8 +36,11 @@ type openSessionRequest struct {
 	// 없다 - NUL · 깨진 UTF-8 은 풀기가 400 으로 거절하고, 경로 의미 검사에 걸리면 서비스가 생략으로 접는다.
 	LaunchRel *string `json:"launch_rel"`
 	Attended  *bool   `json:"attended"`
-	// Window · WindowCred 는 띄운 창의 식별과 그 창의 증표다(증분 046 - 띄움 관측을 실은 기기 토큰 열기에서만 쓴다). 옛 클라이언트는 안
-	// 싣는다 - 그 띄움은 창을 증명하지 못한 방문으로 적힌다. 꼴이 틀려도 거절하지 않는다(서비스가 증명 못 한 띄움으로 접는다).
+	// Launched 는 이 열기가 띄움(SessionStart 훅)이라는 표시다 - 사람 손 판정(attended)과 따로 싣는다(service.OpenSessionInput.Launched).
+	// 옛 클라이언트는 안 싣는다 - 그때는 attended 를 실은 열기만 띄움이다.
+	Launched bool `json:"launched"`
+	// Window · WindowCred 는 띄운 창의 식별과 그 창의 증표다(증분 046 - 띄움인 기기 토큰 열기에서만 쓴다). 옛 클라이언트는 안 싣는다 - 그
+	// 띄움은 창을 증명하지 못한 방문으로 적힌다. 꼴이 틀려도 거절하지 않는다(서비스가 증명 못 한 띄움으로 접는다).
 	Window     string `json:"window"`
 	WindowCred string `json:"window_cred"`
 }
@@ -85,6 +88,7 @@ func (s *server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
 		Harness:        req.Harness,
 		LaunchRel:      req.LaunchRel,
 		Attended:       req.Attended,
+		Launched:       req.Launched,
 		Window:         req.Window,
 		WindowCred:     req.WindowCred,
 		ClientDeadline: clientDeadline,
@@ -166,6 +170,9 @@ func (s *server) handlePatchSession(w http.ResponseWriter, r *http.Request) {
 
 type closeIdleRequest struct {
 	Why string `json:"why" nul:"text"`
+	// SessionCC 는 그 종료 훅이 본 끝난 대화다(선택 - 비면 옛 클라이언트, 대조 없음). 서버는 잠금 안에서 카드 행의 지금 cc 와 맞대 다르면 닫지
+	// 않는다(409 session_conversation_moved). 옛 서버는 이 칸을 버린다(대조 없이 지금대로 닫는다).
+	SessionCC string `json:"session_cc"`
 }
 
 // handleCloseIdle 은 카드를 아무것도 안 들었을 때만 닫는다(service.CloseIdle - 보유물 셈과 닫기가 한 쓰기 잠금 안). /clear 의 SessionEnd 훅이
@@ -177,7 +184,11 @@ func (s *server) handleCloseIdle(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	changed, err := s.svc.CloseIdle(r.Context(), id, req.Why)
+	if strings.TrimSpace(req.SessionCC) != req.SessionCC {
+		s.writeError(w, r, badRequest("bad_session_cc", "session_cc 는 앞뒤 공백 없는 값이다", "종료 훅이 본 대화 id 를 그대로 싣는다."))
+		return
+	}
+	changed, err := s.svc.CloseIdle(r.Context(), id, req.SessionCC, req.Why)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -249,6 +260,9 @@ type signalRequest struct {
 	Seq  int64  `json:"seq"`
 	// Mark 는 대화 표지 kind(ask_mark · unlinked · human - service.IsMarkKind)의 몸이다. 표지 kind 면 반드시 싣고, 신호 kind 면 싣지 않는다.
 	Mark *markRequest `json:"mark"`
+	// SessionCC 는 신호를 낸 대화다(MCP 의 도구 호출 신호 - 그 호출이 시작 때 확정한 대화). 비면 카드 행의 지금 cc 다(훅 · 옛 클라이언트).
+	// 대화 관측 · 방문 쪽 기록만 이 대화로 적는다(service.BeatPrompt). 옛 서버는 이 칸을 버린다.
+	SessionCC string `json:"session_cc"`
 }
 
 // markRequest 는 대화 표지 하나다(service.SessionMarkInput - 꼴 검사는 서비스의 checkSessionMark). 글은 text(질문 · 프롬프트 앞부분),
@@ -281,7 +295,10 @@ func (s *server) handleSignal(w http.ResponseWriter, r *http.Request) {
 	if req.Head != "" || req.Seq != 0 {
 		head = &service.PromptHead{Seq: req.Seq, Head: req.Head}
 	}
-	if err := s.svc.BeatPrompt(r.Context(), id, model.SignalKind(req.Kind), req.Paths, head); err != nil {
+	if !s.checkSessionCC(w, r, id, req.SessionCC) {
+		return
+	}
+	if err := s.svc.BeatPrompt(r.Context(), id, req.SessionCC, model.SignalKind(req.Kind), req.Paths, head); err != nil {
 		s.fail(w, r, err)
 		return
 	}

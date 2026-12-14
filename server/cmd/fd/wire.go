@@ -51,8 +51,11 @@ type openReq struct {
 	// 아니라 fd agent 가 올린 기기 세션 관측이다. SessionStart 훅만 싣는다. 옛 서버는 모르는 칸을 버린다.
 	LaunchRel *string `json:"launch_rel,omitempty"`
 	Attended  *bool   `json:"attended,omitempty"`
-	// Window · WindowCred 는 이 창(하네스 프로세스)의 식별과 그 창의 증표 파일에 든 증표다(wcred.go - windowProof). 띄움 관측(Attended)을
-	// 싣는 SessionStart 훅만 싣는다. 옛 서버는 모르는 칸을 버린다(증표를 안 내니 파일도 안 생긴다).
+	// Launched 는 이 열기가 띄움(SessionStart 훅)이라는 표시다 - 사람 손 판정(Attended)과 따로 싣는다. 사람 손을 못 가려 Attended 를 빼도
+	// 서버는 그 띄움의 방문을 적는다. SessionStart 훅만 싣는다(MCP · CLI 의 일반 열기는 띄움이 아니다). 옛 서버는 모르는 칸을 버린다.
+	Launched bool `json:"launched,omitempty"`
+	// Window · WindowCred 는 이 창(하네스 프로세스)의 식별과 그 창의 증표 파일에 든 증표다(wcred.go - windowProof). 띄움(Launched)을 싣는
+	// SessionStart 훅만 싣는다. 옛 서버는 모르는 칸을 버린다(증표를 안 내니 파일도 안 생긴다).
 	Window     string `json:"window,omitempty"`
 	WindowCred string `json:"window_cred,omitempty"`
 }
@@ -63,6 +66,8 @@ type beatReq struct {
 	// Head · Seq 는 prompt 신호의 사람 프롬프트 앞부분(가린 뒤 자른 조각)과 접수 순번이다 - 서버 표지 chat_answers 가 있을 때만 싣는다.
 	Head string `json:"prompt_head,omitempty"`
 	Seq  int64  `json:"seq,omitempty"`
+	// SessionCC 는 신호를 낸 대화다(MCP 의 도구 호출 신호만 싣는다 - 그 호출이 시작 때 확정한 대화). 비면 키째 빠진다(훅 신호 · 옛 본문 그대로).
+	SessionCC string `json:"session_cc,omitempty"`
 }
 
 type addReq struct {
@@ -91,10 +96,12 @@ type claimReq struct {
 	// ItemIDs 는 묶음 선점이다. internal/api 의 claimRequest.ItemIDs 와 이름이 같아야 한다 —
 	// 어긋나면 서버가 조용히 0값을 받아 단독 선점으로 접힌다.
 	ItemIDs []string `json:"item_ids,omitempty"`
-	// Window · WindowCred 는 이 창의 좌표 · 증표다(창 증표 파일이 이 서버 · 토큰의 것일 때만 - claimProof). 표시 전용이다: 남의 선점 거절이
-	// 이 창의 앞 대화가 쥔 선점이면 서버가 처방에 `--take` 한 줄을 붙인다. 옛 서버는 이 칸을 버린다(줄이 없을 뿐). 비면 키째 빠진다.
+	// Window · WindowCred · Visit 은 이 창의 좌표 · 증표 · 그 대화의 지금 방문 순번이다(창 증표 파일이 이 서버 기준 URL 의 것일 때만 -
+	// claimProof). 표시 전용이다: 남의 선점 거절이 이 창의 앞 대화가 쥔 선점이면 서버가 처방에 `--take` 한 줄을 붙인다. 옛 서버는 이 칸을
+	// 버린다(줄이 없을 뿐). 비면 키째 빠진다.
 	Window     string `json:"window,omitempty"`
 	WindowCred string `json:"window_cred,omitempty"`
+	Visit      int64  `json:"visit,omitempty"`
 }
 
 // takeReq 는 넘겨받기(POST /api/v1/items/{id}/take)의 본문이다. internal/api 의 takeRequest 와 칸 이름이 같아야 한다. 항목은 경로의 하나뿐이라
@@ -106,6 +113,8 @@ type takeReq struct {
 	SessionCC  string `json:"session_cc,omitempty"`
 	Window     string `json:"window"`
 	WindowCred string `json:"window_cred"`
+	// Visit 은 호출을 시작할 때 이 창의 증표 파일에서 읽은 그 대화의 방문 순번이다(필수 - 서버가 잠금 안에서 그 창의 지금 방문과 맞댄다).
+	Visit int64 `json:"visit"`
 }
 
 type followupReq struct {
@@ -317,9 +326,11 @@ type patchStateReq struct {
 	Why   string `json:"why"`
 }
 
-// closeIdleReq 는 POST /api/v1/sessions/{id}/close-idle 의 본문이다(internal/api 의 closeIdleRequest 와 같은 칸).
+// closeIdleReq 는 POST /api/v1/sessions/{id}/close-idle 의 본문이다(internal/api 의 closeIdleRequest 와 같은 칸). SessionCC 는 그 종료 훅이
+// 본 끝난 대화다 - 서버가 잠금 안에서 카드 행의 지금 cc 와 맞대 다르면(그 사이 다른 대화로 옮겨짐) 닫지 않는다. 비면 키째 빠진다.
 type closeIdleReq struct {
-	Why string `json:"why"`
+	Why       string `json:"why"`
+	SessionCC string `json:"session_cc,omitempty"`
 }
 
 // labelPath 는 항목의 꼬리표를 고치는 표면이다.

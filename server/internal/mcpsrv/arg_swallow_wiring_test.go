@@ -23,7 +23,7 @@ func (b *noteSpyBackend) Note(context.Context, service.NoteInput) (service.NoteR
 	return service.NoteResult{Judgment: model.Judgment{ID: "J1", Kind: model.JudgmentAsk, Body: "본문"}}, nil
 }
 
-func (b *noteSpyBackend) Beat(context.Context, string, model.SignalKind, []string) error {
+func (b *noteSpyBackend) BeatAs(context.Context, string, string, model.SignalKind, []string) error {
 	b.beats++
 	return nil
 }

@@ -284,7 +284,11 @@ func reclaimTx(t *store.Tx, w reclaimWrite) (model.Judgment, error) {
 // Tx - 반납 바로 뒤). 선언 발자국은 선점 소유권의 사본이라 소유권과 함께 옮긴다: 넘겨받은 카드는 claimUnderLock 이 새로 남기고, 잃은 카드에서는
 // 여기서 지운다. 지우지 않으면 빈 앞 카드가 그 경로의 겹침 상대로 남아(유령 겹침) 넘겨받은 대화와 제3자가 떠난 대화와 조율하려 한다. 남은
 // 선점이 같은 경로를 선언했으면 그 발자국은 남는다(그 카드는 그 경로를 아직 쥐었다). 남은 선점의 경로는 선점이 발자국을 남길 때와 같은
-// 함수(claimFootprintPaths)로 가른다.
+// 함수(claimFootprintPaths)로 가른다. 지우는 것은 그 카드의 선언 발자국뿐이다 - 실제로 만진 흔적(origin=observed · diff 따위)과 남의 카드
+// 발자국은 그대로다(store.Tx.DropClaimedFootprints 가 카드 · origin 으로 좁힌다).
+//
+// ★ keep 은 **지금 선언** 기준이다: 남은 선점의 항목 경로를 지금 값으로 다시 짓는다. 그 항목의 경로가 선점 뒤에 개정됐으면 개정 전 경로의
+// 선언 발자국은 함께 지워진다(지금 선언과 맞추는 쪽이다 - 표시 축).
 func keepClaimedFootprints(t *store.Tx, holder string) error {
 	sess, err := t.GetSession(holder)
 	if err != nil {
@@ -323,8 +327,8 @@ func reclaimBody(w reclaimWrite) (title, body string) {
 		}
 		return "선점 인수(take): " + w.Item, fmt.Sprintf("선점 인수(take): 같은 창의 다음 방문이 넘겨받았다.\n항목: %s\n넘겨준 카드: %s\n넘겨받은 카드: %s\n"+
 			"선점 시각: %s\n쥔 대화 방문 %d · 넘겨받은 방문 %d · 쥔 대화 떠남 %s · 마지막 떠난 뒤 신호 %s\n%s\n"+
-			"★ 사람의 회수가 아니다 — 같은 계정 · 같은 기기에서 창 증표로 증명한 같은 창의 다음 대화가, 그 창을 떠난 뒤 다시 열리지도 신호를 내지도 "+
-			"않은 앞 대화의 선점을 명시적으로 넘겨받았다.",
+			"★ 사람의 회수가 아니다 — 같은 계정 · 같은 기기에서 창 증표로 증명한 같은 창의 다음 대화가, 그 창을 떠난 뒤 다시 열리지 않았고 "+
+			"요청자 방문 진입 뒤에는 신호 · 쓰기가 없었던 앞 대화의 선점을 명시적으로 넘겨받았다(위 떠난 뒤 신호 시각은 진입 앞의 것이다).",
 			w.Item, w.Holder, tk.Requester, since, tk.VisitH, tk.VisitR, left, sig, ActorLine(w.Who, w.Claimed))
 	}
 	return "선점 회수: " + w.Item, fmt.Sprintf("사람이 선점을 회수했다.\n항목: %s\n점유자: %s\n선점 시각: %s\n%s\n사유: %s\n%s\n"+

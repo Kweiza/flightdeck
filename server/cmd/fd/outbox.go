@@ -83,6 +83,11 @@ func bindingOf(e OutboxEntry) string { return e.Server + "\x00" + e.Principal }
 // ★ 기본 경로까지 넣는다. 요청은 주소 뒤에 경로를 그대로 붙여서 나가므로(Client.do 의 c.URL+path) 같은 호스트의 /a 와 /b 는 서로
 // 다른 원장일 수 있다 - 출처만 묶으면 /a 로 쌓은 판단이 /b 로 재생된다. 경로는 정리(path.Clean)하고 끝 / 를 뗀다(루트는 빈다).
 // 대소문자는 안 접는다 - 경로는 대소문자를 가린다.
+//
+// ★ 같은 「서버 기준 URL」을 내는 AttachDest(첨부 허가 목적지 · 창 증표 범위 credScope)와 경로 규칙이 다르다: 이쪽은 디코드한 경로를
+// path.Clean 하고, 그쪽은 이스케이프된 경로의 끝 / 만 뗀다(`/a//b` · `/a/./b` 에서 갈린다). 맞추지 않는 까닭은 이미 쌓인 아웃박스 줄과의
+// 호환이다 - 이 값은 줄마다 파일에 박혀 있고 재생은 글자 그대로 맞대므로, 규칙을 바꾸면 그런 주소로 쌓인 줄이 자동 재생에서 빠진다. 같은
+// 설정 안에서는 늘 같은 값이 나와 두 규칙이 서로 판정을 바꾸지 않는다.
 func OutboxBinding(serverURL, token string) (server, principal string) {
 	server = strings.TrimRight(strings.TrimSpace(serverURL), "/")
 	if origin, ok := OriginOf(server); ok {

@@ -17,7 +17,9 @@ import (
 // ★ 전용 경로(POST /items/{id}/take)로만 보낸다. 그 경로가 없는 옛 서버는 404(라우트 없음)로 끝나 아무것도 안 쓴다 - claim 경로에 칸을 얹으면
 //   옛 서버가 칸을 버리고 빈 항목을 선점한다. 라우트 없음 404 는 「이 서버는 --take 를 모른다」로 옮기고(take_unsupported), fd 꼴 404(없는
 //   항목 · 카드)는 서버 글 그대로 둔다 - 둘의 문구 · 로그가 다르다.
-// ★ 증표가 없으면(창을 못 가림 · 증표 파일 없음 · 다른 서버의 증표) 보내지 않는다(요청 0). 아웃박스를 비우기(Flush)보다도 먼저다.
+// ★ 증표가 없으면(창을 못 가림 · 증표 파일 없음 · 다른 서버의 증표) 보내지 않는다(요청 0). 아웃박스를 비우기(Flush)보다도 먼저다. 증표 파일에
+//   그 대화의 방문이 없어도 보내지 않는다 - 서버는 방문 순번 없는 넘겨받기를 받지 않는다.
+// ★ 증표를 실은 요청은 서버 기준 URL 밖 리다이렉트를 따라가지 않는다(Client.open - checkRedirectWithin).
 // ★ 증표 원값은 이 요청 본문에만 싣는다 - 로그 · 오류 글 · 아웃박스(선점은 오프라인 거절이라 쌓이지 않는다)에 안 남는다.
 
 // takeUnsupported 는 넘겨받기 경로가 없는 서버의 코드다(클라이언트가 짓는다 - 서버는 이 코드를 안 낸다).
@@ -30,22 +32,30 @@ func (a *App) harnessWindow() window.Key {
 	return window.Key{MachineID: a.machine, ClaudePID: pid, Started: started}
 }
 
-// takeProof 는 좌표 k 의 창을 넘겨받기에서 증명할 창 식별과 증표다. 증표가 없으면 why 가 그 까닭이고 둘은 빈 글이다(요청하지 않는다).
-// 증표를 고르는 규칙(이 창의 파일 · 이 서버 · 이 토큰이 발급한 것)은 띄움의 증명과 같은 windowProof 하나다.
-func (a *App) takeProof(k window.Key) (win, cred, why string) {
+// takeProof 는 좌표 k 의 창을 넘겨받기에서 증명할 창 식별 · 증표와 그 증표 파일(방문 목록 - wcredFile.visitOf)이다. 호출을 시작할 때 한 번
+// 읽는다 - 방문 번호는 그때의 것이어야 같은 대화가 창을 떠났다 돌아온 뒤 도착한 늦은 요청을 서버가 가른다. 증표가 없으면 why 가 그
+// 까닭이다(요청하지 않는다). 증표를 고르는 규칙(이 창의 파일 · 이 서버 기준 URL 이 발급한 것)은 띄움의 증명과 같은 windowProofFile 하나다.
+func (a *App) takeProof(k window.Key) (win string, f wcredFile, why string) {
 	if !k.Valid() {
-		return "", "", "이 창(하네스 프로세스)을 못 가렸다"
+		return "", wcredFile{}, "이 창(하네스 프로세스)을 못 가렸다"
 	}
-	if win, cred = a.windowProof(k); cred == "" {
-		return "", "", "이 창의 증표 파일이 없다(옛 fd 로 띄운 창 · 못 읽은 파일 · 다른 서버가 발급한 증표)"
+	if win, f = a.windowProofFile(k); f.Cred == "" {
+		return "", wcredFile{}, "이 창의 증표 파일이 없다(옛 fd 로 띄운 창 · 못 읽은 파일 · 다른 서버가 발급한 증표)"
 	}
-	return win, cred, ""
+	return win, f, ""
 }
 
-// claimProof 는 일반 선점 요청(claimReq)에 실을 창 식별 · 증표다(표시 전용 - 증표가 있을 때만 둘 다, 아니면 둘 다 빈 글이라 칸이 빠진다).
-func (a *App) claimProof(k window.Key) (win, cred string) {
-	win, cred, _ = a.takeProof(k)
-	return win, cred
+// takeNoVisit 는 증표 파일에 그 대화의 방문이 없어 보내지 않은 넘겨받기의 까닭이다(takeNoProof 의 why).
+const takeNoVisit = "이 창의 증표 파일에 이 대화의 방문이 없다(이 대화의 띄움 응답을 못 받았다)"
+
+// claimProof 는 일반 선점 요청(claimReq)에 실을 창 식별 · 증표 · 대화 cc 의 방문 순번이다(표시 전용 - 셋 다 있을 때만 싣고, 아니면 모두 영값이라
+// 칸이 빠진다).
+func (a *App) claimProof(k window.Key, cc string) (win, cred string, visit int64) {
+	win, f, why := a.takeProof(k)
+	if visit = f.visitOf(cc); why != "" || visit == 0 {
+		return "", "", 0
+	}
+	return win, f.Cred, visit
 }
 
 // takeNoProof 는 증표가 없어 보내지 않은 넘겨받기의 거절 사유와 처방이다(CLI · MCP 가 같은 글). 순수 함수다.
@@ -79,15 +89,15 @@ func (a *App) sendTake(ctx context.Context, req takeReq) (WriteResult, error) {
 	return res, err
 }
 
-// takeClaim 은 `fd pick <id> --take` 다. 순서: 세션 단서 가드(--cc-session - 순수) → 이 창의 증표(없으면 요청 0) → 아웃박스 비우기 · 세션 →
-// 넘겨받기 → 응답이 요청한 항목을 다뤘나 대조.
+// takeClaim 은 `fd pick <id> --take` 다. 순서: 세션 단서 가드(--cc-session - 순수) → 이 창의 증표 · 방문 목록(호출 시작 때 한 번 - 없으면
+// 요청 0) → 아웃박스 비우기 · 세션 → 그 대화의 방문 순번(없으면 요청 0) → 넘겨받기 → 응답이 요청한 항목을 다뤘나 대조.
 func (a *App) takeClaim(ctx context.Context, pa pickArgs, out io.Writer) int {
 	project, item := a.TargetProject(pa.project), pa.ids[0]
 	if _, why := a.sessionAxis(pa.session, "fd pick"); why != "" {
 		fmt.Fprintln(out, "넘겨받지 못했다: "+why)
 		return 1
 	}
-	win, cred, why := a.takeProof(a.harnessWindow())
+	win, f, why := a.takeProof(a.harnessWindow())
 	if why != "" {
 		reason, guidance := takeNoProof(why, project, item)
 		fmt.Fprintln(out, mcpsrv.RenderRefusal("pick --take", reason, guidance))
@@ -99,8 +109,15 @@ func (a *App) takeClaim(ctx context.Context, pa pickArgs, out io.Writer) int {
 		fmt.Fprintln(out, FailureLine("넘겨받지 못했다", err, nil))
 		return 1
 	}
+	visit := f.visitOf(sess.CC)
+	if visit == 0 {
+		reason, guidance := takeNoProof(takeNoVisit, project, item)
+		fmt.Fprintln(out, mcpsrv.RenderRefusal("pick --take", reason, guidance))
+		return 1
+	}
 	a.cli.Session = sess.ID
-	res, err := a.sendTake(ctx, takeReq{Item: item, Project: project, SessionID: sess.ID, SessionCC: sess.CC, Window: win, WindowCred: cred})
+	res, err := a.sendTake(ctx, takeReq{Item: item, Project: project, SessionID: sess.ID, SessionCC: sess.CC, Window: win, WindowCred: f.Cred,
+		Visit: visit})
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("넘겨받지 못했다", err, nil))
 		return 1

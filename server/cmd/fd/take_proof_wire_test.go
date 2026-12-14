@@ -23,16 +23,17 @@ func TestPickCarriesTheWindowCredOnlyInScope(t *testing.T) {
 	app := newApp(envOf(r.env("cc-a")), quietLogger(), r.cwd, strings.NewReader(""))
 	cred := newCred(t)
 	r.reply = func(int, map[string]any) (int, string) {
-		return http.StatusOK, `{"session":{"ID":"s-1","Project":"testproj"},"project":{"id":"testproj"}}`
+		return http.StatusOK, `{"session":{"ID":"s-1","Project":"testproj","CCSessionID":"cc-a"},"project":{"id":"testproj"}}`
 	}
 	dir := filepath.Join(r.state, wcredDirName)
+	visits := []wcredVisit{{CC: "cc-a", Visit: 7}}
 	write := func(scope string) {
 		t.Helper()
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		raw, _ := json.Marshal(wcredFile{V: wcredV, MachineID: r.k.MachineID, ClaudePID: r.k.ClaudePID, ClaudeStarted: r.k.Started,
-			Window: windowIDOf(r.k.ClaudePID, r.k.Started), Scope: scope, Cred: cred})
+			Window: windowIDOf(r.k.ClaudePID, r.k.Started), Scope: scope, Cred: cred, Visits: visits})
 		if err := os.WriteFile(filepath.Join(dir, r.k.FileName()), raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -72,6 +73,12 @@ func TestPickCarriesTheWindowCredOnlyInScope(t *testing.T) {
 		{"같은 범위", func() { write(app.credScope()) }, true},
 		{"다른 서버", func() { write(credScope("https://other.example")) }, false},
 		{"파일 없음", func() { _ = os.Remove(filepath.Join(dir, r.k.FileName())) }, false},
+		// 증표 파일에 이 대화의 방문이 없으면 셋 다 빠진다(claimProof - 방문 없는 증표는 서버가 넘겨받기 줄을 세울 수 없다).
+		{"이 대화의 방문 없음", func() {
+			visits = []wcredVisit{{CC: "cc-other", Visit: 9}}
+			write(app.credScope())
+			visits = []wcredVisit{{CC: "cc-a", Visit: 7}}
+		}, false},
 	} {
 		for name, send := range paths {
 			c.prep()
@@ -84,6 +91,9 @@ func TestPickCarriesTheWindowCredOnlyInScope(t *testing.T) {
 			// 창 식별은 증표와 함께만 나간다(claimProof - 증표 없는 창 식별은 서버가 증명할 길이 없는 반쪽 칸이다).
 			if _, hasWin := body["window"]; hasWin != c.wantCred {
 				t.Errorf("%s · %s: window 있음 %v, want %v", c.name, name, hasWin, c.wantCred)
+			}
+			if v, hasVisit := body["visit"]; hasVisit != c.wantCred || (c.wantCred && v != float64(7)) {
+				t.Errorf("%s · %s: visit = %v(있음 %v), want 있음 %v · 7", c.name, name, v, hasVisit, c.wantCred)
 			}
 			if has && raw(body) == "" {
 				t.Errorf("%s · %s: 본문을 못 읽었다", c.name, name)
@@ -145,7 +155,7 @@ func TestRunMCPCarriesThisWindowsCredOnPick(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, _ := json.Marshal(wcredFile{V: wcredV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started,
-		Window: windowIDOf(k.ClaudePID, k.Started), Scope: app.credScope(), Cred: cred})
+		Window: windowIDOf(k.ClaudePID, k.Started), Scope: app.credScope(), Cred: cred, Visits: []wcredVisit{{CC: "cc-wire", Visit: 5}}})
 	if err := os.WriteFile(filepath.Join(wdir, k.FileName()), f, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +166,7 @@ func TestRunMCPCarriesThisWindowsCredOnPick(t *testing.T) {
 	ask("pick", map[string]any{"item_id": "wire-1"})
 	mu.Lock()
 	defer mu.Unlock()
-	if len(claims) != 1 || claims[0]["window_cred"] != cred || claims[0]["window"] != windowIDOf(ppid, started) {
+	if len(claims) != 1 || claims[0]["window_cred"] != cred || claims[0]["window"] != windowIDOf(ppid, started) || claims[0]["visit"] != float64(5) {
 		t.Fatalf("운영 MCP 의 pick 본문에 이 창의 증표가 없다: %v", claims)
 	}
 }

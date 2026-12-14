@@ -748,6 +748,14 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 		quote = answerQuote(in.Quote)
 	}
 	at := an.Now
+	// wrote 는 채팅 답이 실제로 원장에 무언가 적은 뒤 부른다 - 대화를 증명한 쓰기는 그 대화의 떠난 뒤 신호로도 센다(넘겨받기의 holder_signaled
+	// 재료 - store.Tx.NoteWriteAfterLeave). 보드 답(세션 없음)과 아무것도 안 적은 같은 답은 안 센다.
+	wrote := func() error {
+		if !in.chat() {
+			return nil
+		}
+		return t.NoteWriteAfterLeave(in.Session, in.SessionCC, at)
+	}
 	switch verdict {
 	case verdictSame, verdictOutran, verdictConflict:
 		res.ChosenVia = model.HumanActVia(turn.Via)
@@ -757,6 +765,9 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 		if sameAdvances(in, verdict, an) {
 			if err := t.RecordAnswerReaffirm(cur.Project, cur.ID, in.Session, store.AnswerReaffirm{Turn: view.Turn, Machine: an.Writer.Machine,
 				CC: an.Writer.CC, Seq: in.Seq}, at); err != nil {
+				return err
+			}
+			if err := wrote(); err != nil {
 				return err
 			}
 		}
@@ -769,10 +780,16 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 		if err := t.RecordAnswerConflict(cur.Project, cur.ID, in.Session, late, at); err != nil {
 			return err
 		}
+		if err := wrote(); err != nil {
+			return err
+		}
 		return s.humanActReread(t, in, res)
 	case verdictCandidate:
 		if err := t.RecordAnswerCandidate(cur.Project, cur.ID, in.Session, store.AnswerCandidate{Turn: view.Turn, Mark: an.Mark,
 			ID: in.Candidate, Choice: key, Machine: an.Writer.Machine, CC: an.Writer.CC, Seq: in.Seq, Quote: quote}, at); err != nil {
+			return err
+		}
+		if err := wrote(); err != nil {
 			return err
 		}
 		return s.humanActReread(t, in, res)
@@ -809,6 +826,9 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 			Quote: quote}
 	}
 	if err := s.humanActNoteTx(t, az.actor.AccountID, w, meta, in.chat() && az.chat.asker, res); err != nil {
+		return err
+	}
+	if err := wrote(); err != nil {
 		return err
 	}
 	if in.chat() && !an.Closed && board.ClosesOnChatAnswer(cur.Labels) {

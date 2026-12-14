@@ -37,7 +37,9 @@ type AttachNoter interface {
 
 type Backend interface {
 	OpenSession(ctx context.Context, in service.OpenSessionInput) (service.SessionResult, error)
-	Beat(ctx context.Context, sessionID string, kind model.SignalKind, paths []string) error
+	// BeatAs 는 도구 호출 신호다 - cc 는 그 호출이 시작 때 확정한 대화(callIdent.CC)다. 서버는 대화 관측 · 방문 쪽 기록을 카드 행의 지금 cc 가
+	// 아니라 이 대화로 적는다(빈 카드가 다른 대화로 옮겨진 뒤 닿은 늦은 신호가 새 대화의 것으로 적히지 않게).
+	BeatAs(ctx context.Context, sessionID, cc string, kind model.SignalKind, paths []string) error
 	Board(ctx context.Context, project string, opt service.BoardOptions) (service.BoardView, error)
 	Pick(ctx context.Context, in service.PickInput) (service.PickResult, error)
 	Note(ctx context.Context, in service.NoteInput) (service.NoteResult, error)

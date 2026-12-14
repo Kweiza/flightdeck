@@ -55,6 +55,11 @@ type TakeFacts struct {
 	RequesterCC string
 	// Current 는 그 창의 열린 방문이다(없으면 nil). RequesterLatest 는 R 의 최신 방문(순번 최대, 창 무관)이다.
 	Current, RequesterLatest *Visit
+	// RequestVisit 는 요청이 댄 방문 순번이다 - 클라이언트가 호출을 시작할 때 이 창의 증표 파일에서 읽은 그 대화의 방문(기기 신고값). 같은
+	// 창이 R → H → R 로 돌아오면 첫 R 에서 보낸 늦은 요청과 둘째 R 의 새 요청은 카드 · cc · 창 증표가 모두 같다 - 이 번호만 다르다.
+	// 순번은 그 창 증표 아래에서만 뜻이 있다(A5 가 증표를 먼저 잰다 - 내림 왕복 · 정리로 창 행이 새로 서면 증표가 바뀌고 기기 파일의 방문
+	// 목록도 비워진다). 0 이면 댄 번호가 없다(넘겨받기 쓰기는 꼴 관문이 먼저 거절하고, 일반 선점의 넘겨받기 한 줄은 서지 않는다).
+	RequestVisit int64
 	// HolderOwned 는 쥔 카드가 요청 주체(기기 토큰)의 계정 · 기기 것인가다.
 	HolderOwned bool
 	// HolderCC 는 쥔 카드의 원장 대화 H 다. HolderLatest 는 H 의 최신 방문(그 기기)이다(없으면 nil).
@@ -68,9 +73,12 @@ type TakeFacts struct {
 
 // 넘겨받기 거절의 사유 코드다(409 take_refused 의 current.why · item.claim.fail 의 why).
 const (
-	TakeNoWindow         = "no_window"
-	TakeWindowUnproven   = "window_unproven"
-	TakeNotCurrent       = "not_current"
+	TakeNoWindow       = "no_window"
+	TakeWindowUnproven = "window_unproven"
+	TakeNotCurrent     = "not_current"
+	// TakeStaleVisit 는 요청이 댄 방문 순번이 그 창의 지금 방문이 아니라는 거절이다 - 그 대화가 이 창을 떠났다 돌아온 뒤에 도착한 앞 방문의
+	// 늦은 요청이다(R → H → R). 지금 방문의 자격으로 앞 방문의 요청을 받지 않는다.
+	TakeStaleVisit       = "stale_visit"
 	TakeOtherDevice      = "other_device"
 	TakeHolderUnseen     = "holder_unseen"
 	TakeOtherWindow      = "other_window"
@@ -91,6 +99,7 @@ const (
 //	A5 창: 그 (기계, 창) 행이 있고(no_window) · 폐기 안 됐고 · 증표가 맞다(window_unproven).
 //	A6 현재 방문: 그 창의 열린 방문이 R 이고, R 의 최신 방문이 바로 그것이다(not_current) - R 이 다른 창에서 더 늦게 열렸거나 증명 안 된
 //	   띄움으로 다시 열렸으면 이 창의 지금 대화가 아니다.
+//	A7 요청의 방문: 요청이 댄 방문 순번이 그 열린 방문이다(stale_visit) - 같은 대화의 앞 방문이 보낸 늦은 요청을 가른다.
 func TakeRequester(f TakeFacts) string {
 	if !f.RequesterOwned {
 		return TakeOtherDevice
@@ -105,6 +114,9 @@ func TakeRequester(f TakeFacts) string {
 	cur, latest := f.Current, f.RequesterLatest
 	if cur == nil || f.RequesterCC == "" || cur.CC != f.RequesterCC || latest == nil || latest.Seq != cur.Seq {
 		return TakeNotCurrent
+	}
+	if f.RequestVisit != cur.Seq {
+		return TakeStaleVisit
 	}
 	return ""
 }
@@ -206,8 +218,13 @@ func TakeRefusal(why, project, item string) (reason, guidance string) {
 	case TakeHolderCurrent, TakeHolderRelaunched:
 		return "그 대화가 이 창의 지금 방문보다 뒤에 다시 열렸다 - 넘겨받지 않는다", "그 대화에 묻거나 " + reclaim
 	case TakeHolderSignaled:
-		return "그 대화가 이 창을 떠난 뒤 신호나 대화를 밝힌 쓰기를 냈다(다른 곳에서 살아 있거나, 이 창의 fd MCP 가 옛 판이라 옛 대화로 기록했다)",
-			"옛 MCP 라면 /mcp 로 다시 연결한 뒤 /clear 로 새 대화를 열면 그 대화는 적격이다(옛 신호가 새 방문보다 앞선다). 아니면 " + reclaim
+		return "그 대화가 이 창을 떠난 뒤 신호나 대화를 밝힌 쓰기를 냈다(다른 곳에서 살아 있거나, 이 창의 fd MCP 가 대화를 못 따라가는 옛 판이라 " +
+				"옛 대화로 기록했거나, FD_SESSION 이 그 카드를 가리킨 셸이 그 카드로 썼다)",
+			"살아 있으면 그 대화에 묻는다. 옛 MCP 라면 /mcp 로 다시 연결하고, FD_SESSION 셸이라면 그 셸을 닫은 뒤 이 창에서 /clear 로 새 대화를 " +
+				"열면 그 대화는 적격이다(옛 신호 · 쓰기가 새 방문보다 앞선다). 아니면 " + reclaim
+	case TakeStaleVisit:
+		return "이 요청은 이 대화가 이 창을 떠났다 돌아오기 전의 방문에서 만든 늦은 요청이다 - 지금 방문의 자격으로 받지 않는다",
+			"지금 대화에서 다시 불러라(그 대화가 이 창의 지금 대화면 새 요청은 지금 방문 번호를 싣는다). 아니면 " + reclaim
 	case TakeNoWindow, TakeWindowUnproven, TakeNotCurrent:
 		return "이 창을 증명하지 못했다(옛 fd 로 띄운 창 · 증표 파일 없음 · 이 창이 폐기됨 · 이 대화가 다른 곳에서 다시 열림)", reclaim
 	case TakeHolderOpenElsewhere:

@@ -97,9 +97,9 @@ func (p *serialProbe) OpenSession(ctx context.Context, in service.OpenSessionInp
 	return p.Backend.OpenSession(ctx, in)
 }
 
-func (p *serialProbe) Beat(ctx context.Context, sessionID string, kind model.SignalKind, paths []string) error {
+func (p *serialProbe) BeatAs(ctx context.Context, sessionID, cc string, kind model.SignalKind, paths []string) error {
 	defer p.enter("Beat")()
-	return p.Backend.Beat(ctx, sessionID, kind, paths)
+	return p.Backend.BeatAs(ctx, sessionID, cc, kind, paths)
 }
 
 func (p *serialProbe) Board(ctx context.Context, project string, opt service.BoardOptions) (service.BoardView, error) {

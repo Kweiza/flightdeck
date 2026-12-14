@@ -995,9 +995,17 @@ func (s *Store) ListWorkspaces(ctx context.Context, sessionID string) ([]model.W
 // 기존 도구에서 정확히 그 모양의 사고가 났다(419분 무갱신으로 표시된 세션이 실제로는 17초 전).
 //
 // ★ prompt · tool · mcp 신호는 같은 Tx 에서 그 세션 행의 지금 대화(기계, cc)의 관측(conversation_seen.signal_at)에도 남는다
-// (seeConversation - 물은 차례 관문의 생존 재료). commit · push 는 워크트리의 일이라 안 남긴다. 그 대화가 창을 떠난 뒤의 신호면 방문에
-// 순번도 남긴다(noteSignalAfterLeave).
+// (seeConversation - 물은 차례 관문의 생존 재료). commit · push 는 워크트리의 일이라 안 남긴다. 그 대화의 열린 방문에는 활동 시각을, 창을
+// 떠난 뒤의 신호면 방문에 순번도 남긴다(noteSignal).
 func (t *Tx) Beat(sessionID string, kind model.SignalKind, at time.Time) error {
+	return t.BeatAs(sessionID, "", kind, at)
+}
+
+// BeatAs 는 Beat 에 신호를 낸 대화 cc 를 댄 것이다(MCP 의 도구 호출 신호 - 그 호출이 시작 때 확정한 (카드, cc) 쌍의 cc). cc 가 비지 않으면
+// 대화 관측 · 방문 쪽 기록(seeConversationAs · noteSignal)을 카드 행의 지금 cc 가 아니라 그 대화로 적는다 - 빈 카드가 다른 대화로 옮겨진(rekey)
+// 뒤 도착한 옛 대화의 늦은 신호가 새 대화의 것으로 적히지 않게. 기계는 늘 카드 행의 것이고(인가는 부르는 쪽이 그 카드로 잰다), 비면 Beat 와
+// 같다(옛 클라이언트 · 훅 신호는 지금대로 카드 행의 지금 cc).
+func (t *Tx) BeatAs(sessionID, cc string, kind model.SignalKind, at time.Time) error {
 	if at.IsZero() {
 		at = nowStamp()
 	}
@@ -1014,11 +1022,12 @@ func (t *Tx) Beat(sessionID string, kind model.SignalKind, at time.Time) error {
 			clip(sessionID, 64), clip(string(kind), 32))
 	}
 	if signalSeesConversation(kind) {
-		if err := t.seeConversation(sessionID, seenSignal, at); err != nil {
+		if err := t.seeConversationAs(sessionID, cc, seenSignal, at); err != nil {
 			return err
 		}
-		// 같은 신호가 그 대화의 방문에도 비친다 - 창을 떠난 뒤 낸 신호면 순번을 남긴다(넘겨받기의 holder_signaled 재료, 증분 046).
-		return t.noteSignalAfterLeave(sessionID, at)
+		// 같은 신호가 그 대화의 방문에도 비친다 - 열린 방문의 활동 시각(정리 기준)과, 창을 떠난 뒤 낸 신호면 순번(넘겨받기의 holder_signaled
+		// 재료, 증분 046).
+		return t.noteSignal(sessionID, cc, at)
 	}
 	return nil
 }

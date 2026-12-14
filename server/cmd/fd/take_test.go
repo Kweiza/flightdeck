@@ -290,7 +290,7 @@ func TestPickTakeWithoutProofSendsNothing(t *testing.T) {
 	t.Cleanup(func() { harnessProcOf = prev })
 	app := newApp(envOf(base), quietLogger(), t.TempDir(), nil)
 	k := window.Key{MachineID: app.machine, ClaudePID: pid, Started: started}
-	// 다른 서버가 발급한 증표 파일(범위가 이 서버 · 토큰이 아니다).
+	// 다른 서버가 발급한 증표 파일(범위가 이 서버 기준 URL 이 아니다).
 	writeForeign := func() {
 		t.Helper()
 		f := wcredFile{V: wcredV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started,
@@ -630,5 +630,53 @@ func TestSessionStartReplayKeepsTheWindowThroughACutResponse(t *testing.T) {
 	}
 	if n := count(`SELECT count(*) FROM conversation_visit WHERE cc_session_id = 'cc-next' AND window_id IS NOT NULL`); n != 1 {
 		t.Fatalf("다음 띄움의 증명된 방문 %d 행", n)
+	}
+}
+
+// ★ 증표 파일에 이 대화의 방문이 없으면(이 대화의 띄움 응답을 못 받았다) 넘겨받기를 보내지 않는다 - 서버는 방문 순번 없는 넘겨받기를 받지
+// 않고, 다른 대화의 방문 번호를 실으면 그 대화의 방문으로 넘겨받는 꼴이 된다. 선점 · 사건은 그대로다. 같은 창의 일반 pick 도 방문이 없으면
+// 증표 칸을 싣지 않는다(claimProof - 셋이 함께만 나간다).
+func TestPickTakeWithoutThisConversationsVisitSendsNoTake(t *testing.T) {
+	h, env, k := newTakeRig(t)
+	launch(t, h, env, "cc-first", "startup")
+	if code, out := h.runEnv(as(env, "cc-first", ""), "", "add", "--id", "tk-1", "--title", "넘길 일", "--body", "본문"); code != 0 {
+		t.Fatalf("add: %s", out)
+	}
+	if code, out := h.runEnv(as(env, "cc-first", ""), "", "pick", "tk-1"); code != 0 {
+		t.Fatalf("첫 대화의 pick: %s", out)
+	}
+	launch(t, h, env, "cc-after-clear", "clear")
+	app := newApp(envOf(env), quietLogger(), t.TempDir(), nil)
+	path := filepath.Join(agentRoot(app.env, homeDir(app.env)), wcredDirName, k.FileName())
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f wcredFile
+	if err := json.Unmarshal(raw, &f); err != nil || f.visitOf("cc-after-clear") == 0 {
+		t.Fatalf("전제: 띄움이 이 대화의 방문을 파일에 적었어야 한다(%v): %+v", err, f.Visits)
+	}
+	f.Visits = slices.DeleteFunc(f.Visits, func(v wcredVisit) bool { return v.CC == "cc-after-clear" })
+	raw, _ = json.Marshal(f)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db := h.st.DB()
+	var before int
+	_ = db.QueryRow(`SELECT count(*) FROM event WHERE kind LIKE 'item.claim%' OR kind = 'claim.reclaim'`).Scan(&before)
+	code, out := h.runEnv(as(env, "cc-after-clear", ""), "", "pick", "tk-1", "--take")
+	if code == 0 || !strings.Contains(out, takeNoVisit) {
+		t.Fatalf("방문 없는 넘겨받기 rc %d:\n%s", code, out)
+	}
+	var after int
+	_ = db.QueryRow(`SELECT count(*) FROM event WHERE kind LIKE 'item.claim%' OR kind = 'claim.reclaim'`).Scan(&after)
+	var holder string
+	if err := db.QueryRow(`SELECT s.cc_session_id FROM claim c JOIN session s ON s.id = c.session_id
+		WHERE c.item_id = 'tk-1' AND c.released_at IS NULL`).Scan(&holder); err != nil || holder != "cc-first" || after != before {
+		t.Fatalf("보내지 않은 넘겨받기 뒤 점유 %q(%v) · 사건 %d → %d", holder, err, before, after)
+	}
+	// 일반 pick 은 증표 칸 없이 나가 넘겨받기 한 줄이 안 선다.
+	if code, out := h.runEnv(as(env, "cc-after-clear", ""), "", "pick", "tk-1"); code == 0 || strings.Contains(out, judge.TakeAdvice(h.project, "tk-1")) {
+		t.Fatalf("방문 없는 일반 pick rc %d - 넘겨받기 한 줄이 서면 안 된다:\n%s", code, out)
 	}
 }

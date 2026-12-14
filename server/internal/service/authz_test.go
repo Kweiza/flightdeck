@@ -267,7 +267,7 @@ var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeR
 // sessionWriteRoots 는 세션을 받는 store 쓰기에 닿는 서비스 공개 메서드 전부다 - 손으로 고른 것이 아니라 소스에서 낸 목록을 잠근
 // 것이다(TestSessionWritesAuthorizeFirst). 늘거나 줄면 빨개진다: 새 메서드면 인가가 앞서는지와 api 의 ownership_test.go 표를 함께 본다.
 var sessionWriteRoots = []string{
-	"AckNotification", "AddAsk", "AddItem", "AddWorkspace", "AmendItem", "Beat", "BeatPrompt", "CloseIdle", "CutAfter", "DeliveryReceived", "DropItem", "Finish", "Handoff", "HumanAct", "Land",
+	"AckNotification", "AddAsk", "AddItem", "AddWorkspace", "AmendItem", "Beat", "BeatAs", "BeatPrompt", "CloseIdle", "CutAfter", "DeliveryEmitted", "DeliveryReceived", "DropItem", "Finish", "Handoff", "HumanAct", "Land",
 	"LandLeave", "LandReport", "LeaveClaim", "MoveItem", "Note", "OpenSession", "Pick", "PinSubproject", "Prescriptions", "Reclaim", "ReclaimClaim",
 	"RecordSessionMark", "Rekey", "ReleaseLane", "ReleaseLaneRow", "ReviseSubprojects", "SetItemParent", "SetLabels", "SetState", "Take",
 }
@@ -279,6 +279,8 @@ var guardNotFirst = map[string]string{
 		"그 앞은 꼴 검증 · 점유 세션 신호 읽기뿐이다(넘기기는 세션 없이 쓴다)",
 	"DeliveryReceived": "꼴(400)을 인가보다 먼저 잰다 - 그 앞은 요청 칸만 보는 순수 판정이다(읽기 · 쓰기 0). 쓰기 Tx 의 첫 일이 인가(deliveryOfMine - " +
 		"대화 증명 · 받을 대화)이고, 그 뒤 묻기 카드 닫기가 보고하는 대화의 세션을 닫은 쪽으로 적는다",
+	"DeliveryEmitted": "DeliveryReceived 와 같은 뼈대다 - 꼴(400)을 먼저 재고(요청 칸만 보는 순수 판정), 쓰기 Tx 의 첫 일이 인가(deliveryOfMine)다. " +
+		"세션 몫의 쓰기는 출력 시도를 적은 뒤의 떠난 뒤 쓰기 표시(NoteWriteAfterLeave)다",
 	"ReclaimClaim":   "REST · CLI 입구다 - 본체 Reclaim 을 기대값 · 키 없이 부르는 한 줄이고, 판정은 그 안에 있다",
 	"ReleaseLaneRow": "REST · CLI 입구다 - 본체 ReleaseLane 을 기대값 · 키 없이 부르는 한 줄이고, 판정은 그 안에 있다",
 	"Reclaim":        "사람 동작이다 - 판정의 대상(관측한 점유자)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",

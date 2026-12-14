@@ -14,7 +14,7 @@ func TestTakeEndpointCarriesTheTakeAndDoesNotReplayRefusals(t *testing.T) {
 	owner := e.bootstrapOn("admin").AccountID
 	dev := bearer(e.device("m-take", owner))
 	const win = "w00000000000000dd"
-	open := func(cc, cred string) (string, string) {
+	open := func(cc, cred string) (string, string, int64) {
 		t.Helper()
 		w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
 			"project": testProject, "project_path": e.repo, "machine_id": "m-take", "hostname": "h", "worktree": e.repo,
@@ -25,9 +25,10 @@ func TestTakeEndpointCarriesTheTakeAndDoesNotReplayRefusals(t *testing.T) {
 		}
 		b := decodeBody(t, w)
 		got, _ := b["window_cred"].(string)
-		return b["session"].(map[string]any)["ID"].(string), got
+		visit, _ := b["visit"].(float64)
+		return b["session"].(map[string]any)["ID"].(string), got, int64(visit)
 	}
-	h, cred := open("cc-h", "")
+	h, cred, _ := open("cc-h", "")
 	if cred == "" {
 		t.Fatal("첫 띄움이 창 증표를 안 냈다")
 	}
@@ -39,8 +40,11 @@ func TestTakeEndpointCarriesTheTakeAndDoesNotReplayRefusals(t *testing.T) {
 	if w := e.write(http.MethodPost, "/api/v1/items/tk/claim", map[string]any{"project": testProject, "session_id": h, "session_cc": "cc-h"}, dev); w.Code != http.StatusOK {
 		t.Fatalf("H 선점 %d %s", w.Code, w.Body.String())
 	}
-	r, _ := open("cc-r", cred)
-	body := map[string]any{"project": testProject, "session_id": r, "session_cc": "cc-r", "window": win, "window_cred": cred}
+	r, _, visit := open("cc-r", cred)
+	if visit <= 0 {
+		t.Fatalf("증명된 띄움이 방문 순번을 안 냈다")
+	}
+	body := map[string]any{"project": testProject, "session_id": r, "session_cc": "cc-r", "window": win, "window_cred": cred, "visit": visit}
 
 	// 일반 claim 이 창을 실으면 남의 선점 409 에 --take 한 줄이 붙는다.
 	held := e.write(http.MethodPost, "/api/v1/items/tk/claim", body, dev)
@@ -85,7 +89,7 @@ func TestTakeEndpointCarriesTheTakeAndDoesNotReplayRefusals(t *testing.T) {
 	}
 
 	// 거절은 409 take_refused 와 current.why 다(대화를 안 밝힌 요청).
-	bad := map[string]any{"project": testProject, "session_id": r, "window": win, "window_cred": cred}
+	bad := map[string]any{"project": testProject, "session_id": r, "window": win, "window_cred": cred, "visit": visit}
 	ref := e.write(http.MethodPost, "/api/v1/items/tk/take", bad, dev)
 	if ref.Code != http.StatusConflict || errorOf(t, ref)["code"] != "take_refused" {
 		t.Fatalf("거절 = %d %s", ref.Code, ref.Body.String())
@@ -95,7 +99,12 @@ func TestTakeEndpointCarriesTheTakeAndDoesNotReplayRefusals(t *testing.T) {
 	}
 	// 꼴이 틀린 창은 400 이다.
 	if w := e.write(http.MethodPost, "/api/v1/items/tk/take", map[string]any{"project": testProject, "session_id": r, "session_cc": "cc-r",
-		"window": "W-bad"}, dev); w.Code != http.StatusBadRequest {
+		"window": "W-bad", "visit": visit}, dev); w.Code != http.StatusBadRequest {
 		t.Fatalf("창 꼴 = %d %s", w.Code, w.Body.String())
+	}
+	// 방문 순번을 안 실은 넘겨받기는 400 이다(이 경로는 처음 나가는 판부터 방문을 싣는다 - 빼고 받으면 앞 방문의 늦은 요청을 못 가른다).
+	noVisit := map[string]any{"project": testProject, "session_id": r, "session_cc": "cc-r", "window": win, "window_cred": cred}
+	if w := e.write(http.MethodPost, "/api/v1/items/tk/take", noVisit, dev); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "visit") {
+		t.Fatalf("방문 없는 넘겨받기 = %d %s", w.Code, w.Body.String())
 	}
 }

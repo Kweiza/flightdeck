@@ -187,7 +187,7 @@ func TestSessionMarkWritesSurviveTheCCIndex(t *testing.T) {
 	if c := read(); c == nil || c.AskMark == nil || strings.ContainsAny(c.AskMark.Head, "\x00\x01") || c.Unlinked == nil {
 		t.Fatalf("읽은 표지: %+v", c)
 	}
-	if err := f.s.BeatPrompt(ctx(), sess, model.SignalPrompt, nil, &PromptHead{Seq: 4, Head: "이 카드 " + nul}); err != nil {
+	if err := f.s.BeatPrompt(ctx(), sess, "", model.SignalPrompt, nil, &PromptHead{Seq: 4, Head: "이 카드 " + nul}); err != nil {
 		t.Fatalf("prompt 신호: %v", err)
 	}
 	if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE session_id = $1 AND kind IN ($2, $3, $4) AND (payload::json ->> 'cc') = 'cc-p'`,

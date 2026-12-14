@@ -81,6 +81,10 @@ type Server struct {
 	// 카드 판정(openedIdentity)은 늘 0건이다. 그래서 기계 축은 이 값 하나로 잰다. 카드를 열기 전의 값은 서버가 적을 값이다(New - 토큰
 	// 파일의 기기 id, 없으면 machine-id) - 비는 때가 없다.
 	openedMachine string
+	// switchingCC 는 비콘이 새 대화를 보여 줬는데 그 카드를 아직 못 연 대화다(convSwitchError 로 끝난 호출이 남긴다). 비어 있지 않은 동안은
+	// 옛 카드(sessionID · openedCC)로 신호 · 쓰기를 하지 않는다 - 다음 호출이 비콘을 못 읽어도 이 대화를 다시 열려 한다. 그 카드를 열거나
+	// 비콘이 다른 대화(옛 대화 포함)를 다시 보여 주면 비운다.
+	switchingCC string
 	// prior 는 이 프로세스가 앞서 열었다가 대화를 따라 떠난 카드들이다(오래된 것 먼저, priorCardsMax 까지). 보드는 이것을 표류 쌍둥이에서
 	// 빼 「이 창의 앞 대화 카드」로 따로 말한다 - /clear 뒤 선점을 든 채 남은 앞 카드는 정상 상태다.
 	prior       []PriorCard
@@ -548,7 +552,7 @@ func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage
 			s.log.ErrorContext(ctx, "세션 열기 실패", "mode", name, "error", err.Error())
 			return textResult(s.withTail(ctx, s.errText(name, err), tailOpts{}), true)
 		}
-		if err := s.be.Beat(ctx, call.Session, model.SignalMCP, nil); err != nil {
+		if err := s.be.BeatAs(ctx, call.Session, call.CC, model.SignalMCP, nil); err != nil {
 			// 신호 실패는 도구 실패가 아니다. 삼키지 않고 로그에 남기되 진행한다 —
 			// 조정의 본체(누가 무엇을 집었나)는 이 신호 없이도 성립한다.
 			s.log.WarnContext(ctx, "mcp 신호 기록 실패",
@@ -658,7 +662,9 @@ func (s *Server) canAttribute() bool {
 // 기계 · 워크트리 · 새 cc). 비콘이 없거나 못 읽으면 지금 연 카드 그대로다(처음이면 환경 cc).
 //
 // ★ 대화가 바뀐 것을 확인했는데 새 카드 열기가 실패하면(서버 거절 · 미도달 · 다른 대화의 캐시) **옛 카드로 쓰지 않는다** - convSwitchError 로
-// 그 호출을 끝낸다(신호 · 쓰기 0). 다음 호출이 다시 연다. 옛 카드로 쓰면 새 대화의 요청이 옛 대화의 쓰기로 원장에 남는다.
+// 그 호출을 끝낸다(신호 · 쓰기 0). 확인한 새 대화는 switchingCC 로 남는다: 다음 호출이 비콘까지 못 읽어도 옛 카드로 돌아가지 않고 그 대화를
+// 다시 열려 한다(못 열면 또 convSwitchError). 그 카드를 열었거나 비콘이 다른 대화를 다시 보여 줄 때만 풀린다. 옛 카드로 쓰면 새 대화의
+// 요청(finish · leave)이 옛 대화의 선점에 적용된다.
 //
 // s.id 자체는 안 고친다 - s.id 는 뮤텍스 없이 여러 곳에서 읽힌다(callTool · toolBoard · errText · tail 응답 등). 대신 s.sessionID 옆에(같은
 // 뮤텍스 아래) openedCC 를 적는다 - 이 둘은 한 쌍이다: 「어느 카드를, 어느 cc 로 열었나」.
@@ -669,11 +675,15 @@ func (s *Server) ensureSession(ctx context.Context) (callIdent, error) {
 	if s.sessionID != "" {
 		cc = s.openedCC
 	}
+	if s.switchingCC != "" {
+		cc = s.switchingCC
+	}
 	note := ""
 	if s.conversation != nil {
 		if now, ok := s.conversation(); ok && strings.TrimSpace(now) != "" {
 			cc = strings.TrimSpace(now)
 			s.convMisses = 0
+			s.switchingCC = "" // 유효한 비콘이 지금 대화를 다시 정했다
 		} else {
 			s.convMisses++
 			if s.convMiss != nil && s.convMisses >= convMissQuorum {
@@ -717,6 +727,7 @@ func (s *Server) ensureSession(ctx context.Context) (callIdent, error) {
 	if err != nil {
 		// 실패한 호출도 「대화를 못 따라간다」 후보는 들고 간다 - 그 호출의 오류 응답에 실린다(withCallLines).
 		if prev != "" {
+			s.switchingCC = cc // 확인한 새 대화를 남긴다 - 다음 호출이 비콘을 못 읽어도 옛 카드로 돌아가지 않는다
 			return callIdent{FollowNote: note, Machine: s.openedMachine}, &convSwitchError{from: prevCC, to: cc, cause: err}
 		}
 		return callIdent{FollowNote: note, Machine: s.openedMachine}, err
@@ -730,7 +741,7 @@ func (s *Server) ensureSession(ctx context.Context) (callIdent, error) {
 	if machine == "" {
 		machine = s.id.MachineID
 	}
-	s.sessionID, s.openedCC, s.openedMachine = res.Session.ID, cc, machine
+	s.sessionID, s.openedCC, s.openedMachine, s.switchingCC = res.Session.ID, cc, machine, ""
 	if prev != "" && prev != res.Session.ID {
 		s.prior = rememberPrior(s.prior, prev, res.Session.ID, leftAt(res, s.now()))
 	}

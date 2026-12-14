@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -78,15 +77,13 @@ func windowIDOf(pid int, started string) string {
 	return "w" + hex.EncodeToString(sum[:])[:16]
 }
 
-// credScope 는 증표가 묶인 서버의 지문이다: 정규화한 기준 URL(스킴 · 호스트 · 포트 - OriginOf - 와 경로 접두)이다. 같은 origin 에서 경로
-// 접두로 갈린 두 서버를 가르려고 접두를 넣는다(토큰을 빼서 생긴 빈자리). 순수 함수다.
+// credScope 는 증표가 묶인 서버의 지문이다: 정규화한 기준 URL(첨부 허가 목적지와 같은 꼴 - AttachDest: 소문자 origin · 포트 채움 + 끝 / 뗀
+// 이스케이프 경로)이다. 같은 origin 에서 경로 접두로 갈린 두 서버를 가르려고 접두를 넣는다(토큰을 빼서 생긴 빈자리). 못 풀면 원문(앞뒤 공백
+// 뗌)이다. 순수 함수다.
 func credScope(raw string) string {
-	base := raw
-	if origin, ok := OriginOf(raw); ok {
-		base = origin
-		if u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/")); err == nil {
-			base += strings.TrimRight(u.EscapedPath(), "/")
-		}
+	base, ok := AttachDest(raw)
+	if !ok {
+		base = strings.TrimSpace(raw)
 	}
 	sum := sha256.Sum256([]byte(base))
 	return hex.EncodeToString(sum[:])[:16]
@@ -162,20 +159,41 @@ func (a *App) pruneWcredTemps(now time.Time) {
 // 흔한 앞 갈래(서버에 안 닿음)에서 창을 잃는다. 응답을 잃은 바로 그 열기는 같은 키로 한 번 더 물어(openSession(retry)) 서버의 재생으로 같은
 // 증표를 받는다.
 func (a *App) windowProof(k window.Key) (win, cred string) {
+	win, f := a.windowProofFile(k)
+	return win, f.Cred
+}
+
+// windowProofFile 은 windowProof 의 몸이다: 창 식별과, 증표를 실을 수 있으면 그 증표 파일(아니면 영값 - Cred 가 빈 글). 넘겨받기 · 일반
+// 선점은 같은 한 번의 읽기에서 방문 목록도 쓴다(takeProof - 증표와 방문 번호가 같은 파일 · 같은 세대에서 온다).
+func (a *App) windowProofFile(k window.Key) (win string, f wcredFile) {
 	if !k.Valid() {
-		return "", ""
+		return "", wcredFile{}
 	}
 	win = windowIDOf(k.ClaudePID, k.Started)
 	f, found, ok := a.readWcred(k)
 	switch {
 	case !found:
-		return win, ""
+		return win, wcredFile{}
 	case !ok:
-		return "", ""
+		return "", wcredFile{}
 	case f.Scope != a.credScope():
-		return win, ""
+		return win, wcredFile{}
 	}
-	return win, f.Cred
+	return win, f
+}
+
+// visitOf 는 파일의 방문 목록에서 대화 cc 의 마지막 방문 순번이다(없으면 0). 순수 함수다. 목록은 그 증표 아래의 것뿐이다(증표가 바뀌면
+// nextWcred 가 비운다) - 번호는 그 증표와 함께만 뜻이 있다.
+func (f wcredFile) visitOf(cc string) int64 {
+	if cc == "" {
+		return 0
+	}
+	for i := len(f.Visits) - 1; i >= 0; i-- {
+		if f.Visits[i].CC == cc {
+			return f.Visits[i].Visit
+		}
+	}
+	return 0
 }
 
 // nextWcred 는 앞 파일 prev(ok 가 거짓이면 없음 · 못 읽음)에 세션 열기 응답의 증표 cred · 방문 visit(대화 cc)을 얹은 새 파일과 쓸

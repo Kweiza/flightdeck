@@ -19,10 +19,10 @@ func TestBeatPromptRecordsTheRedactedHead(t *testing.T) {
 		return countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = $1`, store.EventSessionPromptHead)
 	}
 	secret := "password: " + strings.Repeat("s3cr3t", 4)
-	if err := f.s.BeatPrompt(ctx(), proj, model.SignalPrompt, nil, &PromptHead{Seq: 7, Head: "이 카드 먼저 " + secret}); err != nil {
+	if err := f.s.BeatPrompt(ctx(), proj, "", model.SignalPrompt, nil, &PromptHead{Seq: 7, Head: "이 카드 먼저 " + secret}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.BeatPrompt(ctx(), proj, model.SignalPrompt, nil, &PromptHead{Seq: 11, Head: `{"password":"s3cr3t s3cr3t"} 이거`}); err != nil {
+	if err := f.s.BeatPrompt(ctx(), proj, "", model.SignalPrompt, nil, &PromptHead{Seq: 11, Head: `{"password":"s3cr3t s3cr3t"} 이거`}); err != nil {
 		t.Fatal(err)
 	}
 	if n := heads(); n != 2 {
@@ -45,7 +45,7 @@ func TestBeatPromptRecordsTheRedactedHead(t *testing.T) {
 		{"순번 없음", model.SignalPrompt, PromptHead{Head: "x"}},
 		{"너무 긴 앞부분", model.SignalPrompt, PromptHead{Seq: 9, Head: strings.Repeat("가", answerQuoteMaxBytes)}},
 	} {
-		err := f.s.BeatPrompt(ctx(), proj, c.kind, nil, &c.head)
+		err := f.s.BeatPrompt(ctx(), proj, "", c.kind, nil, &c.head)
 		var refused *RefusedError
 		if !errors.As(err, &refused) {
 			t.Fatalf("%s: %v, want 거절", c.name, err)

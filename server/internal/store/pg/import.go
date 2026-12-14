@@ -534,7 +534,7 @@ var pgOnly = []Table{
 	{Name: "conversation_window", Since: 46, Cols: []Column{key(txt("machine_id")), key(txt("window_id")), secret(txt("cred_sha")),
 		num("revoked_seq"), txt("revoked_at"), nn(txt("touched_at"))}},
 	{Name: "conversation_visit", Since: 46, Cols: []Column{key(txt("machine_id")), key(num("entered_seq")), ref(txt("window_id")),
-		ref(nn(txt("cc_session_id"))), num("left_seq"), num("last_signal_seq"), nn(txt("entered_at")), txt("left_at"), txt("last_signal_at")}},
+		ref(nn(txt("cc_session_id"))), num("left_seq"), num("last_signal_seq"), nn(txt("entered_at")), txt("left_at"), txt("last_signal_at"), txt("active_at")}},
 	{Name: "conversation_end", Since: 46, Cols: []Column{key(txt("machine_id")), key(num("entered_seq")), key(txt("how")), txt("reason"),
 		nn(num("seq")), nn(txt("ended_at"))}},
 }
