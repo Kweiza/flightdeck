@@ -234,7 +234,7 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 				if strings.Contains(g, "fd claim release") {
 					guidanceRead++
 				}
-				if why := reclaimUnconditioned(g); why != "" {
+				if why := judge.ReclaimUnconditioned(g, "그 카드를 연 기기에서 이어 한다"); why != "" {
 					t.Errorf("%s 의 403 처방: %s\n%s", c.route, why, g)
 				}
 			}
@@ -270,23 +270,6 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 			t.Errorf("세션을 연 기기의 %s 가 %d %s 다 - 판정을 지나야 한다", c.route, status, code)
 		}
 	}
-}
-
-// reclaimUnconditioned 는 403 session_not_yours 처방 g 가 회수를 조건 없이 권하는 까닭이다(괜찮으면 빈 글). 같은 계정의 다른 기기가 받으면
-// 서버가 그 회수를 받으므로(CanReclaim) 첫 기기의 살아 있는 선점을 푸는 길이 된다 - 회수 명령이 있으면 그 앞에 「그 카드를 연 기기에서
-// 이어 한다」와 회수의 조건(judge.ReclaimOnlyWhenGone)이 서야 한다.
-func reclaimUnconditioned(g string) string {
-	at := strings.Index(g, "fd claim release")
-	if at < 0 {
-		return ""
-	}
-	switch first := strings.Index(g, "그 카드를 연 기기에서 이어 한다"); {
-	case first < 0 || first > at:
-		return "회수 명령보다 앞에 「그 카드를 연 기기에서 이어 한다」가 없다"
-	case !strings.Contains(g[:at], judge.ReclaimOnlyWhenGone):
-		return "회수 명령 앞에 회수의 조건(그 카드가 끝났을 때만)이 없다"
-	}
-	return ""
 }
 
 // TestSessionWriteRoutesAreAllInTheOwnershipTable 은 감사다: routes() 의 쓰기 경로 중 세션을 부르는 것(경로가

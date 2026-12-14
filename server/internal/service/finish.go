@@ -758,6 +758,10 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		if err != nil {
 			return err
 		}
+		// 대화를 밝힌 쓰기는 그 대화의 떠난 뒤 신호로도 센다(넘겨받기의 holder_signaled 재료 - store.Tx.NoteWriteAfterLeave).
+		if err := t.NoteWriteAfterLeave(in.SessionID, in.SessionCC, now); err != nil {
+			return err
+		}
 		if turn != nil {
 			if out.ParentTurn, err = s.parentTurnTail(ctx, t, *turn,
 				store.ClaimWriter{Session: in.SessionID, CC: in.SessionCC, At: now}); err != nil {

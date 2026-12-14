@@ -1118,6 +1118,36 @@ func (s *Store) Touch(ctx context.Context, sessionID, path string, origin model.
 	return s.Tx(ctx, func(t *Tx) error { return t.Touch(sessionID, path, origin, at) })
 }
 
+// DropClaimedFootprints 는 카드 sessionID 의 선언 발자국(origin=claimed) 가운데 keep 에 없는 경로를 지우고 지운 수를 낸다.
+//
+// ★ 선언 발자국은 선점 소유권의 사본이다(service.Pick 이 선점과 같은 Tx 에서 남긴다). 그래서 소유권이 옮겨 갈 때(사람 회수 · 넘겨받기 -
+// service 의 reclaimTx) 같은 Tx 에서 함께 옮긴다: 부르는 쪽이 그 카드에 **남은** 선점이 선언한 경로를 keep 으로 넘긴다. 옮기지 않으면 빈 앞
+// 카드가 그 경로의 겹침 상대로 남는다(유령 겹침 - 겹침 판정에 거르기를 덧대는 것은 땜질이다). 다른 origin(diff · 신호)은 손대지 않는다 -
+// 그것은 그 카드가 실제로 만진 흔적이다.
+func (t *Tx) DropClaimedFootprints(sessionID string, keep map[string]bool) (int, error) {
+	var drop []string
+	if err := eachRow(t.ctx, t.tx, `SELECT path FROM footprint WHERE session_id = ? AND origin = ? ORDER BY path`,
+		[]any{sessionID, string(model.OriginClaimed)}, "선언 발자국", func(r *rowSet) error {
+			var p string
+			if err := r.Scan(&p); err != nil {
+				return err
+			}
+			if !keep[p] {
+				drop = append(drop, p)
+			}
+			return nil
+		}); err != nil {
+		return 0, err
+	}
+	for _, p := range drop {
+		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM footprint WHERE session_id = ? AND origin = ? AND path = ?`,
+			sessionID, string(model.OriginClaimed), p); err != nil {
+			return 0, fmt.Errorf("선언 발자국 지우기 실패(session_id=%q path=%q): %w", clip(sessionID, 64), clip(p, 200), err)
+		}
+	}
+	return len(drop), nil
+}
+
 // Footprints 는 세션의 발자국 전부를 origin 째로 낸다.
 func (s *Store) Footprints(ctx context.Context, sessionID string) ([]model.Footprint, error) {
 	rows, err := s.db.QueryContext(ctx, `

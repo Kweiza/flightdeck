@@ -38,7 +38,7 @@ type Visit struct {
 	Window        string // 빈 글이면 증명 안 된 방문(창을 증명하지 못한 띄움 - 닫히지 않는다)
 	CC            string
 	LeftSeq       int64 // 0 이면 열림
-	LastSignalSeq int64 // 0 이면 떠난 뒤 신호 없음
+	LastSignalSeq int64 // 0 이면 떠난 뒤 신호 없음(신호 · 대화를 밝힌 쓰기 - store.Tx.NoteWriteAfterLeave)
 }
 
 // Open 은 방문이 아직 닫히지 않았나다.
@@ -119,7 +119,8 @@ func TakeRequester(f TakeFacts) string {
 //	    W1 의 compact 가 H 의 최신 방문을 W1 로 되돌린 뒤 W1 이 /clear 한 경우 모두 H 는 다른 창에 살아 있다. 조용하면 C7 이 못 잡는다.
 //	    증명 안 된 방문(닫히지 않는다)도 센다 - 어느 창인지 가를 수 없다
 //	C5 그 방문이 닫혔고 요청 창의 지금 방문(R)보다 앞에 닫혔다(holder_current)
-//	C7 그 방문이 떠난 뒤 낸 신호가 없거나 R 의 진입보다 앞이다(holder_signaled)
+//	C7 그 방문이 떠난 뒤 낸 신호(prompt · tool · mcp)나 대화를 밝힌 쓰기(pick · finish · leave · label · ack)가 없거나 R 의 진입보다 앞이다
+//	   (holder_signaled - 쓰기도 그 대화가 살아 있다는 증거다, 안전 쪽)
 //
 // (C6 - 그 창이 폐기 안 됨 - 은 같은 창이라 A5 가 이미 쟀다.)
 func TakeVerdict(f TakeFacts) (ok bool, why string) {
@@ -179,10 +180,11 @@ func TakeWriter(device bool, w GateWriter) string {
 	return ""
 }
 
-// ReclaimLine 은 넘겨받기가 서지 않을 때의 처방 「사람 회수: `<명령>`(조건).」이다 - 서버의 거절(TakeRefusal)과 클라이언트가 보내기 전에
-// 멈춘 거절(증표 없음 · 옛 서버)이 같은 글을 쓴다. 명령은 ReclaimCommand 하나가 짓는다. 순수 함수다.
+// ReclaimLine 은 넘겨받기가 서지 않을 때의 처방 「사람 회수(조건): `<명령>`.」이다 - 서버의 거절(TakeRefusal)과 클라이언트가 보내기 전에
+// 멈춘 거절(증표 없음 · 옛 서버), 보드의 앞 대화 카드 줄이 같은 글을 쓴다. 조건이 명령 앞에 선다(ReclaimUnconditioned - 명령만 떼어 읽는
+// 쪽도 조건을 먼저 지난다). 명령은 ReclaimCommand 하나가 짓는다. 순수 함수다.
 func ReclaimLine(project, item string) string {
-	return "사람 회수: `" + ReclaimCommand(project, item) + "`(" + ReclaimOnlyWhenGone + ")."
+	return "사람 회수(" + ReclaimOnlyWhenGone + "): `" + ReclaimCommand(project, item) + "`."
 }
 
 // TakeRefusal 은 넘겨받기 거절 사유 why 의 한 줄(무엇이 막았나)과 처방이다. 칠 명령은 project · item 으로 짓는다(사람 회수는
@@ -204,7 +206,7 @@ func TakeRefusal(why, project, item string) (reason, guidance string) {
 	case TakeHolderCurrent, TakeHolderRelaunched:
 		return "그 대화가 이 창의 지금 방문보다 뒤에 다시 열렸다 - 넘겨받지 않는다", "그 대화에 묻거나 " + reclaim
 	case TakeHolderSignaled:
-		return "그 대화가 이 창을 떠난 뒤 신호를 냈다(다른 곳에서 살아 있거나, 이 창의 fd MCP 가 옛 판이라 옛 대화로 기록했다)",
+		return "그 대화가 이 창을 떠난 뒤 신호나 대화를 밝힌 쓰기를 냈다(다른 곳에서 살아 있거나, 이 창의 fd MCP 가 옛 판이라 옛 대화로 기록했다)",
 			"옛 MCP 라면 /mcp 로 다시 연결한 뒤 /clear 로 새 대화를 열면 그 대화는 적격이다(옛 신호가 새 방문보다 앞선다). 아니면 " + reclaim
 	case TakeNoWindow, TakeWindowUnproven, TakeNotCurrent:
 		return "이 창을 증명하지 못했다(옛 fd 로 띄운 창 · 증표 파일 없음 · 이 창이 폐기됨 · 이 대화가 다른 곳에서 다시 열림)", reclaim
@@ -220,7 +222,7 @@ func TakeRefusal(why, project, item string) (reason, guidance string) {
 	case TakeNotDevice:
 		return "넘겨받기는 계정에 묶인 기기 토큰으로만 한다", "fd login 으로 기기 토큰을 받은 기기에서 다시 불러라."
 	case TakeOtherDevice:
-		return "요청 카드나 쥔 선점이 이 토큰의 계정 · 기기 것이 아니다 - 넘겨받기는 한 계정의 한 기기 안에서만 선다", SessionNotYoursGuidance
+		return "쥔 선점이 이 토큰의 계정 · 기기 것이 아니다 - 넘겨받기는 한 계정의 한 기기 안에서만 선다", SessionNotYoursGuidance
 	}
 	return "넘겨받기 거절(" + why + ")", reclaim
 }

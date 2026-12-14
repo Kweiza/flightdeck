@@ -1055,9 +1055,15 @@ func (s *Server) toolPick(ctx context.Context, call callIdent, raw json.RawMessa
 		}
 		return textResult(s.withTail(ctx, s.errText("pick", err), tailOpts{}), true)
 	}
+	return s.pickResultText(ctx, a.ItemIDs, res, notice)
+}
+
+// pickResultText 는 선점 응답 하나(지정 · 묶음 pick, 넘겨받기)의 렌더 · 꼬리 · 대조다 - toolPick 과 toolTake 가 이 하나를 지난다(표지가 하나
+// 늘 때 한쪽만 고치지 않게). sent 는 요청이 지목한 항목(묶음 · 넘겨받기)이고, 지정 pick 하나면 비었다.
+func (s *Server) pickResultText(ctx context.Context, sent []string, res service.PickResult, notice string) toolResult {
 	// 겹침 몫은 PickOverlapTail 이 짓는다(CLI fd pick 과 같은 함수).
 	tail := s.tail(ctx, tailOpts{overlap: PickOverlapTail(res)})
-	// ★ **보낸 것과 돌아온 것을 대조한다.** 이 자리가 요청(a.ItemIDs)과 응답(res)을
+	// ★ **보낸 것과 돌아온 것을 대조한다.** 이 자리가 요청(sent)과 응답(res)을
 	// 둘 다 보는 유일한 지점이다 — 백엔드가 in-process 서비스든 원격 서버를 치는
 	// cmd/fd 프록시든 똑같이 지난다.
 	//
@@ -1067,7 +1073,7 @@ func (s *Server) toolPick(ctx context.Context, call callIdent, raw json.RawMessa
 	//
 	// isError=true 로 낸다. 본문은 그대로 실어 보낸다 — 선두는 실제로 집혔을 수 있고
 	// 그 브랜치·워크트리 명령을 지우면 성공한 절반까지 함께 버리는 셈이 된다.
-	if missing := judge.UnaccountedIDs(a.ItemIDs, res.AccountedIDs()); len(missing) > 0 {
+	if missing := judge.UnaccountedIDs(sent, res.AccountedIDs()); len(missing) > 0 {
 		// 회계 경고는 **본문의 끝**이다 — 꼬리가 아니다. 그래서 본문 쪽에 이어 붙인 뒤
 		// joinTail 에 넘긴다. 앞선 판은 여기서 꼬리를 손으로 이으면서 개행을 하나만
 		// 적었고, 그것이 맞았던 것은 RenderBundleUnaccounted 가 개행으로 끝났기 때문이다.
@@ -1081,7 +1087,8 @@ func (s *Server) toolPick(ctx context.Context, call callIdent, raw json.RawMessa
 // 사유)와 섞이면 백엔드를 부르지 않고 거절한다(judge.TakeOneItem). 렌더 · 꼬리는 지정 pick 과 같은 함수다.
 func (s *Server) toolTake(ctx context.Context, call callIdent, a pickArgs) toolResult {
 	item := strings.TrimSpace(a.ItemID)
-	if item == "" || len(a.ItemIDs) > 0 || strings.TrimSpace(a.Leave) != "" || strings.TrimSpace(a.StealReason) != "" {
+	// 워크스페이스 추천(workspace: true)도 섞지 않는다 - 넘겨받기에는 다른 뜻이 없어 조용히 버리면 「섞지 않는다」 규칙과 어긋난다.
+	if item == "" || len(a.ItemIDs) > 0 || strings.TrimSpace(a.Leave) != "" || strings.TrimSpace(a.StealReason) != "" || a.Workspace {
 		return textResult(s.withTail(ctx, RenderRefusal("pick", judge.TakeOneItem,
 			"item_id 하나와 take: true 만 줘라."), tailOpts{}), true)
 	}
@@ -1092,11 +1099,7 @@ func (s *Server) toolTake(ctx context.Context, call callIdent, a pickArgs) toolR
 		}
 		return textResult(s.withTail(ctx, s.errText("pick", err), tailOpts{}), true)
 	}
-	tail := s.tail(ctx, tailOpts{overlap: PickOverlapTail(res)})
-	if missing := judge.UnaccountedIDs([]string{item}, res.AccountedIDs()); len(missing) > 0 {
-		return textResult(joinTail(RenderPick(res, s.now())+"\n\n"+RenderBundleUnaccounted(missing), tail), true)
-	}
-	return textResult(joinTail(RenderPick(res, s.now()), tail), false)
+	return s.pickResultText(ctx, []string{item}, res, "")
 }
 
 func (s *Server) toolNote(ctx context.Context, sessionID string, raw json.RawMessage) toolResult {

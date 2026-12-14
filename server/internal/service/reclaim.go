@@ -269,12 +269,44 @@ func reclaimTx(t *store.Tx, w reclaimWrite) (model.Judgment, error) {
 	if err := t.ForceReleaseClaim(w.Project, w.Item, w.Reason); err != nil {
 		return model.Judgment{}, err
 	}
+	if err := keepClaimedFootprints(t, w.Holder); err != nil {
+		return model.Judgment{}, err
+	}
 	title, body := reclaimBody(w)
 	return t.AddJudgment(model.Judgment{
 		Project: w.Project, Kind: model.JudgmentDecision, At: w.Now,
 		Title: title, Body: body,
 		Links: []model.JudgmentLink{{TargetKind: "item", TargetID: w.Item}},
 	})
+}
+
+// keepClaimedFootprints 는 선점을 잃은 카드 holder 의 선언 발자국(origin=claimed)을 그 카드에 **남은** 선점이 선언한 경로로 줄인다(같은
+// Tx - 반납 바로 뒤). 선언 발자국은 선점 소유권의 사본이라 소유권과 함께 옮긴다: 넘겨받은 카드는 claimUnderLock 이 새로 남기고, 잃은 카드에서는
+// 여기서 지운다. 지우지 않으면 빈 앞 카드가 그 경로의 겹침 상대로 남아(유령 겹침) 넘겨받은 대화와 제3자가 떠난 대화와 조율하려 한다. 남은
+// 선점이 같은 경로를 선언했으면 그 발자국은 남는다(그 카드는 그 경로를 아직 쥐었다). 남은 선점의 경로는 선점이 발자국을 남길 때와 같은
+// 함수(claimFootprintPaths)로 가른다.
+func keepClaimedFootprints(t *store.Tx, holder string) error {
+	sess, err := t.GetSession(holder)
+	if err != nil {
+		return err
+	}
+	refs, err := t.ClaimedRefs(holder)
+	if err != nil {
+		return err
+	}
+	keep := map[string]bool{}
+	for _, ref := range refs {
+		it, err := t.GetItem(ref.Project, ref.ItemID)
+		if err != nil {
+			return err
+		}
+		inside, _ := claimFootprintPaths(sess.Worktree, it.Paths)
+		for _, p := range inside {
+			keep[p] = true
+		}
+	}
+	_, err = t.DropClaimedFootprints(holder, keep)
+	return err
 }
 
 // reclaimBody 는 선점 회수 판단의 제목 · 본문이다 - 사람의 회수와 넘겨받기(w.Take)를 이 한 자리에서 가른다. 판단은 공유 기록이라 워크트리
@@ -360,10 +392,11 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 			Reason:   "세션이 비었다 — 반납은 자기 선점에만 쓴다",
 			Guidance: "남의 선점을 푸는 것은 회수다(" + judge.ReclaimOnlyWhenGone + "): `" + judge.ReclaimCommand(project, itemID) + "`."}
 	}
-	if strings.TrimSpace(reason) == "" {
-		// landing_queue 의 left_detail CHECK 와 같은 규율이다 — 사유 없는 이탈은 되짚을 수 없다.
+	if strings.TrimSpace(reason) == "" || judge.PlaceholderReason(reason) {
+		// landing_queue 의 left_detail CHECK 와 같은 규율이다 — 사유 없는 이탈은 되짚을 수 없다. 안내 예시의 사유 자리표시(「…」 · <사유>)를
+		// 그대로 붙여 넣은 것도 사유가 아니다(회수 입구와 같은 판정 - judge.PlaceholderReason).
 		return ClaimLeaveResult{}, &RefusedError{What: "claim leave",
-			Reason:   "반납 사유가 비었다",
+			Reason:   "반납 사유가 비었거나 안내의 자리표시 그대로다",
 			Guidance: "왜 안 했는지를 적어라 — 기한 미충족·막힘·판정 변경 중 무엇인가. 이 문장이 다음 사람의 유일한 단서다."}
 	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
@@ -440,8 +473,10 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 			case !own.Owns():
 				return &RefusedError{What: "claim leave",
 					Reason: fmt.Sprintf("%s 는 내 선점이 아니다 — 세션 %s 가 쥐고 있다", id, clip(live.SessionID, 64)),
+					// 받는 쪽은 살아 있는 세션(작업자일 수 있다)이고 쥔 쪽도 살아 있을 수 있다 - 명령의 항목은 자리표시다(사람이 보드에서 고른다).
+					// 사유 한 낱말만 바꿔 붙여 넣으면 남의 살아 있는 선점이 풀리는 틀을 내지 않는다.
 					Guidance: "남의 선점을 푸는 것은 회수다. " + judge.ReclaimOnlyWhenGone + " - 사람이 신호 나이를 보고 판정해라: `" +
-						judge.ReclaimCommand(project, id) + "`."}
+						judge.ReclaimCommand(project, "") + "`."}
 			case own.ClaimOwner == judge.ClaimSibling:
 				// 같은 대화의 다른 카드가 쥔 선점을 이 카드가 놓는다 - 응답 · 판단이 그 카드를 말한다(조용한 성공이 없다). 워크트리 이름은
 				// 응답에만 싣는다(아래 판단 본문에는 카드 id 만 - judge.WorktreeNote 의 ★).
@@ -480,7 +515,8 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 			return err
 		}
 		out.Items, out.Session, out.JudgmentID = targets, sessionID, j.ID
-		return nil
+		// 대화를 밝힌 쓰기는 그 대화의 떠난 뒤 신호로도 센다(넘겨받기의 holder_signaled 재료 - store.Tx.NoteWriteAfterLeave).
+		return t.NoteWriteAfterLeave(sessionID, in.SessionCC, now)
 	})
 	if err != nil && nothing {
 		return ClaimLeaveResult{}, err // 놓을 것이 없다 - 쓰기 전의 거절이라 실패 계측도 안 남긴다(옛 길이 Tx 앞에서 거절하던 결말)

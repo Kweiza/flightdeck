@@ -159,7 +159,8 @@ var tools = []Tool{
 				"item_id 를 함께 주면 그 하나만, 안 주면 내가 쥔 전부를 놓는다"),
 			"take": map[string]any{"type": "boolean",
 				"description": "true 면 item_id 의 선점을 이 창의 앞 대화(/clear · 재개 전)에서 넘겨받는다 - 같은 창 · 같은 기기 토큰에서 그 대화가 " +
-					"그 뒤 다시 열리지도 신호를 내지도 않았을 때만 서버가 받는다. item_id 하나와만 쓴다(item_ids · leave · steal_reason 과 섞으면 거절)"},
+					"그 뒤 다시 열리지도 신호 · 대화를 밝힌 쓰기를 내지도 않았고 다른 창에 아직 열려 있지도 않을 때만 서버가 받는다(거절되면 그 " +
+					"처방을 따른다). item_id 하나와만 쓴다(item_ids · leave · steal_reason · workspace 와 섞으면 거절)"},
 			"project": projectArg(),
 			"workspace": map[string]any{"type": "boolean",
 				"description": "추천 후보를 워크스페이스 전체에서 뽑는다(기본 false — 자기 프로젝트만). " +

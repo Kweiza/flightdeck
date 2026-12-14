@@ -393,9 +393,9 @@ func parsePickArgs(args []string) (pickArgs, string, int) {
 	pa := pickArgs{ids: nonBlankPositionals(itemIDs), session: *session, project: *project, leave: *leave,
 		leaving: flagsSet(fs)["leave"], take: *take}
 	// 안내의 틀 명령(judge.TakeCommand · PickCommand 의 자리표시)을 자리표시 그대로 셸 밖에서 나눠 넣어도 서버로 가지 않는다 - 카드 id 규칙에
-	// 안 맞는 글이라 어떤 카드도 가리키지 않는다.
-	if slices.Contains(pa.ids, judge.ItemPlaceholder) {
-		return pickArgs{}, "항목 자리표시 " + judge.ItemPlaceholder + " 를 실제 항목 id 로 바꿔라", 2
+	// 안 맞는 글이라 어떤 카드도 가리키지 않는다. 영어로 옮긴 틀(<item>)도 같은 꼴이다(judge.PlaceholderArg).
+	if i := slices.IndexFunc(pa.ids, judge.PlaceholderArg); i >= 0 {
+		return pickArgs{}, "항목 자리표시 " + pa.ids[i] + " 를 실제 항목 id 로 바꿔라", 2
 	}
 	// 넘겨받기는 항목 하나를 지목해서만이다 - 반납 · 묶음과 섞이면 어느 쪽도 하지 않는다(반납 갈래가 앞서 쥔 전부를 놓지 않게).
 	if pa.take && (pa.leaving || len(pa.ids) != 1) {
@@ -444,12 +444,22 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintln(out, FailureLine("선점하지 못했다", err, nil))
 		return 1
 	}
+	// 섞인 판: 응답에 서버의 판정 표지가 없으면 경고 · 반납 명령(pickcaveat.go)
+	return a.pickResultOut(ctx, out, res.Body, itemIDs, "선점", func(pr *service.PickResult) { pr.ServerCaveat = pickServerCaveat(*pr, req.Project) })
+}
+
+// pickResultOut 은 선점 응답 하나(지정 · 묶음 pick, 넘겨받기)의 해석 · 렌더 · 꼬리 · 대조다 - runPick 과 takeClaim 이 이 하나를 지난다(MCP 의
+// pickResultText 와 같은 순서 - 표지가 하나 늘 때 한쪽만 고치지 않게). sent 는 요청이 지목한 항목, what 은 해석 실패 줄의 이름, fill 은
+// 렌더 전에 응답에 덧붙일 클라이언트 몫(비면 없음)이다.
+func (a *App) pickResultOut(ctx context.Context, out io.Writer, body []byte, sent []string, what string, fill func(*service.PickResult)) int {
 	var pr service.PickResult
-	if err := json.Unmarshal(res.Body, &pr); err != nil {
-		fmt.Fprintf(out, "선점 응답 해석 실패: %v\n", err)
+	if err := json.Unmarshal(body, &pr); err != nil {
+		fmt.Fprintf(out, "%s 응답 해석 실패: %v\n", what, err)
 		return 1
 	}
-	pr.ServerCaveat = pickServerCaveat(pr, req.Project) // 섞인 판: 응답에 서버의 판정 표지가 없으면 경고 · 반납 명령(pickcaveat.go)
+	if fill != nil {
+		fill(&pr)
+	}
 	fmt.Fprintln(out, mcpsrv.RenderPick(pr, a.now()))
 	defer a.printTailWith(ctx, out, mcpsrv.PickOverlapTail(pr)) // 겹침 · 같은 일의 갈래 표지 줄은 MCP pick 과 같은 함수 · 렌더다
 	// ★ **보낸 것과 돌아온 것을 대조한다.** 여기까지 오면 HTTP 는 200 이었지만
@@ -461,7 +471,7 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 	// 종료코드를 1 로 낸다. 이 명령의 소비자는 사람만이 아니라 **스크립트와
 	// 에이전트의 Bash 도구**이고, 그들이 읽는 유일한 기계 신호가 종료코드다.
 	// 본문은 위에서 이미 냈다 — 선두는 실제로 집혔을 수 있으므로 지우지 않는다.
-	if missing := judge.UnaccountedIDs(itemIDs, pr.AccountedIDs()); len(missing) > 0 {
+	if missing := judge.UnaccountedIDs(sent, pr.AccountedIDs()); len(missing) > 0 {
 		fmt.Fprint(out, mcpsrv.RenderBundleUnaccounted(missing))
 		return 1
 	}
@@ -1029,12 +1039,14 @@ func (a *App) runLaneRelease(ctx context.Context, args []string, out io.Writer) 
 		return 2
 	}
 	set := flagsSet(fs)
-	// 여기서 보는 것은 **플래그를 줬는가**뿐이다. 값이 성립하는지(사유가 비었나 ·
-	// 그 행이 살아 있나)는 서버가 판정한다 — 그 판정에는 처방까지 붙어 있고,
-	// 사본을 여기에 두면 두 벌이 표류한다.
+	// 여기서 보는 것은 **플래그를 줬는가**와 안내의 틀 사유 그대로인가(서버와 같은 함수)뿐이다. 값이 성립하는지(사유가 비었나 · 그 행이
+	// 살아 있나)는 서버가 판정한다 — 그 판정에는 처방까지 붙어 있고, 사본을 여기에 두면 두 벌이 표류한다.
 	if !set["row"] || !set["reason"] {
 		fmt.Fprintln(out, "회수 대상과 사유를 줘라: fd lane release --row <id> --reason \"...\"")
 		fmt.Fprintln(out, "번호는 보드의 레인 절과 land 응답이 낸다. 사유 없는 회수는 나중에 되짚을 수 없다.")
+		return 2
+	}
+	if placeholderReasonRefused(*reason, out) {
 		return 2
 	}
 
@@ -1445,13 +1457,22 @@ func parseClaimReleaseArgs(args []string, out io.Writer) (claimReleaseArgs, int)
 		fmt.Fprintln(out, "잡힌 항목은 보드가 낸다. 사유 없는 회수는 나중에 되짚을 수 없다.")
 		return claimReleaseArgs{}, 2
 	}
-	// 안내의 틀 명령(judge.ReclaimCommand)을 사유만 안 고치고 쳤다 - 서버도 같은 함수로 거절하지만, 여기서 막아야 미도달 때 아웃박스에
-	// 쌓였다가 나중에 거절되는 쓰기가 생기지 않는다.
-	if judge.PlaceholderReason(*reason) {
-		fmt.Fprintln(out, "사유가 안내의 자리표시(「…」 · <사유>) 그대로다 - 무엇을 보고 왜 회수하는지를 --reason 에 적어라.")
+	// 안내의 틀 명령(judge.ReclaimCommand)을 사유만 안 고치고 쳤다 - 서버와 같은 함수(judge.PlaceholderReason)로 망에 내기 전에 거절한다
+	// (사본이 아니다 - 값이 성립하는지의 나머지 판정은 서버 몫이다). fd lane release 도 같은 판정을 같은 자리에서 한다.
+	if placeholderReasonRefused(*reason, out) {
 		return claimReleaseArgs{}, 2
 	}
 	return claimReleaseArgs{item: *item, project: *project, reason: *reason, actor: *actor}, 0
+}
+
+// placeholderReasonRefused 는 회수 사유가 안내의 자리표시 그대로면 한 줄을 쓰고 참이다 - claim release · lane release 파서가 망에 내기 전에
+// 서버와 같은 함수(judge.PlaceholderReason)로 거절한다.
+func placeholderReasonRefused(reason string, out io.Writer) bool {
+	if !judge.PlaceholderReason(reason) {
+		return false
+	}
+	fmt.Fprintln(out, "사유가 안내의 자리표시(「…」 · <사유>) 그대로다 - 무엇을 보고 왜 회수하는지를 --reason 에 적어라.")
+	return true
 }
 
 // runClaimRelease 는 `fd claim release --item <id> [--project <p>] --reason "..."` 다. --project 는 대상 프로젝트를 고른다(비면 이 세션 ·

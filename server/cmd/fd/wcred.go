@@ -6,11 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/window"
 )
@@ -21,18 +24,24 @@ import (
 // ★ 대화 비콘 파일에 칸을 더하지 않는다. 옛 판 훅이 그 파일을 다시 쓰면 모르는 칸이 사라진다 - 새 자료는 옛 판이 안 쓰는 별도 파일이다.
 // ★ 쓰는 곳은 SessionStart 훅 하나이고 서버에서 **새로 받은** 응답으로만 쓴다(캐시 갈래는 안 쓴다). 응답 캐시에는 증표를 지운 뒤 넣는다
 //   (sessionCacheBody) - 원값은 이 파일 밖 어디에도(캐시 · 로그 · 오류 · 아웃박스 · 파일 이름) 남지 않는다.
-// ★ 읽는 것은 이 창 좌표의 파일 하나다. 내용의 좌표 · 창 식별이 이 창과 다르면(남의 창 · 손상) 안 읽은 것으로 본다. 증표는 발급한 서버와
-//   토큰(scope)이 같을 때만 싣는다 - 다른 서버 · 다른 토큰의 요청에 이 비밀을 실어 보내지 않는다.
+// ★ 읽는 것은 이 창 좌표의 파일 하나다. 내용의 좌표 · 창 식별이 이 창과 다르면(남의 창 · 손상) 안 읽은 것으로 본다. 증표는 발급한 서버
+//   (scope - 경로 접두까지 포함한 기준 URL)가 같을 때만 싣는다 - 다른 서버의 요청에 이 비밀을 실어 보내지 않는다. 토큰은 범위에 넣지 않는다:
+//   같은 서버에서의 재로그인 · 재승인(같은 기계의 토큰 교체)이 그 기기의 산 창을 모두 폐기하지 않게 하려는 것이다(다른 기계의 토큰이면 서버에
+//   그 (기계, 창) 행이 없어 새로 발급한다 - 보낸 증표는 대조조차 안 된다).
+// ★ 판(v)이 2 다: 판 1 파일의 범위는 토큰을 섞은 지문이라 판 2 의 범위와 맞지 않는다. 판이 다른 파일은 「못 읽음 → 둘 다 뺌」이라(폐기 안 함)
+//   올린 순간 산 창이 폐기되지 않고, 옛 판 fd 는 판 2 파일을 같은 이유로 안 읽고 안 고친다.
 // ★ 끝난 창의 이 파일과 대화 비콘은 한 함수(retireConvWindow)가 함께 지운다.
 
 const (
 	wcredDirName = "wcred"
-	wcredV       = 1
+	wcredV       = 2
 	wcredFileMax = 4 << 10
 	// wcredVisitsMax 는 파일에 두는 이 창의 방문 수 상한이다(최근 것만).
 	wcredVisitsMax = 8
 	// wcredLockBudget 은 증표 파일의 읽고-고쳐-쓰기가 폴더 잠금을 기다리는 상한이다.
 	wcredLockBudget = 500 * time.Millisecond
+	// wcredTempAge 는 쓰다 죽은 임시 파일(증표 원값이 든 .<이름>.tmp-*)을 지우는 나이다 - 쓰는 중인 파일과 겹치지 않게 넉넉히 잡는다.
+	wcredTempAge = time.Hour
 	// sessionRetryBudget 은 창 식별을 실은 세션 열기의 결과를 모를 때(보낸 뒤 응답을 잃음) 같은 키로 한 번 더 묻는 기한의 상한이다.
 	// 훅의 남은 몫이 더 짧으면 그것이다(hookBudgetAt).
 	sessionRetryBudget = 2 * time.Second
@@ -45,7 +54,7 @@ type wcredFile struct {
 	ClaudePID     int    `json:"claude_pid"`
 	ClaudeStarted string `json:"claude_started"`
 	Window        string `json:"window"`
-	// Scope 는 증표를 발급한 서버와 그때의 토큰의 지문이다(credScope - 원값이 아니다).
+	// Scope 는 증표를 발급한 서버의 기준 URL 지문이다(credScope).
 	Scope  string       `json:"scope"`
 	Cred   string       `json:"cred"`
 	Visits []wcredVisit `json:"visits,omitempty"`
@@ -69,18 +78,22 @@ func windowIDOf(pid int, started string) string {
 	return "w" + hex.EncodeToString(sum[:])[:16]
 }
 
-// credScope 는 증표가 묶인 서버(origin)와 토큰의 지문이다. 순수 함수다. 원값을 남기지 않으려고 해시의 앞 몫만 쓴다.
-func credScope(url, token string) string {
-	origin, ok := OriginOf(url)
-	if !ok {
-		origin = url
+// credScope 는 증표가 묶인 서버의 지문이다: 정규화한 기준 URL(스킴 · 호스트 · 포트 - OriginOf - 와 경로 접두)이다. 같은 origin 에서 경로
+// 접두로 갈린 두 서버를 가르려고 접두를 넣는다(토큰을 빼서 생긴 빈자리). 순수 함수다.
+func credScope(raw string) string {
+	base := raw
+	if origin, ok := OriginOf(raw); ok {
+		base = origin
+		if u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/")); err == nil {
+			base += strings.TrimRight(u.EscapedPath(), "/")
+		}
 	}
-	sum := sha256.Sum256([]byte(origin + "\x00" + token))
+	sum := sha256.Sum256([]byte(base))
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// credScope 는 이 App 의 지금 서버 · 토큰의 증표 범위다.
-func (a *App) credScope() string { return credScope(a.cli.URL, a.cli.Token) }
+// credScope 는 이 App 의 지금 서버의 증표 범위다.
+func (a *App) credScope() string { return credScope(a.cli.URL) }
 
 // readWcred 는 좌표 k 의 증표 파일을 읽는다. found 는 파일이 있었나, ok 는 이 창의 파일로 읽혔나다(판 · 꼴 · 좌표 · 창 식별이 맞음).
 // 폴더가 없으면 둘 다 거짓이다.
@@ -98,17 +111,51 @@ func readWcredAt(d *privDir, k window.Key) (f wcredFile, found, ok bool) {
 	if err != nil {
 		return wcredFile{}, !errors.Is(err, os.ErrNotExist), false
 	}
-	if json.Unmarshal(raw, &f) != nil || f.V != wcredV || f.Key() != k || f.Window != windowIDOf(k.ClaudePID, k.Started) {
+	if json.Unmarshal(raw, &f) != nil || f.V != wcredV || f.Key() != k || f.Window != windowIDOf(k.ClaudePID, k.Started) || !wcredShape(f.Cred) {
 		return wcredFile{}, true, false
 	}
 	return f, true, true
+}
+
+// wcredShape 는 파일의 증표 칸이 창 증표(fdw_) 꼴인가다 - 깨진 값(손 편집)이나 다른 종류의 비밀(기기 토큰 따위)을 window_cred 로 실어 보내지
+// 않는다(못 읽은 파일과 같다 - 둘 다 뺌, 서버의 창을 폐기하지 않는다). 빈 증표는 꼴이 틀린 것이다(이 파일은 증표를 받은 뒤에만 쓴다).
+func wcredShape(cred string) bool {
+	k, ok := auth.KindOf(cred)
+	return ok && k == auth.WindowCred
+}
+
+// pruneWcredTemps 는 증표 폴더에서 이 기계의 쓰다 죽은 임시 파일(.<이름>.tmp-*, 나이 wcredTempAge 넘음)을 지운다 - 쓰기가 rename 전에
+// 죽으면(훅 기한의 SIGKILL 따위) 증표 원값이 0600 임시 파일에 남는다. 이 폴더의 쓰기는 모두 폴더 잠금 아래라 잠금을 잡은 뒤 지운다(남이
+// 쓰는 중인 임시 파일과 겹치지 않는다). 실패는 조용히 넘어간다(다음 띄움이 다시 한다). SessionStart 의 가지치기(pruneConvBeacons)가 부른다.
+func (a *App) pruneWcredTemps(now time.Time) {
+	d, err := openPrivDirExisting(agentRoot(a.env, homeDir(a.env)), wcredDirName)
+	if err != nil {
+		return
+	}
+	defer d.close()
+	head := "." + window.MachineFilePrefix(a.machine)
+	_ = withDirLock(d, wcredLockBudget, func() error {
+		names, err := d.names()
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			if !strings.HasPrefix(name, head) || !strings.Contains(name, ".json.tmp-") {
+				continue
+			}
+			if fi, err := d.stat(name); err == nil && fi.Mode().IsRegular() && now.Sub(fi.ModTime()) > wcredTempAge {
+				_ = d.remove(name)
+			}
+		}
+		return nil
+	})
 }
 
 // windowProof 는 좌표 k 의 창이 세션 열기에 실을 창 식별과 증표다.
 //   - 좌표가 반쪽: 둘 다 빈 글(창을 못 가렸다 - 서버는 증명 안 된 방문으로 적는다).
 //   - 증표 파일 없음: 창 식별만(첫 띄움 - 서버는 창 행이 없으면 발급하고, 있으면 그 창을 폐기한다).
 //   - 파일은 있는데 못 읽음 · 다른 판 · 이 창의 것이 아님: 둘 다 빈 글. 이 기기의 일시 읽기 실패 · 새 판 파일로 서버의 창을 폐기하지 않는다.
-//   - 다른 서버 · 다른 토큰이 발급한 증표: 창 식별만(그 비밀을 이 요청에 싣지 않는다).
+//   - 다른 서버가 발급한 증표: 창 식별만(그 비밀을 이 요청에 싣지 않는다).
 //
 // ★ 앞 띄움이 증표를 받지 못했어도(응답을 잃음) 다음 띄움은 창 식별을 싣는다(작음 3 검토). 서버가 그 앞 열기를 반영하지 못했으면 이번에
 // 새로 발급받고, 반영했으면 이 창이 폐기된다 - 창 식별을 빼도 이 기기가 모르는 증표로는 그 창을 다시 증명할 길이 없어 얻는 것이 없고, 더

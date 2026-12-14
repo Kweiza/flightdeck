@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -136,7 +137,13 @@ func TestTakeHandsTheClaimToTheNextVisitInTheSameWindow(t *testing.T) {
 // assertUntouched 는 거절 뒤 원장이 앞과 같고 넘겨받기 실패 계측만 하나 늘었는지(counted) 잰다.
 func (f takeFix) assertUntouched(t *testing.T, before takeLedger, counted bool) {
 	t.Helper()
-	got := f.ledgerOf(t, "t")
+	f.assertUntouchedItem(t, "t", before, counted)
+}
+
+// assertUntouchedItem 은 항목 item 에 대해 assertUntouched 와 같다.
+func (f takeFix) assertUntouchedItem(t *testing.T, item string, before takeLedger, counted bool) {
+	t.Helper()
+	got := f.ledgerOf(t, item)
 	want := before
 	if counted {
 		want.takeFail++
@@ -331,12 +338,206 @@ func TestTakeOfOwnOrSiblingClaimFollowsPick(t *testing.T) {
 	if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: sib.Session.ID, SessionCC: "cc-r", ItemID: "sib"}); err != nil {
 		t.Fatal(err)
 	}
+	// 형제 갈래는 claimUnderLock 이 item.claim 을 예약한 **뒤에** 거절된다 - 넘겨받기는 그 예약을 버린다(item.claim 0 · 다른 사건 그대로 ·
+	// 실패 계측 1). Take 의 DiscardReserved 를 빼면 이 단정이 빨갛다.
+	before := f.ledgerOf(t, "sib")
 	var held *store.ClaimHeldError
 	if _, err := f.take(f.devA, f.r, "cc-r", "sib", f.win); !errors.As(err, &held) || !held.Sibling {
 		t.Fatalf("형제 선점 = %v", err)
 	}
 	if h := f.holder(t, "sib"); h != sib.Session.ID {
 		t.Fatalf("형제 선점이 옮겨졌다: %s", h)
+	}
+	f.assertUntouchedItem(t, "sib", before, true)
+}
+
+// 쥔 선점이 같은 계정의 **다른 기기** 카드면 넘겨받지 않는다(other_device - 회수 인가 CanReclaim 은 같은 계정이라 통과하므로, 쥔 쪽 기계 축의
+// 관문은 TakeVerdict 의 Owns 하나다). 원장 변화 0 · 실패 계측 1.
+func TestTakeRefusesAHolderOnAnotherDeviceOfTheSameAccount(t *testing.T) {
+	f := newTakeFix(t)
+	addItem(t, f.s, "p", "o", nil, nil)
+	if _, err := f.s.Pick(f.devA2, PickInput{Project: "p", SessionID: f.a4, ItemID: "o"}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.ledgerOf(t, "o")
+	if _, err := f.take(f.devA, f.r, "cc-r", "o", f.win); refusedWhy(err) != judge.TakeOtherDevice {
+		t.Fatalf("같은 계정 다른 기기의 선점 = %v", err)
+	}
+	f.assertUntouchedItem(t, "o", before, true)
+	if h := f.holder(t, "o"); h != f.a4 {
+		t.Fatalf("다른 기기의 선점이 옮겨졌다: %s", h)
+	}
+}
+
+// 끝났거나 폐기된 항목은 「그냥 집어라」(nothing_to_take)가 아니라 지정 pick 과 같은 종료 거절이다.
+func TestTakeOfAnEndedItemRefusesLikePick(t *testing.T) {
+	for _, state := range []string{"done", "dropped"} {
+		t.Run(state, func(t *testing.T) {
+			f := newTakeFix(t)
+			addItem(t, f.s, "p", "e", nil, nil)
+			rawExec(t, f.st, `UPDATE item SET state = '`+state+`', close_reason = '끝', closed_at = created_at WHERE project = 'p' AND id = 'e'`)
+			_, pickErr := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "e"})
+			if pickErr == nil {
+				t.Fatal("끝난 항목의 지정 pick 이 섰다")
+			}
+			before := f.ledgerOf(t, "e")
+			_, err := f.take(f.devA, f.r, "cc-r", "e", f.win)
+			if err == nil || refusedWhy(err) == judge.TakeNothing || err.Error() != pickErr.Error() {
+				t.Fatalf("끝난 항목의 넘겨받기 = %v - 지정 pick 은 %v", err, pickErr)
+			}
+			f.assertUntouchedItem(t, "e", before, true)
+		})
+	}
+}
+
+// 쥔 대화가 이 창을 떠난 뒤 대화를 밝히고 한 쓰기(pick · finish · leave · label · ack)도 떠난 뒤 신호로 센다(holder_signaled - 안전 쪽). 대화를
+// 밝히지 않은 쓰기(옛 클라이언트)는 어느 대화의 것인지 몰라 세지 않는다. 쓰기마다 따로 재서 한 자리를 빼면 그 갈래가 빨갛다.
+func TestTakeCountsHolderWritesAfterLeave(t *testing.T) {
+	// 쓰기 재료: H 가 대화를 안 밝히고 쥔 항목 w(떠난 뒤 쓰기로 세지 않는다)와 H 계정 몫 알림 하나.
+	prep := func(t *testing.T, f takeFix) int64 {
+		t.Helper()
+		addItem(t, f.s, "p", "w", nil, nil)
+		if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.h, ItemID: "w"}); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().UTC().Format(model.StampLayout)
+		rawExec(t, f.st, `INSERT INTO notification(project, item_id, kind, rule, ring_by, created_at) VALUES ('p', 'w', 'comment', 'creator', 'ledger', '`+at+`')`,
+			`INSERT INTO notification_target(notification_id, account_id, project, item_id) SELECT id, '`+store.OwnerAccountID+`', 'p', 'w' FROM notification`)
+		var id int64
+		if err := f.st.DB().QueryRow(`SELECT id FROM notification`).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	writes := map[string]func(f takeFix, cc string, note int64) error{
+		"pick": func(f takeFix, cc string, _ int64) error {
+			addItem(t, f.s, "p", "w2", nil, nil)
+			_, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.h, SessionCC: cc, ItemID: "w2"})
+			return err
+		},
+		"finish": func(f takeFix, cc string, _ int64) error {
+			_, err := f.s.Finish(f.devA, FinishInput{Project: "p", SessionID: f.h, SessionCC: cc, ItemID: "w", Outcome: model.ItemDone,
+				Title: "끝", Body: "끝냈다"})
+			return err
+		},
+		"leave": func(f takeFix, cc string, _ int64) error {
+			_, err := f.s.LeaveClaim(f.devA, LeaveInput{Project: "p", SessionID: f.h, SessionCC: cc, ItemID: "w", Reason: "놓는다"})
+			return err
+		},
+		"label": func(f takeFix, cc string, _ int64) error {
+			_, err := f.s.SetLabels(f.devA, LabelInput{Project: "p", SessionID: f.h, SessionCC: cc, ItemID: "w", Add: []string{"x"}})
+			return err
+		},
+		"ack": func(f takeFix, cc string, note int64) error {
+			_, err := f.s.AckNotification(f.devA, NotifyAckInput{ID: note, SessionID: f.h, SessionCC: cc})
+			return err
+		},
+	}
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			f := newTakeFix(t)
+			note := prep(t, f)
+			if err := write(f, "cc-h", note); err != nil {
+				t.Fatal(err)
+			}
+			if n := countRows(t, f.st, `SELECT count(*) FROM conversation_visit WHERE cc_session_id = 'cc-h' AND last_signal_seq IS NOT NULL`); n != 1 {
+				t.Fatalf("떠난 뒤 쓰기의 순번 %d 행", n)
+			}
+			before := f.ledgerOf(t, "t")
+			if _, err := f.take(f.devA, f.r, "cc-r", "t", f.win); refusedWhy(err) != judge.TakeHolderSignaled {
+				t.Fatalf("떠난 뒤 %s = %v", name, err)
+			}
+			f.assertUntouched(t, before, true)
+		})
+		t.Run(name+" 대화 안 밝힘", func(t *testing.T) {
+			f := newTakeFix(t)
+			note := prep(t, f)
+			if err := write(f, "", note); err != nil {
+				t.Fatal(err)
+			}
+			if res, err := f.take(f.devA, f.r, "cc-r", "t", f.win); err != nil || res.TakenFrom.Card != f.h {
+				t.Fatalf("대화를 안 밝힌 %s 뒤 넘겨받기 = %v", name, err)
+			}
+		})
+	}
+}
+
+// 넘겨받기는 선언 발자국(origin=claimed)도 옮긴다: 넘겨준 카드에는 남은 선점이 선언한 경로의 것만 남는다 - 같은 경로를 집는 제3 카드의 겹침에
+// 빈 앞 카드가 유령으로 뜨지 않는다. 남은 선점이 같은 경로를 선언했으면 그 카드는 겹침에 남는다(그 경로를 아직 쥐었다).
+func TestTakeMovesTheClaimedFootprints(t *testing.T) {
+	claimedPaths := func(t *testing.T, f takeFix, sess string) string {
+		t.Helper()
+		var got []string
+		rows, err := f.st.DB().Query(`SELECT path FROM footprint WHERE session_id = $1 AND origin = 'claimed' ORDER BY path`, sess)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p string
+			if err := rows.Scan(&p); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, p)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(got, ",")
+	}
+	overlapCards := func(t *testing.T, f takeFix, item string) string {
+		t.Helper()
+		addItem(t, f.s, "p", item, []string{"a/x.go"}, nil)
+		res, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a1, SessionCC: "cc-x", ItemID: item})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, o := range res.Overlaps {
+			out = append(out, o.SessionID)
+		}
+		slices.Sort(out)
+		return strings.Join(out, ",")
+	}
+	for _, c := range []struct {
+		name string
+		keep bool // H 가 같은 경로를 선언한 다른 선점을 쥐었나
+	}{{"남은 선점 없음", false}, {"남은 선점이 같은 경로", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newTakeFix(t)
+			addItem(t, f.s, "p", "fp", []string{"a/x.go", "b/y.go"}, nil)
+			// 대화를 밝히지 않은 쓰기로 집는다(밝히면 떠난 뒤 쓰기라 넘겨받기가 거절된다).
+			if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.h, ItemID: "fp"}); err != nil {
+				t.Fatal(err)
+			}
+			if c.keep {
+				addItem(t, f.s, "p", "keep", []string{"a/x.go"}, nil)
+				if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.h, ItemID: "keep"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := f.take(f.devA, f.r, "cc-r", "fp", f.win); err != nil {
+				t.Fatal(err)
+			}
+			wantH := ""
+			if c.keep {
+				wantH = "a/x.go"
+			}
+			if got := claimedPaths(t, f, f.h); got != wantH {
+				t.Fatalf("넘겨준 카드의 선언 발자국 %q - 기대 %q", got, wantH)
+			}
+			if got := claimedPaths(t, f, f.r); got != "a/x.go,b/y.go" {
+				t.Fatalf("넘겨받은 카드의 선언 발자국 %q", got)
+			}
+			want := []string{f.r}
+			if c.keep {
+				want = append(want, f.h)
+			}
+			slices.Sort(want)
+			if got := overlapCards(t, f, "third"); got != strings.Join(want, ",") {
+				t.Fatalf("제3 카드의 겹침 %q - 기대 %q", got, strings.Join(want, ","))
+			}
+		})
 	}
 }
 

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/kweiza/flightdeck/internal/judge"
 )
 
 // 표의 규칙 하나하나가 컴파일되고, 번역문이 **없는 캡처를 가리키지 않는다.**
@@ -208,5 +210,19 @@ func TestScriptLiteralsOfEveryQuote(t *testing.T) {
 	}
 	if got := jsLiteral(`'고른 보기'`); got != `'Your pick'` {
 		t.Errorf("홑따옴표 리터럴 = %s", got)
+	}
+}
+
+// ★ 사람 회수 한 줄(judge.ReclaimLine)을 꼬리로 싣는 줄은 영어로 한글 없이 옮겨진다 - 싣는 줄의 규칙이 {$} 로 꼬리를 먼저 삼키면 남은
+// 조건 글을 옮길 규칙이 없어 줄 전체가 한국어로 되돌아간다(catalog 의 규칙 순서).
+func TestReclaimLineCarriersTranslateWithoutHangul(t *testing.T) {
+	for _, s := range []string{
+		judge.ReclaimLine("p", "x"),
+		judge.PriorConversationClaimAdvice("p", "x"),
+		"서버를 올려라(/fd-update). 그 전에는 " + judge.ReclaimLine("p", "x"),
+	} {
+		if got := English.Text(s); HasHangul(got) {
+			t.Errorf("영어에 한글이 남았다: %q", got)
+		}
 	}
 }

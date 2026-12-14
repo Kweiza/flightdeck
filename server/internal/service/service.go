@@ -227,6 +227,9 @@ type Service struct {
 	// 실제 새 선점으로 가른 뒤 열린 자식을 다시 읽기 앞(pickGapInTx)에서 부른다. 그 두 틈에 다른 요청(부모를 단 add)이 끼는 경합은 실물로
 	// 고를 수 없다. nil 이면 아무것도 안 한다.
 	pickGap func(stage string)
+	// openTailFault 는 시험 전용 후크다: 세션 열기가 커밋 뒤 선점 목록을 읽은 직후 부른다. 오류를 내면 그 읽기가 실패한 것으로 본다(커밋 뒤
+	// 꼬리 실패 - 증표를 발급한 열기는 파생 실패로 접는다).
+	openTailFault func() error
 	// rekeyGap 은 시험 전용 후크다: Rekey 가 잠금 밖 인가 뒤 · 쓰기 잠금 앞에서 부른다. 그 틈에 선점 · 철회가 끼는 경합을 실물로 잰다.
 	rekeyGap func()
 	// stateGap 은 시험 전용 후크다: 세션 상태 바꾸기(SetState · CloseIdle)가 인가 뒤 · 쓰기 잠금 앞에서 부른다. 그 틈에 줄 서기 · 선점이

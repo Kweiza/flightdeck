@@ -143,8 +143,12 @@ func TestPriorConversationAdviceCarriesTheProject(t *testing.T) {
 		{"p\nq", "x", "fd claim release --item x --project <프로젝트> --reason"},
 	} {
 		adv := PriorConversationClaimAdvice(c.project, c.item)
-		if !strings.Contains(adv, c.want) || strings.Contains(adv, "\n") || !strings.HasSuffix(adv, ReclaimCommand(c.project, c.item)) {
+		if !strings.Contains(adv, c.want) || strings.Contains(adv, "\n") || !strings.HasSuffix(adv, ReclaimLine(c.project, c.item)) {
 			t.Errorf("(%q, %q) 의 앞 대화 처방 %q - %q 를 담고 한 줄이어야 한다", c.project, c.item, adv, c.want)
+		}
+		// 거절은 회수의 방아쇠가 아니다: 「거절의 처방을 따른다」가 서고, 회수 명령은 넘겨받기 · 조건 뒤에만 선다.
+		if why := ReclaimUnconditioned(adv, "넘겨받는다"); why != "" || !strings.Contains(adv, "거절의 처방을 따른다") || strings.Contains(adv, "거절되면 사유를 달아 회수") {
+			t.Errorf("(%q, %q) 의 앞 대화 처방이 거절을 회수로 잇는다(%s): %q", c.project, c.item, why, adv)
 		}
 	}
 }
@@ -170,13 +174,32 @@ func TestPlaceholderReason(t *testing.T) {
 
 // ★ 403 session_not_yours 의 처방은 받는 쪽이 같은 계정의 다른 기기여도 회수를 단독 길로 내지 않는다: 그 카드를 연 기기에서 이어 하라가
 // 먼저이고, 회수 명령은 그 조건(ReclaimOnlyWhenGone) 뒤에만 선다. 명령은 ReclaimCommand 한 자리가 짓는다(--project 를 싣는다).
+// 순서 판정 자체: 회수 명령이 없으면 빈 글, 조건 · 먼저 권할 길이 명령 뒤에 있거나 없으면 까닭을 낸다.
+func TestReclaimUnconditioned(t *testing.T) {
+	cmd := "`" + ReclaimCommand("p", "x") + "`"
+	for g, want := range map[string]bool{
+		"회수 명령 없음":                       true,
+		ReclaimOnlyWhenGone + ": " + cmd: true,
+		cmd + " " + ReclaimOnlyWhenGone:  false,
+		cmd:                              false,
+		"먼저 " + ReclaimOnlyWhenGone + ": " + cmd: true,
+	} {
+		if got := ReclaimUnconditioned(g, "") == ""; got != want {
+			t.Errorf("ReclaimUnconditioned(%q) 통과 %v, want %v", g, got, want)
+		}
+	}
+	if ReclaimUnconditioned(ReclaimOnlyWhenGone+": "+cmd, "먼저") == "" || ReclaimUnconditioned(ReclaimOnlyWhenGone+": "+cmd+" 먼저", "먼저") == "" {
+		t.Error("먼저 권할 길이 없거나 명령 뒤에 있는데 통과했다")
+	}
+	if ReclaimUnconditioned("먼저 "+ReclaimOnlyWhenGone+": "+cmd, "먼저") != "" {
+		t.Error("조건 · 먼저 권할 길이 다 앞에 있는데 거절했다")
+	}
+}
+
 func TestSessionNotYoursGuidanceConditionsTheReclaim(t *testing.T) {
 	g := SessionNotYoursGuidance
-	at := strings.Index(g, "fd claim release")
-	first := strings.Index(g, "그 카드를 연 기기에서 이어 한다")
-	cond := strings.Index(g, ReclaimOnlyWhenGone)
-	if at < 0 || first < 0 || cond < 0 || first > at || cond > at || strings.Contains(g, "\n") {
-		t.Errorf("403 처방이 「그 카드를 연 기기에서」 · 회수 조건을 회수 명령 앞에 안 세운다: %q", g)
+	if why := ReclaimUnconditioned(g, "그 카드를 연 기기에서 이어 한다"); why != "" || !strings.Contains(g, "fd claim release") || strings.Contains(g, "\n") {
+		t.Errorf("403 처방이 「그 카드를 연 기기에서」 · 회수 조건을 회수 명령 앞에 안 세운다(%s): %q", why, g)
 	}
 	if !strings.Contains(g, ReclaimCommand("", "")) || !strings.Contains(g, "같은 계정의 다른 기기") {
 		t.Errorf("403 처방이 공통 회수 명령 · 같은 계정의 다른 기기 갈래를 말하지 않는다: %q", g)

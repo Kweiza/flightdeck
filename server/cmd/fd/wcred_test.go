@@ -2,17 +2,23 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/window"
 )
 
@@ -23,7 +29,9 @@ type wcredRig struct {
 	srv   *httptest.Server
 	mu    sync.Mutex
 	opens []map[string]any // 받은 세션 열기 본문(받은 순서)
-	keys  []string         // 그 Idempotency-Key
+	// claims 는 받은 선점 요청(POST …/claim) 본문이다(받은 순서 - 응답은 404, 본문만 잰다).
+	claims []map[string]any
+	keys   []string // 그 Idempotency-Key
 	// reply 는 세션 열기 n 번째(0부터)의 응답이다: 상태 · 본문. nil 이면 옛 서버 꼴(창 칸 없음) 200.
 	reply func(n int, body map[string]any) (int, string)
 	down  bool // 참이면 모든 요청을 끊는다(미도달)
@@ -72,8 +80,30 @@ func newWcredRig(t *testing.T) *wcredRig {
 			if reply != nil {
 				code, out = reply(n, body)
 			}
+			switch code {
+			case replyDropAfterRead: // 요청을 다 받은 뒤 응답 없이 끊는다(보낸 뒤 연결 끊김 - 결과 모름)
+				if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
+					c.Close()
+				}
+				return
+			case replyCutBody: // 성공 상태 · 본문 길이를 알린 뒤 본문 앞 몫만 쓰고 끊는다(본문 끊김 - 결과 모름)
+				if c, buf, err := w.(http.Hijacker).Hijack(); err == nil {
+					_, _ = fmt.Fprintf(buf, "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(out), out[:len(out)/2])
+					_ = buf.Flush()
+					c.Close()
+				}
+				return
+			}
 			w.WriteHeader(code)
 			_, _ = w.Write([]byte(out))
+		case q.Method == http.MethodPost && strings.HasSuffix(q.URL.Path, "/claim"):
+			var body map[string]any
+			_ = json.NewDecoder(q.Body).Decode(&body)
+			r.mu.Lock()
+			r.claims = append(r.claims, body)
+			r.mu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"없음"}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":{"code":"no_route","message":"없는 경로"}}`))
@@ -304,10 +334,24 @@ func TestWindowProofReadsOnlyThisWindowsCred(t *testing.T) {
 	mine := newCred(t)
 	put(r.k.FileName(), own(mine, app.credScope()))
 	check("이 창 파일", win, mine)
-	put(r.k.FileName(), own(mine, credScope("https://other.example", r.token)))
+	put(r.k.FileName(), own(mine, credScope("https://other.example")))
 	check("다른 서버가 발급", win, "")
-	put(r.k.FileName(), own(mine, credScope(r.srv.URL, "fdd_"+strings.Repeat("Q", 43))))
-	check("다른 토큰이 발급", win, "")
+	put(r.k.FileName(), own(mine, credScope(r.srv.URL+"/other-prefix")))
+	check("같은 origin 의 다른 경로 접두가 발급", win, "")
+	// 토큰은 범위가 아니다 - 같은 서버의 재로그인(토큰 교체) 뒤에도 그 창의 증표를 싣는다(싣지 않으면 서버가 그 창을 폐기한다).
+	relogin := map[string]string{}
+	for k, v := range r.env("cc-x") {
+		relogin[k] = v
+	}
+	relogin["FD_TOKEN"] = "fdd_" + strings.Repeat("Q", 43)
+	put(r.k.FileName(), own(mine, app.credScope()))
+	if w, c := newApp(envOf(relogin), quietLogger(), r.cwd, strings.NewReader("")).windowProof(r.k); w != win || c != mine {
+		t.Errorf("토큰을 바꾼 같은 서버: windowProof = %q %q", w, c)
+	}
+	put(r.k.FileName(), own("fdd_"+strings.Repeat("Q", 43), app.credScope()))
+	check("증표 칸이 창 증표 꼴이 아님(다른 종류의 비밀)", "", "")
+	put(r.k.FileName(), own("fdw_깨짐", app.credScope()))
+	check("증표 칸이 깨짐", "", "")
 	bad := own(mine, app.credScope())
 	bad.ClaudePID = other.ClaudePID
 	put(r.k.FileName(), bad)
@@ -347,6 +391,133 @@ func TestSessionStartRetriesAnUnknownOutcomeWithTheSameKey(t *testing.T) {
 	}
 	if f, ok := r.file(); !ok || f.Cred != cred {
 		t.Fatalf("재문의 뒤 파일 = %+v (%v)", f, ok)
+	}
+}
+
+// reply 가 낼 수 있는 특수 상태다(실제 상태가 아니라 끊는 꼴): 요청을 다 받은 뒤 응답 없이 끊기 · 성공 본문 중간에서 끊기.
+const (
+	replyDropAfterRead = -1
+	replyCutBody       = -2
+)
+
+// 결과 모름의 흔한 갈래들 - 요청을 다 받은 뒤 연결이 끊김(보낸 뒤 응답을 잃음) · 성공 상태에서 본문이 끊김 - 도 같은 키로 한 번 더 묻고 재생된
+// 증표를 파일에 둔다.
+func TestSessionStartRetriesEveryUnknownOutcomeWithTheSameKey(t *testing.T) {
+	for name, first := range map[string]int{"보낸 뒤 끊김": replyDropAfterRead, "본문 끊김": replyCutBody} {
+		t.Run(name, func(t *testing.T) {
+			r := newWcredRig(t)
+			cred := newCred(t)
+			r.reply = func(n int, _ map[string]any) (int, string) {
+				if n == 0 {
+					return first, credReply(cred, 1)
+				}
+				return http.StatusCreated, credReply(cred, 1)
+			}
+			r.launch("cc-a", "startup")
+			r.mu.Lock()
+			keys := append([]string(nil), r.keys...)
+			r.mu.Unlock()
+			if len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] {
+				t.Fatalf("세션 열기 키 = %v, want 같은 키 둘", keys)
+			}
+			if f, ok := r.file(); !ok || f.Cred != cred {
+				t.Fatalf("재문의 뒤 파일 = %+v (%v)", f, ok)
+			}
+		})
+	}
+}
+
+// 훅의 남은 몫이 다했으면(retry 가 0) 결과를 몰라도 다시 묻지 않는다 - 요청 하나, 증표 파일 없음.
+func TestOpenSessionDoesNotRetryWithoutBudget(t *testing.T) {
+	r := newWcredRig(t)
+	r.reply = func(int, map[string]any) (int, string) { return replyDropAfterRead, "" }
+	app := newApp(envOf(r.env("cc-a")), quietLogger(), r.cwd, strings.NewReader(""))
+	asked := 0
+	_, _, err := app.openSession(context.Background(), openReq{Project: "testproj", CCSessionID: "cc-a"},
+		func() time.Duration { asked++; return 0 })
+	r.mu.Lock()
+	n := len(r.opens)
+	r.mu.Unlock()
+	if !errors.Is(err, ErrOutcomeUnknown) || asked != 1 || n != 1 {
+		t.Fatalf("기한 없는 결과 모름: err %v · 기한 물음 %d · 요청 %d", err, asked, n)
+	}
+}
+
+// 증표 파일의 읽고-고쳐-쓰기는 폴더 잠금 아래다: 남이 잠금을 쥔 채 낡은 읽기로 다시 쓰는 동안 keepWindowCred 는 기다렸다가 그 뒤의 파일에
+// 제 방문을 얹는다 - 두 방문이 다 남는다. 잠금을 빼면 keepWindowCred 가 먼저 쓰고 남의 낡은 쓰기가 그 방문을 지운다.
+func TestKeepWindowCredWaitsForTheDirLock(t *testing.T) {
+	r := newWcredRig(t)
+	app := newApp(envOf(r.env("cc-a")), quietLogger(), r.cwd, strings.NewReader(""))
+	cred := newCred(t)
+	scope := app.credScope()
+	app.keepWindowCred(r.k, scope, "cc-a", service.SessionResult{WindowCred: cred, Visit: 1})
+	stale, ok := r.file()
+	if !ok || len(stale.Visits) != 1 {
+		t.Fatalf("첫 방문 파일 = %+v (%v)", stale, ok)
+	}
+	d, err := openPrivDir(agentRoot(app.env, homeDir(app.env)), wcredDirName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	waiting, done := make(chan struct{}, 1), make(chan struct{})
+	if err := withDirLock(d, time.Second, func() error {
+		prev := dirLockWait
+		dirLockWait = func(string, time.Duration) { waiting <- struct{}{} }
+		defer func() { dirLockWait = prev }()
+		go func() {
+			defer close(done)
+			app.keepWindowCred(r.k, scope, "cc-c", service.SessionResult{Visit: 3})
+		}()
+		select { // 잠금을 기다리기 시작했거나(잠금 있음) 이미 끝났다(잠금 없음)
+		case <-waiting:
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("keepWindowCred 가 기다리지도 끝나지도 않았다")
+		}
+		next := stale
+		next.Visits = append(slices.Clone(stale.Visits), wcredVisit{CC: "cc-b", Visit: 2})
+		buf, err := json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		return d.writeAtomic(r.k.FileName(), buf)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	f, ok := r.file()
+	want := []wcredVisit{{CC: "cc-a", Visit: 1}, {CC: "cc-b", Visit: 2}, {CC: "cc-c", Visit: 3}}
+	if !ok || !slices.Equal(f.Visits, want) {
+		t.Fatalf("겹친 쓰기 뒤 방문 = %+v (%v), want %+v", f.Visits, ok, want)
+	}
+}
+
+// 쓰다 죽은 임시 파일(증표 원값)은 한 시간이 지나면 가지치기가 지운다. 새 임시 파일 · 잠금 파일 · 남의 기계 임시 파일은 둔다.
+func TestPruneWcredTempsDropsOldTemps(t *testing.T) {
+	r := newWcredRig(t)
+	app := newApp(envOf(r.env("cc-a")), quietLogger(), r.cwd, strings.NewReader(""))
+	app.keepWindowCred(r.k, app.credScope(), "cc-a", service.SessionResult{WindowCred: newCred(t), Visit: 1})
+	dir := filepath.Join(r.state, wcredDirName)
+	old := time.Now().Add(-2 * time.Hour)
+	mine := "." + r.k.FileName() + ".tmp-00aa"
+	fresh := "." + r.k.FileName() + ".tmp-00bb"
+	others := ".zz-other-1-1.json.tmp-00cc"
+	for _, n := range []string{mine, fresh, others} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(`{"cred":"x"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []string{mine, others} {
+		if err := os.Chtimes(filepath.Join(dir, n), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.pruneWcredTemps(time.Now())
+	for n, want := range map[string]bool{mine: false, fresh: true, others: true, r.k.FileName(): true, ".lock": true} {
+		if _, err := os.Stat(filepath.Join(dir, n)); (err == nil) != want {
+			t.Errorf("%s 남음 = %v, want %v", n, err == nil, want)
+		}
 	}
 }
 

@@ -137,6 +137,9 @@ func (s *Service) Take(ctx context.Context, in TakeInput) (PickResult, error) {
 		return PickResult{}, err
 	}
 	now := s.now()
+	// 살아 있는 세션 목록은 지정 pick 처럼 잠금 밖에서 먼저 읽는다(item.claim 사건의 overlaps 계측 재료 - 길에 따라 값이 갈리지 않게). 못 읽으면
+	// 계측만 0 이다(넘겨받기는 그대로 - 응답의 겹침은 커밋 뒤 다시 잰다). 잠금 밖 관문은 읽기뿐이고, 판정은 잠금 안에서 다시 한다.
+	pre := s.takeLiveBefore(ctx, in, now)
 	var got claimLocked
 	var proj model.Project
 	var from *TakenFrom
@@ -147,7 +150,7 @@ func (s *Service) Take(ctx context.Context, in TakeInput) (PickResult, error) {
 				t.DiscardReserved()
 			}
 		}()
-		return s.takeUnderLock(ctx, t, in, now, &got, &proj, &from)
+		return s.takeUnderLock(ctx, t, in, now, pre, &got, &proj, &from)
 	})
 	s.warnOutside(ctx, in.Project, in.SessionID, in.ItemID, got.outside)
 	if err != nil {
@@ -184,8 +187,8 @@ func (s *Service) Take(ctx context.Context, in TakeInput) (PickResult, error) {
 
 // takeUnderLock 은 넘겨받기 한 번의 잠금 안 전부다(Take 머리말의 순서). 성공이면 got(선점 · 다시 읽은 항목) · proj(관문이 판정한
 // 프로젝트) · from(넘겨받은 카드 - 재개면 nil)을 채운다.
-func (s *Service) takeUnderLock(ctx context.Context, t *store.Tx, in TakeInput, now time.Time, got *claimLocked, proj *model.Project,
-	from **TakenFrom) error {
+func (s *Service) takeUnderLock(ctx context.Context, t *store.Tx, in TakeInput, now time.Time, pre takeLive, got *claimLocked,
+	proj *model.Project, from **TakenFrom) error {
 	req, err := s.takeRequesterUnderLock(ctx, t, in, now)
 	if err != nil {
 		return err
@@ -204,10 +207,12 @@ func (s *Service) takeUnderLock(ctx context.Context, t *store.Tx, in TakeInput, 
 	}
 	holder := cur.SessionID
 	switch {
+	case holder == "" && !v.OK, v.Resume || v.Sibling || v.SameCard:
+		// 끝났거나 폐기된 항목(쥔 선점 없음 · 선점 불가)과 재개 · 형제 · 같은 카드는 지정 pick 과 같은 갈래 · 같은 거절이다(종료 거절은
+		// claimUnderLock 의 ClaimItem 이 같은 판정으로 낸다 - 「그냥 집어라」는 집을 수 있을 때만의 처방이다).
+		return s.claimUnderLock(ctx, t, req.proj, pin, pre.live, pre.selfCC, now, lockedVerdict{v: v, cur: cur, fresh: fresh}, got)
 	case holder == "":
 		return takeRefused(judge.TakeNothing, in)
-	case v.Resume || v.Sibling || v.SameCard:
-		return s.claimUnderLock(ctx, t, req.proj, pin, nil, "", now, lockedVerdict{v: v, cur: cur, fresh: fresh}, got)
 	}
 
 	// C. 쥔 쪽 - 같은 Tx 의 재료로 판정 하나(judge.TakeVerdict - 요청 쪽 줄도 다시 지난다).
@@ -246,7 +251,7 @@ func (s *Service) takeUnderLock(ctx context.Context, t *store.Tx, in TakeInput, 
 	if !v.OK || v.Resume {
 		return fmt.Errorf("넘겨받기: 반납 뒤 선점 판정이 새 선점이 아니다(%s)", v.Reason)
 	}
-	if err := s.claimUnderLock(ctx, t, req.proj, pin, nil, "", now, lockedVerdict{v: v, cur: cur2, fresh: fresh}, got); err != nil {
+	if err := s.claimUnderLock(ctx, t, req.proj, pin, pre.live, pre.selfCC, now, lockedVerdict{v: v, cur: cur2, fresh: fresh}, got); err != nil {
 		return err
 	}
 	tf, err := takenFrom(t, req.proj.ID, holder, f.HolderCC)
@@ -255,6 +260,30 @@ func (s *Service) takeUnderLock(ctx context.Context, t *store.Tx, in TakeInput, 
 	}
 	*from = tf
 	return nil
+}
+
+// takeLive 는 잠금 밖에서 먼저 읽은 살아 있는 세션 목록 · 내 대화 id 다(item.claim 사건의 overlaps 계측 재료 - takeLiveBefore).
+type takeLive struct {
+	live   []judge.LiveSession
+	selfCC string
+}
+
+// takeLiveBefore 는 넘겨받기의 잠금 밖 겹침 재료를 읽는다 - 지정 pick(pickExplicit)과 같은 읽기(관문이 판정한 프로젝트의
+// liveOverlapSessions)다. 읽기뿐이고 실패하면 빈 값이다(관문 거절 · 없는 프로젝트는 잠금 안에서 같은 관문이 다시 낸다).
+func (s *Service) takeLiveBefore(ctx context.Context, in TakeInput, now time.Time) takeLive {
+	project, err := s.GateTargetProject(ctx, in.SessionID, in.Project)
+	if err != nil {
+		return takeLive{}
+	}
+	proj, err := s.st.GetProject(ctx, project)
+	if err != nil {
+		return takeLive{}
+	}
+	live, selfCC, err := s.liveOverlapSessions(ctx, proj, in.SessionID, now, &derive{})
+	if err != nil {
+		return takeLive{}
+	}
+	return takeLive{live: live, selfCC: selfCC}
 }
 
 // takeRequester 는 요청 쪽 관문을 지난 값이다: 다시 잰 주체 · 관문이 판정한 프로젝트.

@@ -299,7 +299,11 @@ func (s *Service) AckNotification(ctx context.Context, in NotifyAckInput) (Notif
 			return err
 		}
 		out = NotifyAckResult{Notification: n, Unchanged: !changed}
-		return nil
+		// 대화를 밝힌 쓰기는 그 대화의 떠난 뒤 신호로도 센다(넘겨받기의 holder_signaled 재료 - store.Tx.NoteWriteAfterLeave).
+		if in.SessionID == "" {
+			return nil
+		}
+		return t.NoteWriteAfterLeave(in.SessionID, in.SessionCC, s.now())
 	})
 	if err != nil {
 		return NotifyAckResult{}, err

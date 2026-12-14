@@ -417,7 +417,7 @@ func ClassifyError(err error) Classified {
 			Status:   http.StatusConflict,
 			Code:     store.CodeSessionHoldsClaims,
 			Message:  holds.Error(),
-			Guidance: "선점을 먼저 풀어라 - 그 세션이면 fd finish <항목> 이나 fd pick --leave \"사유\", 끝난 남의 세션이면 사유를 달아 회수(" + judge.ReclaimCommand("", "") + ")한 뒤 닫아라.",
+			Guidance: "선점을 먼저 풀어라 - 그 세션이면 fd finish <항목> 이나 fd pick --leave " + judge.ReasonPlaceholder + ", 끝난 남의 세션이면 사유를 달아 회수(" + judge.ReclaimCommand("", "") + ")한 뒤 닫아라.",
 		}
 	}
 

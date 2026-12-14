@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,8 +47,14 @@ func TestPickTakeParserTakesExactlyOneItem(t *testing.T) {
 			t.Errorf("%q = %d %q - take 는 항목 하나와만", args, code, msg)
 		}
 	}
-	for _, args := range [][]string{{judge.ItemPlaceholder, "--take"}, {judge.ItemPlaceholder}, {"a", judge.ItemPlaceholder}} {
-		if _, msg, code := parsePickArgs(args); code != 2 || !strings.Contains(msg, judge.ItemPlaceholder) {
+	// 영어로 옮긴 틀의 자리표시(<item>)도 같은 꼴이다 - 카탈로그가 옮긴 그대로를 잰다.
+	en := strings.Fields(lang.English.Text(judge.TakeCommand("", "")))
+	enItem := en[2]
+	if enItem == judge.ItemPlaceholder || !judge.PlaceholderArg(enItem) {
+		t.Fatalf("영어 틀의 항목 자리표시 %q", enItem)
+	}
+	for _, args := range [][]string{{judge.ItemPlaceholder, "--take"}, {judge.ItemPlaceholder}, {"a", judge.ItemPlaceholder}, {enItem, "--take"}, {"a", enItem}} {
+		if _, msg, code := parsePickArgs(args); code != 2 || !strings.Contains(msg, "자리표시") {
 			t.Errorf("%q = %d %q - 항목 자리표시는 서버로 가지 않는다", args, code, msg)
 		}
 	}
@@ -285,7 +294,7 @@ func TestPickTakeWithoutProofSendsNothing(t *testing.T) {
 	writeForeign := func() {
 		t.Helper()
 		f := wcredFile{V: wcredV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started,
-			Window: windowIDOf(k.ClaudePID, k.Started), Scope: credScope("https://other.invalid", ""), Cred: "fdw_" + strings.Repeat("A", 43)}
+			Window: windowIDOf(k.ClaudePID, k.Started), Scope: credScope("https://other.invalid"), Cred: "fdw_" + strings.Repeat("A", 43)}
 		raw, _ := json.Marshal(f)
 		dir := filepath.Join(state, wcredDirName)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -370,7 +379,7 @@ func TestPickTakeOnAnOldServerSaysItDoesNotKnowTake(t *testing.T) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		t.Fatal(err)
 	}
-	f.Scope = credScope(old.URL, env["FD_TOKEN"])
+	f.Scope = credScope(old.URL)
 	raw, _ = json.Marshal(f)
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
@@ -395,8 +404,13 @@ func TestPickTakeOnAnOldServerSaysItDoesNotKnowTake(t *testing.T) {
 	if got, n := ledger(); got != holder || got != "cc-first" || n != events {
 		t.Fatalf("옛 서버의 넘겨받기가 원장을 바꿨다: 점유 %q(앞 %q) · 사건 %d(앞 %d)", got, holder, n, events)
 	}
+	// 영어로도 같은 갈래이고 한글이 0자다(옛 서버 처방이 사람 회수 한 줄을 삼켜 한국어 원문으로 되돌아가지 않는다).
+	code, out = h.runEnv(as(oldEnv, "cc-after-clear", "en"), "", "pick", "tk-old", "--take")
+	if code == 0 || takeHits.Load() != 2 || !strings.Contains(out, "does not know --take") || lang.HasHangul(out) {
+		t.Fatalf("영어 옛 서버 rc %d · 경로 %d:\n%s", code, takeHits.Load(), out)
+	}
 	// 같은 새 서버의 fd 꼴 404(없는 항목)는 「모른다」가 아니다(증표 범위를 그 서버로 되돌린다).
-	f.Scope = credScope(h.srv.URL, env["FD_TOKEN"])
+	f.Scope = credScope(h.srv.URL)
 	raw, _ = json.Marshal(f)
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
@@ -460,12 +474,13 @@ func TestMCPPickTakeHandsTheClaimOverAfterClear(t *testing.T) {
 	}
 	menv := as(env, "cc-after-clear", "")
 	menv["CLAUDE_PROJECT_DIR"] = dir
-	rig := func(win window.Key) *mcpRig {
-		app := newApp(envOf(menv), quietLogger(), dir, strings.NewReader(""))
+	rigOn := func(e map[string]string, win window.Key) *mcpRig {
+		app := newApp(envOf(e), quietLogger(), dir, strings.NewReader(""))
 		be := newMCPBackend(app)
 		be.win = win
-		return &mcpRig{srv: mcpsrv.New(be, quietLogger(), mcpsrv.WithEnv(envOf(menv)), mcpsrv.WithCwd(dir, nil), mcpsrv.WithHostname("mcp-test-host", nil))}
+		return &mcpRig{srv: mcpsrv.New(be, quietLogger(), mcpsrv.WithEnv(envOf(e)), mcpsrv.WithCwd(dir, nil), mcpsrv.WithHostname("mcp-test-host", nil))}
 	}
+	rig := func(win window.Key) *mcpRig { return rigOn(menv, win) }
 	holderCC := func() string {
 		t.Helper()
 		var cc string
@@ -480,6 +495,47 @@ func TestMCPPickTakeHandsTheClaimOverAfterClear(t *testing.T) {
 	if !isErr || !strings.Contains(text, "이 창을 증명할 증표가 없다") || holderCC() != "cc-first" {
 		t.Fatalf("창 없는 MCP take(isErr %v):\n%s", isErr, text)
 	}
+	// 섞인 판: 넘겨받기 경로가 없는 옛 서버(평문 404)면 MCP 도 「--take 를 모른다」 한 줄이고 원장은 그대로다(apiError 의 take_unsupported →
+	// RefusedError 렌더). 증표 범위는 서버 주소에 묶이므로 그 주소의 범위로 옮겨 적었다가 되돌린다.
+	target, _ := url.Parse(h.srv.URL)
+	fwd := httputil.NewSingleHostReverseProxy(target)
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if strings.HasSuffix(q.URL.Path, "/take") {
+			http.NotFound(w, q)
+			return
+		}
+		fwd.ServeHTTP(w, q)
+	}))
+	t.Cleanup(old.Close)
+	credPath := filepath.Join(h.state, wcredDirName, k.FileName())
+	rescope := func(url string) {
+		t.Helper()
+		raw, err := os.ReadFile(credPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f wcredFile
+		if err := json.Unmarshal(raw, &f); err != nil {
+			t.Fatal(err)
+		}
+		f.Scope = credScope(url)
+		raw, _ = json.Marshal(f)
+		if err := os.WriteFile(credPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldEnv := map[string]string{}
+	for k, v := range menv {
+		oldEnv[k] = v
+	}
+	oldEnv["FD_URL"] = old.URL
+	rescope(old.URL)
+	text, isErr = mcpText(t, mcpServe(t, rigOn(oldEnv, k), mcpCall("pick", map[string]any{"item_id": "tk-mcp", "take": true}))[0])
+	if !isErr || !strings.Contains(text, "이 서버는 --take 를 모른다") || !strings.Contains(text, judge.ReclaimCommand(h.project, "tk-mcp")) ||
+		holderCC() != "cc-first" {
+		t.Fatalf("옛 서버의 MCP take(isErr %v):\n%s", isErr, text)
+	}
+	rescope(h.srv.URL)
 	r := rig(k)
 	frames := mcpServe(t, r, mcpCall("pick", map[string]any{"item_id": "tk-mcp"}), mcpCall("pick", map[string]any{"item_id": "tk-mcp", "take": true}))
 	if text, isErr := mcpText(t, frames[0]); !isErr || !strings.Contains(text, judge.TakeAdvice(h.project, "tk-mcp")) {
@@ -490,5 +546,89 @@ func TestMCPPickTakeHandsTheClaimOverAfterClear(t *testing.T) {
 	}
 	if got := holderCC(); got != "cc-after-clear" {
 		t.Fatalf("MCP take 뒤 점유 대화 = %q", got)
+	}
+}
+
+// ★ 결과 모름의 재문의를 실제 서버의 멱등 재생과 맞물려 잰다(PG 왕복): 첫 세션 열기의 응답을 프록시가 머리 · 본문 앞 몫만 넘기고 끊으면 훅은
+// 같은 키 · 같은 본문 바이트로 한 번 더 묻고, 서버는 재생으로 같은 증표를 준다 - 파일의 증표가 원장 지문과 맞고, 창은 하나 · 폐기 0 이며,
+// 다음 띄움은 그 증표로 증명된다.
+func TestSessionStartReplayKeepsTheWindowThroughACutResponse(t *testing.T) {
+	h, env, k := newTakeRig(t)
+	var mu sync.Mutex
+	var bodies [][]byte
+	var keys []string
+	cut := true
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		body, _ := io.ReadAll(q.Body)
+		req, _ := http.NewRequestWithContext(q.Context(), q.Method, h.srv.URL+q.URL.RequestURI(), bytes.NewReader(body))
+		req.Header = q.Header.Clone()
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		open := q.Method == http.MethodPost && q.URL.Path == "/api/v1/sessions"
+		mu.Lock()
+		drop := open && cut
+		if open {
+			bodies, keys = append(bodies, body), append(keys, q.Header.Get("Idempotency-Key"))
+			cut = false
+		}
+		mu.Unlock()
+		if drop { // 서버는 처리했다 - 응답의 머리와 본문 앞 몫만 넘기고 끊는다
+			c, buf, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			fmt.Fprintf(buf, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", resp.StatusCode,
+				http.StatusText(resp.StatusCode), len(out), out[:len(out)/2])
+			_ = buf.Flush()
+			c.Close()
+			return
+		}
+		for name, vs := range resp.Header {
+			w.Header()[name] = vs
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(out)
+	}))
+	t.Cleanup(proxy.Close)
+	env["FD_URL"] = proxy.URL
+	launch(t, h, env, "cc-first", "startup")
+	mu.Lock()
+	if len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] || !bytes.Equal(bodies[0], bodies[1]) {
+		mu.Unlock()
+		t.Fatalf("재문의: 키 %v · 같은 본문 바이트 %v", keys, len(bodies) == 2 && bytes.Equal(bodies[0], bodies[1]))
+	}
+	mu.Unlock()
+	raw, err := os.ReadFile(filepath.Join(env["FD_STATE_DIR"], wcredDirName, k.FileName()))
+	if err != nil {
+		t.Fatalf("증표 파일: %v", err)
+	}
+	var f wcredFile
+	if err := json.Unmarshal(raw, &f); err != nil || !wcredShape(f.Cred) {
+		t.Fatalf("증표 파일 꼴: %v %q", err, raw)
+	}
+	db := h.st.DB()
+	count := func(q string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow(q, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(`SELECT count(*) FROM conversation_window WHERE cred_sha = $1 AND revoked_seq IS NULL`, auth.Hash(f.Cred)); n != 1 ||
+		count(`SELECT count(*) FROM conversation_window`) != 1 {
+		t.Fatalf("재생된 증표의 창 %d 행 · 창 %d 행", n, count(`SELECT count(*) FROM conversation_window`))
+	}
+	launch(t, h, env, "cc-next", "clear")
+	if n := count(`SELECT count(*) FROM conversation_window WHERE revoked_seq IS NOT NULL`); n != 0 {
+		t.Fatalf("다음 띄움 뒤 폐기 %d", n)
+	}
+	if n := count(`SELECT count(*) FROM conversation_visit WHERE cc_session_id = 'cc-next' AND window_id IS NOT NULL`); n != 1 {
+		t.Fatalf("다음 띄움의 증명된 방문 %d 행", n)
 	}
 }

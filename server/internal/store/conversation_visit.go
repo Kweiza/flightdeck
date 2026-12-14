@@ -251,10 +251,34 @@ func visitRow(t *Tx, q, what string, args ...any) (*judge.Visit, error) {
 // ★ 시각(last_signal_at)은 그 신호가 실은 시각이고 표시 · 계측 전용이다(넘겨받기 판단 본문 · 거짓 막힘 계측). 판정은 순번만 본다.
 func (t *Tx) noteSignalAfterLeave(sessionID string, at time.Time) error {
 	conv, ok, err := t.sessionConversation(sessionID)
-	if err != nil || !ok || conv.Machine == "" || conv.CC == "" {
+	if err != nil || !ok {
 		return err
 	}
-	hv, err := t.latestVisit(conv.Machine, conv.CC)
+	return t.noteAfterLeave(conv.Machine, conv.CC, at)
+}
+
+// NoteWriteAfterLeave 는 카드 sessionID 로 대화 cc 가 밝히고 한 쓰기(pick · finish · leave · label · ack - 요청의 session_cc)를 그 대화의 방문에
+// 비춘다: 떠난 뒤 신호와 같은 칸(last_signal_seq)이다. 대화를 밝힌 쓰기는 그 대화가 어딘가에서 살아 있다는 증거라, 그 대화가 이 창을 떠난
+// 뒤의 쓰기면 넘겨받기는 holder_signaled 로 거절한다(안전 쪽 - 신호만 세면 훅 신호를 안 내는 길의 살아 있는 대화를 놓친다). 대화는 카드
+// 행의 기계 · 요청이 밝힌 cc 다(카드 행의 지금 cc 가 아니다 - 쓴 대화를 센다). cc 가 비면(밝히지 않은 옛 클라이언트) 아무것도 안 쓴다.
+// 쓰기와 같은 Tx 에서 부른다(쓰기가 되감기면 함께 사라진다).
+func (t *Tx) NoteWriteAfterLeave(sessionID, cc string, at time.Time) error {
+	if cc == "" {
+		return nil
+	}
+	conv, ok, err := t.sessionConversation(sessionID)
+	if err != nil || !ok {
+		return err
+	}
+	return t.noteAfterLeave(conv.Machine, cc, at)
+}
+
+// noteAfterLeave 는 기계 machine 의 대화 cc 가 낸 신호 · 쓰기를 그 대화의 최신 방문에 비춘다(떠난 뒤 신호 - noteSignalAfterLeave 의 머리말).
+func (t *Tx) noteAfterLeave(machine, cc string, at time.Time) error {
+	if machine == "" || cc == "" {
+		return nil
+	}
+	hv, err := t.latestVisit(machine, cc)
 	if err != nil || hv == nil || hv.Open() {
 		return err
 	}
@@ -263,7 +287,7 @@ func (t *Tx) noteSignalAfterLeave(sessionID string, at time.Time) error {
 		return err
 	}
 	if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_visit SET last_signal_seq = ?, last_signal_at = ? WHERE machine_id = ? AND entered_seq = ?`,
-		n, fmtTime(atStamp(at)), conv.Machine, hv.Seq); err != nil {
+		n, fmtTime(atStamp(at)), machine, hv.Seq); err != nil {
 		return fmt.Errorf("떠난 뒤 신호 기록 실패: %w", err)
 	}
 	return nil

@@ -172,10 +172,14 @@ const SameCardNotOwnerGuidance = "이 카드의 선점이다 — 주인은 그 �
 
 // PriorConversationClaimAdvice 는 보드의 「이 창의 앞 대화 카드」 줄(mcpsrv.RenderPriorCards)의 길이다: 앞 대화(/clear · 재개 전)의 선점을
 // 지금 대화에서 이어 하려면 먼저 넘겨받고(`fd pick <항목> --take` - 같은 창의 앞 방문 대화의 선점만 서버가 받는다), 넘겨받기가 거절되면
-// 사유를 달아 회수한다. 그 줄을 읽는 쪽은 새 대화이고, 그 카드는 같은 계정 · 같은 기기에서 대화를 따라 떠나 온 카드라 이 길이 맞다. 같은
+// 그 거절의 처방을 따른다. 그 줄을 읽는 쪽은 새 대화이고, 그 카드는 같은 계정 · 같은 기기에서 대화를 따라 떠나 온 카드라 이 길이 맞다. 같은
 // 카드 거절의 처방(SameCardNotOwnerGuidance)은 이 글을 쓰지 않는다 - 그 거절을 받는 쪽은 앞 대화다.
 //
-// 칠 명령 둘은 원래 프로젝트를 싣는다(TakeCommand · ReclaimCommand - 보드 줄의 선점은 그 보드 프로젝트의 것이다). 끼울 값이 파서가 그 글자
+// ★ 거절은 회수의 방아쇠가 아니다. 넘겨받기 거절 사유 가운데 other_window · holder_signaled · holder_open_elsewhere · holder_current 는 쥔
+// 대화가 다른 곳에서 살아 있다는 증거다 - 사유마다 처방이 다르다(TakeRefusal). 그래서 이 줄은 「거절되면 회수」라고 말하지 않고, 회수는 조건이
+// 붙은 한 줄(ReclaimLine - 그 카드가 끝났거나 오래 조용할 때만 사람이)로만 싣는다.
+//
+// 칠 명령 둘은 원래 프로젝트를 싣는다(TakeCommand · ReclaimLine 의 ReclaimCommand - 보드 줄의 선점은 그 보드 프로젝트의 것이다). 끼울 값이 파서가 그 글자
 // 그대로 못 읽는 꼴이면 그 자리는 자리표시(<항목> · <프로젝트>)이고, 회수의 사유는 늘 자리표시라 회수 명령은 틀이다(붙여 넣어도 원장
 // 변화 0). 넘겨받기 명령의 항목 자리표시는 `fd pick` 파서가 거절한다. 순수 함수다.
 //
@@ -184,7 +188,7 @@ const SameCardNotOwnerGuidance = "이 카드의 선점이다 — 주인은 그 �
 // 같은 창이 이어 가는 자기 일이라 사람 회수가 필요 없어서다 - 회수는 그 뒤의 길이다.
 func PriorConversationClaimAdvice(project, item string) string {
 	return "앞 대화의 선점은 이 대화의 것이 아니다 - 이어서 하려면 넘겨받는다: " + TakeCommand(project, item) +
-		" · 넘겨받기가 거절되면 사유를 달아 회수한다: " + ReclaimCommand(project, item)
+		" · 넘겨받기가 거절되면 그 거절의 처방을 따른다. " + ReclaimLine(project, item)
 }
 
 // siblingAdvice 는 형제 선점(같은 대화의 다른 카드가 쥔 선점)의 권고 「그 카드에서 이어 하거나, 이 카드에서 <닫기> 로 닫는다」다 - 형제 사유

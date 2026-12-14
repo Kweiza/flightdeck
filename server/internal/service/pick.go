@@ -554,6 +554,11 @@ func (s *Service) claimUnderLock(ctx context.Context, t *store.Tx, proj model.Pr
 	var queue *store.HandoffWrite
 	got.locked = fresh
 	got.overlaps = judge.OverlapsWithLive(fresh.Paths, live, in.SessionID, selfCC, []model.Item{fresh})
+	// 대화를 밝힌 쓰기는 그 대화의 떠난 뒤 신호로도 센다(넘겨받기의 holder_signaled 재료 - store.Tx.NoteWriteAfterLeave). 거절되면 Tx 째
+	// 되감긴다.
+	if err := t.NoteWriteAfterLeave(in.SessionID, in.SessionCC, now); err != nil {
+		return err
+	}
 	if v.Resume {
 		got.resumed = &cur
 		return s.ackResumedTurn(ctx, t, proj.ID, fresh, in.SessionID, in.SessionCC)
@@ -611,33 +616,8 @@ func (s *Service) claimUnderLock(ctx context.Context, t *store.Tx, proj model.Pr
 		return err
 	}
 	// 발자국은 잠금 안에서 다시 읽은 경로(fresh)로 남긴다 - 잠금 전 읽기 뒤에 개정된 경로를 옛 값으로 남기면 실제 겹침을 놓친다.
-	inside := make([]string, 0, len(fresh.Paths))
-	got.outside = got.outside[:0]
-	for _, p := range fresh.Paths {
-		rel, within := RelPathWithin(sess.Worktree, p)
-		if rel == "" {
-			continue
-		}
-		if !within {
-			got.outside = append(got.outside, p)
-			continue
-		}
-		// ★ 절대경로만 rel 로 갈아 끼운다. 상대경로는 **원본 그대로** 둔다.
-		//
-		// 이것이 Beat 와 이 문의 진짜 차이다. RelPathWithin 은 filepath.Clean 을
-		// 거치므로 "pipeline/" 의 후행 슬래시가 사라지는데, item.Paths 에서 그
-		// 슬래시는 **디렉토리 표기**이고 겹침 축이 그것을 읽는다
-		// (judge.PathsOverlap — TestPickReportsOverlapWithoutFilteringIt 이
-		// pair[0]=="pipeline/" 를 못박고 있다). Beat 가 받는 것은 훅이 준 파일
-		// 절대경로라 정규화가 무해하지만, 여기 오는 것은 **사람이 선언한 경로**다.
-		//
-		// 포함 판정은 그대로 쓴다 — 상대경로는 RelPathWithin 계약상 언제나 within
-		// 이므로(상대화할 것이 없으면 "안"이다) 이 분기가 판정을 우회하지 않는다.
-		if !filepath.IsAbs(p) {
-			rel = p
-		}
-		inside = append(inside, rel)
-	}
+	inside, outside := claimFootprintPaths(sess.Worktree, fresh.Paths)
+	got.outside = append(got.outside[:0], outside...)
 
 	// 시도를 먼저 예약한다 — 롤백돼도 남는다(거절당한 선점도 원장의 자산이다).
 	//
@@ -2214,4 +2194,37 @@ func (s *Service) handedOffBeforeHeld(ctx context.Context, t *store.Tx, project 
 		return err
 	}
 	return nil
+}
+
+// claimFootprintPaths 는 항목이 선언한 경로 paths 를 카드 워크트리 worktree 기준으로 가른다: inside 는 그 카드의 선언 발자국(origin=claimed)으로
+// 남길 경로, outside 는 워크트리 밖이라 남기지 않는 경로다. 선점(claimUnderLock)이 발자국을 남길 때와 회수 · 넘겨받기(reclaimTx)가 남은
+// 선점의 발자국을 고를 때가 이 한 함수를 쓴다 - 둘이 다르게 가르면 남은 선점의 발자국을 지운다. 순수 함수다.
+func claimFootprintPaths(worktree string, paths []string) (inside, outside []string) {
+	inside = make([]string, 0, len(paths))
+	for _, p := range paths {
+		rel, within := RelPathWithin(worktree, p)
+		if rel == "" {
+			continue
+		}
+		if !within {
+			outside = append(outside, p)
+			continue
+		}
+		// ★ 절대경로만 rel 로 갈아 끼운다. 상대경로는 **원본 그대로** 둔다.
+		//
+		// 이것이 Beat 와 이 문의 진짜 차이다. RelPathWithin 은 filepath.Clean 을
+		// 거치므로 "pipeline/" 의 후행 슬래시가 사라지는데, item.Paths 에서 그
+		// 슬래시는 **디렉토리 표기**이고 겹침 축이 그것을 읽는다
+		// (judge.PathsOverlap — TestPickReportsOverlapWithoutFilteringIt 이
+		// pair[0]=="pipeline/" 를 못박고 있다). Beat 가 받는 것은 훅이 준 파일
+		// 절대경로라 정규화가 무해하지만, 여기 오는 것은 **사람이 선언한 경로**다.
+		//
+		// 포함 판정은 그대로 쓴다 — 상대경로는 RelPathWithin 계약상 언제나 within
+		// 이므로(상대화할 것이 없으면 "안"이다) 이 분기가 판정을 우회하지 않는다.
+		if !filepath.IsAbs(p) {
+			rel = p
+		}
+		inside = append(inside, rel)
+	}
+	return inside, outside
 }

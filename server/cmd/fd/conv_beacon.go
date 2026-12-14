@@ -238,6 +238,7 @@ func (a *App) pruneConvBeacons() {
 	for _, k := range dead {
 		a.retireConvWindow(k)
 	}
+	a.pruneWcredTemps(time.Now())
 }
 
 // convWindowDead 는 좌표 k 의 창이 끝났나다: 그 pid 의 시작 시각을 읽었고 다르거나, 못 읽었고 그 프로세스가 없을 때.

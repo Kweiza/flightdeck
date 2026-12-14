@@ -1283,7 +1283,6 @@ func SetupTokenRefusal(path string) error {
 	return JudgeSetupToken(path, withSetupTarget(cfg).Servers[0].Name, "")
 }
 
-// isDeviceToken 은 값이 기기 토큰의 꼴(예약 접두 + 본문)인가다.
 // DeviceAxis 는 서버가 이 기기의 카드에 적을 기계 축 값을 이 실행이 아는가다(mcpsrv.WithDeviceAxis - 카드를 열기 전 캐시 대조의 처음 값).
 //   - 기기 토큰이고 그 기기 id 를 안다(토큰 파일의 device_id): (그 id, 참).
 //   - 기기 토큰인데 기기 id 를 모른다(FD_TOKEN 으로 준 기기 토큰 · device_id 없는 옛 토큰 파일): ("", 거짓) - 서버는 요청의 machine-id 가
@@ -1297,6 +1296,7 @@ func (e Endpoint) DeviceAxis() (id string, known bool) {
 	return id, id != ""
 }
 
+// isDeviceToken 은 값이 기기 토큰의 꼴(예약 접두 + 본문)인가다.
 func isDeviceToken(v string) bool {
 	k, ok := auth.KindOf(strings.TrimSpace(v))
 	return ok && k == auth.DeviceToken

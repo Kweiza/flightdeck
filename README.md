@@ -88,9 +88,13 @@ request (it is not a reclaim). The conversation after `/clear` is a new card, so
 card - the board's "this window's earlier-conversation card" line names them. To continue one, take it over from the new conversation in the
 same window (`fd pick <item> --take`, MCP `pick(item_id, take: true)`) - the server hands over one claim only within the same account and device
 token, when this window's current conversation, proven with the window credential, follows an earlier conversation of the same window that has
-neither reopened nor signaled since. Without a credential file (a window launched by an older `fd` · a credential from another server or token)
-`fd` does not send it, and an older server without the take-over route ends with a single "this server does not know `--take`" line (no ledger
-change either way). If the take-over is refused, reclaim it with a reason (`fd claim release --item <item> --project <project> --reason "…"`).
+neither reopened nor sent a signal or a write that names the conversation since, and is not still open as the current conversation of another
+window (if you closed the terminal and resumed that conversation in a new window, it is refused until you /clear in that window). Without a
+credential file (a window launched by an older `fd` · a credential from another server) `fd` does not send it, and an older server without the
+take-over route ends with a single "this server does not know `--take`" line (no ledger change either way). If the take-over is refused, follow
+that refusal's prescription - it differs by reason, and a refusal that says the holding conversation is alive elsewhere is not a reason to
+reclaim. A reclaim (`fd claim release --item <item> --project <project> --reason "…"`) is a human's, only when that card has ended or stayed
+quiet for long.
 When a plain `pick` is blocked by a claim held by this window's earlier conversation, the refusal's guidance carries a `--take` line. A request that carries no conversation cannot be placed in one, so it is judged by card as before -
 the same card with the device token of the account and device that opened it (for a card opened without an account, the card id) handles it.
 The response of a `finish` (since 0.110.0) or leave (since 0.111.0) that handles another card's claim names that

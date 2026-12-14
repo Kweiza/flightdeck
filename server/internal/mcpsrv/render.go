@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -1514,17 +1515,14 @@ func firstLine(title, body string) string {
 // pick
 // ─────────────────────────────────────────────────────────────────────────────
 
-// RenderPick 은 pick 한 번의 결과다. 순수 함수다.
-//
-// 꼬리에 **브랜치 이름과 워크트리 준비 명령**을 낸다(설계 §6).
-// 명령을 못 만들었으면 그 사실과 사유를 낸다 — 침묵하면 "명령이 없는 도구"로 읽힌다.
 // renderTakenFrom 은 넘겨받기(take)가 선점을 넘겨받은 앞 카드의 줄이다(그 밖의 pick 은 빈 글). 레인 · 랜딩 줄 행은 카드 단위라 옮기지 않았으니
-// 그 카드에 남은 것을 말한다. 끼울 값은 서버가 낸 카드 id · 워크트리 끝 이름 · 대화 꼬리라 한 줄로 자른다. 순수 함수다.
+// 그 카드에 남은 것을 말한다. 끼울 값은 서버가 낸 카드 id · 워크트리 끝 이름(기기가 신고한 값) · 대화 꼬리라 한 줄로 자르고 제어 문자를
+// 걷는다(flatField). 순수 함수다.
 func renderTakenFrom(t service.TakenFrom) string {
 	if t.Card == "" {
 		return ""
 	}
-	flat := func(v string, n int) string { return strings.NewReplacer("\n", " ", "\t", " ").Replace(clip(v, n)) }
+	flat := flatField
 	var b strings.Builder
 	b.WriteString("넘겨받음: 이 창의 앞 대화가 쥔 선점을 넘겨받았다 - 카드 " + flat(t.Card, 64))
 	if t.Worktree != "" {
@@ -1543,6 +1541,21 @@ func renderTakenFrom(t service.TakenFrom) string {
 	return b.String()
 }
 
+// flatField 는 남이 댄 글(기기가 신고한 워크트리 이름 따위)을 렌더 한 줄에 끼울 꼴로 만든다: n 바이트로 자르고 제어 문자(줄바꿈 · 탭 · CR ·
+// ESC 따위 - unicode.IsControl)를 공백으로 바꾼다. 터미널 제어열이 출력에 그대로 나가지 않는다. 순수 함수다.
+func flatField(v string, n int) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, clip(v, n))
+}
+
+// RenderPick 은 pick 한 번의 결과다. 순수 함수다.
+//
+// 꼬리에 **브랜치 이름과 워크트리 준비 명령**을 낸다(설계 §6).
+// 명령을 못 만들었으면 그 사실과 사유를 낸다 — 침묵하면 "명령이 없는 도구"로 읽힌다.
 func RenderPick(r service.PickResult, now time.Time) string {
 	var b strings.Builder
 	if r.ServerCaveat != "" {

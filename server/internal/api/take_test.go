@@ -57,7 +57,8 @@ func TestTakeEndpointCarriesTheTakeAndDoesNotReplayRefusals(t *testing.T) {
 	if first.Code != http.StatusConflict || errorOf(t, first)["code"] != "nothing_to_take" {
 		t.Fatalf("빈 항목 = %d %s", first.Code, first.Body.String())
 	}
-	if w := e.write(http.MethodPost, "/api/v1/items/free/claim", map[string]any{"project": testProject, "session_id": h, "session_cc": "cc-h"}, dev); w.Code != http.StatusOK {
+	// H 가 대화를 밝히고 집으면 떠난 뒤 쓰기라 넘겨받기가 holder_signaled 로 거절된다 - 상태만 바꾸려고 밝히지 않은 옛 클라이언트 꼴로 집는다.
+	if w := e.write(http.MethodPost, "/api/v1/items/free/claim", map[string]any{"project": testProject, "session_id": h}, dev); w.Code != http.StatusOK {
 		t.Fatalf("H 의 free 선점 %d %s", w.Code, w.Body.String())
 	}
 	second := e.do(http.MethodPost, "/api/v1/items/free/take", body, key, dev)

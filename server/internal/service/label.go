@@ -157,6 +157,10 @@ func (s *Service) SetLabels(ctx context.Context, in LabelInput) (LabelResult, er
 				return err
 			}
 		}
+		// 대화를 밝힌 쓰기는 그 대화의 떠난 뒤 신호로도 센다(넘겨받기의 holder_signaled 재료 - store.Tx.NoteWriteAfterLeave).
+		if err := t.NoteWriteAfterLeave(w.session, in.SessionCC, s.now()); err != nil {
+			return err
+		}
 		// 이벤트 세션 칸 · 물은 세션의 쓴 세션은 이 잠금 안에서 다시 잰 세션이다(원장에 없으면 빈 글 - requireWriter).
 		return t.SetLabels(in.Project, in.ItemID, w.session, lw)
 	})

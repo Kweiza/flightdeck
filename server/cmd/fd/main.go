@@ -55,6 +55,8 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd show <item-id>                       항목 하나의 지금 본문 + 개정 이력 + 걸린 판단 전문.
                                           **닫힌 항목도 읽는다** — 선점이 아니라 읽기다
   fd pick <item-id> [<item-id>…]          선점(여럿이면 첫째가 선두 · 오프라인에서는 거절된다)
+  fd pick <item-id> --take                /clear 전 같은 창의 앞 대화가 쥔 선점 하나를 넘겨받는다(항목 하나만 - 그 대화가 그 뒤
+                                          다시 열리지도 신호 · 쓰기를 내지도 않았고 다른 창에 열려 있지도 않을 때만 서버가 받는다)
   fd add --id … --title … --body …        큐 항목 등록
   fd finish <item-id> --body … [--close]  판단+후속+종료+반납을 한 번에. --close 면 세션도 닫는다
   fd close [--session <카드 id>] [--why …] 세션을 닫는다. 선점이 남아 있으면 거절한다.

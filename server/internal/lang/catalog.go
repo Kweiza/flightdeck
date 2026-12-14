@@ -76,8 +76,12 @@ var catalog = [][2]string{
 	{"이 창의 앞 대화(/clear · 재개 전) 카드: {w} - 선점 {n}건({})은 그 카드에 남았다",
 		"This window's earlier-conversation card (before /clear · resume): {1} - {2} claim(s) ({3}) stayed on that card"},
 	{"앞 대화 카드 {n}장 더", "{1} more earlier-conversation card(s)"},
-	{"앞 대화의 선점은 이 대화의 것이 아니다 - 이어서 하려면 넘겨받는다: {} · 넘겨받기가 거절되면 사유를 달아 회수한다: {$}",
-		"The earlier conversation's claims are not this conversation's - to continue one, take it over: {1} · if the take-over is refused, reclaim it with a reason: {2}"},
+	// 사람 회수 한 줄(judge.ReclaimLine)은 그것을 싣는 줄(앞 대화 카드 줄 · 옛 서버 처방)의 꼬리로도 온다 - 싣는 줄의 규칙은 꼬리를 {$} 로
+	// 원문 그대로 넘기고, 규칙이 줄 머리에 묶이지 않아 이 규칙이 (앞뒤 어느 차례든) 그 꼬리를 옮긴다(lang 시험 ReclaimLineCarriers).
+	{"사람 회수(회수는 그 카드가 끝났거나 창 밖으로 오래 조용할 때만 사람이 한다 - 살아 있는 카드의 선점 · 줄을 회수로 풀지 않는다): `{}`.",
+		"A human reclaim (reclaim only when that card has ended or stayed quiet outside the window for long - do not release a live card's claims or queue rows by reclaiming): `{1}`."},
+	{"앞 대화의 선점은 이 대화의 것이 아니다 - 이어서 하려면 넘겨받는다: {} · 넘겨받기가 거절되면 그 거절의 처방을 따른다. {$}",
+		"The earlier conversation's claims are not this conversation's - to continue one, take it over: {1} · if the take-over is refused, follow that refusal's prescription. {2}"},
 	// 넘겨받기(pick --take)의 클라이언트 줄 - 성공의 넘겨받은 카드(mcpsrv.renderTakenFrom · 서버의 성공 사유), 보내기 전의 거절(cmd/fd 의
 	// takeNoProof · takeRouteFailure · judge.TakeOneItem), 처방(judge.ReclaimLine). 긴 꼴(칸이 많은 것)을 먼저 옮긴다.
 	{"넘겨받음: 이 창의 앞 대화가 쥔 선점을 넘겨받았다 - 카드 {w} · 워크트리 {} · 대화 …{$}",
@@ -93,16 +97,16 @@ var catalog = [][2]string{
 	{"사유: 항목 {w} 를 이 창의 앞 대화(카드 {w})에서 넘겨받았다", "Why: took item {1} over from this window's earlier conversation (card {2})"},
 	{"pick --take 거절: 이 창을 증명할 증표가 없다(이 창(하네스 프로세스)을 못 가렸다) - 넘겨받기를 보내지 않았다",
 		"pick --take refused: no credential proves this window (could not identify this window - the harness process) - the take-over was not sent"},
-	{"pick --take 거절: 이 창을 증명할 증표가 없다(이 창의 증표 파일이 없다(옛 fd 로 띄운 창 · 못 읽은 파일 · 다른 서버나 토큰이 발급한 증표)) - 넘겨받기를 보내지 않았다",
-		"pick --take refused: no credential proves this window (this window has no credential file (a window launched by an older fd · an unreadable file · a credential issued by another server or token)) - the take-over was not sent"},
+	{"pick --take 거절: 이 창을 증명할 증표가 없다(이 창의 증표 파일이 없다(옛 fd 로 띄운 창 · 못 읽은 파일 · 다른 서버가 발급한 증표)) - 넘겨받기를 보내지 않았다",
+		"pick --take refused: no credential proves this window (this window has no credential file (a window launched by an older fd · an unreadable file · a credential issued by another server)) - the take-over was not sent"},
 	{"이 서버는 --take 를 모른다(판이 낮아 넘겨받기 경로가 없다) - 넘겨받지 않았다(take_unsupported)",
 		"this server does not know --take (its version is too old to have the take-over route) - nothing was taken over (take_unsupported)"},
-	{"서버를 올려라(/fd-update). 그 전에는 사람 회수: {$}", "Upgrade the server (/fd-update). Until then, a human reclaim: {1}"},
-	{"사람 회수: `{}`(회수는 그 카드가 끝났거나 창 밖으로 오래 조용할 때만 사람이 한다 - 살아 있는 카드의 선점 · 줄을 회수로 풀지 않는다).",
-		"A human reclaim: `{1}` (reclaim only when that card has ended or stayed quiet outside the window for long - do not release a live card's claims or queue rows by reclaiming)."},
+	{"서버를 올려라(/fd-update). 그 전에는 {$}", "Upgrade the server (/fd-update). Until then: {1}"},
 	{"넘겨받기(take)는 항목 하나를 지목해서만 한다 - 추천 · 묶음 · 반납 · 회수 사유와 섞지 않는다",
 		"A take-over (take) names exactly one item - do not mix it with recommendation · bundles · leave · a reclaim reason"},
 	{"넘겨받지 못했다: ", "Could not take over: "},
+	// 거절 오류 머리(cmd/fd 의 APIError.Error) - 뒤의 서버 · 클라이언트 글은 제 규칙이 옮긴다(못 옮기면 줄 전체가 한국어로 남는다).
+	{"서버가 {n} 로 거절했다: {$}", "the server refused with {1}: {2}"},
 	// pick 의 연결된 판단 머리(mcpsrv.RenderPick) - 판단 본문은 사람 · 서버가 적은 원장 값이라 옮기지 않는다.
 	{"연결된 판단 {n}건 (전문):", "Linked judgments: {1} (full text):"},
 	{"연결된 판단 {n}건 (제목만 — 집으면 전문이 온다):", "Linked judgments: {1} (titles only — the full text comes with a claim):"},

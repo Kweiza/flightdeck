@@ -349,9 +349,8 @@ func TestStaleConversationOnTheSameCardIsNotTheOwner(t *testing.T) {
 			t.Fatalf("같은 계정 다른 기기의 %s 가 지났다", name)
 		case errors.As(err, &forbidden):
 			g := forbidden.Guidance()
-			at, first := strings.Index(g, "fd claim release"), strings.Index(g, "그 카드를 연 기기에서 이어 한다")
-			if at < 0 || first < 0 || first > at || !strings.Contains(g[:at], judge.ReclaimOnlyWhenGone) {
-				t.Fatalf("같은 계정 다른 기기의 %s 403 처방이 회수를 조건 없이 권한다: %s", name, g)
+			if why := judge.ReclaimUnconditioned(g, "그 카드를 연 기기에서 이어 한다"); why != "" || !strings.Contains(g, "fd claim release") {
+				t.Fatalf("같은 계정 다른 기기의 %s 403 처방이 회수를 조건 없이 권한다(%s): %s", name, why, g)
 			}
 			return
 		case errors.As(err, &held):
@@ -590,5 +589,47 @@ func assertNoWorktreeInSharedRecords(t *testing.T, f ownerSvc, tail string) {
 	}
 	if !sibling {
 		t.Fatalf("다른 계정의 진행 화면에 형제 사유 예시가 없다 - 단정이 빈 집합을 잰다: %+v", pv.Rejections.Reasons)
+	}
+}
+
+// 남의 선점을 지목한 leave 거절의 처방: 회수의 조건이 명령보다 앞에 서고, 명령의 항목은 자리표시다 - 받는 쪽은 살아 있는 세션이고 쥔 쪽도
+// 살아 있을 수 있어, 사유 한 낱말만 바꿔 붙여 넣으면 그 선점이 풀리는 틀을 내지 않는다.
+func TestLeaveOfOthersClaimConditionsTheReclaim(t *testing.T) {
+	f := newOwnerSvc(t)
+	addItem(t, f.s, "p", "o", nil, nil)
+	if _, err := f.s.Pick(f.devB, PickInput{Project: "p", SessionID: f.b1, ItemID: "o"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.leave(f.devA, f.a1, "cc-x", "o")
+	var refused *RefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("남의 선점 leave = %v", err)
+	}
+	g := refused.Guidance
+	if why := judge.ReclaimUnconditioned(g, ""); why != "" || !strings.Contains(g, "fd claim release --item "+judge.ItemPlaceholder) {
+		t.Fatalf("남의 선점 leave 처방(%s): %s", why, g)
+	}
+	if h := f.holder(t, "o"); h != f.b1 {
+		t.Fatalf("거절 뒤 선점이 %q 다", h)
+	}
+}
+
+// 반납 사유가 안내 예시의 자리표시 그대로면(409 session_holds_claims 의 `fd pick --leave "…"`) 반납하지 않는다 - 판단 본문이 자리표시 하나로
+// 남지 않는다(회수 입구와 같은 판정).
+func TestLeaveRefusesThePlaceholderReason(t *testing.T) {
+	f := newOwnerSvc(t)
+	addItem(t, f.s, "p", "lv", nil, nil)
+	if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a1, SessionCC: "cc-x", ItemID: "lv"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []string{"…", "<사유>"} {
+		_, err := f.s.LeaveClaim(f.devA, LeaveInput{Project: "p", SessionID: f.a1, SessionCC: "cc-x", ItemID: "lv", Reason: r})
+		var refused *RefusedError
+		if !errors.As(err, &refused) {
+			t.Fatalf("자리표시 사유 %q 의 leave = %v", r, err)
+		}
+	}
+	if h := f.holder(t, "lv"); h != f.a1 {
+		t.Fatalf("자리표시 사유 leave 뒤 선점이 %q 다", h)
 	}
 }

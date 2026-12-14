@@ -1723,7 +1723,17 @@ func claimedItems(ctx context.Context, q Reader, sessionID string) ([]string, er
 // 같은 id 를 두 프로젝트에서 쥐면 id 만으로는 순서가 안 정해지고(PK 가 (project, item_id)다) 엔진마다 갈리므로
 // project 로 끝을 맺는다.
 func (s *Store) ClaimedRefs(ctx context.Context, sessionID string) ([]model.Claim, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return claimedRefs(ctx, s.db, sessionID)
+}
+
+// ClaimedRefs 는 이 Tx(쓰기 잠금) 안에서 읽는 같은 목록이다 - 선점 회수 · 넘겨받기가 반납 뒤 그 카드에 남은 선점을 다시 잰다
+// (service 의 reclaimTx - 남은 선점이 선언한 발자국만 남긴다).
+func (t *Tx) ClaimedRefs(sessionID string) ([]model.Claim, error) {
+	return claimedRefs(t.ctx, t.tx, sessionID)
+}
+
+func claimedRefs(ctx context.Context, q Reader, sessionID string) ([]model.Claim, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT project, item_id FROM claim
 		 WHERE session_id = ? AND released_at IS NULL ORDER BY item_id, project`, sessionID)
 	if err != nil {

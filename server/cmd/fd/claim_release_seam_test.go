@@ -135,7 +135,11 @@ func TestPriorConversationReleaseCommandRoundTripsWithItsProject(t *testing.T) {
 		if at < 0 {
 			t.Fatalf("(%q, %q) 의 안내에 칠 명령이 없다: %q", project, item, adv)
 		}
-		return shellWords(t, adv[at:])
+		cmd := adv[at:]
+		if end := strings.Index(cmd, "`"); end >= 0 {
+			cmd = cmd[:end] // 명령은 ` 로 감싸 있다(judge.ReclaimLine)
+		}
+		return shellWords(t, cmd)
 	}
 	// 사람이 사유 자리표시를 실제 사유로 바꾼 명령이다(마지막 낱말이 사유).
 	const reason = "앞 대화가 끝나 이어 한다"
@@ -180,5 +184,17 @@ func TestPriorConversationReleaseCommandRoundTripsWithItsProject(t *testing.T) {
 	}
 	if got, _ := h.st.ClaimedItems(context.Background(), sess.ID); len(got) != 0 {
 		t.Fatalf("안내 명령이 원래 프로젝트의 선점을 안 풀었다: %v", got)
+	}
+}
+
+// fd lane release 도 claim release 와 같은 판정(judge.PlaceholderReason)으로 사유 자리표시 그대로를 망에 내기 전에 거절한다(403 처방의 줄 행
+// 틀 - judge.SessionNotYoursGuidance).
+func TestLaneReleaseRefusesThePlaceholderReason(t *testing.T) {
+	h := newHarness(t)
+	for _, r := range []string{"…", judge.ReasonPlaceholder[1 : len(judge.ReasonPlaceholder)-1], "<사유>"} {
+		code, out := h.run("", "lane", "release", "--row", "1", "--reason", r)
+		if code != 2 || !strings.Contains(out, "자리표시") {
+			t.Fatalf("lane release --reason %q = rc %d:\n%s", r, code, out)
+		}
 	}
 }

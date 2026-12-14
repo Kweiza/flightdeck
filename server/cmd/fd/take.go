@@ -2,14 +2,12 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
-	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/window"
 )
 
@@ -19,7 +17,7 @@ import (
 // ★ 전용 경로(POST /items/{id}/take)로만 보낸다. 그 경로가 없는 옛 서버는 404(라우트 없음)로 끝나 아무것도 안 쓴다 - claim 경로에 칸을 얹으면
 //   옛 서버가 칸을 버리고 빈 항목을 선점한다. 라우트 없음 404 는 「이 서버는 --take 를 모른다」로 옮기고(take_unsupported), fd 꼴 404(없는
 //   항목 · 카드)는 서버 글 그대로 둔다 - 둘의 문구 · 로그가 다르다.
-// ★ 증표가 없으면(창을 못 가림 · 증표 파일 없음 · 다른 서버나 토큰의 증표) 보내지 않는다(요청 0). 아웃박스를 비우기(Flush)보다도 먼저다.
+// ★ 증표가 없으면(창을 못 가림 · 증표 파일 없음 · 다른 서버의 증표) 보내지 않는다(요청 0). 아웃박스를 비우기(Flush)보다도 먼저다.
 // ★ 증표 원값은 이 요청 본문에만 싣는다 - 로그 · 오류 글 · 아웃박스(선점은 오프라인 거절이라 쌓이지 않는다)에 안 남는다.
 
 // takeUnsupported 는 넘겨받기 경로가 없는 서버의 코드다(클라이언트가 짓는다 - 서버는 이 코드를 안 낸다).
@@ -39,7 +37,7 @@ func (a *App) takeProof(k window.Key) (win, cred, why string) {
 		return "", "", "이 창(하네스 프로세스)을 못 가렸다"
 	}
 	if win, cred = a.windowProof(k); cred == "" {
-		return "", "", "이 창의 증표 파일이 없다(옛 fd 로 띄운 창 · 못 읽은 파일 · 다른 서버나 토큰이 발급한 증표)"
+		return "", "", "이 창의 증표 파일이 없다(옛 fd 로 띄운 창 · 못 읽은 파일 · 다른 서버가 발급한 증표)"
 	}
 	return win, cred, ""
 }
@@ -107,17 +105,5 @@ func (a *App) takeClaim(ctx context.Context, pa pickArgs, out io.Writer) int {
 		fmt.Fprintln(out, FailureLine("넘겨받지 못했다", err, nil))
 		return 1
 	}
-	var pr service.PickResult
-	if err := json.Unmarshal(res.Body, &pr); err != nil {
-		fmt.Fprintf(out, "넘겨받기 응답 해석 실패: %v\n", err)
-		return 1
-	}
-	fmt.Fprintln(out, mcpsrv.RenderPick(pr, a.now()))
-	defer a.printTailWith(ctx, out, mcpsrv.PickOverlapTail(pr))
-	// 보낸 것과 돌아온 것을 대조한다(runPick 과 같은 함수) - 응답이 그 항목을 말하지 않으면 성공으로 끝내지 않는다.
-	if missing := judge.UnaccountedIDs(pa.ids, pr.AccountedIDs()); len(missing) > 0 {
-		fmt.Fprint(out, mcpsrv.RenderBundleUnaccounted(missing))
-		return 1
-	}
-	return 0
+	return a.pickResultOut(ctx, out, res.Body, pa.ids, "넘겨받기", nil)
 }

@@ -451,9 +451,18 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	//   그대로 실린다 — 루트 카드가 멤버 레포에 쥔 선점이 이름만 나오면 그 항목을
 	//   자기 큐에서 찾다가 못 찾는다. 같은 프로젝트면 지금까지와 같은 문자열이다.
 	claims, err := s.st.ClaimedItemsLabeled(ctx, sess.ID)
+	if err == nil && s.openTailFault != nil {
+		err = s.openTailFault()
+	}
 	if err != nil {
-		// 선점 목록은 조정 정보라 파생이 아니다. 실패는 그대로 올린다.
-		return res, err
+		// 선점 목록은 조정 정보라 파생이 아니다. 실패는 그대로 올린다 - 이번 열기가 창 증표를 발급했을 때만 빼고.
+		// ★ 증표를 발급한 열기는 이미 커밋됐다(창 행 · 증표 지문 · 방문). 여기서 5xx 를 내면 클라이언트는 확정 거절로 읽어 증표를 버리고,
+		//   5xx 는 멱등 표에 안 남아 같은 키 재문의도 처리기를 새로 돌린다 - 창 행이 있는데 증표가 없는 열기라 그 창이 폐기된다(영구). 그래서
+		//   이 갈래는 파생 실패로 접고 증표를 실은 2xx 로 답한다(선점 목록이 비었다는 뜻이 아니다 - derived 가 말한다).
+		if entry.Cred == "" {
+			return res, err
+		}
+		d.fail("claims", err)
 	}
 	// 같은 대화의 다른 카드가 쥔 선점은 표시 몫이다 - 못 읽으면 세션은 그대로 열고 그 사실을 파생 실패로 남긴다(「없음」으로 접지 않는다).
 	convClaims, cerr := s.st.ConversationClaims(ctx, sess.ID, store.OwnerAuthOf(principalOf(ctx)))

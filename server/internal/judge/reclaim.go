@@ -53,6 +53,13 @@ const (
 	ProjectPlaceholder = "<프로젝트>"
 )
 
+// PlaceholderArg 는 끼울 값 v 가 칠 명령 틀의 자리표시 꼴(`<…>` - 화살괄호로 감싼 한 낱말)인가다. 자리표시는 표시 언어를 따라 옮겨지므로
+// (<항목> → <item>) 글자 하나와 맞대지 않고 꼴로 잰다 - 이 꼴은 카드 id 규칙(ItemIDError - `<` · `>` 를 못 쓴다)에 늘 어긋나 어떤 카드도
+// 가리키지 않는다. 파서가 틀을 셸 밖에서 나눠 넣은 낱말을 망에 내기 전에 거절하는 데 쓴다. 순수 함수다.
+func PlaceholderArg(v string) bool {
+	return len(v) > 2 && strings.HasPrefix(v, "<") && strings.HasSuffix(v, ">") && !strings.ContainsAny(v[1:len(v)-1], "<> \t\n")
+}
+
 // commandArgs 는 칠 명령에 끼울 항목 · 프로젝트 낱말이다: 파서가 그 글자 그대로 읽는 꼴(PickArg)이면 셸 인용한 값, 아니면 자리표시다.
 // 순수 함수다.
 func commandArgs(project, item string) (itemArg, projectArg string) {
@@ -78,11 +85,31 @@ func TakeCommand(project, item string) string {
 // 조건 없이 회수를 권하면 그 기기가 첫 기기의 살아 있는 선점을 푼다.
 const ReclaimOnlyWhenGone = "회수는 그 카드가 끝났거나 창 밖으로 오래 조용할 때만 사람이 한다 - 살아 있는 카드의 선점 · 줄을 회수로 풀지 않는다"
 
+// ReclaimUnconditioned 는 처방 g 의 회수 명령(`fd claim release`)이 조건 없이 서는 까닭이다 - 괜찮으면(또는 회수 명령이 없으면) 빈 글이다.
+// 조건은 회수의 조건(ReclaimOnlyWhenGone)이 명령보다 앞에 있는 것이고, first 가 비지 않으면 그 글(먼저 권할 길)도 명령보다 앞에 있어야
+// 한다. 처방 글을 재는 시험 · 감사가 이 한 판정을 쓴다(문구가 바뀌면 여기 한 자리만 고친다). 순수 함수다.
+func ReclaimUnconditioned(g, first string) string {
+	at := strings.Index(g, "fd claim release")
+	if at < 0 {
+		return ""
+	}
+	if first != "" {
+		if i := strings.Index(g, first); i < 0 || i > at {
+			return "회수 명령보다 앞에 「" + first + "」가 없다"
+		}
+	}
+	if !strings.Contains(g[:at], ReclaimOnlyWhenGone) {
+		return "회수 명령 앞에 회수의 조건(그 카드가 끝났거나 오래 조용할 때만)이 없다"
+	}
+	return ""
+}
+
 // SessionNotYoursGuidance 는 403 session_not_yours(세션 몫의 쓰기를 그 카드를 연 기기가 아닌 토큰이 불렀다 - service.SessionForbiddenError)
-// 의 처방이다. 받는 쪽은 다른 계정의 기기이거나 **같은 계정의 다른 기기**다 - 그 카드가 살아 있으면 그 카드를 연 기기의 대화가 주인이니
-// 먼저 그 기기에서 이어 하라고 말하고, 회수는 그 카드가 끝났거나 오래 조용할 때의 사람 동작으로만 싣는다(ReclaimOnlyWhenGone). 남의 카드
-// 닫기(같은 계정 · 관리자, 사유 필수)는 따로 말한다.
-var SessionNotYoursGuidance = "이 카드는 다른 기기가 연 카드다 - 세션 몫의 쓰기는 그 카드를 연 기기에서 이어 한다(같은 계정의 다른 기기여도 그 기기에서). " +
+// 의 처방이다. 받는 쪽은 다른 계정의 기기이거나 **같은 계정의 다른 기기**이고, 기기가 아닌 주체(화면 세션 · 부트스트랩)이거나 다른 계정의
+// 카드 닫기 · 알림 확인일 수도 있다 - 그래서 첫 문장은 주체 종류에 기대지 않는다(무엇이 막혔는지는 사유가 말한다). 그 카드가 살아 있으면 그
+// 카드를 연 기기의 대화가 주인이니 먼저 그 기기에서 이어 하라고 말하고, 회수는 그 카드가 끝났거나 오래 조용할 때의 사람 동작으로만
+// 싣는다(ReclaimOnlyWhenGone). 남의 카드 닫기(같은 계정 · 관리자, 사유 필수)는 따로 말한다.
+var SessionNotYoursGuidance = "세션 몫의 쓰기는 그 카드를 연 기기만 한다 - 그 카드를 연 기기에서 이어 한다(같은 계정의 다른 기기여도 그 기기에서). " +
 	ReclaimOnlyWhenGone + ": 선점은 `" + ReclaimCommand("", "") + "`, 줄 행은 `fd lane release --row <행> --reason " + ReasonPlaceholder + "`. " +
 	"끝난 남의 카드를 닫으려면 같은 계정의 기기나 관리자로 `fd close --session <카드 id> --why <사유>`."
 
