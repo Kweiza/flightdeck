@@ -37,6 +37,9 @@ func (a OwnerAuth) owns(c OwnerCard) bool {
 	return a.Account != "" && a.Account == c.Account && a.Machine == c.Machine
 }
 
+// Owns 는 owns 의 바깥 이름이다 - 넘겨받기 재료(store 의 Tx.TakeFacts)가 쥔 카드의 계정 · 기기를 같은 함수로 잰다.
+func (a OwnerAuth) Owns(c OwnerCard) bool { return a.owns(c) }
+
 // OwnerWriter 는 선점을 다루는 쓰기 쪽이다: 쓴 대화(WriterOf - 쓴 카드 행과 요청이 밝힌 cc), 쓴 카드를 연 계정, 그리고 주체(OwnerAuth).
 type OwnerWriter struct {
 	GateWriter

@@ -277,7 +277,7 @@ func TestAdditionOfPicksOneBranch(t *testing.T) {
 		branch := "인덱스"
 		switch {
 		case len(add.Tables) > 0 && len(add.Columns) == 0:
-			branch = "표"
+			branch = "표" // 046 은 새 표와 기존 표의 색인을 함께 더한다(NewTablesWithIndexes) - 색인 수는 기존 표의 것이다
 		case len(add.Columns) > 0 && len(add.Tables) == 0:
 			branch = "칸"
 		case len(add.Tables) > 0 || len(add.Indexes) == 0:
@@ -285,7 +285,7 @@ func TestAdditionOfPicksOneBranch(t *testing.T) {
 		}
 		got = append(got, fmt.Sprintf("%d %s %d", st.To, branch, len(add.Indexes)))
 	}
-	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1", "26 칸 0", "27 칸 1", "28 표 0", "29 표 0", "30 칸 1", "31 표 0", "32 표 0", "33 표 0", "34 표 0", "35 칸 0", "36 표 0", "37 인덱스 1", "39 인덱스 1", "40 칸 0", "41 표 0", "42 인덱스 1", "43 표 0", "44 인덱스 1", "45 인덱스 3"}; !slices.Equal(got, want) {
+	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1", "26 칸 0", "27 칸 1", "28 표 0", "29 표 0", "30 칸 1", "31 표 0", "32 표 0", "33 표 0", "34 표 0", "35 칸 0", "36 표 0", "37 인덱스 1", "39 인덱스 1", "40 칸 0", "41 표 0", "42 인덱스 1", "43 표 0", "44 인덱스 1", "45 인덱스 3", "46 표 1"}; !slices.Equal(got, want) {
 		t.Fatalf("더하기만 한 증분 %v(기대 %v)", got, want)
 	}
 	low := pg.Step{To: 21, SQL: "CREATE TABLE n21 (x text);"}
@@ -329,6 +329,37 @@ func TestNewTablesOnly(t *testing.T) {
 		got, ok := pg.NewTablesOnly(c.sql)
 		if wantOK := c.want != nil; ok != wantOK || !slices.Equal(got, c.want) {
 			t.Errorf("%s: NewTablesOnly = %v, %v(기대 %v, %v)", c.name, got, ok, c.want, wantOK)
+		}
+	}
+}
+
+// 「새 표와 기존 표 색인」 판정(NewTablesWithIndexes)은 NewTablesOnly 의 닫힌 목록에 판 바로 아래 카탈로그 표의 `CREATE INDEX` 만 더 받는다.
+// 기존 표의 UNIQUE 색인(아래 판이 받던 행을 거절한다) · 없는 표의 색인 · 새 표 없는 색인 · 기존 표 색인 없는 새 표 · 이관 판 아래 판은
+// 이 갈래가 아니다.
+func TestNewTablesWithIndexes(t *testing.T) {
+	const tbl = "CREATE TABLE a (x text);\n"
+	for _, c := range []struct {
+		name        string
+		sql         string
+		to          int
+		tables, idx []string
+	}{
+		{"새 표 · 기존 표 색인", tbl + "CREATE INDEX claim_by_x ON claim(session_id) WHERE released_at IS NULL;", 46, []string{"a"}, []string{"claim_by_x"}},
+		{"새 표 색인은 표 갈래", tbl + "CREATE UNIQUE INDEX a_by_x ON a(x);\nCREATE INDEX claim_by_x ON claim(session_id);", 46, []string{"a"}, []string{"claim_by_x"}},
+		{"증분 046", stepAt(t, 46).SQL, 46, []string{"conversation_clock", "conversation_window", "conversation_visit", "conversation_end"},
+			[]string{"claim_live_by_session"}},
+		{"기존 표 UNIQUE", tbl + "CREATE UNIQUE INDEX claim_by_x ON claim(session_id);", 46, nil, nil},
+		{"없는 표 색인", tbl + "CREATE INDEX nope_by_x ON nope(x);", 46, nil, nil},
+		{"새 표 없음", "CREATE INDEX claim_by_x ON claim(session_id);", 46, nil, nil},
+		{"기존 표 색인 없음", tbl, 46, nil, nil},
+		{"같은 색인 두 번", tbl + "CREATE INDEX claim_by_x ON claim(session_id);\nCREATE INDEX claim_by_x ON claim(project);", 46, nil, nil},
+		{"뒤 판의 표", tbl + "CREATE INDEX conversation_end_by_x ON conversation_end(how);", 46, nil, nil},
+		{"이관 판 아래", tbl + "CREATE INDEX claim_by_x ON claim(session_id);", 21, nil, nil},
+		{"기존 표 ALTER", tbl + "CREATE INDEX claim_by_x ON claim(session_id);\nALTER TABLE claim ADD COLUMN z text;", 46, nil, nil},
+	} {
+		tables, idx, ok := pg.NewTablesWithIndexes(c.sql, c.to)
+		if wantOK := c.tables != nil; ok != wantOK || !slices.Equal(tables, c.tables) || !slices.Equal(idx, c.idx) {
+			t.Errorf("%s: NewTablesWithIndexes = %v %v %v(기대 %v %v)", c.name, tables, idx, ok, c.tables, c.idx)
 		}
 	}
 }
@@ -1185,12 +1216,12 @@ func TestIndexOnly(t *testing.T) {
 // 부모) 더했고, 028 · 029 는 이관 밖 새 표만(서버 보드 저장된 보기, 알림 원장), 030 은 NULL 칸만(세션의 띄움 기록), 031 · 032 · 033 ·
 // 034 · 036 은 이관 밖 새 표만(기기 점유 · 기기 세션 관측 · 알림 시도, 첨부, 기기 관측, 서버 비밀, 대화 관측), 035 는 NULL 칸만(물은
 // 대화의 묶음), 037 은 인덱스만(대화로 세션 찾기) 더했고, 038 은 명시 폐기 표 하나(session_inbox)만 지웠고, 039 는 인덱스만(넘기기 기록을 항목으로
-// 찾기) 더했고, 040 은 NULL 칸만(카드를 만든 대화), 041 은 이관 밖 새 표만(대화의 띄움 관측), 042 는 인덱스만(채팅 답 후보 기록을 항목으로 찾기), 043 은 이관 밖 새 표만(보드 답의 전달 상태), 044 는 인덱스만(채팅 답 재확인 기록을 항목으로 찾기), 045 는 인덱스만(세션 카드의 대화 표지 · 채팅 답 엇갈림 찾기) 더했으므로 대상의 꼭대기는 45 다.
+// 찾기) 더했고, 040 은 NULL 칸만(카드를 만든 대화), 041 은 이관 밖 새 표만(대화의 띄움 관측), 042 는 인덱스만(채팅 답 후보 기록을 항목으로 찾기), 043 은 이관 밖 새 표만(보드 답의 전달 상태), 044 는 인덱스만(채팅 답 재확인 기록을 항목으로 찾기), 045 는 인덱스만(세션 카드의 대화 표지 · 채팅 답 엇갈림 찾기), 046 은 이관 밖 새 표와 기존 표 claim 의 색인(대화 창의 증표 · 방문, 살아 있는 선점의 세션 색인)만 더했으므로 대상의 꼭대기는 46 이다.
 // 아래쪽은 새 표 증분을 건너지 않는다.
 func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	top := pg.Steps[len(pg.Steps)-1].To
-	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 45 || pg.BaselineVersion != 18 {
-		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 45 여야 한다",
+	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 46 || pg.BaselineVersion != 18 {
+		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 46 이어야 한다",
 			got, pg.ImportCeiling(), pg.BaselineVersion, pg.ImportVersion, top)
 	}
 	for _, c := range []struct {

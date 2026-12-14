@@ -47,6 +47,11 @@ type OpenSessionInput struct {
 	// 갈래) 계산에도 쓴다. 정규형 검사(judge.CanonicalLaunchRel)에 걸리면 생략으로 친다(세션 열기는 거절하지 않는다 - launchObservation).
 	LaunchRel *string
 	Attended  *bool
+	// Window · WindowCred 는 띄운 창(하네스 프로세스)의 식별과 그 창에 앞서 발급된 증표다(증분 046). 띄움 관측(Attended)을 실은 기기 토큰
+	// 주체의 열기에서만 읽는다(store.Tx.EnterWindow) - 그 밖 열기는 창 · 방문을 건드리지 않는다. 둘 다 기기 신고값이고 꼴이 틀려도 열기를
+	// 거절하지 않는다(창을 증명하지 못한 띄움으로 적힌다).
+	Window     string
+	WindowCred string
 	// ClientDeadline 은 요청한 클라이언트의 HTTP 기한이 끝나는 때다(api 가 요청 머리 FD-Client-Timeout-Ms 로 짓는다). 제로값은
 	// 모름이다. 배너 갈래 읽기(launchPlace)의 하위 기한만 이 값을 본다 - 세션 열기 본체는 이 기한으로 끊지 않는다.
 	ClientDeadline time.Time
@@ -75,6 +80,10 @@ type SessionResult struct {
 	// ★ 역할이 아니라 **자리**다. 조정 세션인가는 훅이 자기 로컬 관측으로 judge.CoordinatorWhy 를 재어 정한다 - 서버는 요청의
 	// launch_rel 만으로 조정 역할을 내려 주지 않는다(두 칸은 라우팅 힌트이지 권한 근거가 아니다).
 	Launch *LaunchPlace `json:"launch,omitempty"`
+	// WindowCred 는 이번 열기가 그 창에 새로 발급한 증표 원값이다(창 행이 없던 첫 띄움에만 - 원장에는 지문만 있고 이 응답에 한 번만 실린다).
+	// Visit 은 이번 띄움이 증명한 그 창의 방문 순번이다. 둘 다 증명 못 한 띄움 · 띄움이 아닌 열기에는 없다.
+	WindowCred string `json:"window_cred,omitempty"`
+	Visit      int64  `json:"visit,omitempty"`
 	Derived
 }
 
@@ -242,6 +251,7 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	var created bool
 	var proj model.Project
 	var divergences []Divergence
+	var entry store.WindowEntry
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
 		// 시도를 먼저 예약한다 — 롤백돼도 남는다.
 		opened := map[string]any{
@@ -378,6 +388,11 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 			if err := t.MarkLaunched(sess.ID, in.LaunchRel, *in.Attended, now); err != nil {
 				return err
 			}
+			// 같은 띄움을 그 창의 증표 · 방문에 적는다(증분 046 - 기기 토큰 주체만, 판정은 store 안에서 다시 잰 주체로). 순번은 이 쓰기 잠금
+			// 안에서 나온다 - 위 now(잠금 전 시각)는 표시 칸에만 들어간다.
+			if entry, err = t.EnterWindow(sess.ID, store.LaunchWindow{Window: in.Window, Cred: in.WindowCred}, now); err != nil {
+				return err
+			}
 		}
 
 		// 같은 대화에 다른 machine·project 가 들어왔는지 **관측한다**(divergence.go).
@@ -468,6 +483,7 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 		Session: sess, Created: created, Project: proj,
 		Branch: branch, HeadSHA: head, Claims: claims, ConversationClaims: convClaims,
 		Workspace: roster, WorkspaceDetail: wsDetail,
+		WindowCred: entry.Cred, Visit: entry.Visit,
 		Derived: d.result(now),
 	}
 	// 이번 열기가 띄운 자리를 실어 받았을 때만, 그 **요청 값**으로 - 행에 남은 관측은 다른 프로세스의 것일 수 있다. 갈래는 실제로 연

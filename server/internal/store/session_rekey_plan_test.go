@@ -15,7 +15,7 @@ import (
 // 이력(놓은 점유 · 빠진 줄 행)에 비례해 훑으면 잠금을 쥔 시간이 이력과 함께 자란다. 놓은 행 수만 행과 살아 있는 행 몇을 심고 일반
 // 계획(매개변수 값을 모르는 계획 - Tx 안 질의가 받는 계획)을 잰다.
 //
-// 선점 질의는 재지 않는다: claim 에는 세션 색인이 없어 항목 수에 비례해 훑는다(카드 닫기 관문 SetState 의 ClaimedItems 와 같은 비용).
+// 선점 질의는 살아 있는 선점의 세션 색인(claim_live_by_session - 증분 046)을 탄다 - TestWindowQueriesUseIndexes 가 잰다.
 func TestCardHoldsLaneAndQueueQueriesUseTheLiveIndexes(t *testing.T) {
 	ctx := context.Background()
 	s := newPGStore(t, lockTimeout)

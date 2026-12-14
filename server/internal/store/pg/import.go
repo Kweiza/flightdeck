@@ -76,7 +76,7 @@ func floorOf(steps []Step, top, base int) int {
 // 따라 닿는 판이다(ShapeOf) - SQLite 판이 멈춘 뒤 Postgres 에만 오른 증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 ·
 // 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과 정의 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸,
 // 027 - 항목의 부모 칸, 028 · 029 · 031 · 032 · 033 · 034 · 036 - 이관 밖 새 표, 030 · 035 · 040 - 기존 표의 NULL 칸, 037 - 인덱스, 038 - 옛 보드의
-// 받는 곳 표를 걷는다, 039 · 042 · 044 · 045 - 인덱스, 041 · 043 - 이관 밖 새 표)이 그것이다.
+// 받는 곳 표를 걷는다, 039 · 042 · 044 · 045 - 인덱스, 041 · 043 - 이관 밖 새 표, 046 - 이관 밖 새 표와 기존 표 claim 의 색인)이 그것이다.
 //
 // ★ ImportFloor 와 같은 규칙의 위쪽이다: 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 판의 원장도 옮길 것(Tables)이 같다.
 // 새 표만 더한 증분도 기존 표 · 칸 · 행을 안 바꾸고, 그 표는 SQLite 원본에 없어 옮기지 않는다(PGOnlyTables). 기본값 없는 NULL 칸만
@@ -390,7 +390,7 @@ func AddedIndexOf(name string) (AddedIndex, bool) {
 	return ix, ok
 }
 
-// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023 · 037 · 039 · 042 · 044 · 045, NULL 칸 025 · 027 · 030)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
+// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023 · 037 · 039 · 042 · 044 · 045, NULL 칸 025 · 027 · 030, 새 표와 기존 표 색인 046)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
 var addedIndexes = map[string]AddedIndex{
 	"event_by_project_kind": {Table: "event",
 		Def: `CREATE INDEX event_by_project_kind ON public.event USING btree (project, kind, id)`},
@@ -419,6 +419,8 @@ var addedIndexes = map[string]AddedIndex{
 	"event_answer_conflict_by_item": {Table: "event",
 		Def: `CREATE INDEX event_answer_conflict_by_item ON public.event USING btree (project, (((payload)::json ->> 'item'::text)), id) ` +
 			`WHERE (kind = 'item.answer_conflict'::text)`},
+	"claim_live_by_session": {Table: "claim",
+		Def: `CREATE INDEX claim_live_by_session ON public.claim USING btree (session_id, project, item_id) WHERE (released_at IS NULL)`},
 	"event_asker_handoff_by_item": {Table: "event",
 		Def: `CREATE INDEX event_asker_handoff_by_item ON public.event USING btree (project, (((payload)::json ->> 'item'::text)), id) ` +
 			`WHERE (kind = 'item.asker_handoff'::text)`},
@@ -471,7 +473,7 @@ func PGOnlyAt(v int) []Table {
 }
 
 // pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql · 028_board_view.sql · 029_notification.sql ·
-// 031_doorbell_attempt.sql · 032_attachment.sql · 033_observation.sql · 034_server_secret.sql · 036_conversation_seen.sql · 041_conversation_launch.sql · 043_answer_delivery.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
+// 031_doorbell_attempt.sql · 032_attachment.sql · 033_observation.sql · 034_server_secret.sql · 036_conversation_seen.sql · 041_conversation_launch.sql · 043_answer_delivery.sql · 046_conversation_window.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
 // 거절한다), 시도의 session_id · machine_id 는 FK 없는 기록 칸이지만 세션 · 기기를 이름으로 가리킨다.
 var pgOnly = []Table{
 	{Name: "project_subproject", Since: 24, Cols: []Column{key(txt("project")), key(txt("name")), doc(nn(txt("paths"))),
@@ -526,6 +528,15 @@ var pgOnly = []Table{
 	{Name: "answer_delivery", Since: 43, Cols: []Column{key(txt("id")), ref(nn(txt("project"))), ref(nn(txt("item_id"))), nn(num("turn")),
 		nn(num("act_event_id")), ref(nn(txt("judgment_id"))), nn(txt("choice")), ref(nn(txt("machine_id"))), ref(nn(txt("cc_session_id"))),
 		nn(txt("state")), nn(num("emit_count")), txt("last_emit_at"), txt("receipt"), nn(txt("created_at")), txt("settled_at")}},
+	// 046 은 대화 창의 증표 · 방문 세대 · 순번 · 끝 표지다(증분 SQL 이 정본). 창 식별 · 대화 열쇠는 식별자다. cred_sha 는 창 증표의 지문이라
+	// 비밀 칸이다(행 좌표에 싣지 않는다 - 원값은 원장 어디에도 없다).
+	{Name: "conversation_clock", Since: 46, Cols: []Column{key(num("id")), nn(num("n"))}},
+	{Name: "conversation_window", Since: 46, Cols: []Column{key(txt("machine_id")), key(txt("window_id")), secret(txt("cred_sha")),
+		num("revoked_seq"), nn(txt("touched_at"))}},
+	{Name: "conversation_visit", Since: 46, Cols: []Column{key(txt("machine_id")), key(num("entered_seq")), ref(txt("window_id")),
+		ref(nn(txt("cc_session_id"))), num("left_seq"), num("last_signal_seq"), nn(txt("entered_at")), txt("left_at")}},
+	{Name: "conversation_end", Since: 46, Cols: []Column{key(txt("machine_id")), key(num("entered_seq")), key(txt("how")), txt("reason"),
+		nn(num("seq")), nn(txt("ended_at"))}},
 }
 
 // Tables 는 옮기는 표 전부다 - 이관 판(SQLite 원본)의 모양이다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고,

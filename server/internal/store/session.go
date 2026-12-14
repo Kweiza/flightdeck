@@ -528,8 +528,8 @@ func (e *SessionHoldsWorkError) Error() string {
 // 않는다 - 부른 쓰기 전체가 되감긴다).
 //
 // ★ 레인 · 줄 행 질의는 살아 있는 행만 담는 부분 색인(resource_one_holder · landing_queue_one_live_per_session)을 훑어 세션으로 거른다 -
-// 살아 있는 행 수에 비례하고 쌓인 이력에는 비례하지 않는다(session_rekey_plan_test.go). 선점 표는 세션 색인이 없어 항목 수에 비례해 훑는다 - 카드 닫기 관문(SetState 의
-// ClaimedItems)과 같은 비용이다. 부르는 쪽은 옛 훅의 rekey 와 /clear 의 비었을 때만 닫기(service.CloseIdle)다.
+// 살아 있는 행 수에 비례하고 쌓인 이력에는 비례하지 않는다(session_rekey_plan_test.go). 선점 질의는 살아 있는 선점의 세션 색인
+// (claim_live_by_session - 증분 046)을 탄다(conversation_visit_test.go 의 계획 시험). 부르는 쪽은 옛 훅의 rekey 와 /clear 의 비었을 때만 닫기(service.CloseIdle)다.
 func (t *Tx) CardHolds(sessionID string) (CardHolds, error) {
 	var h CardHolds
 	if err := eachRow(t.ctx, t.tx, cardClaimsQuery, []any{sessionID}, "카드의 선점", func(rs *rowSet) error {
@@ -994,7 +994,8 @@ func (s *Store) ListWorkspaces(ctx context.Context, sessionID string) ([]model.W
 // 기존 도구에서 정확히 그 모양의 사고가 났다(419분 무갱신으로 표시된 세션이 실제로는 17초 전).
 //
 // ★ prompt · tool · mcp 신호는 같은 Tx 에서 그 세션 행의 지금 대화(기계, cc)의 관측(conversation_seen.signal_at)에도 남는다
-// (seeConversation - 물은 차례 관문의 생존 재료). commit · push 는 워크트리의 일이라 안 남긴다.
+// (seeConversation - 물은 차례 관문의 생존 재료). commit · push 는 워크트리의 일이라 안 남긴다. 그 대화가 창을 떠난 뒤의 신호면 방문에
+// 순번도 남긴다(noteSignalAfterLeave).
 func (t *Tx) Beat(sessionID string, kind model.SignalKind, at time.Time) error {
 	if at.IsZero() {
 		at = nowStamp()
@@ -1012,7 +1013,11 @@ func (t *Tx) Beat(sessionID string, kind model.SignalKind, at time.Time) error {
 			clip(sessionID, 64), clip(string(kind), 32))
 	}
 	if signalSeesConversation(kind) {
-		return t.seeConversation(sessionID, seenSignal, at)
+		if err := t.seeConversation(sessionID, seenSignal, at); err != nil {
+			return err
+		}
+		// 같은 신호가 그 대화의 방문에도 비친다 - 창을 떠난 뒤 낸 신호면 순번을 남긴다(넘겨받기의 holder_signaled 재료, 증분 046).
+		return t.noteSignalAfterLeave(sessionID)
 	}
 	return nil
 }

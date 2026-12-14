@@ -45,7 +45,7 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 	}
 	wantIdx := []string{"event_by_project_kind", "event_human_turn_by_item", "item_by_subproject_pin", "item_by_parent", "session_launched",
 		"session_by_conversation", "event_asker_handoff_by_item", "event_answer_candidate_by_item", "event_answer_reaffirm_by_item", "event_session_mark_by_session",
-		"event_answer_conflict_by_item", "event_unlinked_by_project"}
+		"event_answer_conflict_by_item", "event_unlinked_by_project", "claim_live_by_session"}
 	wantCols := []string{"item.subproject_pin", "project_subproject_revision.pinned_open", "project_subproject_revision.pinned_closed",
 		"session.launch_rel", "session.attended", "item.parent_project", "item.parent_id",
 		"session.launched_at", "session.launched_rel", "session.launched_attended",
@@ -53,11 +53,12 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 	wantTables := []string{"project_subproject", "project_subproject_revision", "board_view", "board_view_pref", "notification", "notification_target",
 		"device_report", "device_session", "notification_attempt", "attachment", "attachment_ref",
 		"observation_repo", "observation_worktree", "observation_want", "observation_answer", "server_secret",
-		"conversation_seen", "conversation_launch", "answer_delivery"}
-	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45}) || !slices.Equal(index, wantIdx) ||
+		"conversation_seen", "conversation_launch", "answer_delivery",
+		"conversation_clock", "conversation_window", "conversation_visit", "conversation_end"}
+	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46}) || !slices.Equal(index, wantIdx) ||
 		!slices.Equal(tables, wantTables) || !slices.Equal(cols, wantCols) || !slices.Equal(retired, []string{"38 session_inbox"}) ||
-		SchemaVersion != 45 {
-		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 폐기 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45] · %v · "+
+		SchemaVersion != 46 {
+		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 폐기 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46] · %v · "+
 			"%v · [38 session_inbox]) - 내림 · 이관 판 범위가 바뀐다", downable, index, tables, cols, retired, SchemaVersion, wantIdx, wantCols)
 	}
 

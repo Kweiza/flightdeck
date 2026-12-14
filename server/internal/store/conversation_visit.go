@@ -1,0 +1,369 @@
+package store
+
+import (
+	"crypto/subtle"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
+)
+
+// 대화 창의 증표 · 방문 세대 · 순번(증분 046)이다. 넘겨받기(pick --take)의 재료를 쓰는 자리(띄움 · 신호)와 읽는 자리(TakeFacts)가 이
+// 파일 하나다. 표 뜻은 046_conversation_window.sql 이 정본이다.
+//
+// ★ 모든 쓰기는 전역 쓰기 잠금 안(Tx)이다 - 순번(clockNext)이 커밋 순서와 같아야 판정이 선다. 관측 Tx(ObsTx)는 이 파일을 부르지 않는다.
+// ★ 범위는 서버가 인증한 기기 토큰의 기계 하나다. 창 · 방문 행의 machine_id 는 다시 잰 주체(ownerAuth)의 기계에서만 오고, 요청이 댄 창 ·
+//   cc 는 그 기계 안의 좌표일 뿐이다 - 다른 기기 · 다른 계정의 창 행을 증명하거나 폐기하지 못한다.
+
+// LaunchWindow 는 띄움(SessionStart)이 실은 창 좌표와 증표다. 둘 다 기기 신고값이다.
+type LaunchWindow struct {
+	Window string // 정규형 judge.WindowIDShape. 비거나 꼴이 틀리면 창을 증명하지 못한 띄움이다
+	Cred   string // 앞서 그 창에 발급된 증표 원값(없으면 빈 글)
+}
+
+// WindowEntry 는 띄움 하나를 창 · 방문에 적은 결과다. Cred 는 이번에 새로 발급한 증표 원값(응답에 한 번만 싣는다 - 원장에는 지문만), Visit 은
+// 증명된 이번 방문의 순번이다(증명 못 한 띄움 · 적지 않은 열기는 둘 다 영값).
+type WindowEntry struct {
+	Cred  string
+	Visit int64
+}
+
+// windowPruneAge 는 창 · 증명 안 된 방문을 지우는 나이(touched_at · entered_at 기준 - 정리 전용 시각)다. windowPruneMax 는 한 번에 지우는 상한이다.
+const (
+	windowPruneAge = 30 * 24 * time.Hour
+	windowPruneMax = 16
+)
+
+// clockNext 는 순번 카운터를 하나 올린 값이다. 전역 쓰기 잠금 안에서만 부른다 - 그래서 순번 순서가 커밋 순서다.
+func (t *Tx) clockNext() (int64, error) {
+	var n int64
+	if err := t.tx.QueryRowContext(t.ctx, `INSERT INTO conversation_clock(id, n) VALUES (1, 1)
+		ON CONFLICT (id) DO UPDATE SET n = conversation_clock.n + 1 RETURNING n`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("대화 순번 발급 실패: %w", err)
+	}
+	return n, nil
+}
+
+// EnterWindow 는 세션 카드 sessionID 를 띄운 열기(띄움 관측을 실은 SessionStart)를 그 창 · 방문에 적는다. 세션 열기와 같은 Tx 에서 부른다
+// (service 의 OpenSession - 띄움 기록 MarkLaunched 옆).
+//
+//   - 주체가 기기 토큰이 아니면(공용 토큰 · 무인증 · 화면) 아무것도 안 적는다 - 그 대화는 넘겨받을 자격이 없다.
+//   - 창이 없거나 꼴이 틀리면 증명 안 된 방문 한 행.
+//   - 그 (기계, 창) 행이 없으면 창 행을 만들고 증표를 새로 발급한다(원장엔 지문만). 이어서 증명된 방문을 적는다.
+//   - 창 행이 폐기됐으면 증명 안 된 방문 한 행.
+//   - 창 행이 살아 있는데 증표가 없거나 틀리면 그 창을 폐기하고 증명 안 된 방문 한 행. 새 증표는 안 낸다.
+//   - 증명됐으면: 그 창의 열린 방문이 이 대화이고 그것이 이 대화의 최신 방문이면 그대로(compact · 같은 대화 재개), 아니면 새 순번으로 열린
+//     방문을 닫고 이 대화의 새 방문을 연다(떠났다 돌아오면 새 방문이다 - 다른 창에 더 늦게 열렸다 돌아온 것도).
+//
+// ★ 같은 창 글을 다시 내는 것만으로는 발급도 복구도 안 된다: 행이 있으면 증표를 증명해야 하고, 못 하면 폐기다. 행이 없는 창은 방문 이력도
+//
+//	없으므로(방문은 창과 함께 지워진다) 새로 발급해도 앞 대화의 자격이 생기지 않는다.
+//
+// ★ 증명 안 된 방문은 닫히지 않고 순번을 가진다 - 그 대화의 이전 자격(쥔 쪽 · 요청 쪽)을 무효화한다.
+func (t *Tx) EnterWindow(sessionID string, w LaunchWindow, at time.Time) (WindowEntry, error) {
+	at = atStamp(at)
+	oa, err := t.ownerAuth(at)
+	if err != nil || oa.Machine == "" {
+		return WindowEntry{}, err
+	}
+	conv, ok, err := t.sessionConversation(sessionID)
+	if err != nil || !ok || conv.CC == "" || conv.Machine != oa.Machine {
+		return WindowEntry{}, err
+	}
+	if err := t.pruneWindows(at); err != nil {
+		return WindowEntry{}, err
+	}
+	machine, cc := oa.Machine, conv.CC
+	if !judge.WindowIDShape.MatchString(w.Window) {
+		return WindowEntry{}, t.unprovenVisit(machine, cc, 0, at)
+	}
+	proof, err := t.proveWindow(machine, w)
+	if err != nil {
+		return WindowEntry{}, err
+	}
+	var out WindowEntry
+	switch proof {
+	case judge.WindowUnknown:
+		cred, cerr := auth.NewToken(auth.WindowCred)
+		if cerr != nil {
+			return WindowEntry{}, fmt.Errorf("창 증표를 짓지 못했다: %w", cerr)
+		}
+		if _, err := t.tx.ExecContext(t.ctx, `INSERT INTO conversation_window(machine_id, window_id, cred_sha, touched_at) VALUES (?, ?, ?, ?)`,
+			machine, w.Window, auth.Hash(cred), fmtTime(at)); err != nil {
+			return WindowEntry{}, fmt.Errorf("창 행 만들기 실패: %w", err)
+		}
+		out.Cred = cred
+	case judge.WindowRevoked:
+		return WindowEntry{}, t.unprovenVisit(machine, cc, 0, at)
+	case judge.WindowMismatch:
+		n, err := t.clockNext()
+		if err != nil {
+			return WindowEntry{}, err
+		}
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_window SET cred_sha = NULL, revoked_seq = ?, touched_at = ?
+			WHERE machine_id = ? AND window_id = ?`, n, fmtTime(at), machine, w.Window); err != nil {
+			return WindowEntry{}, fmt.Errorf("창 폐기 실패: %w", err)
+		}
+		return WindowEntry{}, t.unprovenVisit(machine, cc, n, at)
+	default:
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_window SET touched_at = ? WHERE machine_id = ? AND window_id = ?`,
+			fmtTime(at), machine, w.Window); err != nil {
+			return WindowEntry{}, fmt.Errorf("창 행 고치기 실패: %w", err)
+		}
+	}
+	visit, err := t.enterProven(machine, w.Window, cc, at)
+	if err != nil {
+		return WindowEntry{}, err
+	}
+	out.Visit = visit
+	return out, nil
+}
+
+// credMatches 는 증표 원값 cred 가 원장의 지문 sha 와 맞나다(상수 시간). 빈 증표는 언제나 아니다.
+func credMatches(sha, cred string) bool {
+	if cred == "" {
+		return false
+	}
+	got := auth.Hash(cred)
+	return len(got) == len(sha) && subtle.ConstantTimeCompare([]byte(got), []byte(sha)) == 1
+}
+
+// unprovenVisit 는 창을 증명하지 못한 띄움의 방문 한 행이다(window_id NULL - 닫히지 않는다). seq 가 0 이면 새 순번을 받는다.
+func (t *Tx) unprovenVisit(machine, cc string, seq int64, at time.Time) error {
+	if seq == 0 {
+		n, err := t.clockNext()
+		if err != nil {
+			return err
+		}
+		seq = n
+	}
+	if _, err := t.tx.ExecContext(t.ctx, `INSERT INTO conversation_visit(machine_id, entered_seq, cc_session_id, entered_at) VALUES (?, ?, ?, ?)`,
+		machine, seq, cc, fmtTime(at)); err != nil {
+		return fmt.Errorf("증명 안 된 방문 기록 실패: %w", err)
+	}
+	return nil
+}
+
+// enterProven 은 증명된 창 window 의 방문을 대화 cc 로 잇거나 새로 연다(EnterWindow 의 마지막 갈래). 돌려주는 것은 그 방문의 순번이다.
+func (t *Tx) enterProven(machine, window, cc string, at time.Time) (int64, error) {
+	cur, err := t.openVisit(machine, window)
+	if err != nil {
+		return 0, err
+	}
+	latest, err := t.latestVisit(machine, cc)
+	if err != nil {
+		return 0, err
+	}
+	if cur != nil && cur.CC == cc && latest != nil && latest.Seq == cur.Seq {
+		return cur.Seq, nil
+	}
+	n, err := t.clockNext()
+	if err != nil {
+		return 0, err
+	}
+	if cur != nil {
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_visit SET left_seq = ?, left_at = ? WHERE machine_id = ? AND entered_seq = ?`,
+			n, fmtTime(at), machine, cur.Seq); err != nil {
+			return 0, fmt.Errorf("앞 방문 닫기 실패: %w", err)
+		}
+	}
+	if _, err := t.tx.ExecContext(t.ctx, `INSERT INTO conversation_visit(machine_id, entered_seq, window_id, cc_session_id, entered_at)
+		VALUES (?, ?, ?, ?, ?)`, machine, n, window, cc, fmtTime(at)); err != nil {
+		return 0, fmt.Errorf("방문 기록 실패: %w", err)
+	}
+	return n, nil
+}
+
+// 방문 읽기 문장이다. 셋 다 색인을 탄다(conversation_visit_open · conversation_visit_by_cc) - 전역 쓰기 잠금 안의 질의다.
+const (
+	visitCols        = `entered_seq, COALESCE(window_id, ''), cc_session_id, COALESCE(left_seq, 0), COALESCE(last_signal_seq, 0)`
+	openVisitQuery   = `SELECT ` + visitCols + ` FROM conversation_visit WHERE machine_id = ? AND window_id = ? AND left_seq IS NULL`
+	latestVisitQuery = `SELECT ` + visitCols + ` FROM conversation_visit WHERE machine_id = ? AND cc_session_id = ? ORDER BY entered_seq DESC LIMIT 1`
+)
+
+// openVisit 은 창 window 의 열린 방문이다(없으면 nil).
+func (t *Tx) openVisit(machine, window string) (*judge.Visit, error) {
+	return visitRow(t, openVisitQuery, "창의 열린 방문", machine, window)
+}
+
+// latestVisit 은 대화 cc 의 최신 방문(순번 최대 - 창 무관, 증명 안 된 방문 포함)이다(없으면 nil).
+func (t *Tx) latestVisit(machine, cc string) (*judge.Visit, error) {
+	return visitRow(t, latestVisitQuery, "대화의 최신 방문", machine, cc)
+}
+
+func visitRow(t *Tx, q, what string, args ...any) (*judge.Visit, error) {
+	var v judge.Visit
+	switch err := t.tx.QueryRowContext(t.ctx, q, args...).Scan(&v.Seq, &v.Window, &v.CC, &v.LeftSeq, &v.LastSignalSeq); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("%s 읽기 실패: %w", what, err)
+	}
+	return &v, nil
+}
+
+// noteSignalAfterLeave 는 세션 카드 sessionID 의 지금 대화가 낸 신호(prompt · tool · mcp)를 그 대화의 방문에 비춘다: 그 대화의 최신 방문이
+// **닫혔으면** 새 순번을 그 방문의 last_signal_seq 에 적는다(떠난 뒤 신호). 최신 방문이 열렸거나(지금 대화 · 증명 안 된 방문) 방문이 없으면
+// 아무것도 안 쓴다 - 보통 신호는 카운터를 안 올린다. Beat 와 같은 Tx 에서 부른다.
+//
+// ★ 최신 방문 하나만 본다. 다른 창에 더 앞의 방문이 아직 열려 있어도(그 창은 다른 대화를 안 받았다) 최신 방문이 닫혔으면 적는다 - 그 대화가
+//
+//	이 창을 떠난 뒤에도 어딘가에서 살아 있다는 증거이고, 넘겨받기는 그것을 보고 거절해야 한다(안전 쪽).
+//
+// ★ 늦은 비동기 훅 · /clear 를 넘어 살아 있는 옛 MCP 가 옛 대화로 낸 신호가 여기 잡힌다. 신호 요청이 다음 방문의 띄움보다 먼저 시작해도
+//
+//	뒤에 커밋되면 순번이 뒤다(커밋 순서) - 시각 비교는 없다.
+func (t *Tx) noteSignalAfterLeave(sessionID string) error {
+	conv, ok, err := t.sessionConversation(sessionID)
+	if err != nil || !ok || conv.Machine == "" || conv.CC == "" {
+		return err
+	}
+	hv, err := t.latestVisit(conv.Machine, conv.CC)
+	if err != nil || hv == nil || hv.Open() {
+		return err
+	}
+	n, err := t.clockNext()
+	if err != nil {
+		return err
+	}
+	if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_visit SET last_signal_seq = ? WHERE machine_id = ? AND entered_seq = ?`,
+		n, conv.Machine, hv.Seq); err != nil {
+		return fmt.Errorf("떠난 뒤 신호 기록 실패: %w", err)
+	}
+	return nil
+}
+
+// pruneWindows 는 오래 안 닿은 창(touched_at)과 오래된 증명 안 된 방문(entered_at)을 지운다(각각 한 번에 windowPruneMax 개). 띄움 Tx 에서
+// 부른다(EnterWindow).
+//
+// ★ 지우기가 자격을 새로 만들면 안 된다. 그래서 지우는 단위는 「대화 하나의 앞쪽 방문 전부」다: 지울 창 · 방문에 든 대화마다 그 순번 이하의
+// 그 대화 방문을 다 지운다(창 무관). 대화의 최신 방문이 지워지면 그 대화는 방문이 하나도 없다(넘겨받기는 holder_unseen · not_current -
+// 거절 쪽). 최신 방문이 더 뒤에 남으면 최신 방문은 그대로다. 앞쪽 방문 하나만 지워 「더 앞의 방문이 최신으로 되살아나는」 길이 없다.
+// ★ 시각은 정리에만 쓴다(판정은 순번뿐이다).
+func (t *Tx) pruneWindows(at time.Time) error {
+	cut := fmtTime(at.Add(-windowPruneAge))
+	type win struct{ machine, window string }
+	var stale []win
+	if err := eachRow(t.ctx, t.tx, `SELECT machine_id, window_id FROM conversation_window WHERE touched_at < ?
+		ORDER BY touched_at, machine_id, window_id LIMIT ?`, []any{cut, windowPruneMax}, "오래된 창", func(r *rowSet) error {
+		var w win
+		if err := r.Scan(&w.machine, &w.window); err != nil {
+			return err
+		}
+		stale = append(stale, w)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, w := range stale {
+		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM conversation_visit v USING (SELECT cc_session_id, max(entered_seq) AS upto
+			FROM conversation_visit WHERE machine_id = ? AND window_id = ? GROUP BY cc_session_id) s
+			WHERE v.machine_id = ? AND v.cc_session_id = s.cc_session_id AND v.entered_seq <= s.upto`,
+			w.machine, w.window, w.machine); err != nil {
+			return fmt.Errorf("오래된 창의 방문 지우기 실패: %w", err)
+		}
+		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM conversation_window WHERE machine_id = ? AND window_id = ?`, w.machine, w.window); err != nil {
+			return fmt.Errorf("오래된 창 지우기 실패: %w", err)
+		}
+	}
+	type old struct {
+		machine, cc string
+		seq         int64
+	}
+	var unproven []old
+	if err := eachRow(t.ctx, t.tx, `SELECT machine_id, cc_session_id, entered_seq FROM conversation_visit WHERE window_id IS NULL AND entered_at < ?
+		ORDER BY entered_at, machine_id, entered_seq LIMIT ?`, []any{cut, windowPruneMax}, "오래된 증명 안 된 방문", func(r *rowSet) error {
+		var o old
+		if err := r.Scan(&o.machine, &o.cc, &o.seq); err != nil {
+			return err
+		}
+		unproven = append(unproven, o)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, o := range unproven {
+		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM conversation_visit WHERE machine_id = ? AND cc_session_id = ? AND entered_seq <= ?`,
+			o.machine, o.cc, o.seq); err != nil {
+			return fmt.Errorf("오래된 증명 안 된 방문 지우기 실패: %w", err)
+		}
+	}
+	return nil
+}
+
+// TakeInput 은 넘겨받기 재료를 읽을 좌표다: 요청 카드 · 쥔 카드(세션 id)와 요청이 댄 창 · 증표.
+type TakeInput struct {
+	Requester, Holder string
+	Window            LaunchWindow
+}
+
+// TakeFacts 는 넘겨받기 판정(judge.TakeVerdict)의 재료를 이 Tx(쓰기 잠금) 안에서 읽는다. 기계는 다시 잰 주체(기기 토큰)의 것이다 - 기기
+// 토큰이 아니면 창은 모름이고 쥔 카드는 남의 것이다(판정이 거절한다). 읽기만 한다(증명에 실패해도 창을 폐기하지 않는다 - 폐기는 띄움만
+// 한다). 읽기 오류는 오류다(「모름」을 자격으로 접지 않는다).
+func (t *Tx) TakeFacts(in TakeInput) (judge.TakeFacts, error) {
+	oa, err := t.ownerAuth(time.Time{})
+	if err != nil {
+		return judge.TakeFacts{}, err
+	}
+	var f judge.TakeFacts
+	req, ok, err := ownerCardIn(t.ctx, t.tx, in.Requester)
+	if err != nil {
+		return judge.TakeFacts{}, err
+	}
+	if ok && oa.Owns(req) {
+		f.RequesterCC = req.CC
+	}
+	hold, ok, err := ownerCardIn(t.ctx, t.tx, in.Holder)
+	if err != nil {
+		return judge.TakeFacts{}, err
+	}
+	if ok && oa.Owns(hold) {
+		f.HolderOwned, f.HolderCC = true, hold.CC
+	}
+	if oa.Machine == "" {
+		return f, nil
+	}
+	if f.Window, err = t.proveWindow(oa.Machine, in.Window); err != nil {
+		return judge.TakeFacts{}, err
+	}
+	if f.Window == judge.WindowProven {
+		f.WindowID = in.Window.Window
+		if f.Current, err = t.openVisit(oa.Machine, in.Window.Window); err != nil {
+			return judge.TakeFacts{}, err
+		}
+	}
+	if f.RequesterCC != "" {
+		if f.RequesterLatest, err = t.latestVisit(oa.Machine, f.RequesterCC); err != nil {
+			return judge.TakeFacts{}, err
+		}
+	}
+	if f.HolderCC != "" {
+		if f.HolderLatest, err = t.latestVisit(oa.Machine, f.HolderCC); err != nil {
+			return judge.TakeFacts{}, err
+		}
+	}
+	return f, nil
+}
+
+// proveWindow 는 기계 machine 의 창 w 를 증표로 맞댄 결과다(쓰기 없음).
+func (t *Tx) proveWindow(machine string, w LaunchWindow) (judge.WindowProof, error) {
+	if !judge.WindowIDShape.MatchString(w.Window) {
+		return judge.WindowUnknown, nil
+	}
+	var credSHA sql.NullString
+	switch err := t.tx.QueryRowContext(t.ctx, `SELECT cred_sha FROM conversation_window WHERE machine_id = ? AND window_id = ?`,
+		machine, w.Window).Scan(&credSHA); {
+	case errors.Is(err, sql.ErrNoRows):
+		return judge.WindowUnknown, nil
+	case err != nil:
+		return 0, fmt.Errorf("창 행 읽기 실패: %w", err)
+	case !credSHA.Valid:
+		return judge.WindowRevoked, nil
+	case !credMatches(credSHA.String, w.Cred):
+		return judge.WindowMismatch, nil
+	}
+	return judge.WindowProven, nil
+}

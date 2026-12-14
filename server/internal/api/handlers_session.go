@@ -36,6 +36,10 @@ type openSessionRequest struct {
 	// 없다 - NUL · 깨진 UTF-8 은 풀기가 400 으로 거절하고, 경로 의미 검사에 걸리면 서비스가 생략으로 접는다.
 	LaunchRel *string `json:"launch_rel"`
 	Attended  *bool   `json:"attended"`
+	// Window · WindowCred 는 띄운 창의 식별과 그 창의 증표다(증분 046 - 띄움 관측을 실은 기기 토큰 열기에서만 쓴다). 옛 클라이언트는 안
+	// 싣는다 - 그 띄움은 창을 증명하지 못한 방문으로 적힌다. 꼴이 틀려도 거절하지 않는다(서비스가 증명 못 한 띄움으로 접는다).
+	Window     string `json:"window"`
+	WindowCred string `json:"window_cred"`
 }
 
 // ClientTimeoutHeader 는 클라이언트가 이 요청에 건 HTTP 기한(밀리초 정수)을 싣는 요청 머리다. fd CLI 가 모든 요청에 싣고, 서버는
@@ -81,6 +85,8 @@ func (s *server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
 		Harness:        req.Harness,
 		LaunchRel:      req.LaunchRel,
 		Attended:       req.Attended,
+		Window:         req.Window,
+		WindowCred:     req.WindowCred,
 		ClientDeadline: clientDeadline,
 	})
 	if err != nil {

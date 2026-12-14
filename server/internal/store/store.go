@@ -36,7 +36,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 45
+const SchemaVersion = 46
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -1525,7 +1525,17 @@ var downVolatileTables = map[string]string{
 	// 보드 답의 전달 상태(증분 043)는 받을 대화마다의 출력 시도 · 수령 표지다 - 42 는 이 표를 모르고 답은 계정 알림으로 그대로 닿는다. 비우면
 	// 다시 올린 뒤 그 전의 답은 전달 줄 없이(계정 알림만) 남는다. id 가 무작위라 다시 올린 원장이 옛 수령 표지의 번호를 다시 내지 않는다.
 	"answer_delivery": "보드 답의 전달 상태 - 비면 그 전의 답은 계정 알림으로만 닿고 다음 보드 고르기가 다시 채운다",
+	// 대화 창의 증표 · 방문 세대 · 순번 · 끝 표지(증분 046)는 넘겨받기(pick --take)의 재료다 - 비면 모든 대화가 「창 기록 없음」이라 넘겨받기는
+	// 거절 쪽이고(사람 회수만 남는다), 다음 띄움(SessionStart)이 창을 새로 발급하고 방문을 다시 적는다. 비우는 것이 옳기도 하다: 내린 동안
+	// 옛 판이 띄운 대화의 방문이 빠져 있으므로, 남은 옛 방문으로 자격을 재면 그 사이의 다시 띄움을 못 본다. 카운터도 비운다 - 방문이 다
+	// 비었으므로 1 부터 다시 세도 옛 순번과 비교될 행이 없다.
+	"conversation_clock":  conversationWindowVolatile,
+	"conversation_window": conversationWindowVolatile,
+	"conversation_visit":  conversationWindowVolatile,
+	"conversation_end":    conversationWindowVolatile,
 }
+
+const conversationWindowVolatile = "대화 창의 증표 · 방문 세대 - 비면 넘겨받기가 거절 쪽이고 다음 띄움이 다시 채운다"
 
 const observationVolatile = "기기마다의 관측 그림자 - 수집기의 다음 관측이 다시 채운다"
 

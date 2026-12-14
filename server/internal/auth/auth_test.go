@@ -112,7 +112,7 @@ func TestHashIsStableAndNotTheSecret(t *testing.T) {
 // 옛 쿠키보다 먼저다.
 func TestPickPrecedence(t *testing.T) {
 	dev, ses, code := mustToken(t, DeviceToken), mustToken(t, SessionToken), mustToken(t, LoginCode)
-	poll := mustToken(t, DeviceCode)
+	poll, wcred := mustToken(t, DeviceCode), mustToken(t, WindowCred)
 	cases := []struct {
 		name    string
 		req     Request
@@ -124,10 +124,12 @@ func TestPickPrecedence(t *testing.T) {
 		{"헤더가 쿠키를 이긴다", Request{Authorization: "Bearer " + dev, SessionCookie: ses, ScreenPath: true}, credDevice, dev, ""},
 		{"bearer 대소문자", Request{Authorization: "bearer " + dev}, credDevice, dev, ""},
 		{"헤더 공유 토큰", Request{Authorization: "Bearer shared"}, credShared, "shared", ""},
-		{"헤더 세션 쿠키 값", Request{Authorization: "Bearer " + ses}, 0, "", "화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크 · 기기 코드는 헤더로 못 쓴다"},
-		{"헤더 로그인 코드", Request{Authorization: "Bearer " + code}, 0, "", "화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크 · 기기 코드는 헤더로 못 쓴다"},
+		{"헤더 세션 쿠키 값", Request{Authorization: "Bearer " + ses}, 0, "", "화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크 · 기기 코드 · 창 증표는 헤더로 못 쓴다"},
+		{"헤더 로그인 코드", Request{Authorization: "Bearer " + code}, 0, "", "화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크 · 기기 코드 · 창 증표는 헤더로 못 쓴다"},
 		// 기기 코드 흐름의 폴링 비밀은 기기 토큰이 아니다 - 헤더로 내밀면 FD_TOKEN 대조로 흘리지 않고 거절한다.
-		{"헤더 기기 코드", Request{Authorization: "Bearer " + poll}, 0, "", "기기 코드는 헤더로 못 쓴다"},
+		{"헤더 기기 코드", Request{Authorization: "Bearer " + poll}, 0, "", "기기 코드 · 창 증표는 헤더로 못 쓴다"},
+		// 창 증표도 기기 토큰이 아니다 - 그 창의 띄움 · 넘겨받기 본문에만 싣는다.
+		{"헤더 창 증표", Request{Authorization: "Bearer " + wcred}, 0, "", "기기 코드 · 창 증표는 헤더로 못 쓴다"},
 		{"잘린 기기 토큰", Request{Authorization: "Bearer " + dev[:20]}, 0, "", "기기 토큰의 모양이 아니다"},
 		{"Bearer 아님", Request{Authorization: "Basic abc"}, 0, "", "Bearer 가 아니다"},
 		{"헤더 꼴이 아님", Request{Authorization: "Bearer a b"}, 0, "", "형식이 아니다"},

@@ -77,8 +77,12 @@ var wantTables = []string{
 	"board_view_pref", // 증분 028 - 사람마다 보기 탭 순서 · 숨김
 	"change_set",
 	"claim",
+	"conversation_clock",  // 증분 046 - 대화 창 · 방문의 순번 카운터(쓰기 잠금 안에서 올린다)
+	"conversation_end",    // 증분 046 - 방문의 끝 관측(표시 · 계측)
 	"conversation_launch", // 증분 041 - 대화(기계, cc)의 마지막 띄움 관측(물은 대화 사다리의 자격 재료)
 	"conversation_seen",   // 증분 036 - 대화(기계, cc)의 마지막 관측(물은 차례 관문의 생존 재료)
+	"conversation_visit",  // 증분 046 - 창마다 대화의 방문 세대(넘겨받기 재료)
+	"conversation_window", // 증분 046 - 대화 창의 증표 지문 · 폐기
 	"counter",
 	"device_code",    // 증분 020 - 기기 코드 흐름(`fd login`) 한 번
 	"device_report",  // 증분 031 - 기기 점유(fd agent 실행 하나가 기기의 세션 목록을 맡긴 상태)
@@ -130,7 +134,7 @@ var wantTables = []string{
 // 이름 목록을 통째로 못박는다(수만 세지 않는다). 표 하나를 지우고 하나를 더하면
 // 수는 그대로인데 데이터 모델은 달라지고, 그 변경이 리뷰에서 안 보이면 안 된다.
 //
-// PG 사다리의 선언(50)에서 증분이 걷은 표(1 - 038 의 session_inbox)를 뺀 것 = wantTables(49). DESIGN 「데이터 모델」 절의 「테이블 N개」가
+// PG 사다리의 선언(54)에서 증분이 걷은 표(1 - 038 의 session_inbox)를 뺀 것 = wantTables(53). DESIGN 「데이터 모델」 절의 「테이블 N개」가
 // 이 수다.
 func TestDeclaredTablesMatchDesign(t *testing.T) {
 	if got := pgDeclaredTables(t); !slices.Equal(got, wantTables) {

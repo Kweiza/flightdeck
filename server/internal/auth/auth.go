@@ -77,11 +77,15 @@ const (
 	// DeviceCode 는 기기 코드 흐름의 폴링 비밀이다(POST /api/v1/device/token 의 device_code). 원장에는 sha256(device_code.code_hash).
 	// 승인된 뒤 이 값 하나로 기기 토큰을 받으므로 가림(RedactTokens) 대상이다. 헤더로는 못 쓴다(pick).
 	DeviceCode TokenKind = "fdc_"
+	// WindowCred 는 대화 창(하네스 프로세스 하나)의 증표다. 서버가 그 창의 첫 띄움(SessionStart)에 한 번 내고 원장에는 sha256 만
+	// 둔다(conversation_window.cred_sha). 기기는 상태 폴더의 0600 파일에 두고 그 창의 후속 띄움 · 넘겨받기가 창을 증명하는 데 낸다.
+	// 헤더로는 못 쓴다(pick).
+	WindowCred TokenKind = "fdw_"
 )
 
 // tokenKinds 는 예약한 접두 전부다 - 꼴 판정(KindOf), 로그 가림(RedactTokens), FD_TOKEN 겹침 경고(SharedTokenCollides)가 같은 목록을
 // 본다.
-var tokenKinds = []TokenKind{DeviceToken, SessionToken, LoginCode, InviteToken, ResetToken, DeviceCode}
+var tokenKinds = []TokenKind{DeviceToken, SessionToken, LoginCode, InviteToken, ResetToken, DeviceCode, WindowCred}
 
 // tokenBody 는 접두 뒤 글자 수다: 32바이트 난수를 base62 로 적은 길이(⌈256 / log2 62⌉ = 43). 앞을 0 으로 채워 늘 같다.
 const tokenBody = 43
@@ -827,8 +831,8 @@ func pick(req Request, sharedToken string) (credential, *Decision) {
 			return credential{credShared, v}, nil
 		case DeviceToken:
 			return credential{credDevice, v}, nil
-		case SessionToken, LoginCode, InviteToken, ResetToken, DeviceCode:
-			return credential{}, &Decision{Reason: "이 값은 기기 토큰이 아니다 - 화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크 · 기기 코드는 헤더로 못 쓴다"}
+		case SessionToken, LoginCode, InviteToken, ResetToken, DeviceCode, WindowCred:
+			return credential{}, &Decision{Reason: "이 값은 기기 토큰이 아니다 - 화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크 · 기기 코드 · 창 증표는 헤더로 못 쓴다"}
 		}
 		if strings.HasPrefix(v, string(DeviceToken)) {
 			return credential{}, &Decision{Reason: "기기 토큰의 모양이 아니다 - 잘렸거나 다른 값이 섞였다"}
