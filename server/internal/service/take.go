@@ -105,9 +105,10 @@ func (e *TakeRefusedError) Code() string {
 }
 
 // Message 는 거절 한 줄이다. 이 주체의 계정 · 기기 카드가 쥔 선점이 쥔 쪽 판정에서 거절됐으면 쥔 대화의 끝 관측 한 줄을 덧붙인다(표시 전용 -
-// judge.EndLine, 사유 · 처방 · current 는 그대로다).
+// judge.EndLine, 사유 · 처방 · current 는 그대로다). 사유가 이미 「그 대화의 창 기록이 없다」(holder_unseen - 그 끝 관측은 늘 「창 기록이 없거나
+// … 끝을 알 수 없다」다)면 같은 말을 두 번 하지 않는다.
 func (e *TakeRefusedError) Message() string {
-	if e.end == nil {
+	if e.end == nil || e.Why == judge.TakeHolderUnseen {
 		return e.reason()
 	}
 	return judge.WithEndLine(e.reason(), &judge.EndView{How: e.end.Obs.End, At: e.end.Obs.At})

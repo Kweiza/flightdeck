@@ -193,17 +193,17 @@ type HolderEndSeen struct {
 func (s HolderEndSeen) View() judge.EndView { return judge.EndViewOf(s.Latest, s.LeftAt, s.Marks) }
 
 // HolderEndSeen 은 카드 holder 의 HolderEndSeen 을 이 Tx 에서 읽는다. 기계 · 계정은 카드 행의 것이다(그 카드를 연 기기 토큰이 정한 서버 값).
-// sees 가 그 카드를 거절하면(남의 계정 · 남의 기기) 카드 행만 읽고 방문 · 끝 표지는 읽지 않는다. 카드가 없거나 대화가 없으면 방문이 없다
-// (영값 - 창 기록 없음, judge.EndNoRecord). 읽기만 한다.
-func (t *Tx) HolderEndSeen(holder string, sees func(judge.OwnerCard) bool) (HolderEndSeen, error) {
+// sees 가 그 카드를 거절하면(범위 밖 - 보는 쪽이 이 Tx 로 판정한다, 판정 읽기 오류는 그대로 오류) 카드 행만 읽고 방문 · 끝 표지는 읽지
+// 않는다. 카드가 없거나 대화가 없으면 방문이 없다(영값 - 창 기록 없음, judge.EndNoRecord). 읽기만 한다.
+func (t *Tx) HolderEndSeen(holder string, sees func(judge.OwnerCard) (bool, error)) (HolderEndSeen, error) {
 	var out HolderEndSeen
 	card, ok, err := ownerCardIn(t.ctx, t.tx, holder)
 	if err != nil || !ok {
 		return out, err
 	}
 	out.Card, out.Found = card, true
-	if !sees(card) {
-		return out, nil
+	if shown, err := sees(card); err != nil || !shown {
+		return out, err
 	}
 	out.Shown = true
 	if card.Machine == "" || card.CC == "" {
@@ -245,7 +245,7 @@ type HolderEndFacts struct {
 func (t *Tx) HolderEndFacts(holder string) (HolderEndFacts, error) {
 	var out HolderEndFacts
 	var err error
-	if out.HolderEndSeen, err = t.HolderEndSeen(holder, func(judge.OwnerCard) bool { return true }); err != nil || out.Latest == nil {
+	if out.HolderEndSeen, err = t.HolderEndSeen(holder, func(judge.OwnerCard) (bool, error) { return true, nil }); err != nil || out.Latest == nil {
 		return out, err
 	}
 	machine, cc, hv := out.Card.Machine, out.Card.CC, out.Latest

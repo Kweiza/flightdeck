@@ -399,11 +399,12 @@ func ClassifyError(err error) Classified {
 
 	var held *store.ClaimHeldError
 	if errors.As(err, &held) {
+		// 지금 쥔 쪽 · 그 끝 관측 · 넘겨받기 한 줄(Takeable)을 싣는 거절이라 멱등 표에 안 남긴다(KeepIdemResponse - codeClaimHeld).
 		// 응답 글 · 처방은 store 의 한 자리다(같은 프로세스 MCP 와 같은 글) - 쥔 카드의 워크트리는 응답 전용 칸이라 메시지에만 있다.
 		message, guidance := held.Message(), held.Guidance()
 		return Classified{
 			Status:   http.StatusConflict,
-			Code:     "claim_held",
+			Code:     codeClaimHeld,
 			Message:  message,
 			Guidance: guidance,
 		}

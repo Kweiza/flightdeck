@@ -244,27 +244,42 @@ func (s *Service) authorizeReclaimTx(ctx context.Context, t *store.Tx, p auth.Pr
 	return s.judgeReclaim(ctx, p, holder, what, t.OwnerAccount, t.SessionAccount)
 }
 
-// judgeReclaim 은 회수 판정의 본체다 - 원장 읽기(소유자 · 대상 세션의 계정)만 부르는 쪽이 고른다(잠금 밖 풀 · 잠금 안 Tx). 대상 세션이
-// 원장에 없으면 계정 없음으로 잰다(소유자 · 관리자만 통과).
+// judgeReclaim 은 회수 판정의 본체다 - 판정은 reclaimVerdict 하나이고, 원장 읽기(소유자 · 대상 세션의 계정)만 부르는 쪽이 고른다(잠금 밖
+// 풀 · 잠금 안 Tx).
 func (s *Service) judgeReclaim(ctx context.Context, p auth.Principal, holder, what string,
 	ownerOf func() (string, error), accountOf func(string) (string, error)) error {
-	if holder == "" || CanReclaim(p, "", "").OK {
-		return nil // 대상이 없거나 원장을 읽을 것 없이 통과하는 주체다
+	if holder == "" {
+		return nil // 풀 대상이 없다
 	}
-	owner, err := ownerOf()
+	v, err := reclaimVerdict(p, holder, ownerOf, accountOf)
 	if err != nil {
 		return err
 	}
-	target, err := accountOf(holder)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return err
-	}
-	if v := CanReclaim(p, owner, target); !v.OK {
+	if !v.OK {
 		s.log.WarnContext(ctx, "다른 계정 세션의 회수를 거절했다", "what", what,
 			"session_id", clip(holder, 64), "principal", p.Label())
 		return &ReclaimForbiddenError{What: what, SessionID: holder, Reason: v.Reason}
 	}
 	return nil
+}
+
+// reclaimVerdict 는 주체 p 가 카드 holder 의 몫을 회수할 수 있나다: 서버 소유자 계정(ownerOf)과 대상 세션의 계정(accountOf - 회수는
+// store.SessionAccount: 세션 행의 계정, 비면 그 기기의 계정)을 읽어 CanReclaim 으로 잰다. 대상 세션이 원장에 없으면 계정 없음으로 잰다(소유자 ·
+// 관리자만 통과). 원장을 읽을 것 없이 통과하는 주체(전환 단계 · 서버 안 호출 · 관리자)는 아무것도 읽지 않는다. 회수 판정(judgeReclaim)과 화면의
+// 끝 관측 범위(endSeesOf)가 이 하나를 부른다 - 회수할 수 있는 사람과 끝을 보는 사람이 대상 계정을 읽는 규칙에서 갈리지 않게.
+func reclaimVerdict(p auth.Principal, holder string, ownerOf func() (string, error), accountOf func(string) (string, error)) (SessionAuthz, error) {
+	if v := CanReclaim(p, "", ""); v.OK {
+		return v, nil
+	}
+	owner, err := ownerOf()
+	if err != nil {
+		return SessionAuthz{}, err
+	}
+	target, err := accountOf(holder)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return SessionAuthz{}, err
+	}
+	return CanReclaim(p, owner, target), nil
 }
 
 // OwnerDevicesOnlyError 는 등록 단계(U-REG) 전에 소유자 계정 밖 기기가 세션을 열려 한 것이다(409).

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -109,7 +110,7 @@ func (s *Service) ConversationEnded(ctx context.Context, in ConversationEndInput
 }
 
 // holderEndObs 는 쥔 대화의 끝 관측 계측이다(판정 재료가 아니다). End 는 그 대화의 최신 방문의 끝 갈래(judge.EndViewOf - 관측이 없으면
-// "none", 창 기록이 없으면 "no_record", 계측 읽기가 실패했으면 "unread"), AgeS 는 그 관측의 나이(초 - 시각을 모르면 -1), Successor 는 그 창에 넘겨받을 수 있는 다음 방문이
+// "none", 창 기록이 없거나 최신 방문이 창을 증명 못 했으면 "no_record", 계측 읽기가 실패했으면 "unread"), AgeS 는 그 관측의 나이(초 - 시각을 모르면 -1), Successor 는 그 창에 넘겨받을 수 있는 다음 방문이
 // 있었나(judge.WindowSuccessor - 못 읽었으면 unknown), ElsewhereOpen · ElsewhereSessionEnd 는 최신 방문 말고 열린 방문의 수와 그 가운데 종료
 // 훅의 끝 표지가 있는 수다(반사실 판정 judge.TakeIfEndClosed 의 재료). Unread 는 계측 읽기가 실패했다는 것이고, ErrClass 는 그 실패의 짧은
 // 분류다(store.ReadFaultClass - SQLSTATE · conn · other).
@@ -181,28 +182,38 @@ const axisHolderEnd = "holder-end"
 // seesEnds 는 주체 p 가 끝 관측을 볼 수 있는 갈래(기기 토큰 · 화면 세션)인가다 - 아니면(공용 토큰 · 무인증 · 부트스트랩) 아무것도 읽지 않는다.
 func seesEnds(p auth.Principal) bool { return p.Kind == auth.KindDevice || p.Kind == auth.KindWeb }
 
+// reclaimReads 는 회수 판정(reclaimVerdict)이 읽는 원장 값이다 - 서버 소유자 계정 · 대상 세션의 계정(store.Tx 의 같은 이름 둘, 부르는 쪽의
+// 스냅숏).
+type reclaimReads interface {
+	OwnerAccount() (string, error)
+	SessionAccount(sessionID string) (string, error)
+}
+
 // endSeesOf 는 주체 p 가 카드를 쥔 대화의 끝 관측을 볼 수 있나의 판정이다(nil 이면 아무 카드도 못 본다 - 읽지 않는다).
 //
-//   - 기기 토큰: 같은 계정 · 같은 기기(judge.EndViewer). 에이전트의 자동 자격증명이라 최소 권한이고, 넘겨받기와 같은 축이다.
-//   - 화면 세션: 그 카드를 회수할 수 있는 주체(CanReclaim - 회수 판정과 한 함수). 끝 관측이 쓰이는 곳은 사람의 회수 판단 하나라, 볼 수 있는
-//     사람은 회수할 수 있는 사람과 같다 - 다른 계정의 선점을 회수할 수 있는 소유자 · 관리자가 그 회수 화면에서 끝을 못 보는 일이 없게.
-//     「계정 · 기기를 넘는 같은 주인은 없다」는 소유 · 넘겨받기(권한)의 원칙이고 보기 범위는 회수 권한을 따른다. owner 는 원장 소유자
-//     계정을 읽는다(화면 세션만 - 부르는 쪽의 스냅숏).
-func endSeesOf(p auth.Principal, owner func() (string, error)) (func(judge.OwnerCard) bool, error) {
+//   - 기기 토큰: 같은 계정 · 같은 기기(judge.EndViewer - 카드 행의 계정 · 기계). 에이전트의 자동 자격증명이라 최소 권한이고, 넘겨받기와 같은
+//     축이다.
+//   - 화면 세션: 그 카드를 회수할 수 있는 주체 - 회수 판정과 **한 함수**(reclaimVerdict: 대상 계정은 store.SessionAccount 의 규칙 - 세션 행의
+//     계정, 비면 그 기기의 계정 - 이고 판정은 CanReclaim). 끝 관측이 쓰이는 곳은 사람의 회수 판단 하나라, 볼 수 있는 사람은 회수할 수 있는
+//     사람과 같다 - 다른 계정의 선점을 회수할 수 있는 소유자 · 관리자가 그 회수 화면에서 끝을 못 보는 일이 없게. 「계정 · 기기를 넘는 같은
+//     주인은 없다」는 소유 · 넘겨받기(권한)의 원칙이고 보기 범위는 회수 권한을 따른다. 범위는 요청 주체로 잰다(표시 전용 - 회수는 쓰기
+//     Tx 안에서 다시 읽은 주체로 잰다).
+func endSeesOf(p auth.Principal, r reclaimReads) func(judge.OwnerCard) (bool, error) {
 	switch p.Kind {
 	case auth.KindDevice:
 		if p.AccountID == "" || p.MachineID == "" {
-			return nil, nil
+			return nil
 		}
-		return judge.EndViewer{Account: p.AccountID, Machine: p.MachineID}.Sees, nil
+		v := judge.EndViewer{Account: p.AccountID, Machine: p.MachineID}
+		return func(c judge.OwnerCard) (bool, error) { return v.Sees(c), nil }
 	case auth.KindWeb:
-		o, err := owner()
-		if err != nil {
-			return nil, err
+		owner := sync.OnceValues(r.OwnerAccount) // 소유자 계정은 카드마다 같다 - 한 번 읽는다
+		return func(c judge.OwnerCard) (bool, error) {
+			v, err := reclaimVerdict(p, c.ID, owner, r.SessionAccount)
+			return v.OK, err
 		}
-		return func(c judge.OwnerCard) bool { return CanReclaim(p, o, c.Account).OK }, nil
 	}
-	return nil, nil
+	return nil
 }
 
 // holderEnds 는 카드 holders 가 쥔 대화의 끝 관측 칸이다(읽기 스냅숏 하나 - 쓰기 0). 요청 주체의 범위 안 카드만 키가 있고, 범위 밖 · 원장에
@@ -217,9 +228,9 @@ func (s *Service) holderEnds(ctx context.Context, holders []string, d *derive) m
 	ids = slices.Compact(ids)
 	out := make(map[string]judge.EndView, len(ids))
 	err := s.st.ReadSnapTx(ctx, func(t *store.Tx) error {
-		sees, err := endSeesOf(p, t.OwnerAccount)
-		if err != nil || sees == nil {
-			return err
+		sees := endSeesOf(p, t)
+		if sees == nil {
+			return nil
 		}
 		for _, id := range ids {
 			seen, err := t.HolderEndSeen(id, sees)
@@ -248,9 +259,9 @@ func (s *Service) heldEndOf(ctx context.Context, t *store.Tx, holder string) (*j
 		return nil, nil
 	}
 	seen, axisErr, err := store.AsideValue(t, "끝 관측", func(sp *store.Tx) (store.HolderEndSeen, error) {
-		sees, err := endSeesOf(p, sp.OwnerAccount)
-		if err != nil || sees == nil {
-			return store.HolderEndSeen{}, err
+		sees := endSeesOf(p, sp)
+		if sees == nil {
+			return store.HolderEndSeen{}, nil
 		}
 		return sp.HolderEndSeen(holder, sees)
 	})

@@ -145,9 +145,11 @@ func TakeIfEndClosed(f TakeFacts, elsewhereOpen, elsewhereSessionEnd int) string
 }
 
 // 쥔 대화의 끝 관측을 보이는 자리(보드 카드 · 선점 거절 · 사람 회수 화면 - DESIGN 「끝은 표시다」)의 갈래 가운데 끝 갈래가 아닌 셋이다:
-// 그 대화의 최신 방문에 끝이 관측되지 않음 · 그 대화의 창 기록(방문)이 없어 끝을 알 수 없음 · 그 관측을 못 읽음. 창 기록이 없는 대화(옛
-// 클라이언트 · 다른 하네스 · 창 증표 전에 연 카드)는 끝 보고를 **낼 수 없으므로** 「끝 보고 없음」(살아 있다고 읽히기 쉽다)으로 접지 않는다 -
-// 계측의 judge.SuccessorUnknown 과 같은 「모름」이다. 못 읽음도 「없음」으로 접지 않는다.
+// 그 대화의 최신 방문에 끝이 관측되지 않음 · 그 대화의 최신 방문이 창을 증명하지 못해(방문 행이 없거나 창 없는 방문) 끝을 알 수 없음 · 그
+// 관측을 못 읽음. 창 기록이 없는 대화(옛 클라이언트 · 다른 하네스 · 창 증표 전에 연 카드 · 오래돼 지워짐)와 최신 방문이 창을 증명 못 한
+// 띄움(창 id 꼴이 틀림 · 폐기된 창 · 증표 불일치 - 끝 보고는 그 창의 증표로만 적히고 그 방문은 닫히지도 않는다)은 끝을 **알릴 수 없으므로**
+// 「끝 보고 없음」(살아 있다고 읽히기 쉽다)으로 접지 않는다 - 계측의 judge.SuccessorUnknown 과 같은 「모름」이다. 못 읽음도 「없음」으로 접지
+// 않는다.
 const (
 	EndNone     = "none"
 	EndNoRecord = "no_record"
@@ -167,10 +169,11 @@ type EndView struct {
 	At  time.Time `json:"at,omitzero"`
 }
 
-// EndViewOf 는 대화의 최신 방문 hv 의 끝 관측 칸이다(ConversationEnded - 최신 방문만, 먼저 적힌 것). hv 가 없으면(창 기록 없음) EndNoRecord,
-// 관측이 없으면 EndNone 이다. 순수 함수다.
+// EndViewOf 는 대화의 최신 방문 hv 의 끝 관측 칸이다(ConversationEnded - 최신 방문만, 먼저 적힌 것). hv 가 없거나(창 기록 없음) 창을 증명 못
+// 한 방문이면(Window 가 빔 - 끝 표지도 창 떠남도 못 받는다) EndNoRecord, 관측이 없으면 EndNone 이다. 계측의 후계(store.Tx.HolderEndFacts 의
+// Successor)도 같은 두 경우에 모름이다. 순수 함수다.
 func EndViewOf(hv *Visit, leftAt time.Time, marks []VisitEnd) EndView {
-	if hv == nil {
+	if hv == nil || hv.Window == "" {
 		return EndView{How: EndNoRecord}
 	}
 	if e, ok := ConversationEnded(hv, leftAt, marks); ok {
@@ -211,7 +214,7 @@ func EndLine(e EndView) string {
 	case EndNone:
 		return "쥔 대화의 끝 보고 없음"
 	case EndNoRecord:
-		return "쥔 대화의 창 기록이 없어 끝을 알 수 없다"
+		return "쥔 대화의 창 기록이 없거나 창을 증명 못 해 끝을 알 수 없다"
 	case EndUnread:
 		return "쥔 대화의 끝 관측을 못 읽었다"
 	}

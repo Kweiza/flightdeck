@@ -147,7 +147,8 @@ func TestEndMeasureAdmit(t *testing.T) {
 	}
 }
 
-// 끝 관측 칸은 최신 방문의 관측(ConversationEnded)이고, 관측이 없으면 none 이다. 창 기록(최신 방문)이 없으면 none 이 아니라 no_record(모름)다.
+// 끝 관측 칸은 최신 방문의 관측(ConversationEnded)이고, 관측이 없으면 none 이다. 창 기록(최신 방문)이 없거나 최신 방문이 창을 증명 못 했으면
+// none 이 아니라 no_record(모름)다.
 func TestEndViewOf(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	if got := EndViewOf(nil, t0, []VisitEnd{{How: EndSessionEnd, Seq: 5, At: t0}}); got != (EndView{How: EndNoRecord}) {
@@ -160,8 +161,12 @@ func TestEndViewOf(t *testing.T) {
 	if got := EndViewOf(open, time.Time{}, []VisitEnd{{How: EndProcessGone, Seq: 12, At: t0}}); got != (EndView{How: EndProcessGone, At: t0}) {
 		t.Fatalf("표지 = %+v", got)
 	}
-	if got := EndViewOf(&Visit{Seq: 10, LeftSeq: 11}, t0, nil); got != (EndView{How: EndWindowLeft, At: t0}) {
+	if got := EndViewOf(&Visit{Seq: 10, Window: "w1", LeftSeq: 11}, t0, nil); got != (EndView{How: EndWindowLeft, At: t0}) {
 		t.Fatalf("창 떠남 = %+v", got)
+	}
+	// 창을 증명 못 한 최신 방문(창 없는 방문 - 끝 표지 · 창 떠남을 못 받는다)도 「끝 보고 없음」이 아니라 모름이다.
+	if got := EndViewOf(&Visit{Seq: 10, CC: "h"}, time.Time{}, nil); got != (EndView{How: EndNoRecord}) {
+		t.Fatalf("창을 증명 못 한 방문 = %+v", got)
 	}
 }
 
@@ -227,7 +232,7 @@ func TestEndLine(t *testing.T) {
 		{How: EndSessionEnd}:          "쥔 대화는 끝났다고 보고됐다(SessionEnd) · 선점은 그대로다",
 		{How: EndWindowLeft, At: at}:  "쥔 대화는 2026-11-30 18:04Z에 그 창을 떠났다(같은 창에 다음 대화) · 선점은 그대로다",
 		{How: EndNone}:                "쥔 대화의 끝 보고 없음",
-		{How: EndNoRecord}:            "쥔 대화의 창 기록이 없어 끝을 알 수 없다",
+		{How: EndNoRecord}:            "쥔 대화의 창 기록이 없거나 창을 증명 못 해 끝을 알 수 없다",
 		{How: EndUnread}:              "쥔 대화의 끝 관측을 못 읽었다",
 		{How: "zzz"}:                  "",
 	} {

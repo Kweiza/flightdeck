@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -159,7 +161,7 @@ func TestClaimHeldOfAConversationWithoutAWindowRecord(t *testing.T) {
 	_, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "x"})
 	var held *store.ClaimHeldError
 	if !errors.As(err, &held) || held.Holder != f.a1 || held.End == nil || held.End.How != judge.EndNoRecord ||
-		!strings.Contains(held.Message(), "창 기록이 없어 끝을 알 수 없다") || strings.Contains(held.Message(), "끝 보고 없음") {
+		!strings.Contains(held.Message(), "끝을 알 수 없다") || strings.Contains(held.Message(), "끝 보고 없음") {
 		t.Fatalf("claim_held = %v", err)
 	}
 }
@@ -378,5 +380,150 @@ func TestBundleMemberRefusalDoesNotReadTheHolderEnd(t *testing.T) {
 	var held *store.ClaimHeldError
 	if !errors.As(err, &held) || !strings.Contains(logs.String(), warn) {
 		t.Fatalf("대조 - 단건 거절은 끝 관측을 읽는다: %v\n%s", err, logs.String())
+	}
+}
+
+// 화면 세션의 끝 관측 범위는 회수 판정과 한 함수(reclaimVerdict)다 - 관리자 갈래만이 아니라 관리자 아닌 회원의 같은 계정 갈래 · 관리자 아닌
+// 서버 소유자 계정 갈래도 회수 판정 그대로이고, 대상 계정은 회수와 같은 규칙(세션 행의 계정, 비면 그 기기의 계정)으로 읽는다.
+func TestHolderEndScreenScopeIsTheReclaimVerdict(t *testing.T) {
+	f := newEndViewFix(t)
+	if res, err := f.s.Pick(f.devB, PickInput{Project: "p", SessionID: f.b1, SessionCC: "cc-x", ItemID: "y"}); err != nil || res.Mode != PickClaimed {
+		t.Fatalf("b1 의 선점: %+v %v", res.Mode, err)
+	}
+	progressSees := func(c context.Context, card string) bool {
+		t.Helper()
+		pv, err := f.s.Progress(c, "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range pv.Claims {
+			if x.Holder == card {
+				return x.HolderEnd != nil
+			}
+		}
+		t.Fatalf("진행 화면에 카드 %s 의 선점 줄이 없다", card)
+		return false
+	}
+	check := func(t *testing.T, c context.Context, card string, want bool) {
+		t.Helper()
+		_, board := f.boardEnds(t, c)[card]
+		reclaim := f.s.AuthorizeReclaim(c, card, "끝 관측 범위 시험") == nil
+		if board != want || progressSees(c, card) != want || reclaim != want {
+			t.Fatalf("카드 %s: 보드 %v · 진행 %v · 회수 %v, want %v", card, board, progressSees(c, card), reclaim, want)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		card string
+		want bool
+	}{
+		{"관리자 아닌 회원의 자기 계정 카드", memberWeb("acc-b"), f.b1, true},
+		{"관리자 아닌 회원의 다른 계정 카드", memberWeb("acc-b"), f.z, false},
+		{"관리자 아닌 서버 소유자 계정의 다른 계정 카드", memberWeb(store.OwnerAccountID), f.b1, true},
+		{"관리자 아닌 제3 계정의 다른 계정 카드", memberWeb("acc-c"), f.b1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) { check(t, tc.ctx, tc.card, tc.want) })
+	}
+	// 세션 행의 계정이 빈 카드(전환 단계에 연 옛 카드 - 기기에만 계정이 있다)도 회수와 같이 그 기기의 계정 카드로 잰다: 같은 계정 회원은
+	// 회수할 수 있고 끝도 본다.
+	rawExec(t, f.st, `UPDATE session SET account_id = NULL WHERE id = '`+f.b1+`'`)
+	if n := countRows(t, f.st, `SELECT count(*) FROM session WHERE id = $1 AND account_id IS NULL`, f.b1); n != 1 {
+		t.Fatalf("b1 의 세션 계정이 비지 않았다(%d 행)", n)
+	}
+	t.Run("세션 계정이 빈 카드 - 기기 계정의 회원", func(t *testing.T) { check(t, memberWeb("acc-b"), f.b1, true) })
+	t.Run("세션 계정이 빈 카드 - 제3 계정", func(t *testing.T) { check(t, memberWeb("acc-c"), f.b1, false) })
+}
+
+// 쥔 대화의 최신 방문이 창을 증명 못 한 띄움(틀린 증표로 다시 띄워 그 창이 폐기됐다 - 창 없는 방문)이면 그 대화는 끝을 알릴 수 없다: 보드 ·
+// 진행 화면 · claim_held 가 「끝 보고 없음」이 아니라 「끝을 알 수 없다」(no_record)다.
+func TestHolderEndOfAnUnprovenLatestVisitIsNoRecord(t *testing.T) {
+	f := newEndViewFix(t)
+	wrong, err := auth.NewToken(auth.WindowCred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again := f.launchIn(t, f.devA, endWinZ, "cc-z", wrong); again.Session.ID != f.z || again.WindowCred != "" {
+		t.Fatalf("틀린 증표로 다시 띄움 = 카드 %s 증표 %q", again.Session.ID, again.WindowCred)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM conversation_visit WHERE machine_id = 'm-a' AND cc_session_id = 'cc-z' AND window_id IS NULL
+		AND entered_seq = (SELECT max(entered_seq) FROM conversation_visit WHERE machine_id = 'm-a' AND cc_session_id = 'cc-z')`); n != 1 {
+		t.Fatalf("cc-z 의 최신 방문이 창 없는 방문이 아니다(%d 행)", n)
+	}
+	if e := f.boardEnds(t, f.devA)[f.z]; e.How != judge.EndNoRecord {
+		t.Fatalf("보드 = %+v, want no_record", e)
+	}
+	pv, err := f.s.Progress(f.webA, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range pv.Claims {
+		if c.Holder == f.z && (c.HolderEnd == nil || c.HolderEnd.How != judge.EndNoRecord) {
+			t.Fatalf("진행 화면 = %+v", c.HolderEnd)
+		}
+	}
+	_, err = f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "z"})
+	var held *store.ClaimHeldError
+	if !errors.As(err, &held) || held.End == nil || held.End.How != judge.EndNoRecord ||
+		!strings.Contains(held.Message(), "끝을 알 수 없다") || strings.Contains(held.Message(), "끝 보고 없음") {
+		t.Fatalf("claim_held = %v", err)
+	}
+}
+
+// 넘겨받기 거절 사유가 이미 「그 대화의 창 기록이 없다」(holder_unseen - 창 기록 없는 카드 a1)면 끝 관측 한 줄(「창 기록이 없거나 … 끝을 알 수
+// 없다」)을 잇지 않는다 - 같은 말을 두 번 하지 않는다. 다른 사유에는 끝 줄이 그대로 붙는다.
+func TestHolderUnseenTakeRefusalDoesNotRepeatTheMissingRecord(t *testing.T) {
+	f := newEndViewFix(t)
+	_, err := f.take(f.devA, f.r, "cc-r", "x", f.win)
+	var r *TakeRefusedError
+	if !errors.As(err, &r) || r.Why != judge.TakeHolderUnseen || r.end == nil || r.end.Obs.End != judge.EndNoRecord {
+		t.Fatalf("take x = %v (%+v)", err, r)
+	}
+	if m := r.Message(); m != r.reason() || strings.Contains(m, "끝을 알 수 없다") || strings.Count(m, "창 기록이 없") != 1 {
+		t.Fatalf("holder_unseen 거절 글 = %q", m)
+	}
+	_, err = f.take(f.devA, f.r, "cc-r", "z", f.win)
+	if !errors.As(err, &r) || r.Why == judge.TakeHolderUnseen || !strings.Contains(r.Message(), judge.EndLine(judge.EndView{How: judge.EndNone})) {
+		t.Fatalf("다른 사유의 거절에는 끝 줄이 붙어야 한다: %v", err)
+	}
+}
+
+// 남의 선점 거절(claim_held) · 넘겨받기 거절의 409 message(끝 관측 줄을 이은 것)는 영어로 한글 없이 옮겨진다 - 머리 틀이 없으면 줄 전체가
+// 원문으로 되돌아가 끝 관측 줄의 영어 규칙이 효력이 없다.
+func TestRefusalMessagesWithTheHolderEndTranslateWithoutHangul(t *testing.T) {
+	at := time.Date(2026, 12, 1, 3, 4, 0, 0, time.UTC)
+	ends := []*judge.EndView{nil}
+	for _, how := range []string{judge.EndSessionEnd, judge.EndProcessGone, judge.EndWindowLeft, judge.EndNone, judge.EndNoRecord, judge.EndUnread} {
+		ends = append(ends, &judge.EndView{How: how}, &judge.EndView{How: how, At: at})
+	}
+	other := store.JudgeClaim(true, model.ItemOpen, "01HOLDERAAAAA", "01REQAAAAAAAA", store.ClaimOwnership{})
+	sibling := store.JudgeClaim(true, model.ItemOpen, "01HOLDERAAAAA", "01REQAAAAAAAA",
+		store.ClaimOwnership{ClaimOwner: judge.ClaimSibling, HolderWorktree: "wt-h"})
+	for _, e := range ends {
+		for _, held := range []*store.ClaimHeldError{
+			{Reason: other.Reason},
+			{Reason: judge.SameCardNotOwner, SameCard: true},
+			{Reason: sibling.Reason, Sibling: true, HolderWorktree: sibling.HolderWorktree},
+		} {
+			held.Project, held.ItemID, held.Holder, held.At, held.End = "p", "x", "01HOLDERAAAAA", at, e
+			m := held.Message()
+			en := lang.English.Text(m)
+			if lang.HasHangul(en) || (e != nil && judge.EndObserved(e.How) && !strings.Contains(en, "the claim stays")) {
+				t.Errorf("claim_held %+v: 영어 = %q (원문 %q)", e, en, m)
+			}
+		}
+		for _, why := range []string{judge.TakeNothing, judge.TakeOtherWindow, judge.TakeHolderCurrent, judge.TakeHolderRelaunched,
+			judge.TakeHolderSignaled, judge.TakeStaleVisit, judge.TakeNoWindow, judge.TakeWindowUnproven, judge.TakeNotCurrent,
+			judge.TakeHolderOpenElsewhere, judge.TakeHolderUnseen, judge.TakeUndisclosed, judge.TakePast, judge.TakeNotDevice, judge.TakeOtherDevice, "zzz"} {
+			r := &TakeRefusedError{Why: why, Project: "p", Item: "x"}
+			if e != nil {
+				r.end = &takeEndMeasure{Obs: holderEndObs{End: e.How, At: e.At}}
+			}
+			m := r.Message()
+			en := lang.English.Text(m)
+			if lang.HasHangul(en) || !strings.HasPrefix(en, "item x take-over refused: ") {
+				t.Errorf("take %s %+v: 영어 = %q (원문 %q)", why, e, en, m)
+			}
+		}
 	}
 }

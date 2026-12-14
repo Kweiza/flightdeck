@@ -180,3 +180,98 @@ func TestReporterHeaderGatesWritesAfterLeave(t *testing.T) {
 		t.Fatal("전달 보고 · 채팅 답 처리기가 보낸 대화 머리를 서비스에 안 넘긴다")
 	}
 }
+
+// 남의 선점 거절(409 claim_held)은 멱등 표에 안 남는다: 응답 글이 그 순간의 쥔 쪽 · 쥔 대화의 끝 관측을 싣으므로, 같은 키의 재시도는 매번
+// 새로 판정한다 - 끝이 관측된 뒤에는 새 끝 줄을, 쥔 쪽이 놓은 뒤에는 선점 성공을 낸다. 성공(200)과 다른 거절 코드의 저장 · 재생은 그대로다.
+func TestClaimHeldIsJudgedAfreshOnTheSameKey(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	owner := e.bootstrapOn("admin").AccountID
+	dev := bearer(e.device("m-held", owner))
+	open := func(win, cc string) (string, string, int64) {
+		t.Helper()
+		w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
+			"project": testProject, "project_path": e.repo, "machine_id": "m-held", "hostname": "h", "worktree": e.repo,
+			"cc_session_id": cc, "attended": true, "window": win,
+		}, dev)
+		if w.Code != http.StatusCreated && w.Code != http.StatusOK {
+			t.Fatalf("세션 열기 %d %s", w.Code, w.Body.String())
+		}
+		b := decodeBody(t, w)
+		cred, _ := b["window_cred"].(string)
+		visit, _ := b["visit"].(float64)
+		return b["session"].(map[string]any)["ID"].(string), cred, int64(visit)
+	}
+	const winH, winZ = "w00000000000000e1", "w00000000000000e2"
+	h, credH, visitH := open(winH, "cc-h")
+	z, _, _ := open(winZ, "cc-z")
+	if credH == "" || visitH <= 0 {
+		t.Fatalf("H 의 창 증표 %q · 방문 %d", credH, visitH)
+	}
+	if w := e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": "hz", "title": "hz", "body": "b"}, dev); w.Code != http.StatusCreated {
+		t.Fatalf("항목: %d %s", w.Code, w.Body.String())
+	}
+	if w := e.write(http.MethodPost, "/api/v1/items/hz/claim", map[string]any{"project": testProject, "session_id": h, "session_cc": "cc-h"}, dev); w.Code != http.StatusOK {
+		t.Fatalf("H 선점 %d %s", w.Code, w.Body.String())
+	}
+	body := map[string]any{"project": testProject, "session_id": z, "session_cc": "cc-z"}
+	key := withKey("claim:hz")
+	first := e.do(http.MethodPost, "/api/v1/items/hz/claim", body, key, dev)
+	m1, _ := errorOf(t, first)["message"].(string)
+	if first.Code != http.StatusConflict || errorOf(t, first)["code"] != "claim_held" || !strings.Contains(m1, judge.EndLine(judge.EndView{How: judge.EndNone})) {
+		t.Fatalf("첫 claim = %d %s", first.Code, first.Body.String())
+	}
+	// H 의 종료 훅이 끝을 알린 뒤 같은 키의 재시도는 새 끝 줄을 싣는다(옛 「끝 보고 없음」을 재생하지 않는다).
+	if w := e.write(http.MethodPost, "/api/v1/conversations/ended", map[string]any{"session_cc": "cc-h", "window": winH, "window_cred": credH,
+		"visit": visitH, "how": judge.EndSessionEnd}, dev); w.Code != http.StatusOK {
+		t.Fatalf("H 의 끝 보고 %d %s", w.Code, w.Body.String())
+	}
+	second := e.do(http.MethodPost, "/api/v1/items/hz/claim", body, key, dev)
+	m2, _ := errorOf(t, second)["message"].(string)
+	if second.Code != http.StatusConflict || !strings.Contains(m2, "끝났다고 보고됐다(SessionEnd)") || strings.Contains(m2, "끝 보고 없음") {
+		t.Fatalf("끝 관측이 바뀐 뒤 같은 키 = %d %s - 옛 거절을 재생했다", second.Code, second.Body.String())
+	}
+	// H 가 놓은 뒤 같은 키의 재시도는 선점이 선다(옛 409 를 재생하지 않는다). 그 성공은 같은 키로 그대로 재생된다.
+	if w := e.write(http.MethodPost, "/api/v1/claims/leave", map[string]any{"project": testProject, "session_id": h, "session_cc": "cc-h",
+		"item_id": "hz", "reason": "r"}, dev); w.Code != http.StatusOK {
+		t.Fatalf("H 놓기 %d %s", w.Code, w.Body.String())
+	}
+	third := e.do(http.MethodPost, "/api/v1/items/hz/claim", body, key, dev)
+	if third.Code != http.StatusOK {
+		t.Fatalf("쥔 쪽이 놓은 뒤 같은 키 = %d %s - 옛 거절을 재생했다", third.Code, third.Body.String())
+	}
+	if again := e.do(http.MethodPost, "/api/v1/items/hz/claim", body, key, dev); again.Code != http.StatusOK || again.Body.String() != third.Body.String() {
+		t.Fatalf("성공의 같은 키 재생 = %d %s", again.Code, again.Body.String())
+	}
+	if n := e.rawCell("SELECT count(*) FROM event WHERE kind = 'item.claim' AND payload::jsonb->>'item' = 'hz' AND payload::jsonb->>'tx' = 'committed'"); n != "2" {
+		t.Fatalf("커밋된 선점 사건 %s 행 - H 하나 · Z 하나여야 한다(성공 재생은 다시 쓰지 않는다)", n)
+	}
+	// 다른 거절 코드는 그대로 남아 재생된다: 없는 항목의 선점 거절을 같은 키로 다시 보내면 그 항목을 만든 뒤에도 첫 응답이다.
+	missKey := withKey("claim:later")
+	miss := e.do(http.MethodPost, "/api/v1/items/later/claim", body, missKey, dev)
+	if miss.Code < 400 || miss.Code >= 500 {
+		t.Fatalf("없는 항목 선점 = %d %s", miss.Code, miss.Body.String())
+	}
+	if w := e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": "later", "title": "l", "body": "b"}, dev); w.Code != http.StatusCreated {
+		t.Fatalf("항목 later: %d %s", w.Code, w.Body.String())
+	}
+	if w := e.do(http.MethodPost, "/api/v1/items/later/claim", body, missKey, dev); w.Code != miss.Code || w.Body.String() != miss.Body.String() {
+		t.Fatalf("다른 거절의 같은 키 = %d %s, want 재생 %d %s", w.Code, w.Body.String(), miss.Code, miss.Body.String())
+	}
+}
+
+// 멱등 저장 판정: 남의 선점 거절(409 claim_held)과 넘겨받기 거절만 상태 409 에서 빠지고, 다른 409 코드 · 성공은 그대로 남는다.
+func TestKeepIdemResponseDropsOnlyHolderStateConflicts(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		code   string
+		keep   bool
+	}{
+		{http.StatusConflict, "claim_held", false}, {http.StatusConflict, "take_refused", false}, {http.StatusConflict, "nothing_to_take", false},
+		{http.StatusConflict, "claim_refused", true}, {http.StatusConflict, "item_closed", true}, {http.StatusConflict, "resource_held", true},
+		{http.StatusConflict, "", true}, {http.StatusOK, "", true}, {http.StatusBadRequest, "claim_held", true},
+	} {
+		if got := KeepIdemResponse(replayAsIs, c.status, c.code); got != c.keep {
+			t.Errorf("KeepIdemResponse(%d, %q) = %v, want %v", c.status, c.code, got, c.keep)
+		}
+	}
+}

@@ -340,6 +340,9 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 //     본문으로 키를 고정한다)가 옛 404 · 409 를 재생한다. 어느 라우트의 것이든 같은 판정 표의 코드다.
 //   - 기기 API 의 쓰기 둘(replayDeviceAPI - 세션 목록 PUT · 시도 결과 보고): 어느 응답도 안 남긴다 - 멱등은 업무가 정본이고(같은 번호 ·
 //     같은 본문, 같은 임대 · 같은 끝값 → unchanged), 남긴 응답을 재생하면 철회 · 점유 바뀜 뒤에도 옛 성공이 나간다.
+//   - 남의 선점 거절(409 claim_held - 어느 라우트의 것이든): 안 남긴다 - 아무것도 쓰지 않은 거절이고, 응답 글이 그 순간의 쥔 쪽 · 쥔 대화의
+//     끝 관측 · 넘겨받기 한 줄(Takeable)을 싣는다. 남기면 같은 키의 재시도가 낡은 끝 줄 · 처방 · 쥔 세션을 재생하고, 쥔 쪽이 놓은 뒤에도 옛
+//     거절이 나간다. 넘겨받기 거절과 같은 뜻이다 - 같은 키의 재시도는 매번 새로 판정한다.
 //   - 그 밖(2xx · 다른 4xx): 남긴다.
 //
 // code 는 오류 응답 본문의 code 다(RecordedErrorCode, 오류 본문이 아니면 빈 글).
@@ -355,11 +358,14 @@ func KeepIdemResponse(rule replayRule, status int, code string) bool {
 		return false
 	case status == http.StatusConflict && slices.Contains(service.HandoffCurrentCodes, code):
 		return false // 넘겨받은 물은 세션 · 세대의 409 는 지금 상태를 싣는다 - 되넘기면 같은 요청이 선다(다시 태우기는 인계한다)
-	case status == http.StatusConflict && slices.Contains(service.TakeRefusalCodes, code):
-		return false // 넘겨받기 거절은 창 · 방문 · 선점 상태에 기댄다 - 상태가 바뀌면 같은 키의 같은 요청이 선다(재생하면 옛 거절이 나간다)
+	case status == http.StatusConflict && (code == codeClaimHeld || slices.Contains(service.TakeRefusalCodes, code)):
+		return false // 남의 선점 · 넘겨받기 거절은 선점 · 창 · 방문 상태에 기댄다 - 상태가 바뀌면 같은 키의 같은 요청이 선다(재생하면 옛 거절이 나간다)
 	}
 	return true
 }
+
+// codeClaimHeld 는 남의 선점 거절(store.ClaimHeldError)의 409 코드다 - 분류(classify)와 멱등 저장 판정(KeepIdemResponse)이 이 하나를 쓴다.
+const codeClaimHeld = "claim_held"
 
 // notReadyCodes 는 「아직 준비 안 됨」 거절의 코드다 - 원장이 그 쓰기를 받을 준비(첫 관리자 · 켜진 담당자 계정)가 되면 같은 요청이 선다.
 var notReadyCodes = map[string]bool{

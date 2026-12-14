@@ -131,6 +131,14 @@ var catalog = [][2]string{
 	{"넘겨받기 거절({w})", "take-over refused ({1})"},
 	{"그 대화에 묻는다", "ask that conversation"},
 	{". 아니면 A human reclaim", ". Otherwise, a human reclaim"}, // 회수 줄(위 judge.ReclaimLine 규칙)이 먼저 옮겨진 뒤의 이음새
+	// 넘겨받기 거절 · 남의 선점 거절(claim_held)의 409 message 머리(service.TakeRefusedError.reason · store.ClaimHeldError.Message) - 뒤 글(사유 ·
+	// 쥔 카드 워크트리 · 끝 관측 한 줄)은 {$} 로 넘기고 각 규칙이 옮긴다. 머리가 없으면 줄 전체가 원문으로 되돌아가 끝 관측 줄의 영어가 효력이 없다.
+	{"항목 {w} 넘겨받기 거절: {$}", "item {1} take-over refused: {2}"},
+	{"항목 {w} 는 세션 {w} 가 쥐고 있다({}부터). {$}", "item {1} is held by session {2} (since {3}). {4}"},
+	{"세션 {w} 가 이미 선점하고 있다", "session {1} already holds it"},
+	{"같은 대화의 다른 카드 {w} 가 쥔 선점이다 — pick 재개는 카드마다다: 그 카드에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다",
+		"a claim held by {1}, another card of the same conversation — pick resumes per card: continue on that card, or close it from this card with finish · leave"},
+	{"쥔 카드의 워크트리: {}.", "the holding card's worktree: {1}."},
 	// 쥔 대화의 끝 관측 한 줄(judge.EndLine - 보드 카드 · 선점 거절 · 넘겨받기 거절). 시각이 든 꼴을 먼저 옮긴다.
 	{"쥔 대화는 {}에 끝났다고 보고됐다(SessionEnd) · 선점은 그대로다", "the holding conversation was reported ended at {1} (SessionEnd) · the claim stays"},
 	{"쥔 대화는 {}에 끝났다고 보고됐다(프로세스 사라짐) · 선점은 그대로다", "the holding conversation was reported ended at {1} (process gone) · the claim stays"},
@@ -139,7 +147,7 @@ var catalog = [][2]string{
 	{"쥔 대화는 끝났다고 보고됐다(프로세스 사라짐) · 선점은 그대로다", "the holding conversation was reported ended (process gone) · the claim stays"},
 	{"쥔 대화는 그 창을 떠났다(같은 창에 다음 대화) · 선점은 그대로다", "the holding conversation left its window (a next conversation in the same window) · the claim stays"},
 	{"쥔 대화의 끝 보고 없음", "no end report for the holding conversation"},
-	{"쥔 대화의 창 기록이 없어 끝을 알 수 없다", "the holding conversation has no window record, so its end cannot be known"},
+	{"쥔 대화의 창 기록이 없거나 창을 증명 못 해 끝을 알 수 없다", "the holding conversation has no window record or could not prove its window, so its end cannot be known"},
 	{"쥔 대화의 끝 관측을 못 읽었다", "could not read the holding conversation's end observation"},
 	// 넘겨받기(pick --take)의 클라이언트 줄 - 성공의 넘겨받은 카드(mcpsrv.renderTakenFrom · 서버의 성공 사유), 보내기 전의 거절(cmd/fd 의
 	// takeNoProof · takeRouteFailure · judge.TakeOneItem), 처방(judge.ReclaimLine). 긴 꼴(칸이 많은 것)을 먼저 옮긴다.
@@ -1553,7 +1561,7 @@ var jsCatalog = [][2]string{
 	{`"쥔 대화는 {at}에 그 창을 떠났다(같은 창에 다음 대화) · 선점은 그대로다"`, `"The holding conversation left its window {at} (a next conversation in the same window) · the claim stays"`},
 	{`"쥔 대화는 그 창을 떠났다(같은 창에 다음 대화) · 선점은 그대로다"`, `"The holding conversation left its window (a next conversation in the same window) · the claim stays"`},
 	{`"쥔 대화의 끝 보고 없음"`, `"No end report for the holding conversation"`},
-	{`"쥔 대화의 창 기록이 없어 끝을 알 수 없다"`, `"The holding conversation has no window record, so its end cannot be known"`},
+	{`"쥔 대화의 창 기록이 없거나 창을 증명 못 해 끝을 알 수 없다"`, `"The holding conversation has no window record or could not prove its window, so its end cannot be known"`},
 	{`"쥔 대화의 끝 관측을 못 읽었다"`, `"Could not read the holding conversation's end observation"`},
 	{`"프로세스 사라짐"`, `"process gone"`},
 	{`"주소 거르기:"`, `"Address filters:"`},

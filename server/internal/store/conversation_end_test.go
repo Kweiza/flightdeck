@@ -114,7 +114,7 @@ func TestReportEndMarksTheProvenVisit(t *testing.T) {
 		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM session WHERE machine_id = 'm-a' AND cc_session_id = 'cc-h'`).Scan(&id); err != nil {
 			return err
 		}
-		seen, err = tx.HolderEndSeen(id, func(judge.OwnerCard) bool { return true })
+		seen, err = tx.HolderEndSeen(id, func(judge.OwnerCard) (bool, error) { return true, nil })
 		return err
 	}); err != nil {
 		t.Fatal(err)
