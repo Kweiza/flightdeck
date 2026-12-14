@@ -461,13 +461,18 @@ func (c *Client) sendWith(ctx context.Context, hc *http.Client, method, path str
 // 판단은 파생 불가한 유일한 자산이고 추가 전용이라, 삼켜진 노트는 영영 안 보인다.
 // 그리고 판별할 방법이 하나도 없다: 응답 문구도 판단 id 도 첫 호출과 글자 그대로 같다.
 func (c *Client) do(ctx context.Context, method, path string, body any, idem string) ([]byte, bool, error) {
-	raw, replayed, _, err := c.doH(ctx, method, path, body, idem)
+	return c.doWith(ctx, method, path, body, idem, nil)
+}
+
+// doWith 는 do 에 이 요청에만 더할 머리 hdr 을 실은 것이다(open 의 hdr - 정산 자식의 보낸 대화 머리 api.ReporterCCHeader).
+func (c *Client) doWith(ctx context.Context, method, path string, body any, idem string, hdr http.Header) ([]byte, bool, error) {
+	raw, replayed, _, err := c.doH(ctx, method, path, body, idem, hdr)
 	return raw, replayed, err
 }
 
-// doH 는 do 에 응답 머리를 더해 낸다(쓰기의 첨부 참조 결과 머리 - Write).
-func (c *Client) doH(ctx context.Context, method, path string, body any, idem string) ([]byte, bool, http.Header, error) {
-	resp, err := c.open(ctx, method, path, body, idem, nil)
+// doH 는 do 에 응답 머리를 더해 낸다(쓰기의 첨부 참조 결과 머리 - Write). hdr 은 이 요청에만 더할 머리다(없으면 nil).
+func (c *Client) doH(ctx context.Context, method, path string, body any, idem string, hdr http.Header) ([]byte, bool, http.Header, error) {
+	resp, err := c.open(ctx, method, path, body, idem, hdr)
 	if err != nil {
 		return nil, false, nil, err
 	}
@@ -612,7 +617,7 @@ func (c *Client) post(ctx context.Context, cmd, path string, body any, pw *prepa
 	}
 
 	c.lastSent = buf
-	raw, replayed, hdr, err := c.doH(ctx, http.MethodPost, path, json.RawMessage(buf), key)
+	raw, replayed, hdr, err := c.doH(ctx, http.MethodPost, path, json.RawMessage(buf), key, nil)
 	if pw != nil && err == nil {
 		pw.refs = hdr.Get(api.HeaderAttachmentRefs)
 	}

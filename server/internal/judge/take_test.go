@@ -1,6 +1,9 @@
 package judge
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // 넘겨받기 자격(TakeVerdict)의 표 시험이다. 기준 사실(ok)에서 줄 하나씩만 어긋나게 해 그 줄의 사유가 나오는지 잰다 - 한 겹씩 빠진 변이가
 // 각자 빨강이 되게.
@@ -74,6 +77,17 @@ func TestWindowIDShape(t *testing.T) {
 		"w00000000000000a": false, "w00000000000000aaa": false, "x00000000000000aa": false} {
 		if WindowIDShape.MatchString(v) != want {
 			t.Errorf("WindowIDShape(%q) = %v", v, !want)
+		}
+	}
+}
+
+// stale_visit 의 처방은 「다시 불러라」로 끝나지 않는다: 이 창의 증표 파일이 지금 방문을 끝내 못 받았으면 다시 불러도 같은 번호라 또
+// stale_visit 다 - 그때의 길(이 대화를 다시 띄워 지금 방문을 받기 · 사람 회수)을 함께 말한다.
+func TestStaleVisitGuidanceNamesTheWayOutWhenItRepeats(t *testing.T) {
+	_, g := TakeRefusal(TakeStaleVisit, "p", "t1")
+	for _, want := range []string{"다시 불러라", "거듭 나면", "다시 띄워", ReclaimLine("p", "t1")} {
+		if !strings.Contains(g, want) {
+			t.Errorf("stale_visit 처방에 %q 가 없다: %s", want, g)
 		}
 	}
 }

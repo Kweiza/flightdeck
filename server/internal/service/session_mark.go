@@ -65,6 +65,9 @@ type SessionMarkInput struct {
 	Head         string
 	Why          string
 	Verdict, Via string
+	// Reporter 는 이 표지를 보낸 실행의 대화다(요청 머리 api.ReporterCCHeader - 비면 모름). CC 와 같을 때만 떠난 뒤 쓰기로 센다
+	// (noteReportedWrite - 기기 훑기가 끝난 대화의 표지를 대신 올린 것은 안 센다).
+	Reporter string
 }
 
 // markWhy 는 미확인 까닭 코드의 꼴이다(cmd/fd 의 unlinked* 코드 - 서버는 꼴만 잰다).
@@ -122,7 +125,8 @@ func checkSessionMark(in SessionMarkInput) error {
 }
 
 // RecordSessionMark 는 대화 표지 하나를 그 세션의 지금 대화에 남긴다. 순서: 관문(actOnSession - 인가가 첫 문장) → 꼴 → 한 Tx 에서 지금 주체
-// (RequireActor) · 세션 행을 다시 읽어 세션 몫 인가(sessionPermit) · cc 대조 → 사건 한 줄(insertEvent). 글은 answerQuote 로 다시 가리고 자른다(가린 뒤 빈 질문 · 미확인 글이어도 표지는 남긴다 - 있다는
+// (RequireActor) · 세션 행을 다시 읽어 세션 몫 인가(sessionPermit) · cc 대조 → 사건 한 줄(insertEvent) → 그 대화가 보낸 표지면 떠난 뒤
+// 쓰기 표시(noteReportedWrite). 글은 answerQuote 로 다시 가리고 자른다(가린 뒤 빈 질문 · 미확인 글이어도 표지는 남긴다 - 있다는
 // 사실이 화면의 몫이다).
 func (s *Service) RecordSessionMark(ctx context.Context, sessionID string, in SessionMarkInput) error {
 	if err := s.actOnSession(ctx, sessionID, "mark"); err != nil {
@@ -156,7 +160,12 @@ func (s *Service) RecordSessionMark(ctx context.Context, sessionID string, in Se
 				Reason:   "표지의 대화가 이 세션 행의 지금 대화가 아니다",
 				Guidance: "그 대화는 이 세션 행을 떠났다(/clear · 다른 대화로 다시 엶) - 옛 대화의 표지는 올리지 않는다."}
 		}
-		return t.RecordSessionMark(sess.Project, sessionID, store.SessionMark{Kind: markEventKind[in.Kind], CC: in.CC, Seq: in.Seq,
-			Shape: in.Shape, Head: head, Why: in.Why, Verdict: in.Verdict, Via: in.Via}, s.now())
+		at := s.now()
+		if err := t.RecordSessionMark(sess.Project, sessionID, store.SessionMark{Kind: markEventKind[in.Kind], CC: in.CC, Seq: in.Seq,
+			Shape: in.Shape, Head: head, Why: in.Why, Verdict: in.Verdict, Via: in.Via}, at); err != nil {
+			return err
+		}
+		// 대화를 증명한 쓰기는 그 대화가 보낸 것일 때 떠난 뒤 신호로도 센다(전달 보고 · 채팅 답과 같은 기준 - noteReportedWrite).
+		return noteReportedWrite(t, sessionID, in.CC, in.Reporter, at)
 	})
 }

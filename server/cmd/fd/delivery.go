@@ -416,7 +416,7 @@ const (
 // 실은 실행과 서버 · 토큰 지문이 같아야 보내므로(reportDelivery) 주체 · 본문이 같은 요청이다. 라우트가 없다는 404(no_route · 코드 없는
 // 평문 404 - 그 줄이 없다는 것이 아니다)는 결과 모름이고, 능력 표지 캐시를 버리고 이번 실행의 전달 보고를 끈다(dropDeliveryCaps).
 func (s *settler) postDelivery(ctx context.Context, id, what, key string, body deliveryReport) (*service.DeliveryResult, int) {
-	raw, _, err := s.a.cli.do(ctx, http.MethodPost, "/api/v1/deliveries/"+urlPath(id)+"/"+what, body, key)
+	raw, _, err := s.a.cli.doWith(ctx, http.MethodPost, "/api/v1/deliveries/"+urlPath(id)+"/"+what, body, key, s.reporter())
 	if err == nil {
 		var res service.DeliveryResult
 		if json.Unmarshal(raw, &res) != nil {

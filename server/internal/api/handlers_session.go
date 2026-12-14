@@ -10,6 +10,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 세션 표면 — D 계층(파생).
@@ -48,6 +49,22 @@ type openSessionRequest struct {
 // ClientTimeoutHeader 는 클라이언트가 이 요청에 건 HTTP 기한(밀리초 정수)을 싣는 요청 머리다. fd CLI 가 모든 요청에 싣고, 서버는
 // 세션 열기의 부가 표시(배너 갈래) 하위 기한에만 쓴다(ParseClientTimeout) - 본 응답이 클라이언트 기한 안에 돌아가게.
 const ClientTimeoutHeader = "FD-Client-Timeout-Ms"
+
+// ReporterCCHeader 는 이 요청을 보낸 실행의 대화(cc)를 싣는 요청 머리다. fd 정산 자식이 전달 보고 · 채팅 답 · 대화 표지에 싣는다(그 자식을
+// 띄운 훅 입력의 cc - 대화 없는 기기 훑기는 안 싣는다). 서버는 그것이 쓰기의 대화와 같을 때만 그 쓰기를 떠난 뒤 쓰기로 센다
+// (service.reportedBySelf). 본문이 아니라 머리인 까닭: 같은 기록을 다른 실행(그 대화의 자식 · 기기 훑기)이 같은 멱등 키 · 같은 본문 바이트로
+// 다시 보낸다 - 멱등 지문은 본문을 덮으므로 본문에 실으면 다른 실행의 재시도가 idempotency_conflict 가 되거나, 처음 실행의 대화를 그대로
+// 실어 거짓으로 센다. 재생은 쓰기를 다시 하지 않으므로 머리가 달라도 셈은 처음 처리 하나다.
+const ReporterCCHeader = "Fd-Reporter-Cc"
+
+// reporterCC 는 요청의 ReporterCCHeader 값이다. 세션 행 cc 상한을 넘으면 빈 글이다(모름 - 세지 않는 쪽). 꼴은 따로 재지 않는다 - 쓰는
+// 자리는 쓰기의 대화(검증된 cc)와 글자 그대로 같은가만 본다(공백 · 다른 꼴은 같지 않아 안 센다).
+func reporterCC(r *http.Request) string {
+	if v := r.Header.Get(ReporterCCHeader); len(v) <= store.SessionCCMaxBytes {
+		return v
+	}
+	return ""
+}
 
 // clientTimeoutMax 는 ClientTimeoutHeader 로 받는 값의 상한이다. 넘으면 꼴이 틀린 값으로 친다.
 const clientTimeoutMax = time.Hour
@@ -328,7 +345,7 @@ func (s *server) serveMark(w http.ResponseWriter, r *http.Request, id string, re
 	}
 	m := req.Mark
 	err := s.svc.RecordSessionMark(r.Context(), id, service.SessionMarkInput{Kind: req.Kind, CC: m.CC, Seq: m.Seq, Shape: m.Shape, Head: m.Text,
-		Why: m.Why, Verdict: m.Verdict, Via: m.Basis})
+		Why: m.Why, Verdict: m.Verdict, Via: m.Basis, Reporter: reporterCC(r)})
 	if err != nil {
 		s.fail(w, r, err)
 		return

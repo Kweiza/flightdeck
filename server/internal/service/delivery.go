@@ -27,6 +27,9 @@ import (
 //   - ID: 전달 줄 id(수령 표지 #d<id> 의 값). Session · SessionCC: 보고하는 대화. Receipt: 수령 근거(received 만 - transcript · action).
 type DeliveryInput struct {
 	ID, Session, SessionCC, Receipt string
+	// Reporter 는 이 보고를 보낸 실행의 대화다(요청 머리 api.ReporterCCHeader - 비면 모름). SessionCC 와 같을 때만 떠난 뒤 쓰기로 센다
+	// (noteReportedWrite - 기기 훑기가 떠난 대화의 몫을 대신 보낸 것은 안 센다).
+	Reporter string
 	// Idem 은 이 보고의 멱등 몫이다(api 가 미들웨어에서 받은 키 · 지문 - 비면 기록을 안 읽고 안 쓴다).
 	Idem TxIdem
 }
@@ -93,9 +96,9 @@ func (s *Service) DeliveryEmitted(ctx context.Context, in DeliveryInput) (TxOutc
 				if err := t.SetDeliveryEmitted(d.ID, s.now()); err != nil {
 					return err
 				}
-				// 대화를 증명한 쓰기는 그 대화의 떠난 뒤 신호로도 센다(넘겨받기의 holder_signaled 재료 - store.Tx.NoteWriteAfterLeave). 바뀐
+				// 대화를 증명한 쓰기는 그 대화가 보낸 것일 때 떠난 뒤 신호로도 센다(넘겨받기의 holder_signaled 재료 - noteReportedWrite). 바뀐
 				// 것이 있을 때만 - 재생(replayTxIdem) · 끝난 줄의 되풀이는 안 센다.
-				if err := t.NoteWriteAfterLeave(in.Session, in.SessionCC, s.now()); err != nil {
+				if err := noteReportedWrite(t, in.Session, in.SessionCC, in.Reporter, s.now()); err != nil {
 					return err
 				}
 			}
@@ -165,8 +168,8 @@ func (s *Service) deliveryReceiveTx(t *store.Tx, p auth.Principal, in DeliveryIn
 	if err := t.SetDeliveryReceived(d.ID, step.Next, in.Receipt, now); err != nil {
 		return err
 	}
-	// 대화를 증명한 쓰기는 그 대화의 떠난 뒤 신호로도 센다(store.Tx.NoteWriteAfterLeave) - 바뀐 것이 있을 때만(위 Unchanged 갈래는 안 온다).
-	if err := t.NoteWriteAfterLeave(in.Session, in.SessionCC, now); err != nil {
+	// 대화를 증명한 쓰기는 그 대화가 보낸 것일 때 떠난 뒤 신호로도 센다(noteReportedWrite) - 바뀐 것이 있을 때만(위 Unchanged 갈래는 안 온다).
+	if err := noteReportedWrite(t, in.Session, in.SessionCC, in.Reporter, now); err != nil {
 		return err
 	}
 	if s.deliveryCloseGap != nil {

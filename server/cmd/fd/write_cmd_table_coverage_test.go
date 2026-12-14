@@ -334,8 +334,8 @@ func extractCmdFacts(t *testing.T) cmdFacts {
 			for _, v := range resolve(ac.call.Args[1], ac.enc, 0) {
 				facts.write[v] = append(facts.write[v], cmdSite{cmd: v, file: filepath.Base(pos.Filename), line: pos.Line})
 			}
-		case "do":
-			// I-4: a.cli.do 로 직접 나가는 서버 변경 호출이다. JudgeOffline·
+		case "do", "doWith":
+			// I-4: a.cli.do(· 머리를 더한 doWith)로 직접 나가는 서버 변경 호출이다. JudgeOffline·
 			// IdempotencyStable 은 Client.Write 의 cmd 인자만 보므로 이 호출은 두 표에
 			// **구조적으로** 안 잡힌다 — 정책 없이 산다는 뜻이다. 키를 감싸는 함수
 			// 이름으로 삼는다(cmdFacts.cliDo 주석 참고).

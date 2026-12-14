@@ -1058,6 +1058,10 @@ func TestAskToolKeepsAnAnswerThroughALongOutage(t *testing.T) {
 		if len(acts) != 1 || acts[0]["choice"] != "느린 길" || acts[0]["session"] != rigSession(chatCC) {
 			t.Fatalf("훑기가 답을 적어 둔 세션 행으로 안 이었다: %+v", acts)
 		}
+		// 대화 없는 훑기(SessionStart --sweep)는 보낸 실행의 대화를 안 싣는다 - 서버는 떠난 뒤 쓰기로 안 센다.
+		if got := r.last(http.MethodPost, "/act").reporter; got != "" {
+			t.Fatalf("대화 없는 훑기의 /act 가 보낸 대화 %q 를 실었다", got)
+		}
 		if n := r.count(http.MethodPost, "/sessions"); n != 1 {
 			t.Fatalf("세션 열기가 %d번이다 - 훑기는 세션을 새로 열지 않는다", n)
 		}

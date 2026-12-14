@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -117,6 +118,17 @@ type settler struct {
 	endpoint string
 	own      string
 	now      func() time.Time
+}
+
+// reporter 는 정산 자식의 원장 쓰기(채팅 답 postAct · 전달 보고 postDelivery · 대화 표지 postMark)에 더할 머리다: 이 자식을 띄운 대화(own)가
+// 있으면 보낸 실행의 대화(api.ReporterCCHeader)를 싣는다. 서버는 그것이 쓰기의 대화와 같을 때만 떠난 뒤 쓰기로 센다 - 기기 훑기가 떠난
+// 대화의 밀린 몫을 대신 보낸 것은 세지 않는다(그 대화가 아직 살아 있다는 증거가 아니다). 대화 없는 훑기(SessionStart --sweep)는 안 싣는다.
+// 본문 · 멱등 키는 건드리지 않는다 - 같은 기록의 재시도는 어느 실행이 보내도 같은 바이트다.
+func (s *settler) reporter() http.Header {
+	if s.own == "" {
+		return nil
+	}
+	return http.Header{api.ReporterCCHeader: {s.own}}
 }
 
 // settleSpawn 은 UPS 가 정산 자식을 띄우는 자리다(운영은 spawnDetached - 시험 바이너리는 TestMain 이 막고 시험마다 바꾼다).
@@ -629,7 +641,7 @@ func (s *settler) actBodyOf(ctx context.Context, card service.AskCard, act chatA
 // postAct 는 대상 하나의 사람 동작 본문(처음 지은 값 그대로)을 보낸다. status 0 은 결과 모름(미도달 · 응답을 못 읽음 · 같은 키의
 // 다른 본문으로 읽힌 idempotency_conflict - 써졌는지 모른다, 다시 읽는다)이다.
 func (s *settler) postAct(ctx context.Context, item string, body actReq, key string, r *settledTarget) int {
-	raw, _, err := s.a.cli.do(ctx, http.MethodPost, "/api/v1/items/"+urlPath(item)+"/act", body, key)
+	raw, _, err := s.a.cli.doWith(ctx, http.MethodPost, "/api/v1/items/"+urlPath(item)+"/act", body, key, s.reporter())
 	if err == nil {
 		var res service.HumanActResult
 		if json.Unmarshal(raw, &res) != nil {

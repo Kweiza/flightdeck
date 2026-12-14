@@ -782,8 +782,14 @@ func (s *Service) beat(ctx context.Context, sessionID, cc string, kind model.Sig
 			"rejected": len(rejected), "outside": len(outside),
 			"dropped_paths": droppedPaths,
 		})
-		if err := t.BeatAs(sessionID, cc, kind, now); err != nil {
+		unknown, err := t.BeatAs(sessionID, cc, kind, now)
+		if err != nil {
 			return err
+		}
+		if unknown {
+			// 그 카드의 기기가 모르는 대화다 - 신호 행만 적었다(store.Tx.BeatAs 의 ★). 값은 기기 신고값이라 길이만 잘라 남긴다.
+			s.log.WarnContext(ctx, "신호가 댄 대화를 이 기기가 모른다 - 대화 쪽 기록을 건너뛰었다",
+				"session_id", clip(sessionID, 64), "cc", clip(cc, 64))
 		}
 		if head != nil {
 			if h := answerQuote(head.Head); h != "" {

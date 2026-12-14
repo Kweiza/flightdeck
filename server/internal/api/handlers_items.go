@@ -784,6 +784,7 @@ func (s *server) handleHumanAct(w http.ResponseWriter, r *http.Request) {
 func (s *server) serveHumanAct(w http.ResponseWriter, r *http.Request, in service.HumanActInput) {
 	key, fp := idemTxCallOf(r.Context())
 	in.Idem = service.TxIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max}
+	in.Reporter = reporterCC(r) // 보낸 실행의 대화(채팅 답의 떠난 뒤 쓰기 셈 - ReporterCCHeader). 화면 쓰기(/ui/act)는 안 싣는다
 	out, err := s.svc.HumanAct(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)

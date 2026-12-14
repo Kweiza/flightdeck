@@ -61,6 +61,9 @@ type HumanActInput struct {
 	AskHash            string
 	Candidate          string
 	TakeQueue          bool
+	// Reporter 는 이 채팅 답을 보낸 실행의 대화다(요청 머리 api.ReporterCCHeader - 비면 모름). SessionCC 와 같을 때만 떠난 뒤 쓰기로 센다
+	// (noteReportedWrite - 기기 훑기가 떠난 대화의 밀린 답을 대신 보낸 것은 안 센다).
+	Reporter string
 
 	// Idem 은 이 동작의 멱등 몫이다(api 가 미들웨어에서 받은 키 · 지문 - 카드 부모와 같은 업무 트랜잭션 멱등). 키가 비면(서버 안 호출)
 	// 기록을 안 읽고 안 쓴다.
@@ -748,13 +751,13 @@ func (s *Service) humanAnswerTx(t *store.Tx, in HumanActInput, az humanActAuthz,
 		quote = answerQuote(in.Quote)
 	}
 	at := an.Now
-	// wrote 는 채팅 답이 실제로 원장에 무언가 적은 뒤 부른다 - 대화를 증명한 쓰기는 그 대화의 떠난 뒤 신호로도 센다(넘겨받기의 holder_signaled
-	// 재료 - store.Tx.NoteWriteAfterLeave). 보드 답(세션 없음)과 아무것도 안 적은 같은 답은 안 센다.
+	// wrote 는 채팅 답이 실제로 원장에 무언가 적은 뒤 부른다 - 대화를 증명한 쓰기는 그 대화가 보낸 것일 때 떠난 뒤 신호로도 센다(넘겨받기의
+	// holder_signaled 재료 - noteReportedWrite). 보드 답(세션 없음)과 아무것도 안 적은 같은 답은 안 센다.
 	wrote := func() error {
 		if !in.chat() {
 			return nil
 		}
-		return t.NoteWriteAfterLeave(in.Session, in.SessionCC, at)
+		return noteReportedWrite(t, in.Session, in.SessionCC, in.Reporter, at)
 	}
 	switch verdict {
 	case verdictSame, verdictOutran, verdictConflict:

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 )
@@ -33,6 +34,7 @@ var chatOptions = []string{"A안: 빠른 길로 간다", "B안: 느린 길로 �
 type rigReq struct {
 	method, path, key string
 	body              []byte
+	reporter          string // 보낸 실행의 대화 머리(api.ReporterCCHeader)
 }
 
 type chatRig struct {
@@ -168,7 +170,7 @@ func (r *chatRig) setOpen(open string) {
 func (r *chatRig) serve(w http.ResponseWriter, q *http.Request) {
 	body, _ := io.ReadAll(q.Body)
 	r.mu.Lock()
-	r.reqs = append(r.reqs, rigReq{q.Method, q.URL.Path, q.Header.Get("Idempotency-Key"), body})
+	r.reqs = append(r.reqs, rigReq{q.Method, q.URL.Path, q.Header.Get("Idempotency-Key"), body, q.Header.Get(api.ReporterCCHeader)})
 	forCC := r.forCC
 	if forCC == "" {
 		forCC = "ok"
@@ -636,6 +638,10 @@ func TestSettleChildActsOnceForExact(t *testing.T) {
 		body["expected_turn"] != 11.0 || body["expect_mark"] != 20.0 || body["expected_rev"] != 4.0 || body["opts_hash"] != judge.OptsHash(chatOptions) ||
 		body["ask_hash"] != "ah-q1" || body["session"] != "S1" || body["session_cc"] != chatCC || body["seq"].(float64) <= 0 || !strings.HasPrefix(act.key, "fd-chat-") {
 		t.Fatalf("/act 본문 = %s (키 %q)", act.body, act.key)
+	}
+	// 그 대화의 자식이 보낸 쓰기는 보낸 실행의 대화로 그 대화를 싣는다(서버가 떠난 뒤 쓰기로 세는 조건 - 본문 · 키와 따로 머리로).
+	if act.reporter != chatCC || r.last("POST", "/emitted").reporter != chatCC {
+		t.Fatalf("그 대화 자식의 /act · 출력 시도 보낸 대화 = %q · %q, want %q", act.reporter, r.last("POST", "/emitted").reporter, chatCC)
 	}
 	if n := r.count("POST", "/emitted"); n != 1 {
 		t.Fatalf("출력 시도 보고 %d 번", n)

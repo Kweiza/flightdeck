@@ -199,6 +199,9 @@ func (s *server) checkSessionCC(w http.ResponseWriter, r *http.Request, sessionI
 	case strings.TrimSpace(cc) != cc || strings.TrimSpace(cc) == "":
 		s.writeError(w, r, badRequest("bad_session_cc", "session_cc 는 앞뒤 공백 없는 값이다",
 			"요청을 만들 때 본 세션 행의 cc 를 그대로 싣는다. 밝히지 않으려면 칸을 빼라."))
+	case len(cc) > store.SessionCCMaxBytes: // 세션 행 cc 의 상한 - 넘는 값은 어느 대화도 아니다(신호의 대화 관측 · 방문 칸에 끝없이 긴 열쇠를 안 쓴다)
+		s.writeError(w, r, badRequest("bad_session_cc", "session_cc 가 "+strconv.Itoa(store.SessionCCMaxBytes)+" 바이트를 넘는다",
+			"요청을 만들 때 본 세션 행의 cc 를 그대로 싣는다."))
 	case sessionID == "":
 		s.writeError(w, r, badRequest("bad_session_cc", "session_cc 는 session_id 와 함께만 싣는다",
 			"대화는 세션 행의 것이다 - session_id 를 함께 싣거나 session_cc 를 빼라."))

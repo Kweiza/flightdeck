@@ -260,18 +260,24 @@ func visitRow(t *Tx, q, what string, args ...any) (*judge.Visit, error) {
 }
 
 // noteSignal 은 세션 카드 sessionID 로 대화가 낸 신호(prompt · tool · mcp)를 그 대화의 방문에 비춘다. 대화는 신호가 댄 cc(비면 카드 행의 지금
-// cc), 기계는 카드 행의 것이다. 둘을 한다:
-//   - 그 대화의 **열린** 방문(증명 안 된 방문 포함)에 활동 시각(active_at)을 적는다 - 정리(pruneWindows)가 마지막 띄움이 아니라 마지막
-//     활동(띄움 · 신호 중 늦은 것)으로 그 방문을 지우게. 계속 신호를 내는 대화의 다른 창 열린 방문(holder_open_elsewhere 의 증거)이 단순
-//     만료로 사라져 넘겨받기 자격이 되지 않는다. 쓰기는 활동 시각이 visitActiveStep 넘게 낡았을 때만이다(보통 신호는 아무것도 안 쓴다).
-//   - 그 대화의 최신 방문이 **닫혔으면** 새 순번을 그 방문의 last_signal_seq 에 적는다(떠난 뒤 신호 - noteAfterLeave). 최신 방문이 열렸거나
-//     방문이 없으면 순번은 안 쓴다 - 보통 신호는 카운터를 안 올린다.
+// cc), 기계는 카드 행의 것이다. 그 대화의 최신 방문(순번 최대 - 창 무관, 증명 안 된 방문 포함)이
+//   - **열렸으면**(대화가 제 마지막 창에 있다) 그 대화의 열린 방문 전부(증명 안 된 방문 포함)에 활동 시각(active_at)을 적는다 - 정리
+//     (pruneWindows)가 마지막 띄움이 아니라 마지막 활동으로 그 대화를 살아 있다고 보게. 다른 창에서 계속 일하며 신호를 내는 대화의 앞 창 열린
+//     방문(holder_open_elsewhere 의 증거)이 단순 만료로 사라져 넘겨받기 자격이 되지 않는다. 쓰기는 활동 시각이 visitActiveStep 넘게
+//     낡았을 때만이다(보통 신호는 아무것도 안 쓴다).
+//   - **닫혔으면**(대화가 제 마지막 창을 떠났다) 활동은 안 적고 새 순번을 그 방문의 last_signal_seq 에 적는다(떠난 뒤 신호 - markAfterLeave).
+//     방문이 없으면 아무것도 안 쓴다.
 //
 // Beat 와 같은 Tx 에서 부른다.
 //
-// ★ 최신 방문 하나만 본다. 다른 창에 더 앞의 방문이 아직 열려 있어도(그 창은 다른 대화를 안 받았다) 최신 방문이 닫혔으면 적는다 - 그 대화가
+// ★ 떠난 뒤 신호는 활동으로 안 적는다. 적으면 닫히지 않는 앞쪽 열린 방문(증명 안 된 띄움 · 끝난 터미널에 남은 방문)이 그 대화가 어딘가에서
 //
-//	이 창을 떠난 뒤에도 어딘가에서 살아 있다는 증거이고, 넘겨받기는 그것을 보고 거절해야 한다(안전 쪽).
+//	사는 동안 내내 새로 살아나 영영 정리되지 않는다. 떠난 대화의 살아 있음은 떠난 뒤 신호(holder_signaled)가 따로 잡으므로, 앞쪽 방문은
+//	대화가 마지막 창을 떠나기 전의 마지막 활동부터 30일로 늙는다(DESIGN 「창 증표와 방문」).
+//
+// ★ 떠난 뒤 신호는 최신 방문 하나만 본다. 다른 창에 더 앞의 방문이 아직 열려 있어도(그 창은 다른 대화를 안 받았다) 최신 방문이 닫혔으면
+//
+//	적는다 - 그 대화가 이 창을 떠난 뒤에도 어딘가에서 살아 있다는 증거이고, 넘겨받기는 그것을 보고 거절해야 한다(안전 쪽).
 //
 // ★ 늦은 비동기 훅 · /clear 를 넘어 살아 있는 옛 MCP 가 옛 대화로 낸 신호가 여기 잡힌다. 신호 요청이 다음 방문의 띄움보다 먼저 시작해도
 //
@@ -289,10 +295,14 @@ func (t *Tx) noteSignal(sessionID, cc string, at time.Time) error {
 	if conv.Machine == "" || conv.CC == "" {
 		return nil
 	}
-	if err := t.touchOpenVisits(conv.Machine, conv.CC, at); err != nil {
+	hv, err := t.latestVisit(conv.Machine, conv.CC)
+	if err != nil || hv == nil {
 		return err
 	}
-	return t.noteAfterLeave(conv.Machine, conv.CC, at)
+	if hv.Open() {
+		return t.touchOpenVisits(conv.Machine, conv.CC, at)
+	}
+	return t.markAfterLeave(conv.Machine, hv.Seq, at)
 }
 
 // visitActiveStep 은 열린 방문의 활동 시각(active_at)을 다시 적는 주기다. 그 칸이 이보다 최근이면 방문 행을 고치지 않는다(정리 기준이
@@ -307,7 +317,7 @@ const touchOpenVisitsSQL = `UPDATE conversation_visit SET active_at = ? WHERE ma
 // visitActivitySQL 은 방문 하나의 마지막 활동 시각이다(활동 시각이 없으면 진입 시각 - 띄움). 정리의 나이 기준 하나다.
 const visitActivitySQL = `COALESCE(active_at, entered_at)`
 
-// touchOpenVisits 는 기계 machine 의 대화 cc 가 낸 신호를 그 대화의 열린 방문 전부에 활동으로 적는다(noteSignal).
+// touchOpenVisits 는 기계 machine 의 대화 cc(최신 방문이 열린 대화)가 낸 신호를 그 대화의 열린 방문 전부에 활동으로 적는다(noteSignal).
 func (t *Tx) touchOpenVisits(machine, cc string, at time.Time) error {
 	at = atStamp(at)
 	if _, err := t.tx.ExecContext(t.ctx, touchOpenVisitsSQL, fmtTime(at), machine, cc, fmtTime(at.Add(-visitActiveStep))); err != nil {
@@ -319,7 +329,8 @@ func (t *Tx) touchOpenVisits(machine, cc string, at time.Time) error {
 // NoteWriteAfterLeave 는 카드 sessionID 로 대화 cc 가 밝히고 한 쓰기를 그 대화의 방문에 비춘다: 떠난 뒤 신호와 같은 칸(last_signal_seq)이다.
 // 대화를 밝힌 쓰기는 그 대화가 어딘가에서 살아 있다는 증거라, 그 대화가 이 창을 떠난 뒤의 쓰기면 넘겨받기는 holder_signaled 로 거절한다(안전
 // 쪽 - 신호만 세면 훅 신호를 안 내는 길의 살아 있는 대화를 놓친다). 부르는 자리는 대화를 밝히는 쓰기 전부다(pick · take · finish · leave ·
-// label · ack · 전달 보고 · 채팅 답 - TestWritesProvingConversationNoteAfterLeave 가 소스에서 찾아 맞댄다). 실제로 바뀐 것이 있을 때만
+// label · ack · 전달 보고 · 채팅 답 · 대화 표지 - TestWritesProvingConversationNoteAfterLeave 가 소스에서 찾아 맞댄다. 정산 자식이 보내는
+// 뒤의 셋은 보낸 실행이 그 대화일 때만 부른다 - service.noteReportedWrite). 실제로 바뀐 것이 있을 때만
 // 부르고(재생 · 아무것도 안 바꾼 되풀이는 안 부른다), 쓰기와 같은 Tx 라 쓰기가 되감기면 함께 사라진다.
 //
 // 대화는 카드 행의 기계 · 요청의 session_cc 다(카드 행의 지금 cc 가 아니다 - 쓴 대화를 센다). 단 CLI 가 FD_SESSION 하나로 카드를 가리키고
@@ -337,7 +348,8 @@ func (t *Tx) NoteWriteAfterLeave(sessionID, cc string, at time.Time) error {
 	return t.noteAfterLeave(conv.Machine, cc, at)
 }
 
-// noteAfterLeave 는 기계 machine 의 대화 cc 가 낸 신호 · 쓰기를 그 대화의 최신 방문에 비춘다(떠난 뒤 신호 - noteSignalAfterLeave 의 머리말).
+// noteAfterLeave 는 기계 machine 의 대화 cc 가 한 쓰기를 그 대화의 최신 방문에 비춘다(최신 방문이 닫혔을 때만 - 떠난 뒤 쓰기,
+// NoteWriteAfterLeave).
 func (t *Tx) noteAfterLeave(machine, cc string, at time.Time) error {
 	if machine == "" || cc == "" {
 		return nil
@@ -346,12 +358,17 @@ func (t *Tx) noteAfterLeave(machine, cc string, at time.Time) error {
 	if err != nil || hv == nil || hv.Open() {
 		return err
 	}
+	return t.markAfterLeave(machine, hv.Seq, at)
+}
+
+// markAfterLeave 는 기계 machine 의 닫힌 방문 seq 에 떠난 뒤 신호 · 쓰기의 새 순번을 적는다(noteSignal · noteAfterLeave 의 한 자리).
+func (t *Tx) markAfterLeave(machine string, seq int64, at time.Time) error {
 	n, err := t.clockNext()
 	if err != nil {
 		return err
 	}
 	if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_visit SET last_signal_seq = ?, last_signal_at = ? WHERE machine_id = ? AND entered_seq = ?`,
-		n, fmtTime(atStamp(at)), machine, hv.Seq); err != nil {
+		n, fmtTime(atStamp(at)), machine, seq); err != nil {
 		return fmt.Errorf("떠난 뒤 신호 기록 실패: %w", err)
 	}
 	return nil

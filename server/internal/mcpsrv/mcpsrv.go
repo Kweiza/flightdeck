@@ -109,9 +109,37 @@ type callIdent struct {
 	Machine string
 	// Prior 는 이 호출이 시작할 때 이 프로세스가 앞서 열었다가 떠난 카드들의 사본이다(Server.prior). Moved 도 들어 있다.
 	Prior []PriorCard
+	// Take 는 이 호출의 넘겨받기 증명이다(pick 호출만 - 대화를 정한 바로 뒤에 한 번 읽는다, readTakeProof). nil 이면 읽지 않았다(증명을
+	// 읽는 백엔드가 아님 · 세션을 못 연 호출).
+	Take *TakeProof
 	// FollowNote 는 「대화를 못 따라간다」의 한 줄 후보다. 응답에 실을 때 markFollowNoted 가 프로세스에 한 번만 통과시킨다 - 세션 열기가
 	// 실패한 호출 · 관문에서 끝난 호출도 싣는다(withCallLines).
 	FollowNote string
+}
+
+// TakeProof 는 넘겨받기가 실을 이 창의 증명이다: 창 좌표 · 증표와 그 대화의 방문 순번. Why 가 비지 않으면 증명이 없다(그 까닭 - 넘겨받기를
+// 보내지 않는다).
+type TakeProof struct {
+	Window store.LaunchWindow
+	Visit  int64
+	Why    string
+}
+
+// TakeProver 는 이 창의 넘겨받기 증명을 읽는 백엔드다(선택 - 운영 백엔드 cmd/fd 의 mcpBackend). 대화 cc 의 방문을 증표 파일에서 읽는다.
+type TakeProver interface {
+	TakeProof(cc string) TakeProof
+}
+
+// readTakeProof 는 이 호출의 넘겨받기 증명을 읽는다 - 호출이 대화를 정한 바로 뒤(ensureSession 다음, 신호 왕복 · 인자 관문 앞)에 부른다.
+// 방문 번호는 그때의 것이어야 같은 대화가 창을 떠났다 돌아온 뒤에야 도착한 이 호출(R₁ → H → R₂)을 서버가 가른다(stale_visit). 백엔드가 증명을
+// 읽지 않으면 nil 이다.
+func (s *Server) readTakeProof(cc string) *TakeProof {
+	p, ok := s.be.(TakeProver)
+	if !ok {
+		return nil
+	}
+	proof := p.TakeProof(cc)
+	return &proof
 }
 
 // convSwitchError 는 이 창의 대화가 바뀐 것을 확인했는데 새 대화의 카드를 못 연 실패다. 그 호출은 옛 카드로 쓰지 않는다(쓰기 0).
@@ -551,6 +579,9 @@ func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage
 		if call, err = s.ensureSession(ctx); err != nil {
 			s.log.ErrorContext(ctx, "세션 열기 실패", "mode", name, "error", err.Error())
 			return textResult(s.withTail(ctx, s.errText(name, err), tailOpts{}), true)
+		}
+		if name == "pick" {
+			call.Take = s.readTakeProof(call.CC) // 대화를 정한 바로 그 자리 - 넘겨받기의 방문 번호는 호출 시작의 것이다
 		}
 		if err := s.be.BeatAs(ctx, call.Session, call.CC, model.SignalMCP, nil); err != nil {
 			// 신호 실패는 도구 실패가 아니다. 삼키지 않고 로그에 남기되 진행한다 —
@@ -1103,7 +1134,15 @@ func (s *Server) toolTake(ctx context.Context, call callIdent, a pickArgs) toolR
 		return textResult(s.withTail(ctx, RenderRefusal("pick", judge.TakeOneItem,
 			"item_id 하나와 take: true 만 줘라."), tailOpts{}), true)
 	}
-	res, err := s.be.Take(ctx, service.TakeInput{Project: s.target(a.Project), SessionID: call.Session, SessionCC: call.CC, ItemID: item})
+	in := service.TakeInput{Project: s.target(a.Project), SessionID: call.Session, SessionCC: call.CC, ItemID: item}
+	if p := call.Take; p != nil {
+		if p.Why != "" {
+			reason, guidance := judge.TakeNoProof(p.Why, in.Project, item)
+			return textResult(s.withTail(ctx, RenderRefusal("pick", reason, guidance), tailOpts{}), true)
+		}
+		in.Window, in.Visit = p.Window, p.Visit
+	}
+	res, err := s.be.Take(ctx, in)
 	if err != nil {
 		if r, ok := s.degradedResult(ctx, "pick", err); ok {
 			return r

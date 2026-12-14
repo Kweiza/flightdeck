@@ -45,7 +45,7 @@ func (s *server) serveDelivery(w http.ResponseWriter, r *http.Request,
 	}
 	key, fp := idemTxCallOf(r.Context())
 	out, err := call(r.Context(), service.DeliveryInput{ID: r.PathValue("id"), Session: body.SessionID, SessionCC: body.SessionCC,
-		Receipt: body.Receipt, Idem: service.TxIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max}})
+		Receipt: body.Receipt, Reporter: reporterCC(r), Idem: service.TxIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max}})
 	if err != nil {
 		s.fail(w, r, err)
 		return

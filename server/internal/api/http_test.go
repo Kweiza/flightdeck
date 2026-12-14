@@ -740,3 +740,21 @@ func TestSignalsCarryThePromptHead(t *testing.T) {
 		t.Fatalf("prompt_head 사건 %d (%v), want 1", n, err)
 	}
 }
+
+// 신호가 댄 대화(session_cc)는 세션 행 cc 의 상한 안이어야 한다 - 넘는 값은 어느 대화도 아니라 400 이고 신호 · 대화 관측을 안 적는다.
+func TestSignalRefusesAnOverlongConversation(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-1")
+	long := strings.Repeat("c", store.SessionCCMaxBytes+1)
+	if w := e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/signals", map[string]any{"kind": "mcp", "session_cc": long}); w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "bad_session_cc") {
+		t.Fatalf("상한을 넘는 session_cc 의 신호가 %d 다: %s", w.Code, w.Body.String())
+	}
+	var n int
+	if err := e.st.DB().QueryRow(`SELECT count(*) FROM conversation_seen WHERE length(cc_session_id) > $1`, store.SessionCCMaxBytes).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("상한을 넘는 대화의 관측 %d (%v)", n, err)
+	}
+	if w := e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/signals", map[string]any{"kind": "mcp", "session_cc": long[:store.SessionCCMaxBytes]}); w.Code != http.StatusAccepted {
+		t.Fatalf("상한 안의 session_cc 신호가 %d 다: %s", w.Code, w.Body.String())
+	}
+}

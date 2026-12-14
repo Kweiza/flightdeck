@@ -224,7 +224,8 @@ func TakeRefusal(why, project, item string) (reason, guidance string) {
 				"열면 그 대화는 적격이다(옛 신호 · 쓰기가 새 방문보다 앞선다). 아니면 " + reclaim
 	case TakeStaleVisit:
 		return "이 요청은 이 대화가 이 창을 떠났다 돌아오기 전의 방문에서 만든 늦은 요청이다 - 지금 방문의 자격으로 받지 않는다",
-			"지금 대화에서 다시 불러라(그 대화가 이 창의 지금 대화면 새 요청은 지금 방문 번호를 싣는다). 아니면 " + reclaim
+			"지금 대화에서 다시 불러라(그 대화가 이 창의 지금 대화면 새 요청은 지금 방문 번호를 싣는다). 다시 불러도 거듭 나면 이 창의 증표 " +
+				"파일이 지금 방문을 못 받았다(이 대화의 띄움 응답을 놓쳤다) - 이 대화를 다시 띄워(같은 대화로 재개) 지금 방문을 받은 뒤 부르거나 " + reclaim
 	case TakeNoWindow, TakeWindowUnproven, TakeNotCurrent:
 		return "이 창을 증명하지 못했다(옛 fd 로 띄운 창 · 증표 파일 없음 · 이 창이 폐기됨 · 이 대화가 다른 곳에서 다시 열림)", reclaim
 	case TakeHolderOpenElsewhere:
@@ -242,4 +243,10 @@ func TakeRefusal(why, project, item string) (reason, guidance string) {
 		return "쥔 선점이 이 토큰의 계정 · 기기 것이 아니다 - 넘겨받기는 한 계정의 한 기기 안에서만 선다", SessionNotYoursGuidance
 	}
 	return "넘겨받기 거절(" + why + ")", reclaim
+}
+
+// TakeNoProof 는 이 창의 증명(증표 · 그 대화의 방문)이 없어 보내지 않은 넘겨받기의 거절 사유와 처방이다(CLI · MCP 가 같은 글). why 는
+// 증명이 없는 까닭이다. 순수 함수다.
+func TakeNoProof(why, project, item string) (reason, guidance string) {
+	return "이 창을 증명할 증표가 없다(" + why + ") - 넘겨받기를 보내지 않았다", ReclaimLine(project, item)
 }

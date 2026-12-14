@@ -998,38 +998,73 @@ func (s *Store) ListWorkspaces(ctx context.Context, sessionID string) ([]model.W
 // (seeConversation - 물은 차례 관문의 생존 재료). commit · push 는 워크트리의 일이라 안 남긴다. 그 대화의 열린 방문에는 활동 시각을, 창을
 // 떠난 뒤의 신호면 방문에 순번도 남긴다(noteSignal).
 func (t *Tx) Beat(sessionID string, kind model.SignalKind, at time.Time) error {
-	return t.BeatAs(sessionID, "", kind, at)
+	_, err := t.BeatAs(sessionID, "", kind, at)
+	return err
 }
 
 // BeatAs 는 Beat 에 신호를 낸 대화 cc 를 댄 것이다(MCP 의 도구 호출 신호 - 그 호출이 시작 때 확정한 (카드, cc) 쌍의 cc). cc 가 비지 않으면
 // 대화 관측 · 방문 쪽 기록(seeConversationAs · noteSignal)을 카드 행의 지금 cc 가 아니라 그 대화로 적는다 - 빈 카드가 다른 대화로 옮겨진(rekey)
 // 뒤 도착한 옛 대화의 늦은 신호가 새 대화의 것으로 적히지 않게. 기계는 늘 카드 행의 것이고(인가는 부르는 쪽이 그 카드로 잰다), 비면 Beat 와
 // 같다(옛 클라이언트 · 훅 신호는 지금대로 카드 행의 지금 cc).
-func (t *Tx) BeatAs(sessionID, cc string, kind model.SignalKind, at time.Time) error {
+//
+// ★ 댄 cc 는 그 카드의 기계가 아는 대화여야 한다(conversationOnMachine - 그 기계의 세션 행 · 대화 관측 · 방문 어느 하나에 있음). 모르는
+// 대화면(같은 기기 주체가 지어낸 값 · 고장 난 클라이언트) 신호 행만 적고 대화 쪽 기록은 건너뛴 뒤 unknown 이 참이다(부르는 쪽이 경고 로그를
+// 남긴다). 카드 행의 지금 cc 로 접지 않는다 - 접으면 모르는 대화의 신호가 지금 대화의 생존 증거가 된다. 기계는 카드 행의 것이라 남의
+// 기기 · 계정의 대화에는 닿지 못한다.
+func (t *Tx) BeatAs(sessionID, cc string, kind model.SignalKind, at time.Time) (unknown bool, err error) {
 	if at.IsZero() {
 		at = nowStamp()
 	}
-	_, err := t.tx.ExecContext(t.ctx, `
+	_, err = t.tx.ExecContext(t.ctx, `
 		INSERT INTO signal(session_id, kind, at) VALUES (?, ?, ?)
 		ON CONFLICT(session_id, kind) DO UPDATE SET at = excluded.at
 		WHERE excluded.at > signal.at`,
 		sessionID, string(kind), fmtTime(at))
 	if err != nil {
-		return writeErr(err, writeTarget{
+		return false, writeErr(err, writeTarget{
 			Target: TargetSignal, ID: sessionID,
 			RefHint: "세션 " + clip(sessionID, 64),
 		}, "신호 기록 실패(session_id=%q kind=%q)",
 			clip(sessionID, 64), clip(string(kind), 32))
 	}
-	if signalSeesConversation(kind) {
-		if err := t.seeConversationAs(sessionID, cc, seenSignal, at); err != nil {
-			return err
-		}
-		// 같은 신호가 그 대화의 방문에도 비친다 - 열린 방문의 활동 시각(정리 기준)과, 창을 떠난 뒤 낸 신호면 순번(넘겨받기의 holder_signaled
-		// 재료, 증분 046).
-		return t.noteSignal(sessionID, cc, at)
+	if !signalSeesConversation(kind) {
+		return false, nil
 	}
-	return nil
+	if cc != "" {
+		known, err := t.conversationOfCard(sessionID, cc)
+		if err != nil || !known {
+			return err == nil, err
+		}
+	}
+	if err := t.seeConversationAs(sessionID, cc, seenSignal, at); err != nil {
+		return false, err
+	}
+	// 같은 신호가 그 대화의 방문에도 비친다 - 열린 방문의 활동 시각(정리 기준)과, 창을 떠난 뒤 낸 신호면 순번(넘겨받기의 holder_signaled
+	// 재료, 증분 046).
+	return false, t.noteSignal(sessionID, cc, at)
+}
+
+// conversationOnMachineQuery 는 기계의 대화 하나를 원장이 아나다: 그 기계의 세션 행(지금 cc) · 대화 관측 · 방문 가운데 하나에 있다. 셋 다
+// (machine_id, cc_session_id) 앞머리 색인을 탄다(session_by_conversation · conversation_seen 기본 열쇠 · conversation_visit_by_cc).
+const conversationOnMachineQuery = `SELECT EXISTS (SELECT 1 FROM session WHERE machine_id = ? AND cc_session_id = ?)
+	OR EXISTS (SELECT 1 FROM conversation_seen WHERE machine_id = ? AND cc_session_id = ?)
+	OR EXISTS (SELECT 1 FROM conversation_visit WHERE machine_id = ? AND cc_session_id = ?)`
+
+// conversationOfCard 는 대화 cc 가 세션 카드 sessionID 의 기계가 아는 대화인가다(BeatAs 의 댄 cc - 같은 계정 · 같은 기기 안). 카드 행의
+// 지금 cc 면 읽지 않고 참이다. 카드가 원장에 없거나 기계가 비면 거짓이다.
+func (t *Tx) conversationOfCard(sessionID, cc string) (bool, error) {
+	conv, ok, err := t.sessionConversation(sessionID)
+	if err != nil || !ok || conv.Machine == "" {
+		return false, err
+	}
+	if conv.CC == cc {
+		return true, nil
+	}
+	var known bool
+	if err := t.tx.QueryRowContext(t.ctx, conversationOnMachineQuery, conv.Machine, cc, conv.Machine, cc, conv.Machine, cc).Scan(&known); err != nil {
+		return false, fmt.Errorf("대화를 아는지 읽기 실패: %w", err)
+	}
+	return known, nil
 }
 
 // Beat 는 단발 트랜잭션으로 감싼 것이다.

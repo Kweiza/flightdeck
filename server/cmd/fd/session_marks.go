@@ -279,8 +279,8 @@ func keepUnlinked(d *privDir, seqs []string) []string {
 // (먼저 적힌 것이 남는다).
 func (s *settler) postMark(ctx context.Context, session, kind, ident string, f markField) int {
 	sum := sha256.Sum256([]byte(f.CC + "\x00" + kind + "\x00" + ident))
-	_, _, err := s.a.cli.do(ctx, http.MethodPost, "/api/v1/sessions/"+urlPath(session)+"/signals", markBody{Kind: kind, Mark: f},
-		"fd-mark-"+hex.EncodeToString(sum[:])[:24])
+	_, _, err := s.a.cli.doWith(ctx, http.MethodPost, "/api/v1/sessions/"+urlPath(session)+"/signals", markBody{Kind: kind, Mark: f},
+		"fd-mark-"+hex.EncodeToString(sum[:])[:24], s.reporter())
 	if err == nil {
 		return markSent
 	}

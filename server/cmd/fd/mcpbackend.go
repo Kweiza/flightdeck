@@ -325,26 +325,33 @@ func (b *mcpBackend) Pick(ctx context.Context, in service.PickInput) (service.Pi
 	return r, nil
 }
 
-// Take 는 pick(take: true)다 - 이 창(기동 때 지은 b.win)의 증표와 이 호출의 대화(in.SessionCC - 호출 시작 때 확정한 쌍)의 방문 순번을 실어
-// 넘겨받기 전용 경로로 보낸다(sendTake). 증표 · 방문은 이 호출에서 한 번 읽은 파일의 것이다. 증표나 방문이 없으면 보내지 않고 거절한다
-// (요청 0). in.Window · in.Visit 은 쓰지 않는다 - 창은 이 프로세스가 잰 것만이다.
-func (b *mcpBackend) Take(ctx context.Context, in service.TakeInput) (service.PickResult, error) {
-	var r service.PickResult
-	project := b.app.TargetProject(in.Project)
-	cc := strings.TrimSpace(in.SessionCC)
+// TakeProof 는 이 창(기동 때 지은 b.win)의 넘겨받기 증명이다: 증표 파일의 창 · 증표와 대화 cc 의 방문 순번(mcpsrv.TakeProver). MCP 서버가
+// 도구 호출의 대화를 정한 자리(ensureSession 바로 뒤 - 신호 왕복 · 인자 관문 앞)에서 한 번 부른다 - 그 뒤 창이 다른 대화를 거쳐 돌아와도
+// 이 호출은 시작 때의 방문 번호를 싣고, 서버가 그것을 지금 방문과 맞대 늦은 요청을 가른다(stale_visit). 증표나 방문이 없으면 Why 가 그 까닭이다.
+func (b *mcpBackend) TakeProof(cc string) mcpsrv.TakeProof {
 	win, f, why := b.app.takeProof(b.win)
-	visit := f.visitOf(cc)
+	visit := f.visitOf(strings.TrimSpace(cc))
 	if why == "" && visit == 0 {
 		why = takeNoVisit
 	}
 	if why != "" {
-		reason, guidance := takeNoProof(why, project, in.ItemID)
+		return mcpsrv.TakeProof{Why: why}
+	}
+	return mcpsrv.TakeProof{Window: store.LaunchWindow{Window: win, Cred: f.Cred}, Visit: visit}
+}
+
+// Take 는 pick(take: true)다 - 호출 시작 때 읽은 이 창의 증명(in.Window · in.Visit - MCP 서버가 TakeProof 로 읽어 실은 값)과 이 호출의 대화
+// (in.SessionCC)를 실어 넘겨받기 전용 경로로 보낸다(sendTake). 증명이 비었으면(이 호출이 증명을 읽지 못했다) 보내지 않고 거절한다(요청 0).
+func (b *mcpBackend) Take(ctx context.Context, in service.TakeInput) (service.PickResult, error) {
+	var r service.PickResult
+	if in.Window.Cred == "" || in.Visit <= 0 {
+		reason, guidance := judge.TakeNoProof("이 호출이 시작할 때 이 창의 증명을 읽지 못했다", b.app.TargetProject(in.Project), in.ItemID)
 		return r, &service.RefusedError{What: "pick", Reason: reason, Guidance: guidance}
 	}
 	// ★ 공유 상태를 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절을 보라.
 	b.app.cli.Session = in.SessionID
 	res, err := b.app.sendTake(ctx, takeReq{Item: in.ItemID, Project: in.Project, SessionID: in.SessionID,
-		SessionCC: cc, Window: win, WindowCred: f.Cred, Visit: visit})
+		SessionCC: strings.TrimSpace(in.SessionCC), Window: in.Window.Window, WindowCred: in.Window.Cred, Visit: in.Visit})
 	raw, err := b.settle("pick", res, err)
 	if err != nil {
 		return r, err

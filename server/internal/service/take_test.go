@@ -482,6 +482,25 @@ func TestTakeCountsHolderWritesAfterLeave(t *testing.T) {
 	}
 }
 
+// /clear 뒤 R 의 실행(SessionStart · UPS 자식의 기기 훑기)이 떠난 H 의 밀린 몫(여기서는 대화 표지 - 전달 보고 · 채팅 답과 같은 기준
+// noteReportedWrite)을 H 의 카드 · cc 그대로 올려도 R 의 넘겨받기는 선다: 보낸 실행의 대화(cc-r)가 쓰기의 대화(cc-h)가 아니다. 보낸 대화를
+// 안 밝힌 옛 클라이언트도 안 센다. H 자신의 실행이 보낸 것이면 떠난 뒤 쓰기라 holder_signaled 다.
+func TestTakeIgnoresWritesSweptOnBehalfOfTheLeftConversation(t *testing.T) {
+	for _, c := range []struct{ reporter, want string }{{"cc-r", ""}, {"", ""}, {"cc-h", judge.TakeHolderSignaled}} {
+		t.Run("보낸 대화 "+c.reporter, func(t *testing.T) {
+			f := newTakeFix(t)
+			if err := f.s.RecordSessionMark(f.devA, f.h, SessionMarkInput{Kind: MarkKindUnlinked, CC: "cc-h", Seq: 1, Head: "밀린 답",
+				Why: "no_card", Reporter: c.reporter}); err != nil {
+				t.Fatal(err)
+			}
+			res, err := f.take(f.devA, f.r, "cc-r", "t", f.win)
+			if got := refusedWhy(err); got != c.want || c.want == "" && (err != nil || res.TakenFrom.Card != f.h) {
+				t.Fatalf("H 몫 표지(보낸 대화 %q) 뒤 넘겨받기 = %v(사유 %q, 기대 %q)", c.reporter, err, got, c.want)
+			}
+		})
+	}
+}
+
 // 넘겨받기는 선언 발자국(origin=claimed)도 옮긴다: 넘겨준 카드에는 남은 선점이 선언한 경로의 것만 남는다 - 같은 경로를 집는 제3 카드의 겹침에
 // 빈 앞 카드가 유령으로 뜨지 않는다. 남은 선점이 같은 경로를 선언했으면 그 카드는 겹침에 남는다(그 경로를 아직 쥐었다).
 func TestTakeMovesTheClaimedFootprints(t *testing.T) {
@@ -900,11 +919,12 @@ func TestRefusedPickLeavesNoWriteAfterLeave(t *testing.T) {
 func TestOnlyReclaimTxForceReleasesClaims(t *testing.T) {
 	_, self, _, _ := runtime.Caller(0)
 	_, funcs, _ := auditConvWrites(t, filepath.Dir(self))
+	// callersOf 는 name 을 부르는 함수 이름이다: store 원시(다른 값의 메서드 - foreign)나 꾸러미 함수 · Service 메서드(간선).
 	callersOf := func(name string) string {
 		var out []string
 		for fn, f := range funcs {
-			if f.calls[name] {
-				out = append(out, fn)
+			if f.foreign[name] || f.calls[name] || f.calls["Service."+name] {
+				out = append(out, strings.TrimPrefix(fn, "Service."))
 			}
 		}
 		slices.Sort(out)

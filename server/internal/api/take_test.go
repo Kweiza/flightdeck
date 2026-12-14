@@ -1,7 +1,9 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 )
@@ -106,5 +108,65 @@ func TestTakeEndpointCarriesTheTakeAndDoesNotReplayRefusals(t *testing.T) {
 	noVisit := map[string]any{"project": testProject, "session_id": r, "session_cc": "cc-r", "window": win, "window_cred": cred}
 	if w := e.write(http.MethodPost, "/api/v1/items/tk/take", noVisit, dev); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "visit") {
 		t.Fatalf("방문 없는 넘겨받기 = %d %s", w.Code, w.Body.String())
+	}
+}
+
+// 보낸 실행의 대화 머리(ReporterCCHeader): 떠난 대화 H 의 표지를 다른 대화 R 의 실행(기기 훑기)이 대신 올리면 H 의 떠난 뒤 쓰기로 안 센다 - R 의
+// 넘겨받기를 거짓 holder_signaled 로 막지 않는다. 머리가 없거나(옛 클라이언트) 꼴이 틀려도 안 센다. H 자신의 실행이 올린 것만 센다. 전달
+// 보고 · 채팅 답의 처리기도 같은 머리를 서비스에 넘긴다(소스에서 잰다).
+func TestReporterHeaderGatesWritesAfterLeave(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	owner := e.bootstrapOn("admin").AccountID
+	dev := bearer(e.device("m-rep", owner))
+	const win = "w00000000000000de"
+	open := func(cc, cred string) (string, string) {
+		t.Helper()
+		w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
+			"project": testProject, "project_path": e.repo, "machine_id": "m-rep", "hostname": "h", "worktree": e.repo,
+			"cc_session_id": cc, "attended": true, "window": win, "window_cred": cred,
+		}, dev)
+		if w.Code != http.StatusCreated && w.Code != http.StatusOK {
+			t.Fatalf("세션 열기 %d %s", w.Code, w.Body.String())
+		}
+		b := decodeBody(t, w)
+		got, _ := b["window_cred"].(string)
+		return b["session"].(map[string]any)["ID"].(string), got
+	}
+	h, cred := open("cc-h", "")
+	open("cc-r", cred) // 같은 창의 /clear - H 가 떠난다
+	signaled := func() int {
+		var n int
+		if err := e.st.DB().QueryRow(`SELECT count(*) FROM conversation_visit WHERE cc_session_id = 'cc-h' AND last_signal_seq IS NOT NULL`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	mark := func(seq int, opts ...reqOpt) {
+		t.Helper()
+		body := map[string]any{"kind": "unlinked", "mark": map[string]any{"cc": "cc-h", "seq": seq, "text": "밀린 답", "why": "no_card"}}
+		if w := e.do(http.MethodPost, "/api/v1/sessions/"+h+"/signals", body, append(opts, dev, withKey(fmt.Sprintf("mark-%d", seq)))...); w.Code != http.StatusAccepted {
+			t.Fatalf("표지 %d: %d %s", seq, w.Code, w.Body.String())
+		}
+	}
+	mark(1, withHeader(ReporterCCHeader, "cc-r"))
+	mark(2)
+	mark(3, withHeader(ReporterCCHeader, " cc-h"))
+	if n := signaled(); n != 0 {
+		t.Fatalf("H 자신이 보내지 않은 표지가 떠난 뒤 쓰기로 섰다(%d)", n)
+	}
+	mark(4, withHeader(ReporterCCHeader, "cc-h"))
+	if n := signaled(); n != 1 {
+		t.Fatalf("H 자신이 보낸 표지가 떠난 뒤 쓰기로 안 섰다(%d)", n)
+	}
+	src, err := os.ReadFile("handlers_delivery.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := os.ReadFile("handlers_items.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "Reporter: reporterCC(r)") || !strings.Contains(string(items), "in.Reporter = reporterCC(r)") {
+		t.Fatal("전달 보고 · 채팅 답 처리기가 보낸 대화 머리를 서비스에 안 넘긴다")
 	}
 }

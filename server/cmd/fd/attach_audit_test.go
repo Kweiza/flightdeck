@@ -124,10 +124,10 @@ func TestWriteEntriesPassTheAttachWrapper(t *testing.T) {
 				case "Write":
 					counts[name]++
 					check(fn, call.Args[3], true, where, 0)
-				case "do", "doH", "open":
+				case "do", "doWith", "doH", "open":
 					counts[name]++
-					if rawExempt[fn.Name.Name] || fn.Name.Name == "do" || fn.Name.Name == "doH" {
-						return true // 바꾼 뒤 바이트(post · flushBound) · 전송 층 자신(do → doH → open, 그 부르는 자리를 따로 잰다)
+					if rawExempt[fn.Name.Name] || fn.Name.Name == "do" || fn.Name.Name == "doWith" || fn.Name.Name == "doH" {
+						return true // 바꾼 뒤 바이트(post · flushBound) · 전송 층 자신(do → doWith → doH → open, 그 부르는 자리를 따로 잰다)
 					}
 					check(fn, call.Args[3], false, where, 0)
 				case "send":

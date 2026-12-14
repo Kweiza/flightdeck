@@ -58,11 +58,6 @@ func (a *App) claimProof(k window.Key, cc string) (win, cred string, visit int64
 	return win, f.Cred, visit
 }
 
-// takeNoProof 는 증표가 없어 보내지 않은 넘겨받기의 거절 사유와 처방이다(CLI · MCP 가 같은 글). 순수 함수다.
-func takeNoProof(why, project, item string) (reason, guidance string) {
-	return "이 창을 증명할 증표가 없다(" + why + ") - 넘겨받기를 보내지 않았다", judge.ReclaimLine(project, item)
-}
-
 // takeRouteFailure 는 넘겨받기 쓰기의 실패를 옮긴다: 라우트가 없다는 거절(OldServerStatus - 평문 · no_route 404, 405)이면 「이 서버는 --take 를
 // 모른다」(take_unsupported)로, 그 밖은 그대로다(fd 꼴 404 의 없는 항목 · 카드 포함). 옮겼으면 moved 가 참이다. 서버 오류 본문은 싣지 않는다.
 // 순수 함수다.
@@ -99,7 +94,7 @@ func (a *App) takeClaim(ctx context.Context, pa pickArgs, out io.Writer) int {
 	}
 	win, f, why := a.takeProof(a.harnessWindow())
 	if why != "" {
-		reason, guidance := takeNoProof(why, project, item)
+		reason, guidance := judge.TakeNoProof(why, project, item)
 		fmt.Fprintln(out, mcpsrv.RenderRefusal("pick --take", reason, guidance))
 		return 1
 	}
@@ -111,7 +106,7 @@ func (a *App) takeClaim(ctx context.Context, pa pickArgs, out io.Writer) int {
 	}
 	visit := f.visitOf(sess.CC)
 	if visit == 0 {
-		reason, guidance := takeNoProof(takeNoVisit, project, item)
+		reason, guidance := judge.TakeNoProof(takeNoVisit, project, item)
 		fmt.Fprintln(out, mcpsrv.RenderRefusal("pick --take", reason, guidance))
 		return 1
 	}

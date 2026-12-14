@@ -128,6 +128,10 @@ func TestSweepReportsAnOrphanedDelivery(t *testing.T) {
 	if r.count("POST", "/emitted") != 1 || r.count("POST", "/received") != 1 {
 		t.Fatalf("다른 대화의 훑기 뒤 출력 시도 %d · 수령 %d - 하나씩이어야 한다", r.count("POST", "/emitted"), r.count("POST", "/received"))
 	}
+	// 다른 대화의 훑기가 대신 보낸 보고는 보낸 실행의 대화로 그 다른 대화를 싣는다 - 서버는 쓰기의 대화(chatCC)와 달라 떠난 뒤 쓰기로 안 센다.
+	if e, rc := r.last("POST", "/emitted"), r.last("POST", "/received"); e.reporter != "cc-other" || rc.reporter != "cc-other" {
+		t.Fatalf("훑기가 대신 보낸 보고의 보낸 대화 = %q · %q, want cc-other", e.reporter, rc.reporter)
+	}
 	if _, err := os.Stat(filepath.Join(r.ccDir(), "0123456789ab.emit")); err == nil {
 		t.Fatal("수령 뒤에도 출력 시도 기록이 남았다")
 	}

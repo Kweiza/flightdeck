@@ -439,6 +439,7 @@ func TestWindowQueriesUseIndexes(t *testing.T) {
 			"conversation_visit_unproven"},
 		{"열린 방문 활동", touchOpenVisitsSQL, `('2026-01-01T00:00:00.000000Z', 'm-a', 'cc-1', '2026-01-01T00:00:00.000000Z')`,
 			"conversation_visit", "conversation_visit_by_cc"},
+		{"기계가 아는 대화", conversationOnMachineQuery, `('m-a', 'cc-1', 'm-a', 'cc-1', 'm-a', 'cc-1')`, "session", "session_by_conversation"},
 		{"카드의 살아 있는 선점", cardClaimsQuery, `('s1')`, "claim", "claim_live_by_session"},
 		{"다른 창에 열린 방문", openElsewhereQuery, `('m-a', 'cc-1', 1)`, "conversation_visit", "conversation_visit_by_cc"},
 		{"정리할 창의 대화", windowConversationsQuery, `('m-a', 'w0000000000000001', '2026-01-01T00:00:00.000000Z')`, "conversation_visit",
@@ -921,11 +922,42 @@ func TestBeatAsRecordsTheSignallingConversation(t *testing.T) {
 	if n := hSig(); n != 0 {
 		t.Fatalf("cc 없는 신호가 옛 대화의 떠난 뒤 신호 %d 로 적혔다 - 카드 행의 지금 대화 것이어야 한다", n)
 	}
-	if err := f.s.Tx(f.devA, func(tx *Tx) error { return tx.BeatAs(hs, "cc-h", model.SignalMCP, winT0.Add(3*time.Second)) }); err != nil {
-		t.Fatal(err)
+	beatAs := func(cc string, at time.Time) bool {
+		t.Helper()
+		var unknown bool
+		if err := f.s.Tx(f.devA, func(tx *Tx) error {
+			var err error
+			unknown, err = tx.BeatAs(hs, cc, model.SignalMCP, at)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return unknown
+	}
+	if beatAs("cc-h", winT0.Add(3*time.Second)) {
+		t.Fatal("그 기기가 아는 옛 대화(cc-h)를 모른다고 했다")
 	}
 	if n := hSig(); n == 0 {
 		t.Fatal("옛 대화(cc-h)가 밝힌 늦은 신호가 그 대화의 떠난 뒤 신호로 안 섰다")
+	}
+	// 그 카드의 기기가 모르는 대화(지어낸 cc)면 신호 행만 적고 대화 관측 · 방문 쪽은 안 적는다 - 카드 행의 지금 대화로 접지도 않는다.
+	seen := func() int64 {
+		return pgCount(t, f.s, `SELECT count(*) FROM conversation_seen WHERE cc_session_id IN ('cc-x', 'cc-n')`)
+	}
+	before := seen()
+	if !beatAs("cc-x", winT0.Add(4*time.Second)) {
+		t.Fatal("모르는 대화(cc-x)의 신호를 아는 대화로 적었다")
+	}
+	if got := seen(); got != before {
+		t.Fatalf("모르는 대화의 신호가 대화 관측을 %d → %d 로 바꿨다", before, got)
+	}
+	if n := pgCount(t, f.s, `SELECT count(*) FROM signal WHERE session_id = ? AND kind = 'mcp' AND at = ?`, hs, fmtTime(winT0.Add(4*time.Second))); n != 1 {
+		t.Fatalf("모르는 대화의 신호도 카드의 신호 행은 적어야 한다(%d)", n)
+	}
+	// 남의 기기(m-b)에 있는 대화는 이 카드의 기기가 아는 대화가 아니다.
+	f.launch(t, f.devB, "m-b", "cc-b", LaunchWindow{Window: winC}, winT0)
+	if !beatAs("cc-b", winT0.Add(5*time.Second)) {
+		t.Fatal("남의 기기의 대화(cc-b)를 이 카드의 기기가 아는 대화로 봤다")
 	}
 }
 
@@ -960,5 +992,47 @@ func TestPruneKeepsVisitsOfASignallingConversation(t *testing.T) {
 	f.launch(t, f.devA, "m-a", "cc-r", wb, winT0.Add(60*24*time.Hour)) // H 의 마지막 신호 31일 뒤
 	if got := f.verdict(t, f.devA, in); got != "ok" {
 		t.Fatalf("조용해진 H 의 마지막 신호 31일 뒤 = %s - 방문 %q", got, f.visits(t, "m-a"))
+	}
+}
+
+// 떠난 뒤 신호는 활동으로 안 적는다: 증명 안 된 방문(닫히지 않는다)을 가진 대화 H 가 제 마지막 창을 떠난 뒤 어딘가에서 계속 신호를 내도
+// 그 방문은 떠나기 전 마지막 활동부터 30일 뒤 정리된다 - 대화가 사는 동안 내내 남지 않는다. 그동안 넘겨받기는 거절이다(열린 방문 ·
+// 떠난 뒤 신호 - 정리 뒤에도 살아 있는 H 는 떠난 뒤 신호가 잡는다). 제 마지막 창에 있는 동안의 신호는 열린 방문 전부를 활동으로 적는다.
+func TestUnprovenVisitAgesOnceTheConversationLeaves(t *testing.T) {
+	f := newWinFixture(t)
+	first, hs := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+	f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{}, winT0) // 옛 훅의 다시 띄움 - 증명 안 된 방문
+	wa := LaunchWindow{Window: winA, Cred: first.Cred}
+	f.launch(t, f.devA, "m-a", "cc-h", wa, winT0)
+	unproven := func() string {
+		var s string
+		if err := f.s.db.QueryRowContext(context.Background(), `SELECT COALESCE(max(COALESCE(active_at, entered_at)), '-') FROM conversation_visit
+			WHERE cc_session_id = 'cc-h' AND window_id IS NULL`).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	f.beat(t, f.devA, hs, winT0.Add(2*24*time.Hour)) // 제 마지막 창(A)에 있는 동안 - 열린 방문 전부가 활동한다
+	inWindow := unproven()
+	if inWindow != fmtTime(winT0.Add(2*24*time.Hour)) {
+		t.Fatalf("창 안의 신호 뒤 증명 안 된 방문의 활동 %s", inWindow)
+	}
+	_, rs := f.launch(t, f.devA, "m-a", "cc-r", wa, winT0.Add(3*24*time.Hour)) // 창 A 의 /clear - H 가 제 마지막 창을 떠난다
+	for _, d := range []int{10, 25, 32} {
+		f.beat(t, f.devA, hs, winT0.Add(time.Duration(d)*24*time.Hour)) // 떠난 H 는 다른 곳에서 계속 신호를 낸다
+	}
+	if got := unproven(); got != inWindow {
+		t.Fatalf("떠난 뒤 신호가 증명 안 된 방문의 활동을 %s → %s 로 올렸다", inWindow, got)
+	}
+	in := TakeInput{Requester: rs, Holder: hs, Window: wa}
+	if got := f.verdict(t, f.devA, in); got == "ok" {
+		t.Fatal("떠난 뒤 신호를 내는 H 의 선점을 넘겨받았다")
+	}
+	f.launch(t, f.devA, "m-a", "cc-r", wa, winT0.Add(33*24*time.Hour)) // 떠나기 전 마지막 활동 31일 뒤 - 정리를 부른다
+	if got := unproven(); got != "-" {
+		t.Fatalf("떠난 대화의 증명 안 된 방문이 정리되지 않았다(활동 %s) - 방문 %q", got, f.visits(t, "m-a"))
+	}
+	if got := f.verdict(t, f.devA, in); got != judge.TakeHolderSignaled {
+		t.Fatalf("정리 뒤 떠난 뒤 신호를 낸 H 의 선점 = %s(기대 holder_signaled)", got)
 	}
 }
