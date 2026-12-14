@@ -26,7 +26,8 @@ type ClaimWriter struct {
 }
 
 // ClaimOwnership 은 Tx.ClaimOwned 의 답이다: 쓰기와 선점의 관계(judge.ClaimOwner - Owns · ClaimSelf · ClaimSibling)와, 쥔 카드의 워크트리
-// 끝 이름(표시 전용 - 형제 카드가 쥔 선점의 pick 거절 · 닫기 거절 문구와 형제 leave 응답이 싣는다. 판정 재료가 아니다), 그리고 Undisclosed(표시 전용 - 요청이 대화를
+// 끝 이름(표시 전용 - 형제 카드가 쥔 선점의 pick 거절 · 닫기 거절과 형제 leave 의 **응답에만** 싣는다: 사유 · 판단 본문 같은 공유 기록에는
+// 안 넣는다(judge.WorktreeNote 의 ★). 판정 재료가 아니다), 그리고 Undisclosed(표시 전용 - 요청이 대화를
 // 밝히지 않아 남으로 잰 선점이 밝혔다면 형제였다: judge.OwnerWriter.SiblingIfDisclosed. 닫기(leave · finish) 거절이 회수 대신 다른 길을
 // 안내한다).
 type ClaimOwnership struct {

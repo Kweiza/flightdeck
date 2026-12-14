@@ -1,6 +1,7 @@
 package mcpsrv
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -251,26 +252,80 @@ func TestFinishSaysNoClaimsLeftOnlyWhenTheConversationHasNone(t *testing.T) {
 	}
 }
 
-// 형제의 leave(HolderCard)도 finish 와 같은 꼴로 쥔 카드를 늘 말한다 - 항목 id 를 잘못 넣은 병렬 작업자의 leave 가 조용히 성공하지 않게.
-// 제 선점의 leave 에는 그 줄이 없고, 새 줄은 영어 표가 줄 전체를 옮긴다(워크트리 있음 · 없음 두 꼴).
+// 형제의 leave(HolderCard)도 finish 와 같은 꼴로 쥔 카드를 말한다 - 항목 id 를 잘못 넣은 병렬 작업자의 leave 가 조용히 성공하지 않게.
+// 제 선점의 leave 에는 그 줄이 없고, 새 줄은 영어 표가 줄 전체를 옮긴다(워크트리 있음 · 없음 두 꼴). 줄은 꼴마다 정확히 한 번 서는지 먼저
+// 잰다 - 못 찾았을 때 번역 검사를 건너뛰면 줄이 사라져도 지난다.
 func TestSiblingLeaveNamesTheHolderCard(t *testing.T) {
-	out := RenderLeave(service.ClaimLeaveResult{Items: []string{"x"}, HolderCard: "01ZYXWVUTSRQ", HolderWorktree: "wt-x"})
-	if !strings.Contains(out, "★ 같은 대화의 다른 카드 01ZYXWVU…(워크트리 wt-x) 가 쥔 선점을 이 카드에서 놓았다.") {
-		t.Fatalf("형제의 leave 가 쥔 카드를 안 말했다:\n%s", out)
-	}
 	if own := RenderLeave(service.ClaimLeaveResult{Items: []string{"x"}}); strings.Contains(own, "다른 카드") {
 		t.Fatalf("제 선점의 leave 에 형제 줄이 섰다:\n%s", own)
 	}
-	for _, r := range []service.ClaimLeaveResult{
-		{Items: []string{"x"}, HolderCard: "01ZYXWVUTSRQ", HolderWorktree: "wt x"},
-		{Items: []string{"x"}, HolderCard: "01ZYXWVUTSRQ"},
+	for _, c := range []struct {
+		res  service.ClaimLeaveResult
+		want string
+	}{
+		{service.ClaimLeaveResult{Items: []string{"x"}, HolderCard: "01ZYXWVUTSRQ", HolderWorktree: "wt-x"},
+			"★ 같은 대화의 다른 카드 01ZYXWVU…(워크트리 wt-x) 가 쥔 선점을 이 카드에서 놓았다."},
+		{service.ClaimLeaveResult{Items: []string{"x"}, HolderCard: "01ZYXWVUTSRQ", HolderWorktree: "wt x"},
+			"★ 같은 대화의 다른 카드 01ZYXWVU…(워크트리 wt x) 가 쥔 선점을 이 카드에서 놓았다."},
+		{service.ClaimLeaveResult{Items: []string{"x"}, HolderCard: "01ZYXWVUTSRQ"},
+			"★ 같은 대화의 다른 카드 01ZYXWVU… 가 쥔 선점을 이 카드에서 놓았다."},
 	} {
-		for _, ln := range strings.Split(RenderLeave(r), "\n") {
+		var lines []string
+		for _, ln := range strings.Split(RenderLeave(c.res), "\n") {
 			if strings.Contains(ln, "01ZYXWVU") {
-				if en := lang.English.Text(ln); lang.HasHangul(en) || !strings.Contains(en, "released a claim held by") {
-					t.Errorf("영어 표가 못 옮긴 줄: %q", en)
-				}
+				lines = append(lines, ln)
 			}
 		}
+		if len(lines) != 1 || lines[0] != c.want {
+			t.Errorf("형제 leave 의 쥔 카드 줄 = %q (기대 정확히 한 번 %q)", lines, c.want)
+			continue
+		}
+		if en := lang.English.Text(lines[0]); lang.HasHangul(en) || !strings.Contains(en, "released a claim held by") {
+			t.Errorf("영어 표가 못 옮긴 줄: %q", en)
+		}
+	}
+}
+
+// 섞인 판의 leave 응답: 형제 leave 의 쥔 카드 칸(holder_card · holder_worktree)은 서버 · 클라이언트가 둘 다 이 칸을 아는 판일 때만 줄이 된다.
+// 옛 서버(칸 없음)의 응답을 새 클라이언트가 읽으면 놓은 항목 · 판단은 그대로 내고 형제 줄만 안 선다(서버가 안 보냈다 - 지어내지 않는다).
+// 새 서버의 응답을 옛 클라이언트(칸을 모르는 꼴)가 읽어도 해석이 깨지지 않고 놓은 항목 · 세션 · 판단이 그대로다(칸은 버려진다). 클라이언트의
+// 해석은 json.Unmarshal 이라 모르는 칸을 거절하지 않는다(cmd/fd 의 leave · mcpbackend).
+func TestLeaveHolderCardAcrossMixedVersions(t *testing.T) {
+	var fromOld service.ClaimLeaveResult
+	if err := json.Unmarshal([]byte(`{"items":["x"],"session":"S1","judgment_id":"J1"}`), &fromOld); err != nil {
+		t.Fatal(err)
+	}
+	if out := RenderLeave(fromOld); !strings.Contains(out, "· x — **open 으로 돌아갔다**") || !strings.Contains(out, "판단 J1 에 남겼다") ||
+		strings.Contains(out, "다른 카드") {
+		t.Fatalf("옛 서버 응답의 새 클라이언트 렌더:\n%s", out)
+	}
+
+	raw, err := json.Marshal(service.ClaimLeaveResult{Items: []string{"x"}, Session: "S2", JudgmentID: "J2", HolderCard: "S1", HolderWorktree: "wt-x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"holder_card":"S1"`) || !strings.Contains(string(raw), `"holder_worktree":"wt-x"`) {
+		t.Fatalf("새 서버 응답에 쥔 카드 칸이 없다: %s", raw)
+	}
+	// 옛 클라이언트(0.110.0)의 ClaimLeaveResult 꼴 그대로다.
+	var oldClient struct {
+		Items      []string `json:"items"`
+		Session    string   `json:"session"`
+		JudgmentID string   `json:"judgment_id"`
+	}
+	if err := json.Unmarshal(raw, &oldClient); err != nil || strings.Join(oldClient.Items, ",") != "x" || oldClient.Session != "S2" || oldClient.JudgmentID != "J2" {
+		t.Fatalf("새 서버 응답의 옛 클라이언트 해석: %+v %v", oldClient, err)
+	}
+	// 자기 선점의 leave(칸이 빈 응답)는 새 서버도 칸을 안 싣는다 - 옛 서버 응답과 같은 꼴이다.
+	if own, err := json.Marshal(service.ClaimLeaveResult{Items: []string{"x"}, Session: "S2", JudgmentID: "J2"}); err != nil || strings.Contains(string(own), "holder_") {
+		t.Fatalf("자기 선점 leave 응답에 쥔 카드 칸이 섰다: %s %v", own, err)
+	}
+}
+
+// 같은 프로세스 MCP 의 거절 렌더도 응답 전용 덧말(RefusedError.Note)을 사유 뒤에 싣는다 - REST 의 refused 메시지와 같은 글이다.
+func TestRefusalRenderCarriesTheResponseOnlyNote(t *testing.T) {
+	out := (&Server{}).errText("pick", &service.RefusedError{What: "claim leave", Reason: "r", Note: judge.HeldWorktreeNote("wt-x"), Guidance: "g"})
+	if !strings.Contains(out, "r 쥔 카드의 워크트리: wt-x.") {
+		t.Fatalf("같은 프로세스 MCP 의 거절이 응답 전용 덧말을 안 실었다:\n%s", out)
 	}
 }

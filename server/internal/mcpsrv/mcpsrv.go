@@ -1234,7 +1234,7 @@ func (s *Server) errText(tool string, err error) string {
 	}
 	var ref *service.RefusedError
 	if errors.As(err, &ref) {
-		return RenderRefusal(ref.What, ref.Reason, ref.Guidance)
+		return RenderRefusal(ref.What, ref.ResponseReason(), ref.Guidance)
 	}
 	// 카드 규약 거절(같은 프로세스 백엔드 - REST 백엔드는 400 card_convention 의 message · guidance 로 온다). 곳마다 하위 코드를 싣는다.
 	var card *service.CardConventionError

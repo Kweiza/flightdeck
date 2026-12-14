@@ -107,10 +107,11 @@ func TestSiblingCardFinishesButDoesNotResumeTheConversationsClaim(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	// pick: 형제의 재개는 거절이다 - 남이 아니라 같은 대화의 다른 카드라고, 그 카드의 워크트리 끝 이름과 함께 말한다(선점 행은 그대로).
+	// pick: 형제의 재개는 거절이다 - 남이 아니라 같은 대화의 다른 카드라고 말한다(선점 행은 그대로). 그 카드의 워크트리 끝 이름은 응답 전용
+	// 칸에만 있다 - 사유 · 오류 글은 item.claim.fail 에 남는다.
 	var held *ClaimHeldError
 	if _, err := f.claimAs(f.devA, "x", f.a2.ID, "cc-x"); !errors.As(err, &held) || !held.Sibling || held.Holder != f.a1.ID ||
-		!strings.Contains(held.Reason, "같은 대화의 다른 카드") || !strings.Contains(held.Reason, "워크트리 p") {
+		!strings.Contains(held.Reason, "같은 대화의 다른 카드") || held.HolderWorktree != "p" || strings.Contains(held.Error(), "워크트리") {
 		t.Fatalf("형제 카드의 pick 이 같은 대화 거절이 아니다: %v (%+v)", err, held)
 	}
 	// 같은 카드라도 /clear 전 대화의 늦은 요청은 재개가 아니다 - 남이라고 하지 않고 그 사유를 말한다.

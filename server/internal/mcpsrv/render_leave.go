@@ -24,10 +24,10 @@ func RenderLeave(res service.ClaimLeaveResult) string {
 		fmt.Fprintf(&b, "  · %s — **open 으로 돌아갔다**\n", id)
 	}
 	b.WriteString("항목은 안 닫혔다 — id·본문·이력·`after` 참조가 그대로다. 다음 pick 이 집을 수 있다.\n")
-	// 형제의 leave(HolderCard)는 쥔 카드를 늘 말한다 - finish 와 같은 까닭(한 조정 대화가 띄운 병렬 작업자끼리도 형제라 항목 id 를 잘못
-	// 넣어도 성공한다)이고 같은 줄 꼴이다(holderCardLine).
+	// 형제의 leave(HolderCard)는 쥔 카드를 말한다 - finish 와 같은 까닭(한 조정 대화가 띄운 병렬 작업자끼리도 형제라 항목 id 를 잘못
+	// 넣어도 성공한다)이고 같은 줄 꼴이다(judge.HolderCardLine - 판단 본문과 한 글). 옛 서버는 이 칸을 안 보내 줄이 안 선다(놓기는 같다).
 	if res.HolderCard != "" {
-		b.WriteString(holderCardLine(res.HolderCard, res.HolderWorktree, "놓았다"))
+		b.WriteString(judge.HolderCardLine(ShortID(res.HolderCard), res.HolderWorktree, judge.CloseLeave) + "\n")
 	}
 	if res.JudgmentID != "" {
 		fmt.Fprintf(&b, "판단 %s 에 남겼다(not-done) — **왜 안 했나**가 거기 있다.\n", res.JudgmentID)
@@ -36,10 +36,4 @@ func RenderLeave(res service.ClaimLeaveResult) string {
 	//   "누가 뺏은 것"이 원장에서 같은 사건으로 읽히고, 그 구분이 이 축의 전부다.
 	b.WriteString("남의 선점을 푸는 것은 이것이 아니라 회수다 — 사람이 여섯 축을 보고 판정한다.\n")
 	return b.String()
-}
-
-// holderCardLine 은 같은 대화의 다른 카드(card, 워크트리 끝 이름 worktree)가 쥔 선점을 이 카드에서 다뤘다는 줄이다 - finish(닫았다) ·
-// leave(놓았다)가 이 한 꼴로 낸다(영어 표 lang 의 catalog 가 동사마다 줄 전체를 옮긴다). 순수 함수다.
-func holderCardLine(card, worktree, done string) string {
-	return fmt.Sprintf("★ 같은 대화의 다른 카드 %s%s 가 쥔 선점을 이 카드에서 %s.\n", ShortID(card), judge.WorktreeNote(worktree), done)
 }

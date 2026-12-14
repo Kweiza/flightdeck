@@ -31,6 +31,9 @@ type ClaimVerdict struct {
 	// 아니라는 것이다(/clear 전 대화의 늦은 요청 · 그 카드를 연 계정 · 기기의 토큰이 아님). 둘 다 처방 문구만 가른다(ClaimHeldError).
 	Sibling  bool
 	SameCard bool
+	// HolderWorktree 는 Sibling 거절의 쥔 카드 워크트리 끝 이름이다(표시 전용 - 응답에만 싣는다). 사유(Reason)에 넣지 않는다 - 사유는
+	// ClaimHeldError 의 오류 글이 되어 공유 기록(item.claim.fail)에 남는다(judge.WorktreeNote 의 ★).
+	HolderWorktree string
 }
 
 // JudgeClaim 은 선점 가능 여부를 판정한다. 순수 함수다.
@@ -72,8 +75,8 @@ func JudgeClaim(itemFound bool, itemState model.ItemState, holder, requester str
 			Reason: "이미 이 세션의 선점이다 — 맥락을 다시 낸다"}
 
 	case holder != "" && own.ClaimOwner == judge.ClaimSibling:
-		return ClaimVerdict{Sibling: true, Reason: fmt.Sprintf("같은 대화의 다른 카드 %s%s 가 쥔 선점이다 — pick 재개는 카드마다다: "+
-			"그 카드에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다", holder, judge.WorktreeNote(own.HolderWorktree))}
+		return ClaimVerdict{Sibling: true, HolderWorktree: own.HolderWorktree, Reason: fmt.Sprintf("같은 대화의 다른 카드 %s 가 쥔 선점이다 — "+
+			"pick 재개는 카드마다다: 그 카드에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다", holder)}
 
 	case holder != "" && holder == requester:
 		return ClaimVerdict{SameCard: true, Reason: judge.SameCardNotOwner}
@@ -106,6 +109,9 @@ type ClaimHeldError struct {
 	// Undisclosed 는 대화를 안 밝힌 요청의 finish 가 같은 대화의 형제 카드 선점에서 거절된 것이다(ClaimOwnership.Undisclosed - 표시 전용).
 	// API 가 회수 대신 「그 카드에서 · 대화를 밝히는 클라이언트로 다시」(judge.UndisclosedSiblingGuidance)를 낸다.
 	Undisclosed bool
+	// HolderWorktree 는 Sibling · Undisclosed 거절의 쥔 카드 워크트리 끝 이름이다(표시 전용). **그 요청의 응답에만** 싣는다 - API 가
+	// 메시지에 덧붙인다(judge.HeldWorktreeNote). Error()(실패 이벤트 item.*.fail 이 싣는 글)와 Reason 에는 넣지 않는다(judge.WorktreeNote 의 ★).
+	HolderWorktree string
 }
 
 func (e *ClaimHeldError) Error() string {
@@ -1310,7 +1316,8 @@ func claimAnswer(project, itemID string, v ClaimVerdict, cur model.Claim, holder
 		return cur, true, nil
 	case !v.OK && holder != "":
 		return model.Claim{}, true, &ClaimHeldError{
-			Project: project, ItemID: itemID, Holder: holder, At: cur.At, Reason: v.Reason, Sibling: v.Sibling, SameCard: v.SameCard}
+			Project: project, ItemID: itemID, Holder: holder, At: cur.At, Reason: v.Reason, Sibling: v.Sibling, SameCard: v.SameCard,
+			HolderWorktree: v.HolderWorktree}
 	case !v.OK:
 		return model.Claim{}, true, &ClaimRefusedError{Project: project, ItemID: itemID, Reason: v.Reason}
 	}
@@ -1552,9 +1559,10 @@ func (t *Tx) FinishItemAs(ref model.ItemRef, outcome model.ItemState, closeReaso
 			Reason: judge.SameCardNotOwner}
 	case err == nil && cur.ReleasedAt == nil && !own.Owns() && own.Undisclosed:
 		// 같은 대화의 형제 카드가 쥔 선점인데 요청이 대화를 안 밝혔다(옛 클라이언트 · cc 를 못 읽은 fd) - 판정은 그대로 거절이지만 처방은
-		// 회수가 아니다(leave 의 같은 경우와 한 글 - judge.UndisclosedSiblingReason · API 의 judge.UndisclosedSiblingGuidance).
+		// 회수가 아니다(leave 의 같은 경우와 한 글 - judge.UndisclosedSiblingReason · API 의 judge.UndisclosedSiblingGuidance). 워크트리 이름은
+		// 응답 전용 칸에만 싣는다 - 이 오류의 글은 item.finish.fail 에 남는다.
 		return nil, &ClaimHeldError{Project: project, ItemID: itemID, Holder: cur.SessionID, At: cur.At, Undisclosed: true,
-			Reason: judge.UndisclosedSiblingReason(itemID, cur.SessionID, own.HolderWorktree)}
+			HolderWorktree: own.HolderWorktree, Reason: judge.UndisclosedSiblingReason(itemID, cur.SessionID)}
 	case err == nil && cur.ReleasedAt == nil && !own.Owns():
 		return nil, &ClaimHeldError{
 			Project: project, ItemID: itemID, Holder: cur.SessionID, At: cur.At,

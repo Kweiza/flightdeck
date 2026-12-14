@@ -1117,7 +1117,10 @@ func rejectionOf(id string, err error) *model.Rejection {
 	case errors.Is(err, store.ErrNotFound):
 		code = RejectClaimNotFound
 	case errors.As(err, &held) && held.Sibling:
-		code = judge.RejectClaimedBySibling // 같은 대화의 다른 카드가 쥐었다 — 적격 판정 축과 같은 코드를 쓴다(재개는 카드마다다)
+		// 같은 대화의 다른 카드가 쥐었다 — 적격 판정 축과 같은 코드를 쓴다(재개는 카드마다다). 쥔 카드의 워크트리는 오류 글에 없다(응답 전용
+		// 칸 - judge.WorktreeNote 의 ★) - 이 탈락 상세는 이 요청의 응답이라 덧붙인다.
+		return &model.Rejection{Item: id, Reason: judge.RejectClaimedBySibling,
+			Detail: clip(strings.TrimSpace(err.Error()+" "+judge.HeldWorktreeNote(held.HolderWorktree)), 200)}
 	case errors.As(err, &held) && held.SameCard:
 		// 이 카드 자신의 선점인데 이 요청이 그 주인이 아니다(/clear 전 대화 · 그 카드를 연 계정 · 기기의 토큰이 아님) - 적격 판정이 이 카드의
 		// 선점에 내는 코드와 같다. 처방은 회수가 아니라 지금 대화 · 그 토큰으로 다시 부르기다(단건 409 의 안내와 같은 뜻 - 상세는 원문).

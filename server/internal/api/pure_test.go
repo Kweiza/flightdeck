@@ -177,8 +177,9 @@ func TestClassifyError(t *testing.T) {
 }
 
 // claim_held 의 처방은 쥔 쪽과의 관계마다 하나다: 남은 그 세션 · 회수(사람), 같은 대화의 다른 카드는 그 카드에서 이어 하기 · 이 카드에서
-// 닫기, 이 카드인데 주인 아님은 지금 대화 · 그 토큰, 대화를 안 밝힌 형제 finish 는 그 카드에서 닫거나 대화를 밝히는 클라이언트로 다시(leave 의
-// 같은 거절과 한 글 - judge). 회수로 보내는 것은 남의 선점뿐이다. 제어 문자가 든 id 면 칠 명령 줄을 내지 않는다.
+// 닫기, 이 카드인데 주인 아님은 그 카드를 연 계정 · 기기의 현재 대화 · 그 토큰, 대화를 안 밝힌 형제 finish 는 그 카드에서 또는 대화를 밝히는
+// 클라이언트로 같은 finish 를 원래 프로젝트로 다시(leave 의 같은 거절과 한 함수 - judge). 회수로 보내는 것은 남의 선점뿐이다. 제어 문자가
+// 든 id · 프로젝트면 칠 명령 줄을 내지 않고, 본문 없는 `fd finish <id>` 는 어느 갈래에도 없다. 쥔 카드의 워크트리는 응답 메시지에만 있다.
 func TestClassifyClaimHeldGuidanceFollowsTheHoldersRelation(t *testing.T) {
 	at := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
 	for name, c := range map[string]struct {
@@ -186,12 +187,13 @@ func TestClassifyClaimHeldGuidanceFollowsTheHoldersRelation(t *testing.T) {
 		want     string
 		recovery bool
 	}{
-		"남":            {&store.ClaimHeldError{ItemID: "x", Holder: "S1", At: at}, "그 세션에 물어라", true},
-		"같은 대화의 다른 카드": {&store.ClaimHeldError{ItemID: "x", Holder: "S1", At: at, Sibling: true}, "`fd finish x` · `fd pick x --leave", false},
-		"이 카드 · 주인 아님": {&store.ClaimHeldError{ItemID: "x", Holder: "S1", At: at, SameCard: true}, judge.SameCardNotOwnerGuidance, false},
-		"대화를 안 밝힌 형제":  {&store.ClaimHeldError{ItemID: "x", Holder: "S1", At: at, Undisclosed: true}, judge.UndisclosedSiblingGuidance("x"), false},
-		"대화를 안 밝힌 형제 · 제어 문자 id": {&store.ClaimHeldError{ItemID: "x\ny", Holder: "S1", At: at, Undisclosed: true},
-			"그 카드(워크트리)에서 닫거나, 대화를 밝히는 클라이언트", false},
+		"남":            {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at}, "그 세션에 물어라", true},
+		"같은 대화의 다른 카드": {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at, Sibling: true, HolderWorktree: "wt-x"}, "`fd pick x --leave \"사유\" --project p`", false},
+		"같은 대화의 다른 카드 · 제어 문자 프로젝트": {&store.ClaimHeldError{Project: "p\nq", ItemID: "x", Holder: "S1", At: at, Sibling: true}, "finish(본문 · 옵션을 갖춰) · leave 로 닫는다", false},
+		"이 카드 · 주인 아님":              {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at, SameCard: true}, judge.SameCardNotOwnerGuidance, false},
+		"대화를 안 밝힌 형제":               {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at, Undisclosed: true, HolderWorktree: "wt-x"}, judge.UndisclosedSiblingGuidance(judge.CloseFinish, "p", "x"), false},
+		"대화를 안 밝힌 형제 · 제어 문자 id": {&store.ClaimHeldError{Project: "p", ItemID: "x\ny", Holder: "S1", At: at, Undisclosed: true},
+			"이 카드에서 같은 finish 를 본문 · 옵션 그대로(`--project p`) 다시", false},
 	} {
 		got := ClassifyError(c.err)
 		if got.Code != "claim_held" || !strings.Contains(got.Guidance, c.want) {
@@ -200,13 +202,49 @@ func TestClassifyClaimHeldGuidanceFollowsTheHoldersRelation(t *testing.T) {
 		if recovery := strings.Contains(got.Guidance, "회수는 사람만"); recovery != c.recovery {
 			t.Errorf("%s: 회수로 보냄 = %v (기대 %v): %q", name, recovery, c.recovery, got.Guidance)
 		}
-		if strings.Contains(got.Guidance, "\n") || strings.Contains(got.Guidance, "fd claim release --item") {
+		if strings.Contains(got.Guidance, "\n") || strings.Contains(got.Guidance, "fd claim release --item") || strings.Contains(got.Guidance, "`fd finish") {
 			t.Errorf("%s: 처방에 칠 수 없는 명령 · 회수 명령이 섰다: %q", name, got.Guidance)
 		}
+		// 쥔 카드의 워크트리는 응답 메시지에만 붙는다(오류 글 · Reason 에는 없다 - 실패 이벤트가 그 글을 싣는다).
+		wantNote := c.err.HolderWorktree != ""
+		if gotNote := strings.Contains(got.Message, "쥔 카드의 워크트리: wt-x."); gotNote != wantNote || strings.Contains(c.err.Error(), "wt-x") {
+			t.Errorf("%s: 응답 메시지의 워크트리 = %v (기대 %v) · 오류 글 %q", name, gotNote, wantNote, c.err.Error())
+		}
 	}
-	if g := judge.UndisclosedSiblingGuidance("x"); !strings.Contains(g, "`fd finish x` · `fd pick x --leave \"사유\"`") ||
-		!strings.Contains(g, "회수(fd claim release)는 이 선점에 쓰는 것이 아니다") {
-		t.Fatalf("대화를 안 밝힌 형제 처방: %q", g)
+}
+
+// 대화를 안 밝힌 형제 닫기의 처방은 원래 동작 하나 · 원래 프로젝트다: leave 거절은 --leave · --project 를 실은 명령만(finish 를 권하지 않는다),
+// finish 거절은 본문 · 옵션을 그대로 둔 다시 부르기만(실행되지 않는 `fd finish <id>` 를 내지 않는다). 요청자가 주인이라고 단정하지 않고 「그
+// 카드를 연 계정 · 기기의 현재 대화」로 한정한다. 제어 문자가 든 프로젝트 · 빈 프로젝트면 --project 없는 명령을 내지 않는다(지금 프로젝트의
+// 같은 id 를 놓는다).
+func TestUndisclosedSiblingGuidanceKeepsTheVerbAndProject(t *testing.T) {
+	common := func(name, g string) {
+		t.Helper()
+		if !strings.Contains(g, "그 카드를 연 계정 · 기기의 현재 대화에서 다시 불러라") || !strings.Contains(g, "회수(fd claim release)는 이 선점에 쓰는 것이 아니다.") ||
+			strings.Contains(g, "주인은 이 대화") || strings.Contains(g, "\n") {
+			t.Errorf("%s: %q", name, g)
+		}
+	}
+	leave := judge.UndisclosedSiblingGuidance(judge.CloseLeave, "p", "x")
+	common("leave", leave)
+	if !strings.Contains(leave, "`fd pick x --leave \"사유\" --project p` 로 다시") || strings.Contains(leave, "finish") {
+		t.Errorf("leave 처방이 원래 동작 · 프로젝트가 아니다: %q", leave)
+	}
+	finish := judge.UndisclosedSiblingGuidance(judge.CloseFinish, "p", "x")
+	common("finish", finish)
+	if !strings.Contains(finish, "같은 finish 를 본문 · 옵션 그대로(`--project p`) 다시") || strings.Contains(finish, "--leave") ||
+		strings.Contains(finish, "`fd finish") {
+		t.Errorf("finish 처방이 원래 동작 · 프로젝트가 아니다: %q", finish)
+	}
+	for name, g := range map[string]string{
+		"제어 문자 프로젝트 leave":  judge.UndisclosedSiblingGuidance(judge.CloseLeave, "p\nq", "x"),
+		"빈 프로젝트 leave":      judge.UndisclosedSiblingGuidance(judge.CloseLeave, "", "x"),
+		"제어 문자 프로젝트 finish": judge.UndisclosedSiblingGuidance(judge.CloseFinish, "p\nq", "x"),
+	} {
+		common(name, g)
+		if strings.Contains(g, "`fd pick") || strings.Contains(g, "--project") {
+			t.Errorf("%s: 칠 수 없는 프로젝트로 명령을 냈다: %q", name, g)
+		}
 	}
 }
 
@@ -811,5 +849,20 @@ func TestJudgePreSessionPath(t *testing.T) {
 		if got := JudgePreSessionPath(path); got != want {
 			t.Errorf("JudgePreSessionPath(%q) = %v, 기대 %v", path, got, want)
 		}
+	}
+}
+
+// refused 의 응답 전용 덧말(RefusedError.Note - 형제 카드의 워크트리 이름)은 응답 메시지에만 붙는다: 오류 글(Error - 실패 이벤트가 싣는다)에는
+// 없다.
+func TestClassifyRefusedCarriesTheResponseOnlyNote(t *testing.T) {
+	err := &service.RefusedError{What: "claim leave", Reason: "r", Note: judge.HeldWorktreeNote("wt-x"), Guidance: "g"}
+	if got := ClassifyError(err); got.Code != "refused" || got.Message != "claim leave 거절: r 쥔 카드의 워크트리: wt-x." || got.Guidance != "g" {
+		t.Fatalf("refused 응답: %+v", got)
+	}
+	if strings.Contains(err.Error(), "wt-x") {
+		t.Fatalf("응답 전용 덧말이 오류 글에 섰다: %q", err.Error())
+	}
+	if got := ClassifyError(&service.RefusedError{What: "w", Reason: "r"}); got.Message != "w 거절: r" {
+		t.Fatalf("덧말 없는 refused 응답: %q", got.Message)
 	}
 }

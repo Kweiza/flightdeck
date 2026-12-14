@@ -292,8 +292,9 @@ type ClaimLeaveResult struct {
 	JudgmentID string   `json:"judgment_id"`
 	// HolderCard 는 이 leave 가 놓은 선점을 쥐었던 같은 대화의 다른 카드다(형제의 leave - judge.ClaimSibling, 비면 이 카드 자신의 선점이다).
 	// 형제는 항목을 지목한 leave 에서만 나오므로(일괄 놓기는 이 카드의 것뿐이다) 한 장이다. HolderWorktree 는 그 카드의 워크트리 끝 이름이다
-	// (표시 전용 - store.ClaimOwnership.HolderWorktree). finish 의 같은 칸과 같은 뜻이다 - 한 조정 대화가 띄운 병렬 작업자끼리도 형제라, 항목
-	// id 를 잘못 넣은 leave 가 조용히 성공하지 않게 렌더가 늘 말한다.
+	// (표시 전용 - store.ClaimOwnership.HolderWorktree, 이 응답에만 싣고 판단 본문에는 안 싣는다). finish 의 같은 칸과 같은 뜻이다 - 한 조정
+	// 대화가 띄운 병렬 작업자끼리도 형제라, 항목 id 를 잘못 넣은 leave 가 조용히 성공하지 않게 렌더가 말한다(서버 · 클라이언트가 둘 다 이 칸을
+	// 아는 판일 때 - 옛 서버는 칸을 안 보내고 옛 클라이언트는 버린다. 놓기 자체는 어느 조합이든 같다).
 	HolderCard     string `json:"holder_card,omitempty"`
 	HolderWorktree string `json:"holder_worktree,omitempty"`
 }
@@ -388,27 +389,31 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 			if oerr != nil {
 				return oerr
 			}
-			// 거절 처방은 판정 갈래마다 하나이고 finish 의 같은 거절(store.FinishItemAs · API claim_held)과 한 글이다(judge 의 SameCardNotOwner ·
-			// UndisclosedSibling*). 앞 둘은 같은 카드 · 같은 대화(같은 계정 · 같은 기기 · 같은 원장 cc)일 때만 선다 - 남의 선점은 회수로 간다.
+			// 같은 카드 · 대화를 안 밝힌 형제의 거절 글은 finish 의 같은 거절(store.FinishItemAs · API claim_held)과 한 글이다(judge 의
+			// SameCardNotOwner* · UndisclosedSibling*). 앞 둘은 요청이 낸 카드 id 이거나 같은 계정 · 같은 기기 · 같은 원장 cc 일 때만 선다 - 남의
+			// 선점은 회수로 간다(그 글은 이 자리의 것이다).
 			switch {
 			case !own.Owns() && live.SessionID == sessionID:
 				// 이 카드 자신의 선점인데 이 요청이 주인이 아니다(/clear 전 대화의 늦은 요청 · 계정 카드에 그 계정 · 기기가 아닌 토큰). 회수가
-				// 아니라 그 카드의 지금 대화 · 그 토큰으로 다시다.
+				// 아니라 그 카드를 연 계정 · 기기의 현재 대화에서 다시다.
 				return &RefusedError{What: "claim leave", Reason: id + " 는 " + judge.SameCardNotOwner,
 					Guidance: judge.SameCardNotOwnerGuidance}
 			case !own.Owns() && own.Undisclosed:
 				// 같은 대화의 형제 카드가 쥔 선점인데 요청이 대화를 안 밝혔다(옛 클라이언트 · cc 를 못 읽은 fd) - 판정은 그대로 거절이지만 처방은
 				// 회수가 아니다: 그 카드에서 닫거나 대화를 밝히는 클라이언트로 다시 부른다.
+				// 워크트리 이름은 응답 전용 칸(Note)에만 - 사유 · 처방은 claim.leave.fail 에 남는다.
 				return &RefusedError{What: "claim leave",
-					Reason:   judge.UndisclosedSiblingReason(id, clip(live.SessionID, 64), own.HolderWorktree),
-					Guidance: judge.UndisclosedSiblingGuidance(id)}
+					Reason:   judge.UndisclosedSiblingReason(id, live.SessionID),
+					Note:     judge.HeldWorktreeNote(own.HolderWorktree),
+					Guidance: judge.UndisclosedSiblingGuidance(judge.CloseLeave, project, id)}
 			case !own.Owns():
 				return &RefusedError{What: "claim leave",
 					Reason: fmt.Sprintf("%s 는 내 선점이 아니다 — 세션 %s 가 쥐고 있다", id, clip(live.SessionID, 64)),
 					Guidance: "남의 선점을 푸는 것은 회수다. 사람이 신호 나이를 보고 판정해라: " +
 						"`fd claim release --item " + clip(id, 64) + " --reason \"...\"`."}
 			case own.ClaimOwner == judge.ClaimSibling:
-				// 같은 대화의 다른 카드가 쥔 선점을 이 카드가 놓는다 - 응답 · 판단이 그 카드를 말한다(조용한 성공이 없다).
+				// 같은 대화의 다른 카드가 쥔 선점을 이 카드가 놓는다 - 응답 · 판단이 그 카드를 말한다(조용한 성공이 없다). 워크트리 이름은
+				// 응답에만 싣는다(아래 판단 본문에는 카드 id 만 - judge.WorktreeNote 의 ★).
 				out.HolderCard, out.HolderWorktree = live.SessionID, own.HolderWorktree
 			}
 			holders[id] = store.RoundOf(live)
@@ -428,7 +433,7 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 			"★ 이것은 회수가 아니다. 본인이 놓은 것이라 죽음을 판정한 사람이 없고, 신호 나이 관측도 없다.",
 			strings.Join(targets, ", "), sessionID, now.Format(time.RFC3339), OneLine(reason))
 		if out.HolderCard != "" {
-			body += fmt.Sprintf("\n★ 같은 대화의 다른 카드 %s%s 가 쥔 선점을 이 카드에서 놓았다.", out.HolderCard, judge.WorktreeNote(out.HolderWorktree))
+			body += "\n" + judge.HolderCardLine(out.HolderCard, "", judge.CloseLeave) // 판단은 공유 기록이다 - 워크트리 이름은 싣지 않는다
 		}
 
 		links := make([]model.JudgmentLink, 0, len(targets))

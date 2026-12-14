@@ -517,6 +517,18 @@ type RefusedError struct {
 	What     string // 무엇이 거절됐나 (finish·pick·add …)
 	Reason   string // 왜
 	Guidance string // 무엇을 하면 되나. 없을 수 있다
+	// Note 는 **그 요청의 응답에만** 싣는 덧말이다(없을 수 있다 - 표시 전용). Error() 에 넣지 않는다: 그 글은 실패 이벤트(logFail 의
+	// *.fail)에 남아 프로젝트를 읽는 다른 계정도 본다. 같은 대화의 형제 카드 워크트리 이름처럼 그 요청자에게만 보일 값이 여기 온다
+	// (judge.WorktreeNote 의 ★). 응답 표면(API refused · 같은 프로세스 MCP)은 ResponseReason 으로 사유에 붙여 낸다.
+	Note string
+}
+
+// ResponseReason 은 응답에 낼 사유다: Reason 뒤에 Note(있으면)를 붙인다.
+func (e *RefusedError) ResponseReason() string {
+	if e.Note == "" {
+		return e.Reason
+	}
+	return e.Reason + " " + e.Note
 }
 
 func (e *RefusedError) Error() string {

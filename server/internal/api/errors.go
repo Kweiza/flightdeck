@@ -11,7 +11,6 @@ import (
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
-	"github.com/kweiza/flightdeck/internal/shellq"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -393,7 +392,7 @@ func ClassifyError(err error) Classified {
 		return Classified{
 			Status:   http.StatusBadRequest,
 			Code:     "refused",
-			Message:  fmt.Sprintf("%s 거절: %s", refused.What, refused.Reason),
+			Message:  fmt.Sprintf("%s 거절: %s", refused.What, refused.ResponseReason()), // 응답 전용 덧말(Note)까지 - 이 응답에만 간다
 			Guidance: refused.Guidance,
 		}
 	}
@@ -403,25 +402,24 @@ func ClassifyError(err error) Classified {
 		guidance := "그 세션에 물어라 — 회수는 사람만 할 수 있고 사유가 필수다."
 		switch {
 		case held.Sibling:
-			// 같은 대화의 다른 카드(한 계정의 한 기기 안)다 - 주인은 이 대화라 회수가 아니라 이 카드에서 닫거나 그 카드에서 이어 한다.
-			// 칠 명령의 항목 id 는 셸 인용 도우미 하나로 감싸고, 제어 문자가 든 id 면 명령 줄을 내지 않는다.
-			guidance = "같은 대화의 다른 카드가 쥔 선점이다 — 그 카드(워크트리)에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다(pick 재개는 카드마다다)."
-			if shellq.Plain(held.ItemID) {
-				id := shellq.Word(held.ItemID)
-				guidance = "같은 대화의 다른 카드가 쥔 선점이다 — 그 카드(워크트리)에서 이어 하거나, 이 카드에서 `fd finish " + id +
-					"` · `fd pick " + id + " --leave \"사유\"` 로 닫는다(pick 재개는 카드마다다)."
-			}
+			// 같은 대화의 다른 카드(한 계정의 한 기기 안)다 - 회수가 아니라 이 카드에서 닫거나 그 카드에서 이어 한다(judge 의 한 글 - 칠 명령은
+			// 원래 프로젝트를 싣고, 제어 문자가 든 id 면 명령 줄을 내지 않는다).
+			guidance = judge.SiblingClaimGuidance(held.Project, held.ItemID)
 		case held.SameCard:
 			guidance = judge.SameCardNotOwnerGuidance
 		case held.Undisclosed:
-			// 대화를 안 밝힌 형제 finish(같은 계정 · 같은 기기 · 같은 원장 cc 일 때만 선다) - leave 의 같은 거절과 한 처방이다.
-			guidance = judge.UndisclosedSiblingGuidance(held.ItemID)
+			// 대화를 안 밝힌 형제 finish(같은 계정 · 같은 기기 · 같은 원장 cc 일 때만 선다) - leave 의 같은 거절과 한 처방이다(동작만 finish).
+			guidance = judge.UndisclosedSiblingGuidance(judge.CloseFinish, held.Project, held.ItemID)
+		}
+		message := fmt.Sprintf("항목 %s 는 세션 %s 가 쥐고 있다(%s부터). %s",
+			held.ItemID, held.Holder, held.At.UTC().Format("2006-01-02 15:04Z"), held.Reason)
+		if note := judge.HeldWorktreeNote(held.HolderWorktree); note != "" {
+			message += " " + note // 쥔 카드의 워크트리는 응답 전용 칸이다 - 오류 글(실패 이벤트)에는 없다
 		}
 		return Classified{
-			Status: http.StatusConflict,
-			Code:   "claim_held",
-			Message: fmt.Sprintf("항목 %s 는 세션 %s 가 쥐고 있다(%s부터). %s",
-				held.ItemID, held.Holder, held.At.UTC().Format("2006-01-02 15:04Z"), held.Reason),
+			Status:   http.StatusConflict,
+			Code:     "claim_held",
+			Message:  message,
 			Guidance: guidance,
 		}
 	}

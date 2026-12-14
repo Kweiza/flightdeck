@@ -151,8 +151,8 @@ func TestJudgeClaim(t *testing.T) {
 	}{
 		{"열린 미선점 항목", true, model.ItemOpen, "", "S1", other, true, false, "선점 가능"},
 		{"이미 자기 것이면 재개", true, model.ItemClaimed, "S1", "S1", self, true, true, "이미 이 세션의 선점"},
-		{"같은 대화의 다른 카드가 쥐었으면 거절 - 재개는 카드마다, 집은 카드와 워크트리를 사유에", true, model.ItemClaimed, "S2", "S1", sibling,
-			false, false, "같은 대화의 다른 카드 S2(워크트리 wt-x) 가 쥔 선점이다"},
+		{"같은 대화의 다른 카드가 쥐었으면 거절 - 재개는 카드마다, 집은 카드를 사유에(워크트리는 응답 전용 칸)", true, model.ItemClaimed, "S2", "S1", sibling,
+			false, false, "같은 대화의 다른 카드 S2 가 쥔 선점이다"},
 		{"같은 카드라도 그 주인이 아닌 요청은 거절 - 남이라고 하지 않는다", true, model.ItemClaimed, "S1", "S1", other, false, false,
 			"이 카드의 선점이지만 이 요청은 그 주인이 아니다"},
 		{"남이 쥐고 있으면 그 이름이 사유에", true, model.ItemClaimed, "S2", "S1", other, false, false, "세션 S2 가 이미 선점"},
@@ -175,6 +175,10 @@ func TestJudgeClaim(t *testing.T) {
 			}
 			if !strings.Contains(v.Reason, c.wantInReason) {
 				t.Errorf("사유에 %q 가 없다: %q", c.wantInReason, v.Reason)
+			}
+			// 워크트리 이름은 사유(오류 글 - item.claim.fail 에 남는다)에 없고, 형제 거절의 응답 전용 칸에만 있다.
+			if wantWT := map[bool]string{true: c.own.HolderWorktree}[v.Sibling]; strings.Contains(v.Reason, "wt-x") || v.HolderWorktree != wantWT {
+				t.Errorf("워크트리: 사유 %q · 칸 %q (기대 칸 %q)", v.Reason, v.HolderWorktree, wantWT)
 			}
 		})
 	}

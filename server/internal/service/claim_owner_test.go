@@ -106,7 +106,8 @@ func TestSiblingCardLeavesButDoesNotResumeTheConversationsClaim(t *testing.T) {
 	// pick 재개는 카드마다다: 형제가 쥔 선점의 pick 은 남의 선점과 갈린 「같은 대화의 다른 카드」 거절이다.
 	var held *store.ClaimHeldError
 	if res, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a2, SessionCC: "cc-x", ItemID: "x"}); !errors.As(err, &held) ||
-		!held.Sibling || held.SameCard || held.Holder != f.a1 || !strings.Contains(held.Reason, "같은 대화의 다른 카드") {
+		!held.Sibling || held.SameCard || held.Holder != f.a1 || !strings.Contains(held.Reason, "같은 대화의 다른 카드") ||
+		held.HolderWorktree != store.WorktreeTail(f.repo) || strings.Contains(held.Error(), "워크트리") {
 		t.Fatalf("형제 카드의 pick 이 형제 거절이 아니다: %+v %v", res.Mode, err)
 	}
 
@@ -138,17 +139,21 @@ func TestSiblingCardLeavesButDoesNotResumeTheConversationsClaim(t *testing.T) {
 	}
 	// 대화를 안 밝힌 형제 leave 는 거절이되 회수로 보내지 않는다 - 그 카드에서 놓거나 대화를 밝히는 클라이언트로 다시. 밝혔어도 형제가 아닌
 	// 카드(같은 계정의 다른 기기)는 예전 거절 그대로다.
+	// 쥔 카드의 워크트리 이름은 응답 전용 칸(Note)에만 있다 - 사유 · 처방 · 오류 글(claim.leave.fail 이 싣는다)에는 없다. 처방은 원래 동작
+	// (leave) 하나를 원래 프로젝트로 다시다.
+	tail := store.WorktreeTail(f.repo)
 	var refused *RefusedError
-	if _, err := f.leave(f.devA, f.a2, "", "x"); !errors.As(err, &refused) || !strings.Contains(refused.Reason, "대화(session_cc)를 밝히지 않아") ||
-		!strings.Contains(refused.Reason, "워크트리 "+store.WorktreeTail(f.repo)) || !strings.Contains(refused.Guidance, "`fd pick x --leave") ||
-		strings.Contains(refused.Guidance, "--item") {
+	if _, err := f.leave(f.devA, f.a2, "", "x"); !errors.As(err, &refused) || refused.Reason != judge.UndisclosedSiblingReason("x", f.a1) ||
+		refused.Note != judge.HeldWorktreeNote(tail) || refused.Note == "" || strings.Contains(refused.Error(), "워크트리: "+tail) ||
+		refused.Guidance != judge.UndisclosedSiblingGuidance(judge.CloseLeave, "p", "x") ||
+		!strings.Contains(refused.Guidance, "`fd pick x --leave \"사유\" --project p`") || strings.Contains(refused.Guidance, "--item") {
 		t.Errorf("대화를 안 밝힌 형제 leave 의 거절 · 안내: %v / %+v", err, refused)
 	}
 	// 대화를 안 밝힌 형제 finish 도 같은 거절 · 같은 처방이다(judge 의 한 글 - API 가 claim_held 에 싣는다). 다른 기기 · 다른 계정의
 	// 카드는 같은 cc 글이라도 「이 대화의 것」이라 말하지 않는다 - 예전 거절(남 · 회수) 그대로다.
 	if _, err := f.s.Finish(f.devA, FinishInput{Project: "p", SessionID: f.a2, ItemID: "x", Outcome: model.ItemDone, Title: "t", Body: "b"}); !errors.As(err, &held) ||
 		!held.Undisclosed || held.Sibling || held.SameCard || held.Holder != f.a1 ||
-		held.Reason != judge.UndisclosedSiblingReason("x", f.a1, store.WorktreeTail(f.repo)) {
+		held.Reason != judge.UndisclosedSiblingReason("x", f.a1) || held.HolderWorktree != tail {
 		t.Errorf("대화를 안 밝힌 형제 finish 의 거절: %v / %+v", err, held)
 	}
 	for name, c := range map[string]struct {
@@ -178,10 +183,12 @@ func TestSiblingCardLeavesButDoesNotResumeTheConversationsClaim(t *testing.T) {
 	if err != nil || len(out.Items) != 1 || out.HolderCard != f.a1 || out.HolderWorktree != store.WorktreeTail(f.repo) {
 		t.Fatalf("형제 카드의 leave: %+v %v", out, err)
 	}
+	// 판단(공유 기록)에는 쥔 카드 id 만 - 워크트리 이름은 응답에만 있다. 렌더와 한 줄 꼴이다(judge.HolderCardLine).
 	if n := countRows(t, f.st, `SELECT count(*) FROM judgment WHERE id = $1 AND body LIKE '%' || $2 || '%'`, out.JudgmentID,
-		"같은 대화의 다른 카드 "+f.a1+"(워크트리 "+store.WorktreeTail(f.repo)+") 가 쥔 선점을 이 카드에서 놓았다"); n != 1 {
+		judge.HolderCardLine(f.a1, "", judge.CloseLeave)); n != 1 {
 		t.Fatalf("형제 leave 의 판단에 쥔 카드가 없다: %d", n)
 	}
+	assertNoWorktreeInSharedRecords(t, f, tail)
 	// 현재 선점과 이력 재구성이 둘 다 닫힌다: 이력 접기가 형제의 놓기를 「다른 카드의 늦은 반납」으로 버리면 a1 이 아직 쥔 것으로 남는다.
 	if h := f.holder(t, "x"); h != "" {
 		t.Fatalf("형제가 놓았는데 선점이 %q 에 남았다", h)
@@ -208,12 +215,17 @@ func TestBundleMemberRejectionTellsTheHoldersRelation(t *testing.T) {
 		want string
 	}{
 		"남":            {&store.ClaimHeldError{Holder: "s", Reason: "r"}, judge.RejectClaimed},
-		"같은 대화의 다른 카드": {&store.ClaimHeldError{Holder: "s", Reason: "r", Sibling: true}, judge.RejectClaimedBySibling},
+		"같은 대화의 다른 카드": {&store.ClaimHeldError{Holder: "s", Reason: "r", Sibling: true, HolderWorktree: "wt-x"}, judge.RejectClaimedBySibling},
 		"이 카드 · 주인 아님": {&store.ClaimHeldError{Holder: "s", Reason: "r", SameCard: true}, judge.RejectClaimedBySelf},
 	} {
 		if got := rejectionOf("x", c.err); got.Reason != c.want || !strings.Contains(got.Detail, "r") {
 			t.Errorf("%s: 탈락 = %+v, want %s", name, got, c.want)
 		}
+	}
+	// 형제 탈락의 상세는 이 요청의 응답이다 - 오류 글에 없는 쥔 카드의 워크트리(응답 전용 칸)를 덧붙인다.
+	if got := rejectionOf("x", &store.ClaimHeldError{Holder: "s", Reason: "r", Sibling: true, HolderWorktree: "wt-x"}); !strings.HasSuffix(got.Detail,
+		judge.HeldWorktreeNote("wt-x")) {
+		t.Errorf("형제 탈락 상세에 쥔 카드의 워크트리가 없다: %q", got.Detail)
 	}
 }
 
@@ -300,17 +312,19 @@ func TestStaleConversationOnTheSameCardIsNotTheOwner(t *testing.T) {
 		t.Fatalf("/clear 전 대화의 finish 가 같은 카드 거절이 아니다: %v", err)
 	}
 	// leave 도 pick · finish 와 같은 사유 · 처방이다(judge.SameCardNotOwner*): 회수가 아니라 지금 대화 · 그 토큰으로 다시.
-	assertSameCardLeave := func(name string, c context.Context, cc string) {
+	assertSameCardLeave := func(name string, c context.Context, cc, item string) {
 		t.Helper()
 		var refused *RefusedError
-		if _, err := f.leave(c, f.a1, cc, "x"); !errors.As(err, &refused) || refused.Reason != "x 는 "+judge.SameCardNotOwner ||
+		if _, err := f.leave(c, f.a1, cc, item); !errors.As(err, &refused) || refused.Reason != "x 는 "+judge.SameCardNotOwner ||
 			refused.Guidance != judge.SameCardNotOwnerGuidance {
 			t.Fatalf("%s 의 같은 카드 leave 가 같은 카드 거절이 아니다: %v / %+v", name, err, refused)
 		}
 	}
-	assertSameCardLeave("/clear 전 대화", f.devA, "cc-old")
+	assertSameCardLeave("/clear 전 대화", f.devA, "cc-old", "x")
+	// 항목 없는 일괄 놓기도 이 카드가 쥔 첫 항목에서 같은 거절이다 - 대상을 이 카드의 선점으로 골라도 주인 판정은 요청 cc 로 잰다.
+	assertSameCardLeave("/clear 전 대화의 일괄 놓기", f.devA, "cc-old", "")
 	// 계정이 연 카드에 그 계정 · 기기가 아닌 주체(공용 토큰)가 카드 id 만 대고 놓으려 해도 같은 거절이다 - 회수로 보내지 않는다.
-	assertSameCardLeave("공용 토큰", auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}), "cc-x")
+	assertSameCardLeave("공용 토큰", auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}), "cc-x", "x")
 	if h := f.holder(t, "x"); h != f.a1 {
 		t.Fatalf("거절 뒤 선점이 %q 다", h)
 	}
@@ -477,6 +491,36 @@ func TestBannerAndBoardShowTheConversationsClaimsApartFromTheCards(t *testing.T)
 	for _, c := range view.Sessions {
 		if c.SameOwner {
 			t.Fatalf("다른 계정의 보드에 같은 주인 표지가 섰다: %s", c.View.Session.ID)
+		}
+	}
+}
+
+// assertNoWorktreeInSharedRecords 는 형제 카드의 워크트리 이름(tail)이 공유 기록에 없다는 단정이다: 실패 이벤트(*.fail - 거절 사유 · 처방의
+// 오류 글)와 판단 본문, 그리고 다른 계정이 읽은 항목 판단. 이름은 그 요청의 응답(응답 전용 칸)에만 실린다(judge.WorktreeNote 의 ★). 이름을
+// 담는 두 꼴(WorktreeNote 「(워크트리 X)」 · HeldWorktreeNote 「워크트리: X」)로 찾고, 앞서 형제 pick · 대화를 안 밝힌 leave · finish
+// 거절의 실패 이벤트가 실제로 남았는지부터 잰다(없으면 이 단정은 빈 집합을 잰 것이다).
+func assertNoWorktreeInSharedRecords(t *testing.T, f ownerSvc, tail string) {
+	t.Helper()
+	for _, kind := range []string{"item.claim.fail", "claim.leave.fail", "item.finish.fail"} {
+		if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = $1 AND session_id = $2`, kind, f.a2); n == 0 {
+			t.Fatalf("형제 카드의 %s 가 안 남았다 - 공유 기록 단정이 빈 집합을 잰다", kind)
+		}
+	}
+	for _, pat := range []string{"워크트리 " + tail, "워크트리: " + tail} {
+		if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind LIKE '%.fail' AND payload LIKE '%' || $1 || '%'`, pat); n != 0 {
+			t.Errorf("실패 이벤트 %d건에 워크트리 이름(%q)이 남았다", n, pat)
+		}
+		if n := countRows(t, f.st, `SELECT count(*) FROM judgment WHERE body LIKE '%' || $1 || '%'`, pat); n != 0 {
+			t.Errorf("판단 %d건에 워크트리 이름(%q)이 남았다", n, pat)
+		}
+	}
+	shown, err := f.s.ShowItem(f.devB, ShowInput{Project: "p", ItemID: "x"})
+	if err != nil || len(shown.Judgments) == 0 {
+		t.Fatalf("다른 계정의 항목 읽기: %d건 %v", len(shown.Judgments), err)
+	}
+	for _, j := range shown.Judgments {
+		if strings.Contains(j.Body, "워크트리 "+tail) || strings.Contains(j.Body, "워크트리: "+tail) {
+			t.Errorf("다른 계정이 읽은 판단 %s 에 워크트리 이름이 있다: %q", j.ID, j.Body)
 		}
 	}
 }
