@@ -59,6 +59,16 @@ func runMCP(ctx context.Context, app *App, log *slog.Logger, stdin io.Reader, st
 		log.Info("MCP 기동 시 아웃박스 재생", "count", res.Sent, "skipped", res.Remaining)
 	}
 
+	srv := newMCPServer(app, log)
+	if err := srv.Serve(ctx, stdin, stdout); err != nil {
+		log.Error("MCP 서버 종료", "error", err.Error())
+		return 1
+	}
+	return 0
+}
+
+// newMCPServer 는 `fd mcp` 의 MCP 서버를 이 App 의 좌표 · 토큰으로 짓는다(runMCP 의 배선 한 자리 - 진입점 배선 시험이 이것을 잰다).
+func newMCPServer(app *App, log *slog.Logger) *mcpsrv.Server {
 	// ★ 프로젝트 좌표를 **여기서 넘긴다.** mcpsrv 가 스스로 풀면 경로의 마지막 성분이 되고,
 	// 워크트리에서 그것은 워크트리 이름이라 유령 프로젝트가 생긴다(실물로 재현했다).
 	// 옳은 규칙(git 주 저장소)은 App 이 이미 풀어 뒀으므로 그 값을 그대로 쓴다.
@@ -69,11 +79,12 @@ func runMCP(ctx context.Context, app *App, log *slog.Logger, stdin io.Reader, st
 
 	// 이 창의 대화를 따라가는 읽기 · 못 따라가는 까닭(기동 때 한 번 - 그 까닭은 첫 도구 호출이 한 번 말한다).
 	follow := app.mcpConversation(os.Getppid())
-	srv := mcpsrv.New(newMCPBackend(app), log,
+	return mcpsrv.New(newMCPBackend(app), log,
 		mcpsrv.WithProject(app.proj.ID, app.proj.Path),
 		mcpsrv.WithMachine(app.machine),
-		// 기기 토큰이면 서버가 카드에 적을 기기 id - 카드를 열기 전 캐시 대조의 기계 축이다(없으면 machine-id).
-		mcpsrv.WithDeviceID(app.cli.Endpoint.DeviceID),
+		// 서버가 카드에 적을 기계 축 - 카드를 열기 전 캐시 대조의 처음 값이다(기기 토큰이면 그 기기 id, 기기 id 를 모르면 재지 않음, 그
+		// 밖이면 machine-id).
+		mcpsrv.WithDeviceAxis(app.cli.Endpoint.DeviceAxis()),
 		// 워크트리도 여기서 넣는다. resolveProject 가 --show-toplevel 로 이미 푼 값이고,
 		// 이 한 줄이 없으면 MCP 는 자기 cwd 를 워크트리로 봐서 훅과 3중키가 갈린다 —
 		// 저장소 하위 디렉토리에서 연 창이 카드 두 장이 된다(TestHookAndMCPAgreeOnWorktreeFromSubdir).
@@ -85,9 +96,4 @@ func runMCP(ctx context.Context, app *App, log *slog.Logger, stdin io.Reader, st
 		// 카드로 신호 · 쓰기를 낸다 - TestRunMCPFollowsTheConversationBeacon 이 이 배선을 운영 진입점으로 잰다.
 		mcpsrv.WithConversation(follow.read), mcpsrv.WithConversationOff(follow.off),
 		mcpsrv.WithConversationMiss(follow.miss))
-	if err := srv.Serve(ctx, stdin, stdout); err != nil {
-		log.Error("MCP 서버 종료", "error", err.Error())
-		return 1
-	}
-	return 0
 }

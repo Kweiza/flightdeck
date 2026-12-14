@@ -1058,7 +1058,7 @@ type Endpoint struct {
 	// TokenServer 는 실은 저장된 토큰의 서버 항목 이름이다(FD_TOKEN · 무토큰이면 빈 글).
 	TokenServer string
 	// DeviceID 는 실은 저장된 토큰이 기기 토큰일 때 `fd login` 이 그 토큰과 함께 받은 기기 id 다(그 밖 · 옛 토큰 파일이면 빈 글). 서버는
-	// 기기 토큰으로 연 카드의 machine_id 를 이 값으로 적는다 - MCP 가 카드를 열기 전 기계 축의 처음 값이다(mcpsrv.WithDeviceID).
+	// 기기 토큰으로 연 카드의 machine_id 를 이 값으로 적는다 - MCP 가 카드를 열기 전 기계 축의 처음 값이다(DeviceAxis).
 	DeviceID string
 	// Refuse 는 이 실행의 요청을 아무 서버에도 보내지 않는 사유다(저장소 묶기가 깨졌다 - SelectServer). 비면 보낸다. 클라이언트는 이
 	// 사유로 모든 요청을 망에 내기 전에 거절한다(newClientFor 의 refusingTransport).
@@ -1284,6 +1284,19 @@ func SetupTokenRefusal(path string) error {
 }
 
 // isDeviceToken 은 값이 기기 토큰의 꼴(예약 접두 + 본문)인가다.
+// DeviceAxis 는 서버가 이 기기의 카드에 적을 기계 축 값을 이 실행이 아는가다(mcpsrv.WithDeviceAxis - 카드를 열기 전 캐시 대조의 처음 값).
+//   - 기기 토큰이고 그 기기 id 를 안다(토큰 파일의 device_id): (그 id, 참).
+//   - 기기 토큰인데 기기 id 를 모른다(FD_TOKEN 으로 준 기기 토큰 · device_id 없는 옛 토큰 파일): ("", 거짓) - 서버는 요청의 machine-id 가
+//     아니라 토큰의 기기 id 를 적으므로 machine-id 로 재면 제 캐시 카드를 「다른 기계」로 거절한다. 서버가 확정할 때까지 재지 않는다.
+//   - 공용 토큰 · 무인증: ("", 참) - 서버는 요청의 machine-id 를 그대로 적는다(빈 id 는 machine-id 로 떨어진다).
+func (e Endpoint) DeviceAxis() (id string, known bool) {
+	if !isDeviceToken(e.Token) {
+		return "", true
+	}
+	id = strings.TrimSpace(e.DeviceID)
+	return id, id != ""
+}
+
 func isDeviceToken(v string) bool {
 	k, ok := auth.KindOf(strings.TrimSpace(v))
 	return ok && k == auth.DeviceToken

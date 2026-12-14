@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -71,6 +72,32 @@ func TestRenderBoardKeepsClaimHoldersOutsideTheWindow(t *testing.T) {
 	// 생존 낱말 가드는 이 픽스처(OutsideClaims 있음)에서도 유지된다 — 기존 가드 시험은
 	// 창 밖 선점이 없는 픽스처라 회수 힌트 갈래를 안 지난다.
 	mustMiss(t, got, "죽", "보드가 생존 낱말을 냈다 — 생사 판정은 화면이 아니라 사람의 몫이다(설계 §4)")
+}
+
+// ★ 창 밖 선점 줄의 회수 명령은 공통 틀(judge.ReclaimCommand)이고 대상 프로젝트를 싣는다 - 생략하면 cwd · FD_PROJECT 의 프로젝트로 가서
+// 다른 셸에서 친 명령이 같은 id 의 다른 선점을 푼다. 이 줄의 선점은 세션 단위라 선점마다의 프로젝트가 없다: 이 보드의 세션이 다른
+// 프로젝트 항목을 쥘 수 있는 보드(워크스페이스 · 명부를 못 읽음)면 프로젝트 자리는 자리표시다.
+func TestRenderBoardOutsideClaimReclaimCarriesTheProject(t *testing.T) {
+	now := time.Date(2026, 8, 5, 12, 0, 0, 0, time.UTC)
+	base := func() service.BoardView {
+		return service.BoardView{
+			Project: model.Project{ID: "proj-a"}, At: now, Window: 2 * time.Hour,
+			OutsideClaims: []model.SessionView{{Session: model.Session{ID: "01STUCK"}, Claims: []string{"it-stuck"},
+				Signals: map[model.SignalKind]time.Time{model.SignalMCP: now.Add(-12 * time.Hour)}}},
+		}
+	}
+	single := base()
+	mustHave(t, RenderBoard(single, BoardRenderOptions{Now: now, Detail: true}), judge.ReclaimCommand("proj-a", ""),
+		"단일 레포 보드의 창 밖 선점 회수 명령이 그 보드의 프로젝트를 안 싣는다")
+	ws := base()
+	ws.Workspace = judge.Roster{Root: "proj-a", Members: map[string]string{"proj-b": "b"}}
+	roster := base()
+	roster.Roster = &service.RosterHealth{Failure: "명부를 못 읽었다"}
+	for name, v := range map[string]service.BoardView{"워크스페이스": ws, "명부 못 읽음": roster} {
+		got := RenderBoard(v, BoardRenderOptions{Now: now, Detail: true})
+		mustHave(t, got, judge.ReclaimCommand("", ""), name+" 보드의 창 밖 선점 회수 명령이 프로젝트 자리표시가 아니다")
+		mustMiss(t, got, "--project proj-a", name+" 보드가 다른 프로젝트일 수 있는 선점에 이 보드의 프로젝트를 실었다")
+	}
 }
 
 // 창 밖 선점이 **없으면** 회수 안내도 없다 — 상시 점등된 안내는 판별력이 0이 된다(설계 §4).

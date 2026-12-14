@@ -618,17 +618,22 @@ func TestSplitPriorReturnsAResumedCardToTheTwins(t *testing.T) {
 func TestFirstCallCacheChecksTheMachineAxis(t *testing.T) {
 	for _, c := range []struct {
 		name, device, cached string
+		unknown              bool
 		use                  bool
 	}{
-		{"기기 토큰 · 이 기기의 캐시", "device-1", "device-1", true},
-		{"기기 토큰 · 다른 기기의 캐시", "device-1", "device-2", false},
-		{"기기 토큰 · machine-id 로 적힌 캐시", "device-1", "", false},
-		{"공용 토큰 · machine-id 의 캐시", "", "", true},
-		{"공용 토큰 · 다른 기기의 캐시", "", "device-2", false},
+		{"기기 토큰 · 이 기기의 캐시", "device-1", "device-1", false, true},
+		{"기기 토큰 · 다른 기기의 캐시", "device-1", "device-2", false, false},
+		{"기기 토큰 · machine-id 로 적힌 캐시", "device-1", "", false, false},
+		{"공용 토큰 · machine-id 의 캐시", "", "", false, true},
+		{"공용 토큰 · 다른 기기의 캐시", "", "device-2", false, false},
+		// 기기 토큰인데 기기 id 를 모른다(FD_TOKEN · 옛 토큰 파일): 서버가 확정할 때까지 기계 축을 재지 않는다(옛 동작) - machine-id 로
+		// 재면 기기 id ≠ machine-id 인 기기가 제 캐시 카드를 「다른 기계」로 거절한다.
+		{"기기 id 모름 · 기기 id 로 적힌 캐시", "", "device-2", true, true},
+		{"기기 id 모름 · machine-id 의 캐시", "", "", true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			conv := &convProbe{cc: "cc-a", ok: true}
-			s, rb, _, _ := newFollowServer(t, conv, WithDeviceID(c.device))
+			s, rb, _, _ := newFollowServer(t, conv, WithDeviceAxis(c.device, !c.unknown))
 			cached := c.cached
 			if cached == "" {
 				cached = s.id.MachineID

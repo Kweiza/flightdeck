@@ -503,9 +503,11 @@ func RenderBoard(v service.BoardView, opt BoardRenderOptions) string {
 	// 자동 만료는 생존 오판 실측 2회로 기각된 설계다(schema.sql) — 판정은 사람이 한다.
 	// 문구에 생존 낱말("죽…")을 안 쓴다 — §4 와 render_test 의 낱말 가드가 보드 표면에서
 	// 그 낱말을 통째로 금지한다. 생사 판정은 이 화면이 아니라 회수하는 사람의 몫이다.
+	// 칠 명령은 judge.ReclaimCommand 한 자리가 짓는다(--project 를 싣는다). 이 줄의 선점 목록은 세션 단위라 선점마다의 프로젝트가 없다 -
+	// 이 보드의 세션이 다른 프로젝트의 항목을 쥘 수 있는 보드(워크스페이스 · 명부를 못 읽음)면 프로젝트 자리를 자리표시로 둔다.
 	if len(v.OutsideClaims) > 0 {
 		foot = append(foot, "  위 선점은 자동으로 안 풀린다 — 신호 나이를 보고 판정한 사람이 푼다: "+
-			"fd claim release --item <id> --reason \"...\" (사유는 판단으로 원장에 남는다)")
+			judge.ReclaimCommand(outsideClaimProject(v), "")+" (사유는 판단으로 원장에 남는다)")
 	}
 	// ★ 접은 것을 침묵하지 않는다. 그리고 **조율에서 빠진 게 아니라는 사실**을 함께 말한다 —
 	// 안 그러면 읽는 쪽이 "저 세션은 아무도 안 본다"로 잘못 읽는다.
@@ -812,6 +814,15 @@ func renderMembers(v service.BoardView) []string {
 			v.MembersOmitted, service.MaxMemberSummaries))
 	}
 	return out
+}
+
+// outsideClaimProject 는 창 밖 선점 줄의 회수 명령에 실을 프로젝트다: 이 보드의 세션이 이 프로젝트 밖 항목을 쥘 수 없는 보드(워크스페이스가
+// 아니고 명부도 깨끗하다 - 쓰기 관문은 세션 프로젝트 자신 · 명부 구성원만 받는다)면 이 보드의 프로젝트, 아니면 빈 글(자리표시)이다. 순수 함수다.
+func outsideClaimProject(v service.BoardView) string {
+	if v.Workspace.Active() || v.Roster != nil {
+		return ""
+	}
+	return v.Project.ID
 }
 
 // workspaceBanner 는 「이 프로젝트가 여러 레포를 관장한다」는 한 줄이다.

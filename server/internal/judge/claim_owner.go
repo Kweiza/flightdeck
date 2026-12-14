@@ -174,23 +174,14 @@ const SameCardNotOwnerGuidance = "이 카드의 선점이다 — 주인은 그 �
 // 지금 대화에서 이어 하려면 사유를 달아 회수한다. 그 줄을 읽는 쪽은 새 대화이고, 그 카드는 같은 계정 · 같은 기기에서 대화를 따라 떠나 온
 // 카드라 이 길이 맞다. 같은 카드 거절의 처방(SameCardNotOwnerGuidance)은 이 글을 쓰지 않는다 - 그 거절을 받는 쪽은 앞 대화다.
 //
-// 칠 명령은 원래 프로젝트를 싣는다(--project - 보드 줄의 선점은 그 보드 프로젝트의 것이고, `fd claim release` 는 생략하면 cwd ·
-// FD_PROJECT 의 프로젝트로 간다). 프로젝트가 파서가 그 글자 그대로 못 읽는 꼴(PickArg 가 아님)이면 명령 줄을 내지 않는다. item 이 비거나
-// 명령 줄에 못 끼우면(shellq.Plain) 자리표시(<항목>)를 싣는다 - 셸이 그 자리를 리다이렉트로 읽어 거기서 멈춘다. 순수 함수다.
+// 칠 명령은 원래 프로젝트를 싣는다(ReclaimCommand - 보드 줄의 선점은 그 보드 프로젝트의 것이다). 끼울 값이 파서가 그 글자 그대로 못 읽는
+// 꼴이면 그 자리는 자리표시(<항목> · <프로젝트>)이고, 사유는 늘 자리표시라 명령은 틀이다(붙여 넣어도 원장 변화 0). 순수 함수다.
 //
 // ★ /clear · 재개 뒤의 대화는 언제나 새 카드이고 선점의 주인은 그것을 집은 대화다 - 앞 대화의 선점은 지금 대화의 것도, 그 형제의 것도
 // 아니다. 그래서 「지금 대화에서 다시 불러라」는 이 줄의 길이 아니다(새 카드에서 부르면 남의 선점으로 거절된다).
 // ★ 넘겨받기 전용 경로(pick --take)가 들어오면 이 한 자리에 그 길을 더한다 - 그 전까지 맞는 길은 회수뿐이다.
 func PriorConversationClaimAdvice(project, item string) string {
-	const head = "앞 대화의 선점은 이 대화의 것이 아니다 - 이어서 하려면 사유를 달아 회수한다"
-	if !PickArg(project) {
-		return head + "(그 항목의 프로젝트를 --project 로 지목해 fd claim release)"
-	}
-	arg := "<항목>"
-	if item != "" && shellq.Plain(item) {
-		arg = shellq.Word(item)
-	}
-	return head + ": fd claim release --item " + arg + " --project " + shellq.Word(project) + " --reason \"…\""
+	return "앞 대화의 선점은 이 대화의 것이 아니다 - 이어서 하려면 사유를 달아 회수한다: " + ReclaimCommand(project, item)
 }
 
 // siblingAdvice 는 형제 선점(같은 대화의 다른 카드가 쥔 선점)의 권고 「그 카드에서 이어 하거나, 이 카드에서 <닫기> 로 닫는다」다 - 형제 사유

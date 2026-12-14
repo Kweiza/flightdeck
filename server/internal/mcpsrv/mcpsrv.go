@@ -136,16 +136,18 @@ type builder struct {
 	worktree   string
 	machineID  string
 	deviceID   string
-	getenv     func(string) (string, bool)
-	cwd        string
-	cwdErr     error
-	hostname   string
-	hostErr    error
-	now        func() time.Time
-	harness    string
-	conv       func() (string, bool)
-	convOff    string
-	convMiss   func() string
+	// deviceUnknown 은 기기 토큰인데 그 기기 id 를 모른다는 것이다(WithDeviceAxis) - 카드를 열기 전 기계 축을 재지 않는다.
+	deviceUnknown bool
+	getenv        func(string) (string, bool)
+	cwd           string
+	cwdErr        error
+	hostname      string
+	hostErr       error
+	now           func() time.Time
+	harness       string
+	conv          func() (string, bool)
+	convOff       string
+	convMiss      func() string
 }
 
 // WithHarness 는 이 프로세스가 **어느 하네스의 것인지 선언한다**(DESIGN 「14. 하네스 축」).
@@ -304,13 +306,11 @@ func New(be Backend, log *slog.Logger, opts ...Option) *Server {
 			"cc_session", clip(id.CCSessionID, 64))
 	}
 
-	// 기계 축의 처음 값은 서버가 이 기기의 카드에 적을 값이다: 기기 토큰이면 그 토큰의 기기 id(WithDeviceID), 아니면 요청의 machine_id
-	// 그대로(공용 토큰 · 무인증 - 서버가 요청 값을 적는다). 카드를 한 번도 안 연 프로세스의 캐시 대조도 이 값으로 잰다 - 「재지 않음」
-	// 갈래가 없다. 카드를 열면 서버 응답의 값으로 바뀐다(ensureSession).
-	s.openedMachine = b.deviceID
-	if s.openedMachine == "" {
-		s.openedMachine = id.MachineID
-	}
+	// 기계 축의 처음 값은 서버가 이 기기의 카드에 적을 값이다: 기기 토큰이면 그 토큰의 기기 id(WithDeviceAxis), 아니면 요청의 machine_id
+	// 그대로(공용 토큰 · 무인증 - 서버가 요청 값을 적는다). 카드를 한 번도 안 연 프로세스의 캐시 대조도 이 값으로 잰다. 기기 토큰인데 그
+	// 기기 id 를 모르면(deviceUnknown) 빈 값 - 재지 않는다(cachedCardMismatch 는 빈 기계 축을 안 맞댄다). 카드를 열면 서버 응답의 값으로
+	// 바뀐다(ensureSession).
+	s.openedMachine = initialMachine(b.deviceID, b.deviceUnknown, id.MachineID)
 
 	s.conversation, s.convMiss = b.conv, b.convMiss
 	if b.conv == nil {
@@ -318,6 +318,24 @@ func New(be Backend, log *slog.Logger, opts ...Option) *Server {
 	}
 
 	return s
+}
+
+// initialMachine 은 카드를 열기 전 기계 축의 처음 값이다(WithDeviceAxis 의 세 갈래). 순수 함수다.
+func initialMachine(deviceID string, deviceUnknown bool, machineID string) string {
+	switch {
+	case deviceUnknown:
+		return ""
+	case deviceID != "":
+		return deviceID
+	}
+	return machineID
+}
+
+// MachineAxis 는 지금 기계 축(카드를 열었으면 서버가 확정한 값, 아니면 처음 값 - 빈 글이면 재지 않는다)이다(진단 · 진입점 배선 시험용).
+func (s *Server) MachineAxis() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.openedMachine
 }
 
 // Identity 는 이 서버가 관측한 정체다(진단·시험용).
@@ -703,10 +721,14 @@ func (s *Server) ensureSession(ctx context.Context) (callIdent, error) {
 		}
 		return callIdent{FollowNote: note, Machine: s.openedMachine}, err
 	}
-	// 그 칸을 안 싣는 응답(옛 서버 · 시험 백엔드)이면 지금 축 그대로다 - 옛 서버는 요청의 machine_id 를 그대로 적는다.
+	// 그 칸을 안 싣는 응답(옛 서버 · 시험 백엔드)이면 지금 축 그대로다 - 옛 서버는 요청의 machine_id 를 그대로 적는다. 지금 축도 비었으면
+	// (기기 id 를 몰라 재지 않던 처음 값) 요청의 machine_id 다.
 	machine := strings.TrimSpace(res.Session.MachineID)
 	if machine == "" {
 		machine = s.openedMachine
+	}
+	if machine == "" {
+		machine = s.id.MachineID
 	}
 	s.sessionID, s.openedCC, s.openedMachine = res.Session.ID, cc, machine
 	if prev != "" && prev != res.Session.ID {
@@ -1545,11 +1567,13 @@ func WithMachine(id string) Option {
 	return func(b *builder) { b.machineID = strings.TrimSpace(id) }
 }
 
-// WithDeviceID 는 이 기기가 실은 기기 토큰의 기기 id 다(`fd login` 이 받아 토큰 파일에 적은 값 - 공용 토큰 · 무인증이면 빈 글). 서버는
-// 기기 토큰으로 연 카드의 machine_id 를 요청 값이 아니라 이 값으로 적는다(service OpenSession · machineOf) - 그래서 카드를 아직 안 연
-// 프로세스의 기계 축(캐시 대조 · 쌍둥이)이 이 값에서 시작한다. 빈 값은 주입이 아니다(machine-id 로 떨어진다).
-func WithDeviceID(id string) Option {
-	return func(b *builder) { b.deviceID = strings.TrimSpace(id) }
+// WithDeviceAxis 는 서버가 이 기기의 카드에 적을 기계 축 값이다(진입점의 Endpoint.DeviceAxis). 서버는 기기 토큰으로 연 카드의 machine_id
+// 를 요청 값이 아니라 그 토큰의 기기 id 로 적는다(service OpenSession · machineOf) - 그래서 카드를 아직 안 연 프로세스의 기계 축(캐시 대조)이
+// 이 값에서 시작한다. known 이 참이고 id 가 비면 machine-id 로 떨어진다(공용 토큰 · 무인증). known 이 거짓이면(기기 토큰인데 기기 id 를
+// 모른다 - FD_TOKEN · 옛 토큰 파일) 서버가 카드를 열어 값을 확정할 때까지 기계 축을 재지 않는다 - machine-id 로 재면 기기 id ≠ machine-id
+// 인 기기에서 제 캐시 카드를 「다른 기계」로 거절한다.
+func WithDeviceAxis(id string, known bool) Option {
+	return func(b *builder) { b.deviceID, b.deviceUnknown = strings.TrimSpace(id), !known }
 }
 
 // WithWorktree 는 세션의 워크트리 절대경로를 **주입**한다. 위 둘과 같은 자리, 같은 이유다.

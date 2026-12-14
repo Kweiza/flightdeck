@@ -63,12 +63,6 @@ type Classified struct {
 	Problems []board.Problem
 }
 
-// SessionNotYoursGuidance 는 403 session_not_yours 의 처방이다. 세 갈래가 다른 표면이다 - 세션 몫의 쓰기는 그 기기에서, 남의 카드
-// 닫기는 사람 동작으로(같은 계정 · 관리자, 사유 필수), 남의 선점 · 줄은 회수로(소유자 · 관리자 · 같은 계정).
-const SessionNotYoursGuidance = "세션 몫의 쓰기는 그 세션을 연 기기에서 한다(fd open). " +
-	"남의 카드를 닫으려면 같은 계정의 기기나 관리자로 `fd close --session <카드 id> --why <사유>`. " +
-	"남의 선점 · 줄을 푸는 것은 회수다(소유자 · 관리자 · 같은 계정): `fd claim release` · `fd lane release`."
-
 // PeriodGuidance 는 400 bad_period(기간 from · to 를 못 읽음 · 원장 단위로 못 옮김)의 처방이다. 질의 문자열의 `+` 는 공백으로 읽히므로
 // 시간대 오프셋은 %2B 로 보내야 한다(화면은 Z 순간을 퍼센트 인코딩해 보낸다).
 const PeriodGuidance = "예: 2026-01-31T15:00:00Z(시간대를 붙인 순간 · 소수부는 마이크로초까지 · 0000~9999년). 시간대 오프셋의 + 는 %2B 로 " +
@@ -164,7 +158,7 @@ func ClassifyError(err error) Classified {
 			Status:   http.StatusForbidden,
 			Code:     "session_not_yours",
 			Message:  forbidden.Error(),
-			Guidance: SessionNotYoursGuidance,
+			Guidance: forbidden.Guidance(),
 		}
 	}
 
@@ -416,7 +410,7 @@ func ClassifyError(err error) Classified {
 			Status:   http.StatusConflict,
 			Code:     store.CodeSessionHoldsClaims,
 			Message:  holds.Error(),
-			Guidance: "선점을 먼저 풀어라 - 그 세션이면 fd finish <항목> 이나 fd pick --leave \"사유\", 남의 세션이면 사유를 달아 회수(fd claim release --item <항목> --reason \"…\")한 뒤 닫아라.",
+			Guidance: "선점을 먼저 풀어라 - 그 세션이면 fd finish <항목> 이나 fd pick --leave \"사유\", 끝난 남의 세션이면 사유를 달아 회수(" + judge.ReclaimCommand("", "") + ")한 뒤 닫아라.",
 		}
 	}
 
@@ -440,7 +434,7 @@ func ClassifyError(err error) Classified {
 			Status:   http.StatusConflict,
 			Code:     store.CodeRekeyHoldsWork,
 			Message:  holdsWork.Error(),
-			Guidance: "/clear 뒤의 새 대화는 새 카드로 연다 - 옛 카드의 선점 · 레인 · 줄 행은 옛 카드에 남는다. 풀려면 선점은 사유를 달아 회수(fd claim release --item <항목> --reason \"…\"), 레인 · 줄 행은 fd lane release.",
+			Guidance: "/clear 뒤의 새 대화는 새 카드로 연다 - 옛 카드의 선점 · 레인 · 줄 행은 옛 카드에 남는다. 풀려면 선점은 사유를 달아 회수(" + judge.ReclaimCommand("", "") + "), 레인 · 줄 행은 fd lane release.",
 		}
 	}
 

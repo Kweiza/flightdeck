@@ -1,0 +1,64 @@
+package judge
+
+import (
+	"strings"
+
+	"github.com/kweiza/flightdeck/internal/shellq"
+)
+
+// 회수(사람이 사유를 달아 남의 선점 · 줄 행을 푼다)의 칠 명령과 사유 자리표시의 한 자리다. 회수 안내를 내는 자리(앞 대화 카드 줄 · 창 밖
+// 선점 줄 · 403 session_not_yours · 409 session_holds_claims · rekey_holds_work · 남의 선점 leave 거절)는 명령을 손으로 짓지 않고 여기서
+// 받는다 - 손으로 지은 자리마다 --project 가 빠지거나 끼울 값 판정이 갈렸다.
+
+// ReasonPlaceholder 는 안내의 칠 명령이 사유 자리에 싣는 자리표시다. 그대로 붙여 넣으면 서버(service.normalizeRecoverReason)와 CLI
+// (parseClaimReleaseArgs)가 사유로 받지 않는다(PlaceholderReason) - 틀 명령은 붙여 넣어도 원장 변화가 0 이다. 영어 출력에서도 그대로
+// 읽히게 한글을 쓰지 않는다.
+const ReasonPlaceholder = `"…"`
+
+// PlaceholderReason 은 사유 원문이 자리표시(점 · 말줄임표뿐인 글, 또는 <사유> · <reason> 꼴)인가다 - 안내의 틀 명령을 사유만 안 고치고 친
+// 것이다. 그 사유로 회수하면 판단 본문이 「…」 하나인 기록이 원장에 영구히 남는다. 앞뒤 공백은 보지 않는다. 순수 함수다.
+func PlaceholderReason(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false // 빈 사유는 자리표시가 아니라 「비었다」 - 그 거절은 부르는 자리의 몫이다
+	}
+	if strings.Trim(s, ".…") == "" {
+		return true
+	}
+	switch strings.ToLower(s) {
+	case "<사유>", "<reason>":
+		return true
+	}
+	return false
+}
+
+// ReclaimCommand 는 선점 회수의 칠 명령(틀)이다: `fd claim release --item <항목> --project <프로젝트> --reason "…"`. 대상 프로젝트를 늘
+// 싣는다 - `fd claim release` 는 생략하면 cwd · FD_PROJECT 의 프로젝트로 가서, 다른 셸에서 친 명령이 같은 id 의 다른 선점을 푼다.
+//
+// 끼울 값이 파서가 그 글자 그대로 못 읽는 꼴(PickArg 가 아님 - 빈 값 · `-` 로 시작 · 앞뒤 공백 · 제어 문자)이면 그 자리는 자리표시
+// (<항목> · <프로젝트>)다 - 셸이 그 자리를 리다이렉트로 읽어 거기서 멈춘다. 사유는 늘 자리표시(ReasonPlaceholder)라 이 명령은 언제나 틀이다
+// (사람이 사유를 적어야 돈다). 프로젝트를 모르는 자리(409 의 보유물 목록 · 여러 프로젝트의 선점을 세는 줄)는 project 를 비워 부른다.
+// 순수 함수다.
+func ReclaimCommand(project, item string) string {
+	itemArg, projectArg := "<항목>", "<프로젝트>"
+	if PickArg(item) {
+		itemArg = shellq.Word(item)
+	}
+	if PickArg(project) {
+		projectArg = shellq.Word(project)
+	}
+	return "fd claim release --item " + itemArg + " --project " + projectArg + " --reason " + ReasonPlaceholder
+}
+
+// ReclaimOnlyWhenGone 은 회수 안내가 회수 명령 앞에 다는 조건이다: 회수는 쥔 카드가 끝났거나 창 밖으로 오래 조용할 때의 사람 동작이고,
+// 살아 있는 카드의 선점에 쓰는 길이 아니다. 받는 쪽이 같은 계정의 다른 기기여도 같다 - 서버는 같은 계정의 회수를 받으므로(CanReclaim)
+// 조건 없이 회수를 권하면 그 기기가 첫 기기의 살아 있는 선점을 푼다.
+const ReclaimOnlyWhenGone = "회수는 그 카드가 끝났거나 창 밖으로 오래 조용할 때만 사람이 한다 - 살아 있는 카드의 선점 · 줄을 회수로 풀지 않는다"
+
+// SessionNotYoursGuidance 는 403 session_not_yours(세션 몫의 쓰기를 그 카드를 연 기기가 아닌 토큰이 불렀다 - service.SessionForbiddenError)
+// 의 처방이다. 받는 쪽은 다른 계정의 기기이거나 **같은 계정의 다른 기기**다 - 그 카드가 살아 있으면 그 카드를 연 기기의 대화가 주인이니
+// 먼저 그 기기에서 이어 하라고 말하고, 회수는 그 카드가 끝났거나 오래 조용할 때의 사람 동작으로만 싣는다(ReclaimOnlyWhenGone). 남의 카드
+// 닫기(같은 계정 · 관리자, 사유 필수)는 따로 말한다.
+var SessionNotYoursGuidance = "이 카드는 다른 기기가 연 카드다 - 세션 몫의 쓰기는 그 카드를 연 기기에서 이어 한다(같은 계정의 다른 기기여도 그 기기에서). " +
+	ReclaimOnlyWhenGone + ": 선점은 `" + ReclaimCommand("", "") + "`, 줄 행은 `fd lane release --row <행> --reason " + ReasonPlaceholder + "`. " +
+	"끝난 남의 카드를 닫으려면 같은 계정의 기기나 관리자로 `fd close --session <카드 id> --why <사유>`."

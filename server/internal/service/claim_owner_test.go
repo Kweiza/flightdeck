@@ -336,14 +336,24 @@ func TestStaleConversationOnTheSameCardIsNotTheOwner(t *testing.T) {
 	//   어디에도 회수 명령이 없다 - 회수는 같은 계정이면 서버가 받으므로(CanReclaim) 처방에 실으면 다른 기기가 첫 기기에서 살아 있는 선점을
 	//   푸는 길이 된다. 지금은 카드 인가(그 카드를 연 기기만 - actOnSession)가 주인 판정보다 먼저 거절하고, 그 관문이 없어도 주인 판정은
 	//   같은 카드 거절(judge 의 「계정이 연 카드는 다른 기기 토큰에 남」)이라 처방은 SameCardNotOwnerGuidance 다(api 의 claim_held 시험).
+	//   지금 이 거절은 카드 인가의 403(SessionForbiddenError)이고, 그 처방(API 가 그대로 싣는 Guidance)은 회수를 「그 카드가 끝났을 때만」
+	//   조건 뒤에만 싣고 그 카드를 연 기기에서 이어 하라를 먼저 말한다. 다른 거절(같은 카드 · 남)이면 회수 명령이 아예 없어야 한다.
 	noReclaim := func(name string, err error) {
 		t.Helper()
+		var forbidden *SessionForbiddenError
 		var held *store.ClaimHeldError
 		var refused *RefusedError
 		text := ""
 		switch {
 		case err == nil:
 			t.Fatalf("같은 계정 다른 기기의 %s 가 지났다", name)
+		case errors.As(err, &forbidden):
+			g := forbidden.Guidance()
+			at, first := strings.Index(g, "fd claim release"), strings.Index(g, "그 카드를 연 기기에서 이어 한다")
+			if at < 0 || first < 0 || first > at || !strings.Contains(g[:at], judge.ReclaimOnlyWhenGone) {
+				t.Fatalf("같은 계정 다른 기기의 %s 403 처방이 회수를 조건 없이 권한다: %s", name, g)
+			}
+			return
 		case errors.As(err, &held):
 			text = held.Guidance()
 		case errors.As(err, &refused):

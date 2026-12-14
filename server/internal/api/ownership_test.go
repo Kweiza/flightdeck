@@ -18,6 +18,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/authzaudit"
+	"github.com/kweiza/flightdeck/internal/judge"
 )
 
 // 소유권 - 기기 X 의 토큰으로 기기 Y 의 세션을 부르는 쓰기는 전부 403 에 원장 변화 0 이다(스펙 성공 기준). 판정은
@@ -210,6 +211,7 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 	e.okBody(t, e.write(http.MethodPost, "/api/v1/items/"+ownItem+"/claim",
 		map[string]any{"project": testProject, "session_id": sess}, victim), "선점")
 
+	guidanceRead := 0 // 회수 명령을 실은 403 처방을 실제로 읽은 수 - 0 이면 아래 단정이 빈 단정이다
 	send := func(c sessionWriteCase, tok reqOpt) (int, string) {
 		var body any
 		if c.body != nil {
@@ -222,7 +224,19 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 		w := e.write(c.method, c.path(sess), body, opts...)
 		code := ""
 		if w.Code >= 400 {
-			code, _ = errorOf(t, w)["code"].(string)
+			detail := errorOf(t, w)
+			code, _ = detail["code"].(string)
+			// ★ 403 session_not_yours 의 처방(실제 응답 - ClassifyError 를 거친 글)은 받는 쪽이 같은 계정의 다른 기기여도 회수를 단독 길로
+			//   내지 않는다: 그 카드를 연 기기에서 이어 하라가 먼저이고, 회수 명령은 「그 카드가 끝났을 때만」 조건 뒤에만 선다.
+			if code == "session_not_yours" {
+				g, _ := detail["guidance"].(string)
+				if strings.Contains(g, "fd claim release") {
+					guidanceRead++
+				}
+				if why := reclaimUnconditioned(g); why != "" {
+					t.Errorf("%s 의 403 처방: %s\n%s", c.route, why, g)
+				}
+			}
 		}
 		return w.Code, code
 	}
@@ -243,6 +257,9 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 			}
 		}
 	}
+	if guidanceRead == 0 {
+		t.Error("403 session_not_yours 처방에서 회수 명령을 한 번도 못 읽었다 - 처방 단정이 빈 단정이다")
+	}
 	// 세션을 연 기기는 같은 요청들이 판정을 지난다(그 뒤의 업무 거절 4xx 는 이 시험의 축이 아니다).
 	for _, c := range cases {
 		if c.screen() {
@@ -252,6 +269,23 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 			t.Errorf("세션을 연 기기의 %s 가 %d %s 다 - 판정을 지나야 한다", c.route, status, code)
 		}
 	}
+}
+
+// reclaimUnconditioned 는 403 session_not_yours 처방 g 가 회수를 조건 없이 권하는 까닭이다(괜찮으면 빈 글). 같은 계정의 다른 기기가 받으면
+// 서버가 그 회수를 받으므로(CanReclaim) 첫 기기의 살아 있는 선점을 푸는 길이 된다 - 회수 명령이 있으면 그 앞에 「그 카드를 연 기기에서
+// 이어 한다」와 회수의 조건(judge.ReclaimOnlyWhenGone)이 서야 한다.
+func reclaimUnconditioned(g string) string {
+	at := strings.Index(g, "fd claim release")
+	if at < 0 {
+		return ""
+	}
+	switch first := strings.Index(g, "그 카드를 연 기기에서 이어 한다"); {
+	case first < 0 || first > at:
+		return "회수 명령보다 앞에 「그 카드를 연 기기에서 이어 한다」가 없다"
+	case !strings.Contains(g[:at], judge.ReclaimOnlyWhenGone):
+		return "회수 명령 앞에 회수의 조건(그 카드가 끝났을 때만)이 없다"
+	}
+	return ""
 }
 
 // TestSessionWriteRoutesAreAllInTheOwnershipTable 은 감사다: routes() 의 쓰기 경로 중 세션을 부르는 것(경로가

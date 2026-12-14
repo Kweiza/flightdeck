@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -93,13 +94,20 @@ func quietRecoverRefusal(err error) bool {
 // 본문 상한(1 MiB) 가까이 덧댄 요청이 다듬기 · 룬 세기까지 가지 않게.
 const RecoverReasonMaxBytes = 8 << 10
 
-// normalizeRecoverReason 은 회수 셋 입구의 사유 한 자리다: 원문 바이트 상한을 잰 뒤 앞뒤 공백을 걷은 값을 돌려준다. 부르는 쪽은 이 값으로만
+// normalizeRecoverReason 은 회수 셋 입구의 사유 한 자리다: 원문 바이트 상한 · 자리표시(judge.PlaceholderReason)를 잰 뒤 앞뒤 공백을 걷은
+// 값을 돌려준다. 부르는 쪽은 이 값으로만
 // 검사(화면은 CheckRecoverReason, REST · CLI 는 비지 않음)하고 저장(판단 본문 · force_reason · close_reason)한다 - 검사는 다듬은 값,
 // 저장은 원문이면 공백 덧대기로 2000 룬 상한을 넘긴 사유가 추가 전용 원장에 남는다.
 func normalizeRecoverReason(raw string) (string, error) {
 	if len(raw) > RecoverReasonMaxBytes {
 		return "", &RecoverBadRequestError{Code: CodeReasonLong, Reason: fmt.Sprintf("사유 원문이 너무 길다(최대 %d 바이트)", RecoverReasonMaxBytes),
 			Guidance: "서사는 note 로 남겨라."}
+	}
+	// 안내의 틀 명령(judge.ReclaimCommand · lane release 안내)을 사유만 안 고치고 친 것이다 - 자리표시(「…」 · <사유>)는 사유가 아니다. 빈
+	// 사유와 같은 코드로 거절한다(무엇을 보고 했는지가 없는 것은 같다). 아무것도 쓰기 전이다.
+	if judge.PlaceholderReason(raw) {
+		return "", &RecoverBadRequestError{Code: CodeReasonEmpty, Reason: "사유가 안내의 자리표시 그대로다",
+			Guidance: "자리표시(「…」 · <사유>)를 무엇을 보고 왜 하는지로 바꿔 다시 쳐라."}
 	}
 	return strings.TrimSpace(raw), nil
 }

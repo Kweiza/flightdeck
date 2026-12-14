@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -123,9 +124,9 @@ func TestClaimReleaseRefusesWithoutReasonOrItem(t *testing.T) {
 	}
 }
 
-// ★ 보드의 앞 대화 카드 줄이 내는 회수 명령(judge.PriorConversationClaimAdvice)은 원래 프로젝트를 싣고, 셸로 나눠 실제 파서
-// (parseClaimReleaseArgs)에 넣으면 같은 항목 · 프로젝트로 돌아온다 - 공백 · 작은따옴표 · 한글까지. 그 명령을 이 셸의 프로젝트(FD_PROJECT)가
-// 다른 자리에서 그대로 치면 원래 프로젝트의 선점을 회수한다(--project 가 이긴다).
+// ★ 보드의 앞 대화 카드 줄이 내는 회수 명령(judge.PriorConversationClaimAdvice)은 원래 프로젝트를 싣는 틀이다: 그대로 셸로 나눠 실제 파서
+// (parseClaimReleaseArgs)에 넣으면 사유 자리표시라 거절되고(원장 변화 0), 사람이 사유만 적으면 같은 항목 · 프로젝트로 돌아온다 - 공백 ·
+// 작은따옴표 · 한글까지. 그 명령을 이 셸의 프로젝트(FD_PROJECT)가 다른 자리에서 치면 원래 프로젝트의 선점을 회수한다(--project 가 이긴다).
 func TestPriorConversationReleaseCommandRoundTripsWithItsProject(t *testing.T) {
 	cmdOf := func(project, item string) []string {
 		t.Helper()
@@ -136,13 +137,25 @@ func TestPriorConversationReleaseCommandRoundTripsWithItsProject(t *testing.T) {
 		}
 		return shellWords(t, cmd)
 	}
+	// 사람이 사유 자리표시를 실제 사유로 바꾼 명령이다(마지막 낱말이 사유).
+	const reason = "앞 대화가 끝나 이어 한다"
+	filled := func(w []string) []string {
+		t.Helper()
+		if n := len(w); n < 2 || w[n-2] != "--reason" || !judge.PlaceholderReason(w[n-1]) {
+			t.Fatalf("명령의 끝이 사유 자리표시가 아니다: %q", w)
+		}
+		return append(slices.Clone(w[:len(w)-1]), reason)
+	}
 	for _, c := range []struct{ project, item string }{{"p q", "it's"}, {"한글", "a=b"}, {"p", "x-1"}} {
 		w := cmdOf(c.project, c.item)
 		if len(w) < 2 || w[0] != "claim" || w[1] != "release" {
 			t.Fatalf("머리가 다르다: %q", w)
 		}
-		ca, rc := parseClaimReleaseArgs(w[2:], io.Discard)
-		if rc != 0 || ca.item != c.item || ca.project != c.project || ca.reason != "…" {
+		if _, rc := parseClaimReleaseArgs(w[2:], io.Discard); rc == 0 {
+			t.Fatalf("틀 명령(%q, %q)이 사유 자리표시 그대로 파서를 지났다: %q", c.project, c.item, w)
+		}
+		ca, rc := parseClaimReleaseArgs(filled(w)[2:], io.Discard)
+		if rc != 0 || ca.item != c.item || ca.project != c.project || ca.reason != reason {
 			t.Fatalf("파서 왕복(%q, %q) = %+v rc=%d", c.project, c.item, ca, rc)
 		}
 	}
@@ -155,7 +168,14 @@ func TestPriorConversationReleaseCommandRoundTripsWithItsProject(t *testing.T) {
 	}
 	delete(e, "CLAUDE_CODE_SESSION_ID")
 	e["FD_PROJECT"] = "elsewhere" // 이 셸의 프로젝트는 다르다 - 명령이 실은 --project 가 이겨야 한다
-	if code, out := h.runEnv(e, "", cmdOf(h.project, "cr-prior")...); code != 0 {
+	// 틀 그대로 치면 선점이 그대로다(CLI 가 사유 자리표시를 거절한다).
+	if code, out := h.runEnv(e, "", cmdOf(h.project, "cr-prior")...); code == 0 {
+		t.Fatalf("사유 자리표시 그대로의 안내 명령이 지났다:\n%s", out)
+	}
+	if got, _ := h.st.ClaimedItems(context.Background(), sess.ID); len(got) != 1 {
+		t.Fatalf("틀 명령이 선점을 건드렸다: %v", got)
+	}
+	if code, out := h.runEnv(e, "", filled(cmdOf(h.project, "cr-prior"))...); code != 0 {
 		t.Fatalf("안내 명령 rc=%d:\n%s", code, out)
 	}
 	if got, _ := h.st.ClaimedItems(context.Background(), sess.ID); len(got) != 0 {

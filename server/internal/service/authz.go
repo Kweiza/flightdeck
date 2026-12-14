@@ -74,6 +74,10 @@ func (e *SessionForbiddenError) Error() string {
 	return fmt.Sprintf("%s 거절: %s", e.What, e.Reason)
 }
 
+// Guidance 는 이 거절의 처방이다(API 의 403 session_not_yours 가 그대로 싣는다 - judge.SessionNotYoursGuidance). 받는 쪽이 같은 계정의 다른
+// 기기여도 회수를 단독 길로 내지 않는다 - 그 카드를 연 기기에서 이어 하라고 먼저 말하고, 회수는 그 카드가 끝났을 때로 좁힌다.
+func (e *SessionForbiddenError) Guidance() string { return judge.SessionNotYoursGuidance }
+
 // actOnSession 은 세션을 부르는 쓰기가 맨 앞에서 부르는 유일한 자리다. 세션 id 가 비면(세션 없는 쓰기 - CLI · 서버 안 호출) 판정할
 // 세션이 없어 통과한다.
 //

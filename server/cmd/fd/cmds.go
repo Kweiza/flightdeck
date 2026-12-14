@@ -1411,8 +1411,8 @@ type claimReleaseArgs struct {
 // parseClaimReleaseArgs 는 `fd claim release` 의 인자를 읽는다(rc 가 0 이 아니면 그 값으로 끝낸다). 칠 명령을 내는 자리
 // (judge.PriorConversationClaimAdvice)의 파서 왕복 시험이 이 하나를 잰다.
 //
-// 여기서 보는 것은 **플래그를 줬는가**뿐이다. 값이 성립하는지(사유가 비었나 · 그 선점이 살아 있나)는 서버가 판정한다 — 사본을 여기
-// 두면 두 벌이 표류한다.
+// 여기서 보는 것은 **플래그를 줬는가**와 사유가 자리표시인가(judge.PlaceholderReason - 서버와 같은 함수)뿐이다. 값이 성립하는지(사유가
+// 비었나 · 그 선점이 살아 있나)는 서버가 판정한다 — 사본을 여기 두면 두 벌이 표류한다.
 func parseClaimReleaseArgs(args []string, out io.Writer) (claimReleaseArgs, int) {
 	fs := newFlagSet("claim release")
 	item := fs.String("item", "", "회수할 항목 id(보드의 세션 카드·창 밖 선점 줄이 낸다)")
@@ -1428,11 +1428,18 @@ func parseClaimReleaseArgs(args []string, out io.Writer) (claimReleaseArgs, int)
 		fmt.Fprintln(out, "잡힌 항목은 보드가 낸다. 사유 없는 회수는 나중에 되짚을 수 없다.")
 		return claimReleaseArgs{}, 2
 	}
+	// 안내의 틀 명령(judge.ReclaimCommand)을 사유만 안 고치고 쳤다 - 서버도 같은 함수로 거절하지만, 여기서 막아야 미도달 때 아웃박스에
+	// 쌓였다가 나중에 거절되는 쓰기가 생기지 않는다.
+	if judge.PlaceholderReason(*reason) {
+		fmt.Fprintln(out, "사유가 안내의 자리표시(「…」 · <사유>) 그대로다 - 무엇을 보고 왜 회수하는지를 --reason 에 적어라.")
+		return claimReleaseArgs{}, 2
+	}
 	return claimReleaseArgs{item: *item, project: *project, reason: *reason, actor: *actor}, 0
 }
 
-// runClaimRelease 는 `fd claim release --item <id> [--project <p>] --reason "..."` 다. --project 는 다른 동사와 같다(비면 이 세션 ·
-// cwd · FD_PROJECT 의 프로젝트 - TargetProject).
+// runClaimRelease 는 `fd claim release --item <id> [--project <p>] --reason "..."` 다. --project 는 대상 프로젝트를 고른다(비면 이 세션 ·
+// cwd · FD_PROJECT 의 프로젝트 - TargetProject). 다른 동사와 달리 명부 관문(GateTargetProject)을 지나지 않는다 - 세션 없는 사람 표면이고,
+// 인가는 프로젝트 축이 아니라 쥔 세션의 계정(service.CanReclaim: 소유자 · 관리자 · 같은 계정)이다.
 //
 // ★ **죽은 선점의 유일한 CLI 탈출구다.** claim 에는 자동 만료가 없고(schema.sql —
 // 생존 오판 실측 2회로 의식적으로 기각), 세션 정체가 (machine, worktree, cc_session_id) 라

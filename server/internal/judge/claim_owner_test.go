@@ -128,22 +128,57 @@ func TestSameCardGuidanceIsNotAReclaim(t *testing.T) {
 }
 
 // ★ 앞 대화 카드 줄의 회수 명령은 원래 프로젝트를 싣는다(`fd claim release` 는 생략하면 cwd · FD_PROJECT 로 간다). 파서가 그 글자 그대로 못
-// 읽는 프로젝트면 명령 줄을 내지 않는다(PickArg). 명령 줄에 못 끼우는 항목 id 는 자리표시로 바꾼다.
+// 읽는 값은 자리표시로 바꾼다(ReclaimCommand - 셸이 리다이렉트로 읽어 멈춘다). 사유는 늘 자리표시다.
 func TestPriorConversationAdviceCarriesTheProject(t *testing.T) {
 	for _, c := range []struct{ project, item, want string }{
-		{"p", "x", "fd claim release --item x --project p --reason"},
+		{"p", "x", "fd claim release --item x --project p --reason " + ReasonPlaceholder},
 		{"p q", "a b", "fd claim release --item 'a b' --project 'p q' --reason"},
 		{"p", "x\ny", "fd claim release --item <항목> --project p --reason"},
 		{"p", "", "fd claim release --item <항목> --project p --reason"},
+		{"p", "-x", "fd claim release --item <항목> --project p --reason"},
+		{"p", " x", "fd claim release --item <항목> --project p --reason"},
+		{"", "x", "fd claim release --item x --project <프로젝트> --reason"},
+		{"-p", "x", "fd claim release --item x --project <프로젝트> --reason"},
+		{" p", "x", "fd claim release --item x --project <프로젝트> --reason"},
+		{"p\nq", "x", "fd claim release --item x --project <프로젝트> --reason"},
 	} {
 		adv := PriorConversationClaimAdvice(c.project, c.item)
-		if !strings.Contains(adv, c.want) || strings.Contains(adv, "\n") {
+		if !strings.Contains(adv, c.want) || strings.Contains(adv, "\n") || !strings.HasSuffix(adv, ReclaimCommand(c.project, c.item)) {
 			t.Errorf("(%q, %q) 의 앞 대화 처방 %q - %q 를 담고 한 줄이어야 한다", c.project, c.item, adv, c.want)
 		}
 	}
-	for _, project := range []string{"", "-p", " p", "p\nq"} {
-		if adv := PriorConversationClaimAdvice(project, "x"); strings.Contains(adv, "--item") || strings.Contains(adv, "\n") {
-			t.Errorf("파서가 못 읽는 프로젝트 %q 에 명령 줄이 섰다: %q", project, adv)
+}
+
+// ★ 사유 자리표시는 사유가 아니다 - 안내의 틀 명령(ReclaimCommand)의 사유 자리가 이 판정에 걸려야 붙여 넣어도 원장 변화가 0 이다.
+func TestPlaceholderReason(t *testing.T) {
+	for _, c := range []struct {
+		raw  string
+		want bool
+	}{
+		{"…", true}, {"...", true}, {" … ", true}, {"……", true}, {".", true}, {"<사유>", true}, {"<REASON>", true},
+		{"", false}, {"   ", false}, {"사유", false}, {"작업자가 끝났다...", false}, {"… 끝남", false}, {"<사유> 끝남", false},
+	} {
+		if got := PlaceholderReason(c.raw); got != c.want {
+			t.Errorf("PlaceholderReason(%q) = %v, want %v", c.raw, got, c.want)
 		}
+	}
+	// 틀 명령의 사유 자리(따옴표를 벗긴 값)는 자리표시다.
+	if !PlaceholderReason(strings.Trim(ReasonPlaceholder, `"`)) {
+		t.Errorf("틀 명령의 사유 %s 가 자리표시로 안 읽힌다", ReasonPlaceholder)
+	}
+}
+
+// ★ 403 session_not_yours 의 처방은 받는 쪽이 같은 계정의 다른 기기여도 회수를 단독 길로 내지 않는다: 그 카드를 연 기기에서 이어 하라가
+// 먼저이고, 회수 명령은 그 조건(ReclaimOnlyWhenGone) 뒤에만 선다. 명령은 ReclaimCommand 한 자리가 짓는다(--project 를 싣는다).
+func TestSessionNotYoursGuidanceConditionsTheReclaim(t *testing.T) {
+	g := SessionNotYoursGuidance
+	at := strings.Index(g, "fd claim release")
+	first := strings.Index(g, "그 카드를 연 기기에서 이어 한다")
+	cond := strings.Index(g, ReclaimOnlyWhenGone)
+	if at < 0 || first < 0 || cond < 0 || first > at || cond > at || strings.Contains(g, "\n") {
+		t.Errorf("403 처방이 「그 카드를 연 기기에서」 · 회수 조건을 회수 명령 앞에 안 세운다: %q", g)
+	}
+	if !strings.Contains(g, ReclaimCommand("", "")) || !strings.Contains(g, "같은 계정의 다른 기기") {
+		t.Errorf("403 처방이 공통 회수 명령 · 같은 계정의 다른 기기 갈래를 말하지 않는다: %q", g)
 	}
 }

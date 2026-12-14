@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/nulesc"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -442,5 +443,19 @@ func TestCheckRecoverReason(t *testing.T) {
 		case c.code != "" && (!errors.As(err, &bad) || bad.Code != c.code):
 			t.Errorf("%q: %v, 바라는 것 %s", c.reason, err, c.code)
 		}
+	}
+}
+
+// ★ 회수 셋의 사유 입구는 안내의 틀 명령이 싣는 자리표시(judge.ReasonPlaceholder · 「...」 · <사유>)를 사유로 받지 않는다 - 판단 본문이 「…」
+// 하나인 회수가 원장에 남지 않는다. 화면 · REST · CLI 가 이 한 자리를 지난다(Reclaim · 줄 행 회수 · 폐기).
+func TestNormalizeRecoverReasonRefusesThePlaceholder(t *testing.T) {
+	for _, raw := range []string{strings.Trim(judge.ReasonPlaceholder, `"`), "...", " … ", "<사유>"} {
+		var bad *RecoverBadRequestError
+		if got, err := normalizeRecoverReason(raw); !errors.As(err, &bad) || bad.Code != CodeReasonEmpty || got != "" {
+			t.Errorf("자리표시 사유 %q: %q %v - reason_empty 거절이어야 한다", raw, got, err)
+		}
+	}
+	if got, err := normalizeRecoverReason("  작업자가 끝났다...  "); err != nil || got != "작업자가 끝났다..." {
+		t.Errorf("실제 사유: %q %v", got, err)
 	}
 }

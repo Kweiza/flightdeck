@@ -327,7 +327,7 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 		//   놓는가**가 세션으로만 정해진다 — 세션이 없으면 이건 반납이 아니라 회수다.
 		return ClaimLeaveResult{}, &RefusedError{What: "claim leave",
 			Reason:   "세션이 비었다 — 반납은 자기 선점에만 쓴다",
-			Guidance: "남의 선점을 푸는 것은 회수다: `fd claim release --item <id> --reason \"...\"`."}
+			Guidance: "남의 선점을 푸는 것은 회수다(" + judge.ReclaimOnlyWhenGone + "): `" + judge.ReclaimCommand(project, itemID) + "`."}
 	}
 	if strings.TrimSpace(reason) == "" {
 		// landing_queue 의 left_detail CHECK 와 같은 규율이다 — 사유 없는 이탈은 되짚을 수 없다.
@@ -409,8 +409,8 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 			case !own.Owns():
 				return &RefusedError{What: "claim leave",
 					Reason: fmt.Sprintf("%s 는 내 선점이 아니다 — 세션 %s 가 쥐고 있다", id, clip(live.SessionID, 64)),
-					Guidance: "남의 선점을 푸는 것은 회수다. 사람이 신호 나이를 보고 판정해라: " +
-						"`fd claim release --item " + clip(id, 64) + " --reason \"...\"`."}
+					Guidance: "남의 선점을 푸는 것은 회수다. " + judge.ReclaimOnlyWhenGone + " - 사람이 신호 나이를 보고 판정해라: `" +
+						judge.ReclaimCommand(project, id) + "`."}
 			case own.ClaimOwner == judge.ClaimSibling:
 				// 같은 대화의 다른 카드가 쥔 선점을 이 카드가 놓는다 - 응답 · 판단이 그 카드를 말한다(조용한 성공이 없다). 워크트리 이름은
 				// 응답에만 싣는다(아래 판단 본문에는 카드 id 만 - judge.WorktreeNote 의 ★).
