@@ -570,6 +570,8 @@ type serverAgent struct {
 	batchEnd, ringAt map[string]time.Time
 	// gone 은 끝난 창 이름(window.Key.FileName)마다 이 실행의 끝 보고 기억이다 - 끝 보고 고루틴 하나만 쓴다(agent_conv_end.go).
 	gone map[string]*goneWindow
+	// convEndPause 는 옛 서버(끝 보고 경로 없음)를 본 뒤 다음 끝난 창 훑기까지 쉬는 때다(단조 - 끝 보고 고루틴 하나만 쓴다).
+	convEndPause time.Time
 
 	wakePut, wakeFetch, wakeUnacked chan struct{}
 

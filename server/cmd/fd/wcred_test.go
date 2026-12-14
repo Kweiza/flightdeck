@@ -542,27 +542,36 @@ func TestNextWcred(t *testing.T) {
 		return wcredFile{V: wcredV, MachineID: "m", ClaudePID: 7, ClaudeStarted: "1.5", Window: windowIDOf(7, "1.5"), Scope: "s", Cred: cred, Visits: vs}
 	}
 	a1, b2 := wcredVisit{"a", 1}, wcredVisit{"b", 2}
+	h1, h2 := window.Host{ID: "i", Boot: "b1"}, window.Host{ID: "i", Boot: "b2"}
+	on := func(f wcredFile, h window.Host) wcredFile { f.Host = h; return f }
 	cases := []struct {
 		name      string
 		prev      wcredFile
 		ok        bool
+		host      window.Host
 		scope     string
 		cred, cc  string
 		visit     int64
 		want      wcredFile
 		wantWrite bool
 	}{
-		{"첫 증표", wcredFile{}, false, "s", "c1", "a", 1, base("c1", a1), true},
-		{"방문 더함", base("c1", a1), true, "s", "", "b", 2, base("c1", a1, b2), true},
-		{"같은 방문(compact)", base("c1", a1, b2), true, "s", "", "b", 2, base("c1", a1, b2), false},
-		{"같은 증표 재발급 응답(재생)", base("c1", a1), true, "s", "c1", "a", 1, base("c1", a1), false},
-		{"증표가 바뀌면 방문을 비운다", base("c1", a1, b2), true, "s", "c2", "a", 9, base("c2", wcredVisit{"a", 9}), true},
-		{"증표 없는 응답 · 파일 없음", wcredFile{}, false, "s", "", "a", 1, wcredFile{}, false},
-		{"증표 없는 응답 · 다른 범위", base("c1", a1), true, "t", "", "b", 2, base("c1", a1), false},
-		{"새 범위의 증표", base("c1", a1), true, "t", "c1", "b", 2, func() wcredFile { f := base("c1", b2); f.Scope = "t"; return f }(), true},
+		{"첫 증표", wcredFile{}, false, window.Host{}, "s", "c1", "a", 1, base("c1", a1), true},
+		{"방문 더함", base("c1", a1), true, window.Host{}, "s", "", "b", 2, base("c1", a1, b2), true},
+		{"같은 방문(compact)", base("c1", a1, b2), true, window.Host{}, "s", "", "b", 2, base("c1", a1, b2), false},
+		{"같은 증표 재발급 응답(재생)", base("c1", a1), true, window.Host{}, "s", "c1", "a", 1, base("c1", a1), false},
+		{"증표가 바뀌면 방문을 비운다", base("c1", a1, b2), true, window.Host{}, "s", "c2", "a", 9, base("c2", wcredVisit{"a", 9}), true},
+		{"증표 없는 응답 · 파일 없음", wcredFile{}, false, window.Host{}, "s", "", "a", 1, wcredFile{}, false},
+		{"증표 없는 응답 · 다른 범위", base("c1", a1), true, window.Host{}, "t", "", "b", 2, base("c1", a1), false},
+		{"새 범위의 증표", base("c1", a1), true, window.Host{}, "t", "c1", "b", 2, func() wcredFile { f := base("c1", b2); f.Scope = "t"; return f }(), true},
+		{"첫 증표 · 판별자", wcredFile{}, false, h1, "s", "c1", "a", 1, on(base("c1", a1), h1), true},
+		{"같은 방문 · 판별자만 새로", base("c1", a1), true, h1, "s", "", "a", 1, on(base("c1", a1), h1), true},
+		{"같은 방문 · 같은 판별자", on(base("c1", a1), h1), true, h1, "s", "", "a", 1, on(base("c1", a1), h1), false},
+		{"방문 더함 · 판별자 못 읽음은 앞 것을 둔다", on(base("c1", a1), h1), true, window.Host{}, "s", "", "b", 2, on(base("c1", a1, b2), h1), true},
+		{"새 증표 · 판별자 못 읽음은 앞 것을 둔다", on(base("c1", a1), h1), true, window.Host{}, "s", "c2", "a", 9, on(base("c2", wcredVisit{"a", 9}), h1), true},
+		{"판별자가 바뀜", on(base("c1", a1), h1), true, h2, "s", "", "a", 1, on(base("c1", a1), h2), true},
 	}
 	for _, c := range cases {
-		got, write := nextWcred(c.prev, c.ok, k, c.scope, c.cred, c.cc, c.visit)
+		got, write := nextWcred(c.prev, c.ok, k, c.host, c.scope, c.cred, c.cc, c.visit)
 		if write != c.wantWrite {
 			t.Errorf("%s: write = %v", c.name, write)
 		}
@@ -574,7 +583,7 @@ func TestNextWcred(t *testing.T) {
 	}
 	f := base("c1")
 	for i := range wcredVisitsMax + 3 {
-		f, _ = nextWcred(f, true, k, "s", "", "a", int64(i+1))
+		f, _ = nextWcred(f, true, k, window.Host{}, "s", "", "a", int64(i+1))
 	}
 	if len(f.Visits) != wcredVisitsMax || f.Visits[0].Visit != 4 || f.Visits[wcredVisitsMax-1].Visit != wcredVisitsMax+3 {
 		t.Errorf("상한 뒤 방문 = %+v", f.Visits)
@@ -618,7 +627,7 @@ func TestPruneRetiresWcredWithTheBeacon(t *testing.T) {
 		return k.FileName()
 	}
 	plantC := func(k window.Key) {
-		raw, _ := json.Marshal(window.ConvBeaconOf(k, "cc-dead"))
+		raw, _ := json.Marshal(window.ConvBeaconOf(k, window.Host{}, "cc-dead"))
 		if err := os.WriteFile(filepath.Join(r.state, convsDirName, k.FileName()), raw, 0o600); err != nil {
 			t.Fatal(err)
 		}

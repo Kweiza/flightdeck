@@ -19,6 +19,9 @@ type ConvBeacon struct {
 	ClaudePID     int    `json:"claude_pid"`
 	ClaudeStarted string `json:"claude_started"`
 	CC            string `json:"cc"`
+	// Host 는 이 비콘을 적은 프로세스의 호스트 판별자다(host.go - 없으면 옛 판 · 못 읽음). 좌표가 아니다: 읽는 쪽의 좌표 대조(Key)에 안 든다.
+	// 옛 판은 모르는 칸이라 읽을 때 버리고, 다시 쓰면 빠진다(그 창은 판별자 없는 창이 된다 - 끝난 창 훑기가 안전 쪽으로 다룬다).
+	Host Host `json:"host,omitzero"`
 }
 
 // Key 는 이 비콘이 주장하는 좌표다.
@@ -26,9 +29,9 @@ func (b ConvBeacon) Key() Key {
 	return Key{MachineID: b.MachineID, ClaudePID: b.ClaudePID, Started: b.ClaudeStarted}
 }
 
-// ConvBeaconOf 는 좌표 k 의 창이 지금 대화 cc 를 연 비콘이다.
-func ConvBeaconOf(k Key, cc string) ConvBeacon {
-	return ConvBeacon{V: ConvBeaconV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started, CC: cc}
+// ConvBeaconOf 는 좌표 k 의 창이 지금 대화 cc 를 연 비콘이다(적는 프로세스의 호스트 판별자 h - 못 읽었으면 영값).
+func ConvBeaconOf(k Key, h Host, cc string) ConvBeacon {
+	return ConvBeacon{V: ConvBeaconV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started, CC: cc, Host: h}
 }
 
 // PastConversation 은 SessionStart 가 받은 출처 source, 이 창의 좌표 k, 이번 훅이 고치기 전에 읽은 비콘 prev(found 가 거짓이면 없음 · 못

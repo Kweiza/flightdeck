@@ -85,13 +85,13 @@ func TestReadConvBeaconFollowsOnlyThisWindow(t *testing.T) {
 	}
 	// 꼴이 틀린 cc 는 따라가지 않는다(카드 3중키 · 경로에 실을 값이다).
 	for _, bad := range []string{"cc with space", "../cc", "", strings.Repeat("c", 81)} {
-		put(window.ConvBeaconOf(k, bad))
+		put(window.ConvBeaconOf(k, window.Host{}, bad))
 		if cc, ok := a.readConvBeacon(k); ok {
 			t.Errorf("꼴이 틀린 cc %q 를 (%q) 로 따라갔다", bad, cc)
 		}
 	}
 	// 파일 이름은 이 창인데 내용이 다른 창을 주장하면 모름이다.
-	put(window.ConvBeaconOf(window.Key{MachineID: a.machine, ClaudePID: 9, Started: "start-1"}, "cc-other"))
+	put(window.ConvBeaconOf(window.Key{MachineID: a.machine, ClaudePID: 9, Started: "start-1"}, window.Host{}, "cc-other"))
 	if cc, ok := a.readConvBeacon(k); ok {
 		t.Errorf("내용의 좌표가 다른 비콘을 (%q) 로 따라갔다", cc)
 	}
@@ -149,7 +149,7 @@ func TestConvMissReasonTellsWhy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.close()
-	b := window.ConvBeaconOf(k, "cc-v2")
+	b := window.ConvBeaconOf(k, window.Host{}, "cc-v2")
 	b.V = window.ConvBeaconV + 1
 	buf, _ := json.Marshal(b)
 	if err := d.writeAtomic(k.FileName(), buf); err != nil {

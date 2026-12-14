@@ -283,9 +283,9 @@ func TestPruneConvBeaconsKeepsLiveAndForeign(t *testing.T) {
 	for _, b := range live {
 		machine = b.MachineID
 	}
-	dead := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: os.Getpid(), Started: "1.000001"}, "cc-dead"))
-	young := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: os.Getpid(), Started: "1.000002"}, "cc-young"))
-	foreign := plant(window.ConvBeaconOf(window.Key{MachineID: "other-machine", ClaudePID: os.Getpid(), Started: "1.000001"}, "cc-far"))
+	dead := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: os.Getpid(), Started: "1.000001"}, window.Host{}, "cc-dead"))
+	young := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: os.Getpid(), Started: "1.000002"}, window.Host{}, "cc-young"))
+	foreign := plant(window.ConvBeaconOf(window.Key{MachineID: "other-machine", ClaudePID: os.Getpid(), Started: "1.000001"}, window.Host{}, "cc-far"))
 	if err := os.WriteFile(filepath.Join(dir, "junk.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -467,14 +467,14 @@ func TestPruneConvBeaconsCapCountsOnlyThisMachine(t *testing.T) {
 		t.Skip("이 기계 id 가 남의 기계 시험 값과 같다")
 	}
 	for i := range convPruneMax + 10 { // 이름 순으로 이 기계 비콘보다 앞서는 남의 기계 파일(「0-」 머리 - 「-」는 이스케이프 안 하는 가름이라 가장 앞)
-		ageFile(t, filepath.Join(dir, plant(window.ConvBeaconOf(window.Key{MachineID: "0", ClaudePID: i + 2, Started: "1.000001"}, "cc-far"))),
+		ageFile(t, filepath.Join(dir, plant(window.ConvBeaconOf(window.Key{MachineID: "0", ClaudePID: i + 2, Started: "1.000001"}, window.Host{}, "cc-far"))),
 			convRetireAge+time.Hour)
 	}
 	for i := range convPruneMax + 10 { // 이름 순으로 이 기계의 다른 창 모두보다 앞서는 갓 끝난 창(pid 1 - 「1-」는 어느 pid 보다 앞)
-		plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: 1, Started: fmt.Sprintf("0.%06d", i+1)}, "cc-young"))
+		plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: 1, Started: fmt.Sprintf("0.%06d", i+1)}, window.Host{}, "cc-young"))
 	}
-	dead := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: os.Getpid(), Started: "1.000001"}, "cc-dead"))
-	gone := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: 1 << 30, Started: "1.000001"}, "cc-gone"))
+	dead := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: os.Getpid(), Started: "1.000001"}, window.Host{}, "cc-dead"))
+	gone := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: 1 << 30, Started: "1.000001"}, window.Host{}, "cc-gone"))
 	ageFile(t, filepath.Join(dir, dead), convRetireAge+time.Hour)
 	ageFile(t, filepath.Join(dir, gone), convRetireAge+time.Hour)
 	prev := convLaunchedOf

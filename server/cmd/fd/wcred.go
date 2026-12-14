@@ -21,7 +21,9 @@ import (
 // 창 증표 파일 - 서버가 이 창(하네스 프로세스)의 첫 띄움에 발급한 증표(fdw_)와 그 증표로 증명한 이 창의 방문 순번(DESIGN 「창 증표와 방문」).
 // <상태>/wcred/<기계>-<하네스 pid>-<시작 시각>.json   wcredFile - 대화 비콘(convs/)과 같은 좌표 · 같은 이름 규칙
 //
-// ★ 대화 비콘 파일에 칸을 더하지 않는다. 옛 판 훅이 그 파일을 다시 쓰면 모르는 칸이 사라진다 - 새 자료는 옛 판이 안 쓰는 별도 파일이다.
+// ★ 증표 · 방문은 대화 비콘 파일에 칸을 더하지 않는다. 옛 판 훅이 그 파일을 다시 쓰면 모르는 칸이 사라진다 - 판정 재료는 옛 판이 안 쓰는
+//   별도 파일이다. 호스트 판별자(window.Host)만은 두 파일 모두에 싣는다: 옛 판이 다시 써 빠져도 그 창은 「판별자 없음」이 되어 끝 보고를
+//   안 하는 안전 쪽으로 떨어질 뿐이다(한 창의 훅은 그 창이 뜬 판 그대로라 새 판으로 뜬 창의 파일을 옛 판이 다시 쓰지 않는다).
 // ★ 쓰는 곳은 SessionStart 훅 하나이고 서버에서 **새로 받은** 응답으로만 쓴다(캐시 갈래는 안 쓴다). 응답 캐시에는 증표를 지운 뒤 넣는다
 //   (sessionCacheBody) - 원값은 이 파일 밖 어디에도(캐시 · 로그 · 오류 · 아웃박스 · 파일 이름) 남지 않는다.
 // ★ 읽는 것은 이 창 좌표의 파일 하나다. 내용의 좌표 · 창 식별이 이 창과 다르면(남의 창 · 손상) 안 읽은 것으로 본다. 증표는 발급한 서버
@@ -30,7 +32,8 @@ import (
 //   그 (기계, 창) 행이 없어 새로 발급한다 - 보낸 증표는 대조조차 안 된다).
 // ★ 판(v)이 2 다: 판 1 파일의 범위는 토큰을 섞은 지문이라 판 2 의 범위와 맞지 않는다. 판이 다른 파일은 「못 읽음 → 둘 다 뺌」이라(폐기 안 함)
 //   올린 순간 산 창이 폐기되지 않고, 옛 판 fd 는 판 2 파일을 같은 이유로 안 읽고 안 고친다.
-// ★ 끝난 창의 이 파일과 대화 비콘은 한 함수(retireConvWindowAt)가 함께 지운다.
+// ★ 끝난 창의 이 파일과 대화 비콘은 한 함수(retireConvWindowAt)가 함께 지운다. 두 파일에는 적은 프로세스의 호스트 판별자(window.Host)를 싣고,
+//   끝난 창 훑기는 그것이 이 호스트의 이 부팅 · 이 pid 이름공간일 때만 pid 로 끝을 잰다(scanConvWindows).
 
 const (
 	wcredDirName = "wcred"
@@ -58,6 +61,9 @@ type wcredFile struct {
 	Scope  string       `json:"scope"`
 	Cred   string       `json:"cred"`
 	Visits []wcredVisit `json:"visits,omitempty"`
+	// Host 는 이 파일을 적은 프로세스의 호스트 판별자다(window.Host - 없으면 옛 판 · 못 읽음). 좌표가 아니다(Key 대조에 안 든다). 끝난 창
+	// 훑기(scanConvWindows)가 남의 호스트 · 이름공간 창을 pid 로 재지 않게 하는 재료다.
+	Host window.Host `json:"host,omitzero"`
 }
 
 // wcredVisit 는 이 창에서 증명한 방문 하나다(대화 cc 와 서버의 방문 순번).
@@ -208,19 +214,21 @@ func (f wcredFile) visitOf(cc string) int64 {
 	return 0
 }
 
-// nextWcred 는 앞 파일 prev(ok 가 거짓이면 없음 · 못 읽음)에 세션 열기 응답의 증표 cred · 방문 visit(대화 cc)을 얹은 새 파일과 쓸
-// 것이 있나다. 순수 함수다.
+// nextWcred 는 앞 파일 prev(ok 가 거짓이면 없음 · 못 읽음)에 세션 열기 응답의 증표 cred · 방문 visit(대화 cc)과 적는 프로세스의 호스트
+// 판별자 h 를 얹은 새 파일과 쓸 것이 있나다. 순수 함수다.
 //   - 새 증표: 그것으로 바꾼다. 앞 증표와 다르면(그 창 행이 서버에서 새로 섰다 - 내림 왕복 · 정리) 방문 목록을 비운다. 옛 방문 번호가
 //     새 창의 번호와 섞이지 않는다(순번 바닥과 겹치는 두 번째 겹).
 //   - 증표 없는 응답: 이 범위의 증표를 이미 들고 있을 때만 방문을 더한다(모르는 증표의 방문은 쓸 데가 없다).
 //   - 방문: 마지막 것과 같으면(compact · 같은 대화 재개) 그대로, 아니면 더하고 최근 wcredVisitsMax 개만 둔다.
-func nextWcred(prev wcredFile, ok bool, k window.Key, scope, cred, cc string, visit int64) (wcredFile, bool) {
+//   - 판별자: h 를 읽었으면 그것으로 바꾸고(앞 파일에 없거나 달랐으면 그것만으로도 쓴다), 못 읽었으면 앞 파일의 것을 둔다 - 같은 창의
+//     일시 실패로 판별자를 지우지 않는다.
+func nextWcred(prev wcredFile, ok bool, k window.Key, h window.Host, scope, cred, cc string, visit int64) (wcredFile, bool) {
 	next := prev
 	switch {
 	case cred != "":
 		if !ok || prev.Cred != cred || prev.Scope != scope {
 			next = wcredFile{V: wcredV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started,
-				Window: windowIDOf(k.ClaudePID, k.Started), Scope: scope, Cred: cred}
+				Window: windowIDOf(k.ClaudePID, k.Started), Scope: scope, Cred: cred, Host: prev.Host}
 		}
 	case !ok || prev.Cred == "" || prev.Scope != scope:
 		return prev, false
@@ -234,7 +242,10 @@ func nextWcred(prev wcredFile, ok bool, k window.Key, scope, cred, cc string, vi
 			}
 		}
 	}
-	if ok && next.Cred == prev.Cred && next.Scope == prev.Scope && slices.Equal(next.Visits, prev.Visits) {
+	if h.Marked() {
+		next.Host = h
+	}
+	if ok && next.Cred == prev.Cred && next.Scope == prev.Scope && slices.Equal(next.Visits, prev.Visits) && next.Host == prev.Host {
 		return prev, false
 	}
 	return next, true
@@ -253,9 +264,10 @@ func (a *App) keepWindowCred(k window.Key, scope, cc string, res service.Session
 		return
 	}
 	defer d.close()
+	h := convHost()
 	err = withDirLock(d, wcredLockBudget, func() error {
 		prev, _, ok := readWcredAt(d, k)
-		next, write := nextWcred(prev, ok, k, scope, res.WindowCred, cc, res.Visit)
+		next, write := nextWcred(prev, ok, k, h, scope, res.WindowCred, cc, res.Visit)
 		if !write {
 			return nil
 		}
@@ -288,27 +300,27 @@ func sessionCacheBody(raw []byte) []byte {
 	return out
 }
 
-// convWindowDirs 는 창 좌표 이름(window.Key.FileName)으로 창마다 파일을 두는 폴더와 그 내용에서 좌표를 읽는 법이다. 끝난 창의 파일은
-// retireConvWindowAt 이 모두 함께 지운다.
+// convWindowDirs 는 창 좌표 이름(window.Key.FileName)으로 창마다 파일을 두는 폴더와 그 내용에서 좌표 · 호스트 판별자를 읽는 법이다. 끝난
+// 창의 파일은 retireConvWindowAt 이 모두 함께 지운다.
 var convWindowDirs = []struct {
 	name string
-	key  func(raw []byte) (window.Key, bool)
+	key  func(raw []byte) (window.Key, window.Host, bool)
 }{
-	{convsDirName, func(raw []byte) (window.Key, bool) {
+	{convsDirName, func(raw []byte) (window.Key, window.Host, bool) {
 		var b window.ConvBeacon
 		err := json.Unmarshal(raw, &b)
-		return b.Key(), err == nil
+		return b.Key(), b.Host, err == nil
 	}},
-	{wcredDirName, func(raw []byte) (window.Key, bool) {
+	{wcredDirName, func(raw []byte) (window.Key, window.Host, bool) {
 		var f wcredFile
 		err := json.Unmarshal(raw, &f)
-		return f.Key(), err == nil
+		return f.Key(), f.Host, err == nil
 	}},
 }
 
 // retireConvWindowAt 은 상태 폴더 root 에서 끝난 창 k 의 파일(대화 비콘 · 창 증표)을 지운다 - 창 파일 지우기의 한 자리다. 없는 폴더 · 파일은
-// 건너뛴다. 부르는 곳은 둘이다: fd agent 가 그 창의 하네스 프로세스 사라짐을 서버에 알리는 데 성공한 뒤(agent_conv_end.go - 서버가 이 기기의
-// 그 창으로 증명했다)와, SessionStart 의 가지치기가 끝난 지 오래된(convRetireAge) 창을 걷을 때(pruneConvBeacons - agent 가 없는 설치의 상한).
+// 건너뛴다. 부르는 곳은 둘이다: fd agent 가 이 호스트에서 끝을 잰 창의 하네스 프로세스 사라짐을 서버에 알리고 서버가 받은 뒤
+// (agent_conv_end.go)와, SessionStart 의 가지치기가 끝난 지 오래된(convRetireAge) 창을 걷을 때(pruneConvBeacons - agent 가 없는 설치의 상한).
 // 끝 보고가 이 파일들(증표 · 그 창의 대화)을 재료로 쓰므로 보고 전에 지우면 그 보고는 영영 못 나간다 - 그래서 가지치기는 오래된 창만 걷는다.
 func retireConvWindowAt(root string, k window.Key, log *slog.Logger) {
 	if !k.Valid() {

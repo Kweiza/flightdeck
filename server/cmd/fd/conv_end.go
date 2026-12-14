@@ -95,6 +95,13 @@ func convEndOutcomeOf(err error) convEndOutcome {
 	return convEndUnsure
 }
 
+// convEndReached 는 끝 보고 요청의 오류 err 가 서버의 상태를 받은 것인가다(성공 · fd 오류 꼴 거절). 못 닿음 · 결과 모름 · 게이트웨이 상태
+// (UpstreamError)는 거짓이다 - 같은 훑기의 다른 창도 그 서버에 못 닿을 것이다. 순수 함수다.
+func convEndReached(err error) bool {
+	var ae *APIError
+	return err == nil || errors.As(err, &ae)
+}
+
 // logConvEnd 는 끝 보고 한 번의 결과 o(오류 err)를 로그 log 에 한 줄로 남긴다 - 받음 · 옛 서버 · 증명 못 함은 Debug, 그 밖은 Info 다. 증표는
 // 싣지 않는다. 종료 훅과 fd agent 가 같은 줄을 낸다.
 func logConvEnd(log *slog.Logger, o convEndOutcome, err error, req convEndReq) {
