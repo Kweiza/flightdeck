@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -76,30 +77,40 @@ const (
 	convEndUnsure                         // 못 닿음 · 결과 모름 · 5xx · 429 - 같은 본문을 다시 보낼 수 있다
 )
 
-// convEndOutcomeOf 는 끝 보고 요청의 오류 err 를 결과 갈래로 가른다. 순수 함수다. 받은 4xx 는 확정(429 · 408 만 다시 보낼 수 있다)이고,
-// 상태를 못 받았거나 5xx 면 결과 모름이다.
-func convEndOutcomeOf(err error) convEndOutcome {
+// convEndResultOf 는 끝 보고 요청의 응답 본문 raw · 오류 err 를 결과 갈래와 「fd 서버의 상태를 받았나」로 가른다. 종료 훅과 fd agent 가 이
+// 하나로 가른다. 순수 함수다.
+//   - 받음: 오류 없음 + 본문이 끝 보고 결과(convEndAccepted). 오류 없는 200 이라도 본문이 그 꼴이 아니면(같은 출처의 로그인 화면 · 프록시
+//     대체 페이지의 HTML · 빈 본문 · {}) 받음이 아니다 - 결과 모름이고 닿지 않은 것으로 친다(fd 서버의 응답이라는 증거가 없다).
+//   - 받은 4xx 는 확정(429 · 408 만 다시 보낼 수 있다)이고, 5xx 는 결과 모름이다(닿음).
+//   - 못 닿음 · 결과 모름(ErrOutcomeUnknown) · 게이트웨이 상태(UpstreamError)는 결과 모름이고 닿지 않음이다 - 같은 훑기의 다른 창도 그 서버에
+//     못 닿을 것이다.
+func convEndResultOf(raw []byte, err error) (o convEndOutcome, reached bool) {
 	var ae *APIError
 	switch {
+	case err == nil && convEndAccepted(raw):
+		return convEndSent, true
 	case err == nil:
-		return convEndSent
+		return convEndUnsure, false
 	case !errors.As(err, &ae):
-		return convEndUnsure
+		return convEndUnsure, false
 	case OldServerStatus(ae):
-		return convEndNoRoute
+		return convEndNoRoute, true
 	case ae.Code == service.CodeConversationUnknown:
-		return convEndUnproven
+		return convEndUnproven, true
 	case ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests && ae.Status != http.StatusRequestTimeout:
-		return convEndRefused
+		return convEndRefused, true
 	}
-	return convEndUnsure
+	return convEndUnsure, true
 }
 
-// convEndReached 는 끝 보고 요청의 오류 err 가 서버의 상태를 받은 것인가다(성공 · fd 오류 꼴 거절). 못 닿음 · 결과 모름 · 게이트웨이 상태
-// (UpstreamError)는 거짓이다 - 같은 훑기의 다른 창도 그 서버에 못 닿을 것이다. 순수 함수다.
-func convEndReached(err error) bool {
-	var ae *APIError
-	return err == nil || errors.As(err, &ae)
+// convEndAccepted 는 끝 보고에 성공 상태로 온 본문 raw 가 원장이 그 보고를 받은 결과인가다: 끝 보고 결과(service.ConversationEndResult)
+// 꼴이고 marked · duplicate · no_visit 가운데 하나가 참이다(원장이 받은 결과는 늘 그 셋 가운데 하나다 - store.Tx.ReportEnd). 순수 함수다.
+func convEndAccepted(raw []byte) bool {
+	var r service.ConversationEndResult
+	if json.Unmarshal(raw, &r) != nil {
+		return false
+	}
+	return r.Marked || r.Duplicate || r.NoVisit
 }
 
 // logConvEnd 는 끝 보고 한 번의 결과 o(오류 err)를 로그 log 에 한 줄로 남긴다 - 받음 · 옛 서버 · 증명 못 함은 Debug, 그 밖은 Info 다. 증표는
@@ -113,30 +124,54 @@ func logConvEnd(log *slog.Logger, o convEndOutcome, err error, req convEndReq) {
 	case convEndUnproven:
 		log.Debug("끝 보고: 서버가 이 창 · 방문을 증명하지 못했다", "how", req.How, "code", service.CodeConversationUnknown)
 	default:
-		log.Info("끝 보고 실패(아웃박스에 안 넣는다)", "how", req.How, "error", clip(err.Error(), 200))
+		why := "응답이 끝 보고 결과가 아니다(로그인 화면 · 프록시 대체 페이지 따위)"
+		if err != nil {
+			why = clip(err.Error(), 200)
+		}
+		log.Info("끝 보고 실패(아웃박스에 안 넣는다)", "how", req.How, "error", why)
 	}
 }
 
-// reportConversationEnd 는 좌표 k 의 창에서 대화 cc 의 방문이 how 갈래(사유 reason)로 끝났다고 기한 budget 안에 한 번 알린다(0 이하면 안
-// 보낸다). 결과는 로그뿐이다(Debug · 실패는 Info) - 끝 보고는 훅을 막지 않는다. 보냈으면 sent 가 참이다.
+// conversationEndReq 는 좌표 k 의 창에서 대화 cc 의 방문이 how 갈래(사유 reason)로 끝났다는 보고 본문이다 - 증표 파일을 지금 한 번 읽어
+// 방문 번호를 정한다. 종료 훅은 이것을 훅을 시작할 때(종료 사건 시점) 부르고, 보내기만 뒤로 미룬다(sendConversationEnd): 보낼 때 파일을
+// 다시 읽으면 그 사이 같은 창이 A → B → A 로 돌아온 뒤의 새 A 방문 번호가 실려, 살아 있는 방문을 끝으로 적는다. 그 대화의 방문이 그때
+// 파일에 없으면 방문 번호 없이 짓는다(원장은 표지 없이 계측만). 대화 id 꼴이 아니거나 · 기기 토큰이 아니거나 · 이 창의 증표가 없으면 ok 가
+// 거짓이다(보내지 않는다).
+func (a *App) conversationEndReq(k window.Key, cc, how, reason string) (req convEndReq, ok bool) {
+	if !ccShape.MatchString(cc) || !isDeviceToken(a.cli.Token) {
+		a.log.Debug("끝 보고: 대화 id 꼴이 아니거나 기기 토큰이 아니라 안 보낸다", "how", how)
+		return convEndReq{}, false
+	}
+	win, f := a.windowProofFile(k)
+	if win == "" || f.Cred == "" {
+		a.log.Debug("끝 보고: 이 창의 증표가 없어 안 보낸다", "how", how)
+		return convEndReq{}, false
+	}
+	return convEndReqOf(win, f, cc, how, reason), true
+}
+
+// sendConversationEnd 는 끝 보고 req 를 기한 budget 안에 한 번 보낸다(0 이하면 안 보낸다). 결과는 로그뿐이다(Debug · 실패는 Info) - 끝 보고는
+// 훅을 막지 않는다. 결과 갈래는 fd agent 와 같은 convEndResultOf 다. 보냈으면 sent 가 참이다.
+func (a *App) sendConversationEnd(ctx context.Context, req convEndReq, budget time.Duration) (sent bool) {
+	if budget <= 0 {
+		a.log.Debug("끝 보고: 훅의 남은 기한이 없어 안 보낸다", "how", req.How)
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	raw, _, err := a.cli.do(ctx, http.MethodPost, conversationEndedPath, req, FreshKey(a.cli.Session))
+	o, _ := convEndResultOf(raw, err)
+	logConvEnd(a.log, o, err, req)
+	return true
+}
+
+// reportConversationEnd 는 좌표 k 의 창에서 대화 cc 의 방문이 how 갈래로 끝났다고 지금 짓고 기한 budget 안에 한 번 알린다
+// (conversationEndReq + sendConversationEnd). 보냈으면 sent 가 참이다.
 func (a *App) reportConversationEnd(ctx context.Context, k window.Key, cc, how, reason string, budget time.Duration) (sent bool) {
 	if budget <= 0 {
 		a.log.Debug("끝 보고: 훅의 남은 기한이 없어 안 보낸다", "how", how)
 		return false
 	}
-	if !ccShape.MatchString(cc) || !isDeviceToken(a.cli.Token) {
-		a.log.Debug("끝 보고: 대화 id 꼴이 아니거나 기기 토큰이 아니라 안 보낸다", "how", how)
-		return false
-	}
-	win, f := a.windowProofFile(k)
-	if win == "" || f.Cred == "" {
-		a.log.Debug("끝 보고: 이 창의 증표가 없어 안 보낸다", "how", how)
-		return false
-	}
-	req := convEndReqOf(win, f, cc, how, reason)
-	ctx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	_, _, err := a.cli.do(ctx, http.MethodPost, conversationEndedPath, req, FreshKey(a.cli.Session))
-	logConvEnd(a.log, convEndOutcomeOf(err), err, req)
-	return true
+	req, ok := a.conversationEndReq(k, cc, how, reason)
+	return ok && a.sendConversationEnd(ctx, req, budget)
 }

@@ -165,7 +165,7 @@ func newTakeRig(t *testing.T) (*harness, map[string]string, window.Key) {
 	t.Chdir(cwd) // 훅 페이로드의 cwd 와 CLI 의 cwd 가 같은 워크트리 좌표다
 	env := inboxEnv(h, map[string]string{"FD_TOKEN": tok})
 	app := newApp(envOf(env), quietLogger(), cwd, nil)
-	return h, env, window.Key{MachineID: app.machine, ClaudePID: pid, Started: started}
+	return h, env, spaced(window.Key{MachineID: app.machine, ClaudePID: pid, Started: started})
 }
 
 // launch 는 이 창의 SessionStart 훅 한 번이다(source: startup · clear).
@@ -295,12 +295,12 @@ func TestPickTakeWithoutProofSendsNothing(t *testing.T) {
 	prev := harnessProcOf
 	t.Cleanup(func() { harnessProcOf = prev })
 	app := newApp(envOf(base), quietLogger(), t.TempDir(), nil)
-	k := window.Key{MachineID: app.machine, ClaudePID: pid, Started: started}
+	k := spaced(window.Key{MachineID: app.machine, ClaudePID: pid, Started: started})
 	// 다른 서버가 발급한 증표 파일(범위가 이 서버 기준 URL 이 아니다).
 	writeForeign := func() {
 		t.Helper()
 		f := wcredFile{V: wcredV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started,
-			Window: windowIDOf(k.ClaudePID, k.Started), Scope: credScope("https://other.invalid"), Cred: "fdw_" + strings.Repeat("A", 43)}
+			Window: windowIDOf(k), Scope: credScope("https://other.invalid"), Cred: "fdw_" + strings.Repeat("A", 43), Host: testBoot()}
 		raw, _ := json.Marshal(f)
 		dir := filepath.Join(state, wcredDirName)
 		if err := os.MkdirAll(dir, 0o700); err != nil {

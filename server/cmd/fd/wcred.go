@@ -19,11 +19,12 @@ import (
 )
 
 // 창 증표 파일 - 서버가 이 창(하네스 프로세스)의 첫 띄움에 발급한 증표(fdw_)와 그 증표로 증명한 이 창의 방문 순번(DESIGN 「창 증표와 방문」).
-// <상태>/wcred/<기계>-<하네스 pid>-<시작 시각>.json   wcredFile - 대화 비콘(convs/)과 같은 좌표 · 같은 이름 규칙
+// <상태>/wcred/<기계>-<하네스 pid>-<시작 시각>-<pid 표>.json   wcredFile - 대화 비콘(convs/)과 같은 좌표 · 같은 이름 규칙(window.Key.FileName)
 //
 // ★ 증표 · 방문은 대화 비콘 파일에 칸을 더하지 않는다. 옛 판 훅이 그 파일을 다시 쓰면 모르는 칸이 사라진다 - 판정 재료는 옛 판이 안 쓰는
-//   별도 파일이다. 호스트 판별자(window.Host)만은 두 파일 모두에 싣는다: 옛 판이 다시 써 빠져도 그 창은 「판별자 없음」이 되어 끝 보고를
-//   안 하는 안전 쪽으로 떨어질 뿐이다(한 창의 훅은 그 창이 뜬 판 그대로라 새 판으로 뜬 창의 파일을 옛 판이 다시 쓰지 않는다).
+//   별도 파일이다. 호스트 판별자(window.Host)만은 두 파일 모두에 싣는다: 그 pid 표(Host.Space)가 좌표의 넷째 축이라 파일 이름에 붙고, 옛 판
+//   fd 는 넷째 조각이 붙은 이름을 내용의 좌표와 안 맞는 파일로 보아 읽지도 다시 쓰지도 않는다. 판별자는 파일을 처음 쓸 때 정하고 그 뒤
+//   바꾸지 않는다(nextWcred) - 이름이 같은 파일의 판별자가 이 창과 다르면(손상 · 남의 것) 그 파일의 증표를 싣지도 덮어쓰지도 않는다.
 // ★ 쓰는 곳은 SessionStart 훅 하나이고 서버에서 **새로 받은** 응답으로만 쓴다(캐시 갈래는 안 쓴다). 응답 캐시에는 증표를 지운 뒤 넣는다
 //   (sessionCacheBody) - 원값은 이 파일 밖 어디에도(캐시 · 로그 · 오류 · 아웃박스 · 파일 이름) 남지 않는다.
 // ★ 읽는 것은 이 창 좌표의 파일 하나다. 내용의 좌표 · 창 식별이 이 창과 다르면(남의 창 · 손상) 안 읽은 것으로 본다. 증표는 발급한 서버
@@ -61,7 +62,7 @@ type wcredFile struct {
 	Scope  string       `json:"scope"`
 	Cred   string       `json:"cred"`
 	Visits []wcredVisit `json:"visits,omitempty"`
-	// Host 는 이 파일을 적은 프로세스의 호스트 판별자다(window.Host - 없으면 옛 판 · 못 읽음). 좌표가 아니다(Key 대조에 안 든다). 끝난 창
+	// Host 는 이 파일을 처음 적은 프로세스의 호스트 판별자다(window.Host - 없으면 옛 판). 그 pid 표(Space)가 좌표의 넷째 축이고(Key), 끝난 창
 	// 훑기(scanConvWindows)가 남의 호스트 · 이름공간 창을 pid 로 재지 않게 하는 재료다.
 	Host window.Host `json:"host,omitzero"`
 }
@@ -72,15 +73,23 @@ type wcredVisit struct {
 	Visit int64  `json:"visit"`
 }
 
-// Key 는 이 파일이 주장하는 창 좌표다.
+// Key 는 이 파일이 주장하는 창 좌표다(넷째 축은 판별자의 Space).
 func (f wcredFile) Key() window.Key {
-	return window.Key{MachineID: f.MachineID, ClaudePID: f.ClaudePID, Started: f.ClaudeStarted}
+	return window.Key{MachineID: f.MachineID, ClaudePID: f.ClaudePID, Started: f.ClaudeStarted, Space: f.Host.Space()}
 }
 
-// windowIDOf 는 하네스 pid 와 그 프로세스 시작 시각의 창 식별이다("w" + 16진 16자 - 서버의 정규형 judge.WindowIDShape). 채팅 답의 창
-// 식별(turnWindowOf)과 세션 열기의 창 식별이 이 하나로 짓는다.
-func windowIDOf(pid int, started string) string {
-	sum := sha256.Sum256([]byte(strconv.Itoa(pid) + "\x00" + started))
+// windowIDOf 는 창 좌표 k 의 창 식별이다("w" + 16진 16자 - 서버의 정규형 judge.WindowIDShape): 하네스 pid · 그 프로세스 시작 시각 · pid 표
+// (k.Space - 부팅 · pid 이름공간)의 해시. 채팅 답의 창 식별(turnWindowOf)과 세션 열기의 창 식별이 이 하나로 짓는다. 순수 함수다.
+//
+// pid 표를 넣는 까닭: 상태 폴더 · 기기 토큰을 함께 쓰는 두 pid 이름공간에서 pid · 시작 틱이 겹치면 두 창이 한 창 식별이 되어, 서버가 뒤
+// 창의 띄움을 앞 창의 정상 후계 방문으로 받는다(D1 「같은 창」이 무너진다). pid 표가 빈 좌표(옛 판 파일)는 옛 판과 같은 식별이다 - 옛 판으로
+// 뜬 창의 증표 파일을 새 판 agent 가 읽어도 그 창 행과 맞는다.
+func windowIDOf(k window.Key) string {
+	in := strconv.Itoa(k.ClaudePID) + "\x00" + k.Started
+	if k.Space != "" {
+		in += "\x00" + k.Space
+	}
+	sum := sha256.Sum256([]byte(in))
 	return "w" + hex.EncodeToString(sum[:])[:16]
 }
 
@@ -120,7 +129,7 @@ func readWcredAt(d *privDir, k window.Key) (f wcredFile, found, ok bool) {
 	if err != nil {
 		return wcredFile{}, !errors.Is(err, os.ErrNotExist), false
 	}
-	if json.Unmarshal(raw, &f) != nil || f.V != wcredV || f.Key() != k || f.Window != windowIDOf(k.ClaudePID, k.Started) || !wcredShape(f.Cred) {
+	if json.Unmarshal(raw, &f) != nil || f.V != wcredV || f.Key() != k || f.Window != windowIDOf(k) || !wcredShape(f.Cred) {
 		return wcredFile{}, true, false
 	}
 	return f, true, true
@@ -187,7 +196,7 @@ func windowProofAt(root string, k window.Key, scope string) (win string, f wcred
 	if !k.Valid() {
 		return "", wcredFile{}
 	}
-	win = windowIDOf(k.ClaudePID, k.Started)
+	win = windowIDOf(k)
 	f, found, ok := readWcredIn(root, k)
 	switch {
 	case !found:
@@ -214,21 +223,28 @@ func (f wcredFile) visitOf(cc string) int64 {
 	return 0
 }
 
-// nextWcred 는 앞 파일 prev(ok 가 거짓이면 없음 · 못 읽음)에 세션 열기 응답의 증표 cred · 방문 visit(대화 cc)과 적는 프로세스의 호스트
-// 판별자 h 를 얹은 새 파일과 쓸 것이 있나다. 순수 함수다.
+// nextWcred 는 앞 파일 prev(ok 가 거짓이면 없음 · 못 읽음)에 세션 열기 응답의 증표 cred · 방문 visit(대화 cc)을 얹은 새 파일과 쓸 것이
+// 있나다. h 는 파일을 새로 지을 때 적을 호스트 판별자다(그 pid 표가 좌표 k 의 것이어야 한다). 순수 함수다.
 //   - 새 증표: 그것으로 바꾼다. 앞 증표와 다르면(그 창 행이 서버에서 새로 섰다 - 내림 왕복 · 정리) 방문 목록을 비운다. 옛 방문 번호가
 //     새 창의 번호와 섞이지 않는다(순번 바닥과 겹치는 두 번째 겹).
 //   - 증표 없는 응답: 이 범위의 증표를 이미 들고 있을 때만 방문을 더한다(모르는 증표의 방문은 쓸 데가 없다).
 //   - 방문: 마지막 것과 같으면(compact · 같은 대화 재개) 그대로, 아니면 더하고 최근 wcredVisitsMax 개만 둔다.
-//   - 판별자: h 를 읽었으면 그것으로 바꾸고(앞 파일에 없거나 달랐으면 그것만으로도 쓴다), 못 읽었으면 앞 파일의 것을 둔다 - 같은 창의
-//     일시 실패로 판별자를 지우지 않는다.
+//   - 판별자: 처음 지을 때 정하고 바꾸지 않는다 - 앞 파일이 있으면(좌표가 같다 = 같은 pid 표) 그 판별자, 없으면 h. 지을 판별자의 pid 표가
+//     좌표 k 의 것이 아니면(판별자를 못 읽음 · 다른 이름공간) 쓰지 않는다 - 그 이름의 파일이 다른 창의 증표를 담게 되지 않는다.
 func nextWcred(prev wcredFile, ok bool, k window.Key, h window.Host, scope, cred, cc string, visit int64) (wcredFile, bool) {
 	next := prev
 	switch {
 	case cred != "":
 		if !ok || prev.Cred != cred || prev.Scope != scope {
+			host := h
+			if ok {
+				host = prev.Host
+			}
+			if k.Space == "" || host.Space() != k.Space {
+				return prev, false
+			}
 			next = wcredFile{V: wcredV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started,
-				Window: windowIDOf(k.ClaudePID, k.Started), Scope: scope, Cred: cred, Host: prev.Host}
+				Window: windowIDOf(k), Scope: scope, Cred: cred, Host: host}
 		}
 	case !ok || prev.Cred == "" || prev.Scope != scope:
 		return prev, false
@@ -242,18 +258,15 @@ func nextWcred(prev wcredFile, ok bool, k window.Key, h window.Host, scope, cred
 			}
 		}
 	}
-	if h.Marked() {
-		next.Host = h
-	}
-	if ok && next.Cred == prev.Cred && next.Scope == prev.Scope && slices.Equal(next.Visits, prev.Visits) && next.Host == prev.Host {
+	if ok && next.Cred == prev.Cred && next.Scope == prev.Scope && slices.Equal(next.Visits, prev.Visits) {
 		return prev, false
 	}
 	return next, true
 }
 
 // keepWindowCred 는 서버에서 **새로 받은** 세션 열기 응답 res 의 증표 · 방문을 좌표 k 의 증표 파일에 적는다(대화 cc). 폴더 잠금 아래
-// 다시 읽고-고쳐-쓴다. 실패는 로그(Debug)만이다 - 세션을 막지 않는다(그 창은 다음 띄움에서 증명에 실패해 닫힌 쪽이 된다). 로그에는
-// 증표를 싣지 않는다.
+// 다시 읽고-고쳐-쓴다. 그 이름의 파일이 있는데 이 창의 것으로 안 읽히면(손상 · 판별자가 다름) 덮어쓰지 않는다. 실패는 로그(Debug)만이다 -
+// 세션을 막지 않는다(그 창은 다음 띄움에서 증명에 실패해 닫힌 쪽이 된다). 로그에는 증표를 싣지 않는다.
 func (a *App) keepWindowCred(k window.Key, scope, cc string, res service.SessionResult) {
 	if !k.Valid() || (res.WindowCred == "" && res.Visit == 0) {
 		return
@@ -264,9 +277,16 @@ func (a *App) keepWindowCred(k window.Key, scope, cc string, res service.Session
 		return
 	}
 	defer d.close()
-	h := convHost()
 	err = withDirLock(d, wcredLockBudget, func() error {
-		prev, _, ok := readWcredAt(d, k)
+		prev, found, ok := readWcredAt(d, k)
+		if found && !ok {
+			a.log.Debug("이 창 좌표의 증표 파일이 이 창의 것으로 안 읽힌다 - 덮어쓰지 않는다", "reason", "not_this_window")
+			return nil
+		}
+		h := prev.Host
+		if !ok {
+			h = a.windowHostFor(k, window.Host{})
+		}
 		next, write := nextWcred(prev, ok, k, h, scope, res.WindowCred, cc, res.Visit)
 		if !write {
 			return nil

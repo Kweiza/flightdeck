@@ -60,7 +60,7 @@ func TestSessionStartWindowCredRoundTripOnTheLedger(t *testing.T) {
 		t.Fatalf("창 %d · 폐기 %d · 증명된 방문 %d · 증명 안 된 방문 %d, want 1 · 0 · 2 · 0", windows, revoked, proven, unproven)
 	}
 	app := newApp(envOf(env), quietLogger(), cwd, nil)
-	k := window.Key{MachineID: app.machine, ClaudePID: pid, Started: started}
+	k := spaced(window.Key{MachineID: app.machine, ClaudePID: pid, Started: started})
 	raw, err := os.ReadFile(filepath.Join(h.state, wcredDirName, k.FileName()))
 	if err != nil {
 		t.Fatal(err)

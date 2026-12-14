@@ -19,17 +19,18 @@ type ConvBeacon struct {
 	ClaudePID     int    `json:"claude_pid"`
 	ClaudeStarted string `json:"claude_started"`
 	CC            string `json:"cc"`
-	// Host 는 이 비콘을 적은 프로세스의 호스트 판별자다(host.go - 없으면 옛 판 · 못 읽음). 좌표가 아니다: 읽는 쪽의 좌표 대조(Key)에 안 든다.
-	// 옛 판은 모르는 칸이라 읽을 때 버리고, 다시 쓰면 빠진다(그 창은 판별자 없는 창이 된다 - 끝난 창 훑기가 안전 쪽으로 다룬다).
+	// Host 는 이 비콘을 적은 프로세스의 호스트 판별자다(host.go - 없으면 옛 판). 그 부팅 · pid 이름공간(Host.Space)이 좌표의 넷째 축이다(Key) -
+	// 판별자가 다른 파일은 이 창의 파일이 아니다. 옛 판 파일은 이 칸이 없어 넷째 축이 빈 옛 이름이고, 옛 판 fd 는 넷째 축이 붙은 이름의 파일을
+	// 읽지도 다시 쓰지도 않는다(이름과 내용의 좌표가 안 맞는다).
 	Host Host `json:"host,omitzero"`
 }
 
-// Key 는 이 비콘이 주장하는 좌표다.
+// Key 는 이 비콘이 주장하는 좌표다(넷째 축은 판별자의 Space).
 func (b ConvBeacon) Key() Key {
-	return Key{MachineID: b.MachineID, ClaudePID: b.ClaudePID, Started: b.ClaudeStarted}
+	return Key{MachineID: b.MachineID, ClaudePID: b.ClaudePID, Started: b.ClaudeStarted, Space: b.Host.Space()}
 }
 
-// ConvBeaconOf 는 좌표 k 의 창이 지금 대화 cc 를 연 비콘이다(적는 프로세스의 호스트 판별자 h - 못 읽었으면 영값).
+// ConvBeaconOf 는 좌표 k 의 창이 지금 대화 cc 를 연 비콘이다(적는 프로세스의 호스트 판별자 h - 그 Space 가 k.Space 여야 그 좌표의 비콘이다).
 func ConvBeaconOf(k Key, h Host, cc string) ConvBeacon {
 	return ConvBeacon{V: ConvBeaconV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started, CC: cc, Host: h}
 }

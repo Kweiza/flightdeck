@@ -864,19 +864,22 @@ func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.Signal
 // store 의 "열면 살아난다"(Tx.OpenSession)가 되살린다.
 func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
 	began := a.now()
-	// 받는 곳은 끝 사유와 무관하게 끝 표지로 닫는다 - 그 cc 의 대화가 이 프로세스에서 끝났다(늦은 프롬프트가 되살리지 못하게).
 	a.bindHookCWD(p)
+	// 이 창의 방문이 끝났다는 관측을 서버에 알린다(사유 무관 - 표시 · 계측 전용, conv_end.go). 대화는 페이로드의 session_id 뿐이다(환경
+	// 변수는 /clear 를 넘어 처음 대화로 남을 수 있다 - beaconCC). ★ 본문(방문 번호)은 지금 - 종료 사건 시점 - 짓는다: 보낼 때 증표 파일을
+	// 다시 읽으면 그 사이 같은 창이 A → B → A 로 돌아온 뒤의 새 방문을 고른다. ★ 보내기는 맨 뒤다(defer): 끝 보고는 서버의 전역 쓰기 잠금
+	// Tx 라, 앞에 서면 서버가 바쁠 때 그 대기가 훅 기한을 먹고 아래 기존 업무(/clear 로 떠난 빈 카드 닫기)가 빠진다. 보고의 기한은 보낼 때 잰
+	// 훅의 남은 몫과 convEndBudget 가운데 짧은 것이다(convEndBudgetAt - 앞 업무가 기한을 다 먹었으면 안 보낸다).
+	endReq, endOK := a.conversationEndReq(a.harnessWindow(), beaconCC(p), judge.EndSessionEnd, p.Reason)
+	defer func() {
+		if endOK {
+			a.sendConversationEnd(ctx, endReq, convEndBudgetAt(a.now().Sub(began)))
+		}
+	}()
+	// 받는 곳은 끝 사유와 무관하게 끝 표지로 닫는다 - 그 cc 의 대화가 이 프로세스에서 끝났다(늦은 프롬프트가 되살리지 못하게).
 	turn := a.receiverTurn(p)
 	defer turn.close()
 	a.registerReceiver(ctx, turn, regEventEnd, "", nil)
-	// 이 창의 방문이 끝났다는 관측을 서버에 알린다(사유 무관 - 표시 · 계측 전용, conv_end.go). 대화는 페이로드의 session_id 뿐이다(환경
-	// 변수는 /clear 를 넘어 처음 대화로 남을 수 있다 - beaconCC). ★ 맨 뒤에 보낸다(defer): 끝 보고는 서버의 전역 쓰기 잠금 Tx 라, 앞에 서면
-	// 서버가 바쁠 때 그 대기가 훅 기한을 먹고 아래 기존 업무(/clear 로 떠난 빈 카드 닫기)가 빠진다. 보고의 기한은 보낼 때 잰 훅의 남은 몫과
-	// convEndBudget 가운데 짧은 것이다(convEndBudgetAt - 앞 업무가 기한을 다 먹었으면 안 보낸다).
-	win, endCC := a.harnessWindow(), beaconCC(p)
-	defer func() {
-		a.reportConversationEnd(ctx, win, endCC, judge.EndSessionEnd, p.Reason, convEndBudgetAt(a.now().Sub(began)))
-	}()
 	if p.Reason != "clear" {
 		a.log.Debug("session-end: clear 가 아니라 카드는 안 닫는다", "reason", clip(p.Reason, 40))
 		return

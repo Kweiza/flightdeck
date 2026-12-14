@@ -432,14 +432,14 @@ var harnessProcOf = func(a *App) (pid int, started string) {
 	return pid, started
 }
 
-// turnWindowOf 는 이 훅을 띄운 대화 창의 식별자다: 하네스 pid 와 그 프로세스의 시작 시각(harnessProcOf)의 해시. 같은 cc 를 재개한 다른 창과는
-// 다르다. 못 가리면 빈 글이다. 시험이 바꿔 끼운다.
+// turnWindowOf 는 이 훅을 띄운 대화 창의 식별자다: 그 창 좌표(harnessWindow - 하네스 pid · 시작 시각 · pid 표)의 창 식별(windowIDOf). 같은 cc 를
+// 재개한 다른 창과는 다르다. 못 가리면 빈 글이다. 시험이 바꿔 끼운다.
 var turnWindowOf = func(a *App) string {
-	pid, started := harnessProcOf(a)
-	if pid <= 0 {
+	k := a.harnessWindow()
+	if !k.Valid() {
 		return ""
 	}
-	return windowIDOf(pid, started)
+	return windowIDOf(k)
 }
 
 // turnOff 는 그 대화에서 기능(chat)이 꺼져 있나다(서버 403 - 정산이 적는다). 끈 지 turnOffTTL 이 지났으면 꺼짐이 아니다

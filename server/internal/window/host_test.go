@@ -3,7 +3,9 @@ package window
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -68,5 +70,91 @@ func TestHostOfThisProcess(t *testing.T) {
 	again, err := HostOf()
 	if err != nil || again != h || h.Relation(again) != HostThisBoot {
 		t.Fatalf("두 번째 판별자 = %+v, %v", again, err)
+	}
+	boot, err := BootOf()
+	if err != nil || boot.ID != "" || boot.Boot != h.Boot || boot.PidNS != h.PidNS || boot.Space() != h.Space() {
+		t.Fatalf("부팅 판별자 = %+v, %v (전부 %+v)", boot, err, h)
+	}
+	// ID 는 접두 붙은 해시 꼴만이다(원값을 싣지 않는다).
+	if h.ID != "" && !hostIDShape.MatchString(h.ID) {
+		t.Fatalf("ID 꼴 = %q", h.ID)
+	}
+}
+
+var hostIDShape = regexp.MustCompile(`^(darwin-hw|linux-mid):[0-9a-f]{32}$`)
+
+// pid 표(Space)는 부팅 · pid 이름공간마다 다르고 ID 와는 무관하며, 판별자가 없으면 빈 글이다.
+func TestHostSpace(t *testing.T) {
+	a := Host{ID: "i", Boot: "b1", PidNS: "n1"}
+	if a.Space() == "" || len(a.Space()) != 16 {
+		t.Fatalf("pid 표 = %q", a.Space())
+	}
+	for _, c := range []struct {
+		name string
+		h    Host
+		same bool
+	}{
+		{"ID 만 다름", Host{ID: "j", Boot: "b1", PidNS: "n1"}, true},
+		{"다른 부팅", Host{ID: "i", Boot: "b2", PidNS: "n1"}, false},
+		{"다른 이름공간", Host{ID: "i", Boot: "b1", PidNS: "n2"}, false},
+		{"이음 자리 섞기", Host{ID: "i", Boot: "b1n", PidNS: "1"}, false},
+	} {
+		if got := c.h.Space() == a.Space(); got != c.same {
+			t.Errorf("%s: 같음 %v, want %v", c.name, got, c.same)
+		}
+	}
+	if (Host{ID: "i"}).Space() != "" || (Host{}).Space() != "" {
+		t.Error("판별자 없는 pid 표가 빈 글이 아니다")
+	}
+}
+
+// 창 좌표의 넷째 축(Space)은 파일 이름의 넷째 조각이다 - 빈 값이면 옛 판 이름 그대로, 있으면 다른 pid 표의 같은 pid · 시작 시각과 갈린다.
+func TestKeyFileNameCarriesTheSpace(t *testing.T) {
+	old := Key{MachineID: "m", ClaudePID: 7, Started: "1.5"}
+	if old.FileName() != "m-7-1_2e5.json" {
+		t.Fatalf("옛 판 이름 = %q", old.FileName())
+	}
+	a, b := old, old
+	a.Space, b.Space = Host{Boot: "b1", PidNS: "n1"}.Space(), Host{Boot: "b1", PidNS: "n2"}.Space()
+	if a.FileName() == b.FileName() || a.FileName() == old.FileName() || a.FileName() != "m-7-1_2e5-"+a.Space+".json" {
+		t.Fatalf("이름 = %q %q", a.FileName(), b.FileName())
+	}
+	if !strings.HasPrefix(a.FileName(), MachineFilePrefix("m")) {
+		t.Fatalf("기계 머리가 빠졌다: %q", a.FileName())
+	}
+	// 비콘 내용의 좌표는 판별자에서 넷째 축을 얻는다.
+	h := Host{ID: "i", Boot: "b1", PidNS: "n1"}
+	if ConvBeaconOf(a, h, "cc").Key() != a || ConvBeaconOf(old, Host{}, "cc").Key() != old || ConvBeaconOf(a, Host{Boot: "b1", PidNS: "n2"}, "cc").Key() == a {
+		t.Fatal("비콘 좌표의 넷째 축이 판별자를 안 따른다")
+	}
+}
+
+// ID 는 종류 접두 + 응용 몫 해시다 - 원값이 안 남고, 종류 · 원값마다 다르며, 빈 원값은 빈 글이다.
+func TestHostIDHash(t *testing.T) {
+	raw := "0A1B2C3D-0000-4000-8000-000000000001"
+	id := HostIDHash("darwin-hw", raw)
+	if !hostIDShape.MatchString(id) || strings.Contains(strings.ToLower(id), strings.ToLower(raw[:8])) {
+		t.Fatalf("ID = %q", id)
+	}
+	if HostIDHash("linux-mid", raw) == id || HostIDHash("darwin-hw", raw+"0") == id || HostIDHash("darwin-hw", " "+raw+"\n") != id {
+		t.Fatal("ID 가 종류 · 원값을 안 가르거나 공백에 흔들린다")
+	}
+	if HostIDHash("darwin-hw", "  ") != "" {
+		t.Fatal("빈 원값의 ID 가 빈 글이 아니다")
+	}
+}
+
+func TestParseIOPlatformUUID(t *testing.T) {
+	out := []byte(`+-o ExampleAP  <class IOPlatformExpertDevice, id 0x100000213, registered>
+    {
+      "IOPlatformSerialNumber" = "XXXX"
+      "IOPlatformUUID" = "0A1B2C3D-1234-5678-9ABC-DEF012345678"
+      "IOPlatformArchitecture" = "x"
+    }`)
+	if got := ParseIOPlatformUUID(out); got != "0A1B2C3D-1234-5678-9ABC-DEF012345678" {
+		t.Fatalf("UUID = %q", got)
+	}
+	if got := ParseIOPlatformUUID([]byte(`"IOPlatformSerialNumber" = "XXXX"`)); got != "" {
+		t.Fatalf("UUID 없는 출력 = %q", got)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -91,15 +92,23 @@ func countOf(t *testing.T, h *harness, q string) int {
 // hostA 는 시험의 「이 호스트의 이 부팅」 판별자다(onHost).
 var hostA = window.Host{ID: "host-a", Boot: "boot-1", PidNS: "ns-1"}
 
-// onHost 는 이 시험 동안 지금 프로세스의 호스트 판별자를 h 로(err 가 있으면 못 읽음으로) 바꾼다 - 훅(같은 프로세스)과 agent 가 함께 본다.
+// onHost 는 이 시험 동안 지금 프로세스의 호스트 판별자를 h 로(err 가 있으면 부팅 판별자 못 읽음으로) 바꾼다 - 훅(같은 프로세스)과 agent 가
+// 함께 본다. ID 는 h.ID 다(빈 글이면 ID 못 읽음).
 func onHost(t *testing.T, h window.Host, err error) {
 	t.Helper()
-	prev := convHostOf
-	convHostOf = func() (window.Host, error) { return h, err }
-	t.Cleanup(func() { convHostOf = prev })
+	prevBoot, prevID := convBootOf, convHostIDOf
+	convBootOf = func() (window.Host, error) { return window.Host{Boot: h.Boot, PidNS: h.PidNS}, err }
+	convHostIDOf = func() string { return h.ID }
+	t.Cleanup(func() { convBootOf, convHostIDOf = prevBoot, prevID })
 }
 
-// liveKey 는 이 시험 프로세스 창의 좌표다(기계 m-local, 지금 시작 시각 - 산 창).
+// keyOn 은 좌표 k 를 판별자 h 의 창 좌표로 고친 것이다(넷째 축 = h 의 pid 표 - 판별자 없음이면 옛 판 이름).
+func keyOn(k window.Key, h window.Host) window.Key {
+	k.Space = h.Space()
+	return k
+}
+
+// liveKey 는 이 시험 프로세스 창의 좌표다(기계 m-local, 지금 시작 시각 - 산 창, 지금 판별자의 pid 표).
 func liveKey(t *testing.T) window.Key {
 	t.Helper()
 	pid := os.Getpid()
@@ -107,7 +116,8 @@ func liveKey(t *testing.T) window.Key {
 	if err != nil {
 		t.Skipf("이 플랫폼은 프로세스 시작 시각을 못 읽는다: %v", err)
 	}
-	return window.Key{MachineID: "m-local", ClaudePID: pid, Started: started}
+	boot, _ := convBootOf()
+	return window.Key{MachineID: "m-local", ClaudePID: pid, Started: started, Space: boot.Space()}
 }
 
 // newGoneState 는 기계 id(m-local)만 적힌 빈 상태 폴더와 그 환경이다.
@@ -127,7 +137,8 @@ func newGoneState(t *testing.T) (map[string]string, string) {
 	return env, state
 }
 
-// plantWindow 는 상태 폴더 state 에 창 k 의 증표 파일(범위 url · 방문 목록 · 판별자 h)과, cc 가 있으면 비콘(같은 판별자)을 심는다.
+// plantWindow 는 상태 폴더 state 에 창 k 의 증표 파일(범위 url · 방문 목록 · 판별자 h)과, cc 가 있으면 비콘(같은 판별자)을 심는다. 파일 이름은
+// k 그대로다 - k.Space 가 h 의 pid 표가 아니면 이름과 내용이 안 맞는 파일이 된다(keyOn 으로 맞춘다).
 func plantWindow(t *testing.T, state string, k window.Key, url, cc string, visits []wcredVisit, h window.Host) {
 	t.Helper()
 	plantWcred(t, state, k, url, visits, h)
@@ -138,7 +149,7 @@ func plantWindow(t *testing.T, state string, k window.Key, url, cc string, visit
 
 func plantWcred(t *testing.T, state string, k window.Key, url string, visits []wcredVisit, h window.Host) {
 	t.Helper()
-	f := wcredFile{V: wcredV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started, Window: windowIDOf(k.ClaudePID, k.Started),
+	f := wcredFile{V: wcredV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started, Window: windowIDOf(keyOn(k, h)),
 		Scope: credScope(url), Cred: newCred(t), Visits: visits, Host: h}
 	raw, _ := json.Marshal(f)
 	if err := os.WriteFile(filepath.Join(state, wcredDirName, k.FileName()), raw, 0o600); err != nil {
@@ -291,8 +302,8 @@ func TestAgentReplaysAnEndReportWhoseResponseWasLost(t *testing.T) {
 	if n := countOf(t, h, all); n != 11 {
 		t.Fatalf("첫 보냄 뒤 표지*10+사건 = %d, want 11(서버는 커밋했다)", n)
 	}
-	if g := a.gone(k.FileName()); g == nil || g.settled || g.tries != 1 {
-		t.Fatalf("응답을 잃은 뒤 기억 = %+v", g)
+	if g := a.gone(k.FileName()); g == nil || g.settled || g.tries != 0 || g.misses != 1 {
+		t.Fatalf("응답을 잃은 뒤 기억 = %+v (못 닿음 - 횟수는 안 쓴다)", g)
 	}
 	if be, ce := windowFiles(h.state, k); !be || !ce {
 		t.Fatalf("결과 모름에 창 파일을 지웠다(비콘 %v · 증표 %v)", be, ce)
@@ -391,7 +402,7 @@ func TestAgentRetriesAnUnsureEndReportWithinTheLimit(t *testing.T) {
 			t.Fatalf("재시도 %d 의 키 · 본문이 다르다: %q %+v", i, key, f.bodies[i])
 		}
 	}
-	if b := f.bodies[0]; b.How != "process_gone" || b.SessionCC != "cc-x" || b.Visit != 7 || b.Window != windowIDOf(k.ClaudePID, k.Started) {
+	if b := f.bodies[0]; b.How != "process_gone" || b.SessionCC != "cc-x" || b.Visit != 7 || b.Window != windowIDOf(k) {
 		t.Fatalf("보고 본문 = %+v", b)
 	}
 	if be, ce := windowFiles(state, k); !be || !ce {
@@ -499,6 +510,59 @@ func TestAgentStopsTheScanWhenTheServerIsUnreachable(t *testing.T) {
 	}
 }
 
+// ★ 못 닿음(응답 없이 끊김)과 끝 보고 결과가 아닌 200(로그인 화면 · 프록시 대체 페이지 · 빈 본문 · {})은 횟수를 쓰지 않는다 - 정해진 횟수를
+// 넘게 못 닿아도 이 실행에서 포기하지 않고(간격만 16배까지 벌어진다) 파일을 둔다. 서버가 돌아와 받으면 그때 보내고 지운다.
+func TestAgentNeverGivesUpWhileUnreachable(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		body   string
+		abort  bool
+	}{
+		{"못 닿음", http.StatusOK, `{"marked":true}`, true},
+		{"200 HTML", http.StatusOK, `<html>login</html>`, false},
+		{"200 {}", http.StatusOK, `{}`, false},
+		{"200 늦음만", http.StatusOK, `{"marked":false,"stale":true}`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeEnd(t, c.status, c.body)
+			f.abort = c.abort
+			env, state, k := plantGoneWindow(t, f.srv.URL, "cc-x", []wcredVisit{{CC: "cc-x", Visit: 3}})
+			g := newGoneRig(t, env, f.srv.URL, agentTestToken)
+			g.s.k.ConvEndGrace = 0
+			every := g.s.k.ConvEndEvery
+			rounds := g.s.k.ConvEndTries + 4
+			for i := 1; i <= rounds; i++ {
+				g.pass()
+				if f.hits() != i {
+					t.Fatalf("%d번째 보냄이 없다(%d)", i, f.hits())
+				}
+				gw := g.gone(k.FileName())
+				if gw == nil || gw.settled || gw.tries != 0 || gw.misses != i {
+					t.Fatalf("%d번째 뒤 기억 = %+v", i, gw)
+				}
+				wait := convEndRetryAfter(every, i)
+				g.after(wait - time.Second)
+				g.pass()
+				if f.hits() != i {
+					t.Fatalf("%d번째 간격(%s) 안에 다시 보냈다", i, wait)
+				}
+				g.after(time.Second)
+			}
+			if be, ce := windowFiles(state, k); !be || !ce {
+				t.Fatalf("받지 않은 창 파일을 지웠다(비콘 %v · 증표 %v)", be, ce)
+			}
+			f.mu.Lock()
+			f.abort, f.status, f.body = false, http.StatusOK, `{"marked":true}`
+			f.mu.Unlock()
+			g.pass()
+			if be, ce := windowFiles(state, k); be || ce {
+				t.Fatalf("돌아온 서버가 받은 뒤 창 파일이 남았다(비콘 %v · 증표 %v)", be, ce)
+			}
+		})
+	}
+}
+
 // 폴더 목록을 한 번 못 읽어도 이 실행의 기억(settled)을 지우지 않는다 - 증명 못 한 창을 다시 보내지 않는다.
 func TestAgentKeepsItsMemoryWhenTheScanFails(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -563,7 +627,7 @@ func TestAgentReportsOnlyTheGoneWindowOfAConversation(t *testing.T) {
 	g := newGoneRig(t, env, f.srv.URL, agentTestToken)
 	g.s.k.ConvEndGrace = 0
 	g.pass()
-	if f.hits() != 1 || f.bodies[0].Visit != 9 || f.bodies[0].Window != windowIDOf(gone.ClaudePID, gone.Started) {
+	if f.hits() != 1 || f.bodies[0].Visit != 9 || f.bodies[0].Window != windowIDOf(gone) {
 		t.Fatalf("보고 = %d %+v", f.hits(), f.bodies)
 	}
 	if be, ce := windowFiles(state, live); !be || !ce {
@@ -596,12 +660,15 @@ func TestAgentDoesNotReportWhileTheStartTimeIsUnreadable(t *testing.T) {
 	}
 }
 
-// ★ 창 파일의 호스트 판별자로 끝을 먼저 가른다: 다른 호스트 · 같은 부팅의 다른 pid 이름공간 · 지금 판별자를 못 읽음 · 판별자 없는 옛 창은
-// pid 표가 끝났다고 해도 보내지 않고 파일을 둔다(상태 폴더를 함께 쓰는 남의 산 창). 이 호스트의 앞 부팅 창은 pid 가 살아 있어도(재사용) 끝이다.
+// ★ 창 파일의 호스트 판별자로 끝을 먼저 가른다: 다른 호스트 · 같은 부팅의 다른 pid 이름공간 · 판별자 없는 옛 창은 pid 표가 끝났다고 해도
+// 보내지 않고 파일을 둔다(상태 폴더를 함께 쓰는 남의 산 창). 지금 판별자를 못 읽은 훑기는 아무것도 안 한다. 이 호스트의 앞 부팅 창은 pid 가
+// 살아 있어도(재사용) 끝이다. 같은 이름의 두 파일이 다른 관계를 말하면 조심스러운 쪽이다. 이름의 pid 표와 내용의 판별자가 안 맞는 파일은
+// 그 창의 파일로 읽지 않는다.
 func TestAgentJudgesTheWindowsHost(t *testing.T) {
 	other := window.Host{ID: "host-b", Boot: "boot-9", PidNS: "ns-1"}
 	otherNS := window.Host{ID: "host-a", Boot: "boot-1", PidNS: "ns-2"}
 	pastBoot := window.Host{ID: "host-a", Boot: "boot-0", PidNS: "ns-1"}
+	pastBootOtherID := window.Host{ID: "host-z", Boot: "boot-0", PidNS: "ns-1"}
 	for _, c := range []struct {
 		name           string
 		beacon, wcred  window.Host
@@ -611,22 +678,22 @@ func TestAgentJudgesTheWindowsHost(t *testing.T) {
 	}{
 		{"이 호스트 · 끝남", hostA, hostA, hostA, nil, true, true},
 		{"이 호스트 · 산 창", hostA, hostA, hostA, nil, false, false},
+		{"이 호스트 · 지금 ID 모름", hostA, hostA, window.Host{Boot: "boot-1", PidNS: "ns-1"}, nil, true, true},
 		{"다른 호스트", other, other, hostA, nil, true, false},
 		{"같은 부팅 · 다른 이름공간", otherNS, otherNS, hostA, nil, true, false},
 		{"지금 판별자 못 읽음", hostA, hostA, window.Host{}, errors.New("x"), true, false},
 		{"판별자 없는 옛 창", window.Host{}, window.Host{}, hostA, nil, true, false},
 		{"앞 부팅 · pid 는 산 창", pastBoot, pastBoot, hostA, nil, false, true},
-		{"앞 부팅인데 ID 를 모름", window.Host{Boot: "boot-0"}, window.Host{Boot: "boot-0"}, hostA, nil, true, false},
-		{"한 파일만 다른 호스트", other, hostA, hostA, nil, true, false},
-		{"증표만 다른 호스트", hostA, other, hostA, nil, true, false},
-		{"비콘은 옛 판 · 증표는 이 호스트", window.Host{}, hostA, hostA, nil, true, true},
-		{"비콘은 이 호스트 · 증표는 앞 부팅 · 산 창", hostA, pastBoot, hostA, nil, false, false},
+		{"앞 부팅인데 ID 를 모름", window.Host{Boot: "boot-0", PidNS: "ns-1"}, window.Host{Boot: "boot-0", PidNS: "ns-1"}, hostA, nil, true, false},
+		{"앞 부팅인데 지금 ID 를 모름", pastBoot, pastBoot, window.Host{Boot: "boot-1", PidNS: "ns-1"}, nil, true, false},
+		{"같은 이름 · 비콘만 다른 ID 의 앞 부팅", pastBootOtherID, pastBoot, hostA, nil, false, false},
+		{"같은 이름 · 증표만 다른 ID 의 앞 부팅", pastBoot, pastBootOtherID, hostA, nil, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFakeEnd(t, http.StatusOK, `{"marked":true}`)
 			onHost(t, c.cur, c.curErr)
 			env, state := newGoneState(t)
-			k := liveKey(t)
+			k := keyOn(liveKey(t), c.wcred)
 			plantWcred(t, state, k, f.srv.URL, []wcredVisit{{CC: "cc-x", Visit: 3}}, c.wcred)
 			plantBeacon(t, state, k, "cc-x", c.beacon)
 			if c.pidDead {
@@ -643,24 +710,44 @@ func TestAgentJudgesTheWindowsHost(t *testing.T) {
 			}
 		})
 	}
+	// 이름의 pid 표(hostA)와 내용의 판별자(다른 이름공간)가 안 맞는 파일 - 그 창의 파일로 읽지 않는다(손상 · 남의 것).
+	t.Run("이름과 판별자가 안 맞음", func(t *testing.T) {
+		f := newFakeEnd(t, http.StatusOK, `{"marked":true}`)
+		onHost(t, hostA, nil)
+		env, state := newGoneState(t)
+		k := keyOn(liveKey(t), hostA)
+		plantWcred(t, state, k, f.srv.URL, []wcredVisit{{CC: "cc-x", Visit: 3}}, otherNS)
+		plantBeacon(t, state, k, "cc-x", otherNS)
+		deadWindow(t, k)
+		g := newGoneRig(t, env, f.srv.URL, agentTestToken)
+		g.s.k.ConvEndGrace = 0
+		g.pass()
+		if be, ce := windowFiles(state, k); f.hits() != 0 || !be || !ce {
+			t.Fatalf("보냄 %d · 비콘 %v · 증표 %v", f.hits(), be, ce)
+		}
+	})
 }
 
 // ★ 가지치기도 같은 판별: 30일 넘은 창 가운데 다른 호스트의 창은 pid 표가 끝났다고 해도 두고, 앞 부팅의 창은 pid 가 살아 있어도 걷으며,
-// 판별자 없는 옛 창은 pid 로 잰다(옛 판 가지치기와 같은 상한 - 영영 남지 않게).
+// 판별자 없는 옛 창은 pid 로 잰다(옛 판 가지치기와 같은 상한 - 영영 남지 않게). 지금 호스트의 ID 는 다른 부팅 창이 있을 때만 한 번 읽는다.
 func TestPruneJudgesTheWindowsHost(t *testing.T) {
 	onHost(t, hostA, nil)
+	idReads := 0
+	convHostIDOf = func() string { idReads++; return hostA.ID }
 	env, state := newGoneState(t)
 	app := newApp(envOf(env), quietLogger(), t.TempDir(), nil)
 	if app.machine != "m-local" {
 		t.Fatalf("기계 = %q", app.machine)
 	}
 	base := liveKey(t)
-	at := func(started string) window.Key { k := base; k.Started = started; return k }
-	foreignDead := at("1.000001")
-	pastAlive := base
-	unmarkedDead := at("1.000002")
-	thisDead := at("1.000003")
-	thisYoung := at("1.000004")
+	foreign := window.Host{ID: "host-b", Boot: "boot-9"}
+	past := window.Host{ID: "host-a", Boot: "boot-0", PidNS: "ns-1"}
+	at := func(started string, h window.Host) window.Key { k := base; k.Started = started; return keyOn(k, h) }
+	foreignDead := at("1.000001", foreign)
+	pastAlive := keyOn(base, past)
+	unmarkedDead := at("1.000002", window.Host{})
+	thisDead := at("1.000003", hostA)
+	thisYoung := at("1.000004", hostA)
 	plant := func(k window.Key, h window.Host, old bool) {
 		plantWindow(t, state, k, "https://x.example", "cc-x", nil, h)
 		if old {
@@ -669,12 +756,19 @@ func TestPruneJudgesTheWindowsHost(t *testing.T) {
 			}
 		}
 	}
-	plant(foreignDead, window.Host{ID: "host-b", Boot: "boot-9"}, true)
-	plant(pastAlive, window.Host{ID: "host-a", Boot: "boot-0", PidNS: "ns-1"}, true)
 	plant(unmarkedDead, window.Host{}, true)
 	plant(thisDead, hostA, true)
 	plant(thisYoung, hostA, false)
 	app.pruneConvBeacons()
+	if idReads != 0 {
+		t.Fatalf("다른 부팅 창이 없는데 ID 를 %d번 읽었다", idReads)
+	}
+	plant(foreignDead, foreign, true)
+	plant(pastAlive, past, true)
+	app.pruneConvBeacons()
+	if idReads != 1 {
+		t.Fatalf("다른 부팅 창이 둘 있는 가지치기가 ID 를 %d번 읽었다", idReads)
+	}
 	for _, c := range []struct {
 		name string
 		k    window.Key
@@ -689,6 +783,80 @@ func TestPruneJudgesTheWindowsHost(t *testing.T) {
 		if be, ce := windowFiles(state, c.k); be != c.keep || ce != c.keep {
 			t.Errorf("%s: 비콘 %v · 증표 %v, 남아야 함 %v", c.name, be, ce, c.keep)
 		}
+	}
+}
+
+// ★ 남의 호스트 창은 훑기 상한에 세지 않는다: 이름 순 앞자리에 남의 호스트 창이 상한보다 많아도 그 뒤의 이 호스트 끝난 창을 agent 가 보내고
+// 가지치기가 걷는다. agent 는 남의 호스트 창을 이 실행 동안 다시 읽지 않고(ID 까지 읽었을 때만 묶는다) 보고도 지우기도 안 한다.
+func TestElsewhereWindowsDoNotFillTheScanLimit(t *testing.T) {
+	f := newFakeEnd(t, http.StatusOK, `{"marked":true}`)
+	onHost(t, hostA, nil)
+	env, state := newGoneState(t)
+	foreign := window.Host{ID: "host-b", Boot: "boot-9", PidNS: "ns-1"}
+	n := convPruneMax + 10
+	var foreignKeys []window.Key
+	for i := range n {
+		k := keyOn(window.Key{MachineID: "m-local", ClaudePID: 1, Started: fmt.Sprintf("1.%06d", i)}, foreign)
+		plantWindow(t, state, k, f.srv.URL, "cc-f", []wcredVisit{{CC: "cc-f", Visit: 1}}, foreign)
+		foreignKeys = append(foreignKeys, k)
+	}
+	gone := liveKey(t)
+	gone.Started = "9.000001"
+	if foreignKeys[0].FileName() > gone.FileName() {
+		t.Fatalf("남의 창이 이름 순 앞자리가 아니다: %s > %s", foreignKeys[0].FileName(), gone.FileName())
+	}
+	plantWindow(t, state, gone, f.srv.URL, "cc-x", []wcredVisit{{CC: "cc-x", Visit: 3}}, hostA)
+
+	g := newGoneRig(t, env, f.srv.URL, agentTestToken)
+	g.s.k.ConvEndGrace = 0
+	g.pass()
+	if f.hits() != 1 || f.bodies[0].SessionCC != "cc-x" {
+		t.Fatalf("이 호스트 끝난 창 보고 = %d %+v", f.hits(), f.bodies)
+	}
+	if be, ce := windowFiles(state, gone); be || ce {
+		t.Fatalf("받은 뒤 창 파일이 남았다(비콘 %v · 증표 %v)", be, ce)
+	}
+	if g.s.convElsewhere != n {
+		t.Fatalf("남의 호스트 창 수 로그 = %d, want %d", g.s.convElsewhere, n)
+	}
+	for _, k := range foreignKeys {
+		if gw := g.gone(k.FileName()); gw == nil || !gw.settled || !gw.elsewhere {
+			t.Fatalf("남의 호스트 창 기억 = %+v", gw)
+		}
+		if be, ce := windowFiles(state, k); !be || !ce {
+			t.Fatalf("남의 호스트 창 파일을 지웠다(비콘 %v · 증표 %v)", be, ce)
+		}
+	}
+
+	// 지금 호스트의 ID 를 모르면 남의 창(앞 부팅일 수도 있다)을 이 실행 동안 묶지 않는다.
+	onHost(t, window.Host{Boot: hostA.Boot, PidNS: hostA.PidNS}, nil)
+	g2 := newGoneRig(t, env, f.srv.URL, agentTestToken)
+	g2.pass()
+	if len(g2.s.gone) != 0 || g2.s.convElsewhere != n {
+		t.Fatalf("ID 를 모르는 훑기의 기억 %d · 로그 수 %d", len(g2.s.gone), g2.s.convElsewhere)
+	}
+	// 같은 실행에서 ID 를 읽게 되면(ID 없는 판별자를 실행 동안 붙들지 않는다) 그때부터 묶는다.
+	onHost(t, hostA, nil)
+	g2.pass()
+	if len(g2.s.gone) != n {
+		t.Fatalf("ID 를 읽은 뒤 기억 %d, want %d", len(g2.s.gone), n)
+	}
+
+	// 가지치기: 30일 넘은 남의 창이 앞자리를 채워도 그 뒤의 이 호스트 끝난 창을 걷는다(남의 창은 둔다).
+	onHost(t, hostA, nil)
+	plantWindow(t, state, gone, f.srv.URL, "cc-x", nil, hostA)
+	for _, k := range append(foreignKeys, gone) {
+		for _, d := range []string{convsDirName, wcredDirName} {
+			ageFile(t, filepath.Join(state, d, k.FileName()), convRetireAge+time.Hour)
+		}
+	}
+	deadWindow(t, gone)
+	newApp(envOf(env), quietLogger(), t.TempDir(), nil).pruneConvBeacons()
+	if be, ce := windowFiles(state, gone); be || ce {
+		t.Fatalf("가지치기가 남의 창 뒤의 끝난 창을 못 걷었다(비콘 %v · 증표 %v)", be, ce)
+	}
+	if be, ce := windowFiles(state, foreignKeys[n-1]); !be || !ce {
+		t.Fatal("가지치기가 남의 호스트 창을 걷었다")
 	}
 }
 
@@ -741,65 +909,93 @@ func TestConvEndRetryAfter(t *testing.T) {
 	}
 }
 
-// 끝 보고 결과 갈래와 「서버의 상태를 받았나」(훑기를 멈출지)를 오류마다 가른다.
-func TestConvEndOutcomeOf(t *testing.T) {
+// 끝 보고 결과 갈래와 「fd 서버의 상태를 받았나」(훑기를 멈출지 · 횟수를 쓸지)를 응답 본문 · 오류마다 가른다. 성공 상태라도 본문이 끝 보고
+// 결과(marked · duplicate · no_visit 가운데 하나)가 아니면 받음이 아니다.
+func TestConvEndResultOf(t *testing.T) {
 	api := func(status int, code string) error { return &APIError{Status: status, Code: code} }
 	for _, c := range []struct {
 		name    string
+		raw     string
 		err     error
 		want    convEndOutcome
 		reached bool
 	}{
-		{"받음", nil, convEndSent, true},
-		{"못 닿음", errors.New("dial tcp: connection refused"), convEndUnsure, false},
-		{"결과 모름", ErrOutcomeUnknown, convEndUnsure, false},
-		{"게이트웨이", upstreamError(http.StatusBadGateway, []byte("<html>")), convEndUnsure, false},
-		{"옛 서버 평문 404", api(http.StatusNotFound, ""), convEndNoRoute, true},
-		{"옛 서버 405", api(http.StatusMethodNotAllowed, "x"), convEndNoRoute, true},
-		{"증명 못 함", api(http.StatusNotFound, "conversation_unknown"), convEndUnproven, true},
-		{"꼴 거절", api(http.StatusBadRequest, "x"), convEndRefused, true},
-		{"401", api(http.StatusUnauthorized, "x"), convEndRefused, true},
-		{"403", api(http.StatusForbidden, "x"), convEndRefused, true},
-		{"408", api(http.StatusRequestTimeout, "x"), convEndUnsure, true},
-		{"429", api(http.StatusTooManyRequests, "x"), convEndUnsure, true},
-		{"500", api(http.StatusInternalServerError, "x"), convEndUnsure, true},
+		{"받음 · 표지", `{"marked":true}`, nil, convEndSent, true},
+		{"받음 · 늦은 방문", `{"marked":true,"stale":true}`, nil, convEndSent, true},
+		{"받음 · 되풀이", `{"marked":false,"duplicate":true}`, nil, convEndSent, true},
+		{"받음 · 방문 없음", `{"marked":false,"no_visit":true}`, nil, convEndSent, true},
+		{"200 빈 본문", ``, nil, convEndUnsure, false},
+		{"200 HTML", `<html>로그인</html>`, nil, convEndUnsure, false},
+		{"200 {}", `{}`, nil, convEndUnsure, false},
+		{"200 null", `null`, nil, convEndUnsure, false},
+		{"200 늦음만", `{"marked":false,"stale":true}`, nil, convEndUnsure, false},
+		{"200 다른 꼴", `{"marked":"yes"}`, nil, convEndUnsure, false},
+		{"못 닿음", "", errors.New("dial tcp: connection refused"), convEndUnsure, false},
+		{"결과 모름", "", ErrOutcomeUnknown, convEndUnsure, false},
+		{"게이트웨이", "", upstreamError(http.StatusBadGateway, []byte("<html>")), convEndUnsure, false},
+		{"옛 서버 평문 404", "", api(http.StatusNotFound, ""), convEndNoRoute, true},
+		{"옛 서버 405", "", api(http.StatusMethodNotAllowed, "x"), convEndNoRoute, true},
+		{"증명 못 함", "", api(http.StatusNotFound, "conversation_unknown"), convEndUnproven, true},
+		{"꼴 거절", "", api(http.StatusBadRequest, "x"), convEndRefused, true},
+		{"401", "", api(http.StatusUnauthorized, "x"), convEndRefused, true},
+		{"403", "", api(http.StatusForbidden, "x"), convEndRefused, true},
+		{"408", "", api(http.StatusRequestTimeout, "x"), convEndUnsure, true},
+		{"429", "", api(http.StatusTooManyRequests, "x"), convEndUnsure, true},
+		{"500", "", api(http.StatusInternalServerError, "x"), convEndUnsure, true},
 	} {
-		if got := convEndOutcomeOf(c.err); got != c.want {
-			t.Errorf("%s: %d, want %d", c.name, got, c.want)
-		}
-		if got := convEndReached(c.err); got != c.reached {
-			t.Errorf("%s: 닿음 %v, want %v", c.name, got, c.reached)
+		got, reached := convEndResultOf([]byte(c.raw), c.err)
+		if got != c.want || reached != c.reached {
+			t.Errorf("%s: (%d, 닿음 %v), want (%d, %v)", c.name, got, reached, c.want, c.reached)
 		}
 	}
 }
 
-// 훅이 적는 대화 비콘에는 지금 판별자가 실리고, 판별자를 잠깐 못 읽은 훅은 이 창의 앞 비콘의 판별자를 둔다(일시 실패로 지우지 않는다).
+// 훅이 적는 대화 비콘에는 지금 판별자가 실리고 그 pid 표가 파일 이름의 넷째 축이다. 판별자를 잠깐 못 읽은 훅은 창을 못 가린 것이라 아무것도
+// 쓰지 않는다(앞 값을 이어 쓰지 않는다). 다른 pid 표(다른 부팅 · 이름공간)의 같은 pid · 시작 시각은 다른 창 - 다른 파일이다.
 func TestBeaconCarriesTheHost(t *testing.T) {
 	r := newPastRig(t)
 	onHost(t, hostA, nil)
+	idReads := 0
+	convHostIDOf = func() string { idReads++; return hostA.ID }
 	r.hook("user-prompt", "UserPromptSubmit", "cc-a", "")
-	only := func() window.ConvBeacon {
-		bs := r.beacons()
-		if len(bs) != 1 {
-			t.Fatalf("비콘 %d개", len(bs))
-		}
-		for _, b := range bs {
-			return b
-		}
-		return window.ConvBeacon{}
+	r.hook("stop", "Stop", "cc-a2", "")
+	r.hook("user-prompt", "UserPromptSubmit", "cc-a", "")
+	if idReads != 1 {
+		t.Fatalf("한 창의 훅 셋이 ID 를 %d번 읽었다, want 1(창마다 한 번 - 앞 비콘의 판별자를 쓴다)", idReads)
 	}
-	if b := only(); b.Host != hostA || b.CC != "cc-a" {
-		t.Fatalf("비콘 = %+v", b)
+	bs := r.beacons()
+	if len(bs) != 1 {
+		t.Fatalf("비콘 %d개", len(bs))
+	}
+	for name, b := range bs {
+		if b.Host != hostA || b.CC != "cc-a" || name != b.Key().FileName() || b.Key().Space != hostA.Space() {
+			t.Fatalf("비콘 %s = %+v", name, b)
+		}
 	}
 	onHost(t, window.Host{}, errors.New("x"))
-	r.hook("user-prompt", "UserPromptSubmit", "cc-b", "")
-	if b := only(); b.Host != hostA || b.CC != "cc-b" {
-		t.Fatalf("판별자를 못 읽은 뒤 비콘 = %+v", b)
+	if k := newApp(envOf(r.env("cc-b")), quietLogger(), t.TempDir(), nil).harnessWindow(); k.Valid() || k.Space != "" {
+		t.Fatalf("부팅 판별자를 못 읽었는데 창 좌표 = %+v", k)
 	}
-	other := window.Host{ID: "host-a", Boot: "boot-2", PidNS: "ns-1"}
+	r.hook("user-prompt", "UserPromptSubmit", "cc-b", "")
+	bs = r.beacons()
+	if len(bs) != 1 {
+		t.Fatalf("판별자를 못 읽은 뒤 비콘 %d개", len(bs))
+	}
+	for _, b := range bs {
+		if b.Host != hostA || b.CC != "cc-a" {
+			t.Fatalf("판별자를 못 읽은 훅이 비콘을 고쳤다: %+v", b)
+		}
+	}
+	other := window.Host{ID: "host-a", Boot: "boot-1", PidNS: "ns-2"}
 	onHost(t, other, nil)
 	r.hook("user-prompt", "UserPromptSubmit", "cc-b", "")
-	if b := only(); b.Host != other {
-		t.Fatalf("판별자가 바뀐 뒤 비콘 = %+v", b)
+	bs = r.beacons()
+	if len(bs) != 2 {
+		t.Fatalf("다른 이름공간의 같은 pid 가 같은 파일을 썼다(%d개)", len(bs))
+	}
+	for _, b := range bs {
+		if (b.Host == hostA) != (b.CC == "cc-a") || (b.Host != hostA && b.Host != other) {
+			t.Fatalf("비콘 = %+v", b)
+		}
 	}
 }

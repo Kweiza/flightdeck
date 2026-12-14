@@ -33,7 +33,7 @@ func TestPickCarriesTheWindowCredOnlyInScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw, _ := json.Marshal(wcredFile{V: wcredV, MachineID: r.k.MachineID, ClaudePID: r.k.ClaudePID, ClaudeStarted: r.k.Started,
-			Window: windowIDOf(r.k.ClaudePID, r.k.Started), Scope: scope, Cred: cred, Visits: visits})
+			Window: windowIDOf(r.k), Scope: scope, Cred: cred, Visits: visits, Host: testBoot()})
 		if err := os.WriteFile(filepath.Join(dir, r.k.FileName()), raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -148,14 +148,14 @@ func TestRunMCPCarriesThisWindowsCredOnPick(t *testing.T) {
 	}
 	env["CLAUDE_CODE_SESSION_ID"] = "cc-wire"
 	app := newApp(envOf(env), quietLogger(), dir, strings.NewReader(""))
-	k := window.Key{MachineID: app.machine, ClaudePID: ppid, Started: started}
+	k := spaced(window.Key{MachineID: app.machine, ClaudePID: ppid, Started: started})
 	cred := newCred(t)
 	wdir := filepath.Join(agentRoot(app.env, homeDir(app.env)), wcredDirName)
 	if err := os.MkdirAll(wdir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	f, _ := json.Marshal(wcredFile{V: wcredV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started,
-		Window: windowIDOf(k.ClaudePID, k.Started), Scope: app.credScope(), Cred: cred, Visits: []wcredVisit{{CC: "cc-wire", Visit: 5}}})
+		Window: windowIDOf(k), Scope: app.credScope(), Cred: cred, Visits: []wcredVisit{{CC: "cc-wire", Visit: 5}}, Host: testBoot()})
 	if err := os.WriteFile(filepath.Join(wdir, k.FileName()), f, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestRunMCPCarriesThisWindowsCredOnPick(t *testing.T) {
 	ask("pick", map[string]any{"item_id": "wire-1"})
 	mu.Lock()
 	defer mu.Unlock()
-	if len(claims) != 1 || claims[0]["window_cred"] != cred || claims[0]["window"] != windowIDOf(ppid, started) || claims[0]["visit"] != float64(5) {
+	if len(claims) != 1 || claims[0]["window_cred"] != cred || claims[0]["window"] != windowIDOf(k) || claims[0]["visit"] != float64(5) {
 		t.Fatalf("운영 MCP 의 pick 본문에 이 창의 증표가 없다: %v", claims)
 	}
 }

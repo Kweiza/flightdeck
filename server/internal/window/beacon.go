@@ -19,10 +19,15 @@ import (
 //
 // ★ 축이 셋인 이유. machine 은 여러 머신이 한 홈을 공유(NFS)할 때, pid 는 창끼리,
 // started 는 pid 재사용을 가른다. 셋 중 하나라도 빠지면 남의 창 비콘을 자기 것으로 읽는 길이 열린다.
+//
+// ★ 넷째 축 Space 는 pid 표다(Host.Space - 부팅 · pid 이름공간). 상태 폴더 · 기기 토큰을 함께 쓰는 두 pid 이름공간(같은 부팅의 두 컨테이너)은
+// 같은 pid · 같은 시작 틱의 다른 프로세스를 가질 수 있다 - pid · 시작 시각만으로는 두 창이 한 파일 · 한 창 식별을 나눠 쓴다. 대화 비콘 ·
+// 창 증표의 좌표는 이 축을 싣고(파일 내용의 판별자에서 온다 - ConvBeacon.Key), 빈 값은 그 축이 없던 옛 판 파일 이름 그대로다(FileName).
 type Key struct {
 	MachineID string
 	ClaudePID int
 	Started   string
+	Space     string
 }
 
 // FileName 은 이 좌표의 파일 이름이다.
@@ -32,8 +37,15 @@ type Key struct {
 // 세 좌표를 "-" 로 이으므로, scrub 결과는 "-" 를 절대 포함하면 안 된다 —
 // 포함하면 파일명이 몇 개 조각으로 갈려서 다른 Key 끼리도 같은 이름이 된다.
 // 따라서 세 좌표 모두 scrub 을 거친다.
+//
+// ★ Space 가 있으면 넷째 조각으로 붙는다(scrub 은 "-" 를 안 내므로 조각 수로 옛 이름과 갈린다). 없으면 옛 판과 같은 이름이다 - 옛 판 fd 는
+// 넷째 조각이 붙은 파일을 내용의 좌표와 이름이 안 맞는 파일로 보고 읽지도 지우지도 않는다.
 func (k Key) FileName() string {
-	return scrub(k.MachineID) + "-" + scrub(strconv.Itoa(k.ClaudePID)) + "-" + scrub(k.Started) + ".json"
+	name := scrub(k.MachineID) + "-" + scrub(strconv.Itoa(k.ClaudePID)) + "-" + scrub(k.Started)
+	if k.Space != "" {
+		name += "-" + scrub(k.Space)
+	}
+	return name + ".json"
 }
 
 // MachineFilePrefix 는 기계 machine 의 비콘 파일 이름 머리다(FileName 의 앞 몫) - 공유 홈의 남의 기계 비콘을 읽지 않고 이름으로 거른다.

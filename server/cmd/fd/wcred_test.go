@@ -111,7 +111,7 @@ func newWcredRig(t *testing.T) *wcredRig {
 	}))
 	t.Cleanup(r.srv.Close)
 	app := newApp(envOf(r.env("cc-x")), quietLogger(), r.cwd, strings.NewReader(""))
-	r.k = window.Key{MachineID: app.machine, ClaudePID: pid, Started: started}
+	r.k = spaced(window.Key{MachineID: app.machine, ClaudePID: pid, Started: started})
 	return r
 }
 
@@ -189,7 +189,7 @@ func TestSessionStartKeepsWindowCredOnlyInItsFile(t *testing.T) {
 	}
 	out1, log1 := r.launch("cc-a", "startup")
 	first := r.open(0)
-	win := windowIDOf(r.k.ClaudePID, r.k.Started)
+	win := windowIDOf(r.k)
 	if str(first, "window") != win || str(first, "window_cred") != "" || first["attended"] == nil || first["launched"] != true {
 		t.Fatalf("첫 띄움 본문 = window %q cred %q attended %v launched %v, want %q · 빈 증표 · 띄움 관측 · 띄움 표시", str(first, "window"),
 			str(first, "window_cred"), first["attended"], first["launched"], win)
@@ -306,7 +306,7 @@ func TestSessionStartCacheBranchLeavesWcredAlone(t *testing.T) {
 func TestWindowProofReadsOnlyThisWindowsCred(t *testing.T) {
 	r := newWcredRig(t)
 	app := newApp(envOf(r.env("cc-x")), quietLogger(), r.cwd, strings.NewReader(""))
-	win := windowIDOf(r.k.ClaudePID, r.k.Started)
+	win := windowIDOf(r.k)
 	dir := filepath.Join(r.state, wcredDirName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -318,12 +318,12 @@ func TestWindowProofReadsOnlyThisWindowsCred(t *testing.T) {
 		}
 	}
 	own := func(cred, scope string) wcredFile {
-		return wcredFile{V: wcredV, MachineID: r.k.MachineID, ClaudePID: r.k.ClaudePID, ClaudeStarted: r.k.Started, Window: win, Scope: scope, Cred: cred}
+		return wcredFile{V: wcredV, MachineID: r.k.MachineID, ClaudePID: r.k.ClaudePID, ClaudeStarted: r.k.Started, Window: win, Scope: scope, Cred: cred, Host: testBoot()}
 	}
-	other := window.Key{MachineID: r.k.MachineID, ClaudePID: r.k.ClaudePID + 1, Started: r.k.Started}
+	other := window.Key{MachineID: r.k.MachineID, ClaudePID: r.k.ClaudePID + 1, Started: r.k.Started, Space: r.k.Space}
 	otherCred := newCred(t)
 	put(other.FileName(), wcredFile{V: wcredV, MachineID: other.MachineID, ClaudePID: other.ClaudePID, ClaudeStarted: other.Started,
-		Window: windowIDOf(other.ClaudePID, other.Started), Scope: app.credScope(), Cred: otherCred})
+		Window: windowIDOf(other), Scope: app.credScope(), Cred: otherCred, Host: testBoot()})
 	check := func(step, wantWin, wantCred string) {
 		t.Helper()
 		if w, c := app.windowProof(r.k); w != wantWin || c != wantCred {
@@ -537,12 +537,13 @@ func TestSessionStartDoesNotRetryAKnownRefusal(t *testing.T) {
 }
 
 func TestNextWcred(t *testing.T) {
-	k := window.Key{MachineID: "m", ClaudePID: 7, Started: "1.5"}
+	h1, h2 := window.Host{ID: "i", Boot: "b1"}, window.Host{ID: "i", Boot: "b2"}
+	h1j := window.Host{ID: "j", Boot: "b1"} // 같은 pid 표 · 다른 ID
+	k := window.Key{MachineID: "m", ClaudePID: 7, Started: "1.5", Space: h1.Space()}
 	base := func(cred string, vs ...wcredVisit) wcredFile {
-		return wcredFile{V: wcredV, MachineID: "m", ClaudePID: 7, ClaudeStarted: "1.5", Window: windowIDOf(7, "1.5"), Scope: "s", Cred: cred, Visits: vs}
+		return wcredFile{V: wcredV, MachineID: "m", ClaudePID: 7, ClaudeStarted: "1.5", Window: windowIDOf(k), Scope: "s", Cred: cred, Visits: vs, Host: h1}
 	}
 	a1, b2 := wcredVisit{"a", 1}, wcredVisit{"b", 2}
-	h1, h2 := window.Host{ID: "i", Boot: "b1"}, window.Host{ID: "i", Boot: "b2"}
 	on := func(f wcredFile, h window.Host) wcredFile { f.Host = h; return f }
 	cases := []struct {
 		name      string
@@ -555,20 +556,21 @@ func TestNextWcred(t *testing.T) {
 		want      wcredFile
 		wantWrite bool
 	}{
-		{"첫 증표", wcredFile{}, false, window.Host{}, "s", "c1", "a", 1, base("c1", a1), true},
-		{"방문 더함", base("c1", a1), true, window.Host{}, "s", "", "b", 2, base("c1", a1, b2), true},
-		{"같은 방문(compact)", base("c1", a1, b2), true, window.Host{}, "s", "", "b", 2, base("c1", a1, b2), false},
-		{"같은 증표 재발급 응답(재생)", base("c1", a1), true, window.Host{}, "s", "c1", "a", 1, base("c1", a1), false},
-		{"증표가 바뀌면 방문을 비운다", base("c1", a1, b2), true, window.Host{}, "s", "c2", "a", 9, base("c2", wcredVisit{"a", 9}), true},
-		{"증표 없는 응답 · 파일 없음", wcredFile{}, false, window.Host{}, "s", "", "a", 1, wcredFile{}, false},
-		{"증표 없는 응답 · 다른 범위", base("c1", a1), true, window.Host{}, "t", "", "b", 2, base("c1", a1), false},
-		{"새 범위의 증표", base("c1", a1), true, window.Host{}, "t", "c1", "b", 2, func() wcredFile { f := base("c1", b2); f.Scope = "t"; return f }(), true},
-		{"첫 증표 · 판별자", wcredFile{}, false, h1, "s", "c1", "a", 1, on(base("c1", a1), h1), true},
-		{"같은 방문 · 판별자만 새로", base("c1", a1), true, h1, "s", "", "a", 1, on(base("c1", a1), h1), true},
-		{"같은 방문 · 같은 판별자", on(base("c1", a1), h1), true, h1, "s", "", "a", 1, on(base("c1", a1), h1), false},
-		{"방문 더함 · 판별자 못 읽음은 앞 것을 둔다", on(base("c1", a1), h1), true, window.Host{}, "s", "", "b", 2, on(base("c1", a1, b2), h1), true},
-		{"새 증표 · 판별자 못 읽음은 앞 것을 둔다", on(base("c1", a1), h1), true, window.Host{}, "s", "c2", "a", 9, on(base("c2", wcredVisit{"a", 9}), h1), true},
-		{"판별자가 바뀜", on(base("c1", a1), h1), true, h2, "s", "", "a", 1, on(base("c1", a1), h2), true},
+		{"첫 증표", wcredFile{}, false, h1, "s", "c1", "a", 1, base("c1", a1), true},
+		{"방문 더함", base("c1", a1), true, h1, "s", "", "b", 2, base("c1", a1, b2), true},
+		{"같은 방문(compact)", base("c1", a1, b2), true, h1, "s", "", "b", 2, base("c1", a1, b2), false},
+		{"같은 증표 재발급 응답(재생)", base("c1", a1), true, h1, "s", "c1", "a", 1, base("c1", a1), false},
+		{"증표가 바뀌면 방문을 비운다", base("c1", a1, b2), true, h1, "s", "c2", "a", 9, base("c2", wcredVisit{"a", 9}), true},
+		{"증표 없는 응답 · 파일 없음", wcredFile{}, false, h1, "s", "", "a", 1, wcredFile{}, false},
+		{"증표 없는 응답 · 다른 범위", base("c1", a1), true, h1, "t", "", "b", 2, base("c1", a1), false},
+		{"새 범위의 증표", base("c1", a1), true, h1, "t", "c1", "b", 2, func() wcredFile { f := base("c1", b2); f.Scope = "t"; return f }(), true},
+		{"첫 증표 · 판별자 못 읽음은 안 쓴다", wcredFile{}, false, window.Host{}, "s", "c1", "a", 1, wcredFile{}, false},
+		{"첫 증표 · 다른 pid 표의 판별자는 안 쓴다", wcredFile{}, false, h2, "s", "c1", "a", 1, wcredFile{}, false},
+		{"첫 증표 · 같은 pid 표 다른 ID", wcredFile{}, false, h1j, "s", "c1", "a", 1, on(base("c1", a1), h1j), true},
+		{"방문 더함 · 넘긴 판별자로 안 바꾼다", base("c1", a1), true, h1j, "s", "", "b", 2, base("c1", a1, b2), true},
+		{"새 증표 · 앞 파일의 판별자를 둔다", base("c1", a1), true, h1j, "s", "c2", "a", 9, base("c2", wcredVisit{"a", 9}), true},
+		{"새 증표 · 판별자 못 읽어도 앞 파일의 것", base("c1", a1), true, window.Host{}, "s", "c2", "a", 9, base("c2", wcredVisit{"a", 9}), true},
+		{"같은 방문 · 판별자만 다름은 안 쓴다", base("c1", a1), true, h1j, "s", "", "a", 1, base("c1", a1), false},
 	}
 	for _, c := range cases {
 		got, write := nextWcred(c.prev, c.ok, k, c.host, c.scope, c.cred, c.cc, c.visit)
@@ -583,7 +585,7 @@ func TestNextWcred(t *testing.T) {
 	}
 	f := base("c1")
 	for i := range wcredVisitsMax + 3 {
-		f, _ = nextWcred(f, true, k, window.Host{}, "s", "", "a", int64(i+1))
+		f, _ = nextWcred(f, true, k, h1, "s", "", "a", int64(i+1))
 	}
 	if len(f.Visits) != wcredVisitsMax || f.Visits[0].Visit != 4 || f.Visits[wcredVisitsMax-1].Visit != wcredVisitsMax+3 {
 		t.Errorf("상한 뒤 방문 = %+v", f.Visits)
@@ -620,7 +622,7 @@ func TestPruneRetiresWcredWithTheBeacon(t *testing.T) {
 	}
 	plantW := func(k window.Key) string {
 		raw, _ := json.Marshal(wcredFile{V: wcredV, MachineID: k.MachineID, ClaudePID: k.ClaudePID, ClaudeStarted: k.Started,
-			Window: windowIDOf(k.ClaudePID, k.Started), Cred: "fdw_x"})
+			Window: windowIDOf(k), Cred: "fdw_x"})
 		if err := os.WriteFile(filepath.Join(wdir, k.FileName()), raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -661,4 +663,17 @@ func TestPruneRetiresWcredWithTheBeacon(t *testing.T) {
 	if !names[halfYoung.FileName()] || !r.beacons2(t)[halfYoung.FileName()] {
 		t.Errorf("비콘이 아직 젊은 끝난 창의 파일을 지웠다: %v", names)
 	}
+}
+
+// testBoot 는 이 시험 프로세스의 지금 부팅 판별자다(convBootOf - ID 없음. 못 읽는 플랫폼이면 영값). 훅 · MCP 가 짓는 창 좌표의 pid 표가 이것의
+// Space 다.
+func testBoot() window.Host {
+	h, _ := convBootOf()
+	return h
+}
+
+// spaced 는 좌표 k 에 지금 pid 표(testBoot)를 단 것이다 - 훅 · MCP 가 짓는 창 좌표와 같다.
+func spaced(k window.Key) window.Key {
+	k.Space = testBoot().Space()
+	return k
 }

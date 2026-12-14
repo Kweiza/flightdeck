@@ -26,6 +26,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/observe"
+	"github.com/kweiza/flightdeck/internal/window"
 )
 
 // fd agent - 원장 초인종을 이 기기의 받는 세션 소켓에 울리는 상주 프로세스다(`fd agent run` 앞에서 돌기 · `fd agent status`).
@@ -380,6 +381,24 @@ type agentRunner struct {
 	id, salt string
 	log      *slog.Logger
 	k        agentKnobs
+	// hostMu · host 는 이 실행이 읽은 지금 호스트 판별자다(curHost - 부팅과 ID 를 다 읽었을 때만 둔다). 서버 항목의 끝 보고 고루틴들이 함께 쓴다.
+	hostMu sync.Mutex
+	host   window.Host
+}
+
+// curHost 는 지금 호스트 판별자다(convHost). 부팅 · ID 를 다 읽으면 이 실행 동안 그것을 쓴다(darwin 의 ID 는 외부 명령 - 실행마다 한 번).
+// 하나라도 못 읽었으면 두지 않고 다음 훑기에 다시 읽는다.
+func (r *agentRunner) curHost() window.Host {
+	r.hostMu.Lock()
+	defer r.hostMu.Unlock()
+	if r.host.Marked() {
+		return r.host
+	}
+	h := convHost()
+	if h.Marked() && h.ID != "" {
+		r.host = h
+	}
+	return h
 }
 
 // serverSpec 은 서버 항목 하나에서 fd agent 가 쓰는 것이다(설정 · 토큰 파일에서 읽는다).
@@ -572,6 +591,8 @@ type serverAgent struct {
 	gone map[string]*goneWindow
 	// convEndPause 는 옛 서버(끝 보고 경로 없음)를 본 뒤 다음 끝난 창 훑기까지 쉬는 때다(단조 - 끝 보고 고루틴 하나만 쓴다).
 	convEndPause time.Time
+	// convElsewhere 는 끝 보고 고루틴이 마지막으로 로그에 남긴 남의 호스트 창 수다(바뀔 때만 다시 남긴다).
+	convElsewhere int
 
 	wakePut, wakeFetch, wakeUnacked chan struct{}
 

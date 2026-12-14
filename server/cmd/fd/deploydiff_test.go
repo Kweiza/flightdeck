@@ -38,6 +38,8 @@ func TestMain(m *testing.M) {
 	// 시험 프로세스 안의 훅에는 하네스 조상이 없어 창을 못 가린다 - 창 하나(testTurnWindow)로 본다. 창 식별 자체는 realTurnWindowOf 시험과
 	// 실제 바이너리로 도는 출시 관문 시험(CLAUDE_PID = 시험 프로세스)이 잰다.
 	turnWindowOf = func(*App) string { return testTurnWindow }
+	// 부팅을 넘는 호스트 ID 는 고정값으로 본다(darwin 은 외부 명령 ioreg - 훅마다 띄우지 않는다). 실제 읽기는 window 패키지 시험이 잰다.
+	convHostIDOf = func() string { return "test-host" }
 	code := m.Run()
 	// 절차 시험의 공용 대역 실행 파일(sharedTool)을 지운다. 패닉 · -timeout 으로 끝나면 여기 안 와 $TMPDIR/fd-fake-tools-* 가 남는다.
 	removeSharedTools()

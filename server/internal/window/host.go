@@ -3,15 +3,24 @@ package window
 // 호스트 판별자 - 창 파일(대화 비콘 · 창 증표)을 적은 프로세스가 어느 호스트 · 어느 부팅 · 어느 pid 이름공간에서 돌았나다. 창 좌표의 기계
 // 축은 상태 폴더의 machine-id 파일이라, 상태 폴더를 함께 쓰는 두 호스트(공유 홈 · 컨테이너에 묶은 상태 폴더)는 같은 기계 축 · 같은 기기 토큰을
 // 쓴다. 한쪽이 남의 창 pid 를 자기 pid 표에서 재면 산 창을 끝났다고 본다 - 그래서 끝난 창 훑기는 pid 를 재기 전에 이 판별자로 「이 호스트의
-// 이 부팅 · 이 이름공간」에서 적힌 창만 고른다(HostOf.Relation).
+// 이 부팅 · 이 이름공간」에서 적힌 창만 고른다(HostOf.Relation). 같은 까닭으로 창 좌표에는 pid 표(Space - 부팅 · 이름공간)를 넷째 축으로 싣는다
+// (Key.Space): 두 이름공간의 같은 pid · 같은 시작 틱이 한 창이 되지 않는다.
 //
-//   - ID: 부팅을 넘어 같은 호스트 이름. darwin 은 kern.uuid(하드웨어 UUID), linux 는 /etc/machine-id(없으면 호스트 이름). 못 읽으면 빈 글.
+//   - ID: 부팅을 넘어 같은 호스트(HostIDOf). darwin 은 IOPlatformUUID(하드웨어 UUID - ioreg), linux 는 /etc/machine-id. 원값은 어디에도 적지
+//     않는다 - 응용 몫 접두를 둔 해시(HostIDHash)만 싣는다(같은 값끼리 견주는 데만 쓴다). 못 읽으면 빈 글이다(앞 부팅을 못 가를 뿐이다).
 //   - Boot: 이 부팅. darwin 은 kern.bootsessionuuid, linux 는 /proc/sys/kernel/random/boot_id. 필수다.
 //   - PidNS: pid 이름공간. linux 는 /proc/self/ns/pid 의 inode(컨테이너마다 다르다), darwin 은 빈 글(이름공간이 없다). linux 에서 필수다.
 //
+// ★ Boot · PidNS(BootOf)는 값싸게 매번 읽고, ID 는 외부 명령(darwin ioreg)일 수 있어 따로 읽는다(HostIDOf) - 훅은 창마다 한 번, 상주 프로세스는
+//   실행마다 한 번 읽는다(cmd/fd 가 정한다).
 // ★ 지원 안 되는 플랫폼은 오류를 낸다(proc_other.go 와 같은 규율) - 그 플랫폼은 창 파일 자체를 쓰지 않는다.
 
-import "strings"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"regexp"
+	"strings"
+)
 
 // Host 는 호스트 판별자다. 영값은 「판별자 없음」(옛 판이 적은 파일 · 적을 때 못 읽음)이다.
 type Host struct {
@@ -22,6 +31,40 @@ type Host struct {
 
 // Marked 는 판별자가 실렸나다(Boot 가 있어야 판별자다).
 func (h Host) Marked() bool { return strings.TrimSpace(h.Boot) != "" }
+
+// Space 는 이 판별자의 pid 표(부팅 · pid 이름공간)다 - 창 좌표의 넷째 축(Key.Space). 판별자가 없으면 빈 글이다. ID 는 넣지 않는다: 같은 부팅 ·
+// 같은 이름공간이면 같은 pid 표라 pid · 시작 시각이 프로세스 하나를 가리키고, ID 는 읽기에 실패할 수 있어(외부 명령) 한 창의 좌표가 흔들린다.
+// 순수 함수다.
+func (h Host) Space() string {
+	if !h.Marked() {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("fd-pid-space\x00" + h.Boot + "\x00" + h.PidNS))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// HostIDHash 는 부팅을 넘는 호스트 식별 원값 raw 를 판별자의 ID 로 적는 꼴이다: 종류 접두 kind 와 응용 몫 접두를 둔 sha256 의 앞 16바이트.
+// 원값(하드웨어 UUID · machine-id)은 남기지 않는다 - machine-id(5)는 그 값을 기밀로 보고 응용마다 키를 둔 해시로 쓰라고 한다. 빈 원값은
+// 빈 글이다. 순수 함수다.
+func HostIDHash(kind, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("fd-host-id\x00" + kind + "\x00" + raw))
+	return kind + ":" + hex.EncodeToString(sum[:16])
+}
+
+// ioPlatformUUID 는 ioreg 출력의 IOPlatformUUID 줄이다.
+var ioPlatformUUID = regexp.MustCompile(`"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]+)"`)
+
+// ParseIOPlatformUUID 는 `ioreg -rd1 -c IOPlatformExpertDevice` 출력에서 IOPlatformUUID 값을 낸다(없으면 빈 글). 순수 함수다.
+func ParseIOPlatformUUID(out []byte) string {
+	if m := ioPlatformUUID.FindSubmatch(out); m != nil {
+		return string(m[1])
+	}
+	return ""
+}
 
 // HostRelation 은 창 파일의 판별자가 지금 프로세스의 판별자와 어떤 관계인가다(Host.Relation).
 type HostRelation int

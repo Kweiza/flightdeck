@@ -25,11 +25,16 @@ import (
 // takeUnsupported 는 넘겨받기 경로가 없는 서버의 코드다(클라이언트가 짓는다 - 서버는 이 코드를 안 낸다).
 const takeUnsupported = "take_unsupported"
 
-// harnessWindow 는 이 프로세스를 띄운 하네스 창의 좌표다(harnessProcOf - 훅의 대화 비콘 · 증표 파일과 CLI 의 넘겨받기가 같은 하나로 잰다). 못
-// 가리면 반쪽이다(Valid 가 거짓).
+// harnessWindow 는 이 프로세스를 띄운 하네스 창의 좌표다(harnessProcOf - 훅의 대화 비콘 · 증표 파일 · 채팅 답의 창 식별과 CLI 의 넘겨받기가
+// 같은 하나로 잰다). 넷째 축은 이 프로세스의 pid 표(부팅 · pid 이름공간 - window.Host.Space)다. 하네스 · 시작 시각 · 부팅 판별자 가운데
+// 하나라도 못 가리면 반쪽이다(Valid 가 거짓 - 창 파일을 읽지도 쓰지도 않는다).
 func (a *App) harnessWindow() window.Key {
 	pid, started := harnessProcOf(a)
-	return window.Key{MachineID: a.machine, ClaudePID: pid, Started: started}
+	boot, err := convBootOf()
+	if pid <= 0 || err != nil || !boot.Marked() {
+		return window.Key{MachineID: a.machine}
+	}
+	return window.Key{MachineID: a.machine, ClaudePID: pid, Started: started, Space: boot.Space()}
 }
 
 // takeProof 는 좌표 k 의 창을 넘겨받기에서 증명할 창 식별 · 증표와 그 증표 파일(방문 목록 - wcredFile.visitOf)이다. 호출을 시작할 때 한 번

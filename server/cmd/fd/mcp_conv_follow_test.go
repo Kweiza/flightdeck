@@ -39,7 +39,7 @@ func fakeHarness(t *testing.T, pid int, started string) {
 
 func TestReadConvBeaconFollowsOnlyThisWindow(t *testing.T) {
 	a := convAppOf(t, nil)
-	k := window.Key{MachineID: a.machine, ClaudePID: 4242, Started: "start-1"}
+	k := spaced(window.Key{MachineID: a.machine, ClaudePID: 4242, Started: "start-1"})
 	convs := filepath.Join(agentRoot(a.env, homeDir(a.env)), convsDirName)
 
 	// 비콘 폴더가 없으면 모름이고, 읽기가 폴더를 만들지 않는다(MCP 는 쓰지 않는다).
@@ -61,10 +61,12 @@ func TestReadConvBeaconFollowsOnlyThisWindow(t *testing.T) {
 
 	// 다른 창 · 다른 기계 · 다른 시작 시각(pid 재사용)의 좌표로는 못 읽는다.
 	for _, other := range []window.Key{
-		{MachineID: a.machine, ClaudePID: 4243, Started: "start-1"},
-		{MachineID: a.machine, ClaudePID: 4242, Started: "start-2"},
-		{MachineID: "other-machine", ClaudePID: 4242, Started: "start-1"},
-		{MachineID: a.machine, ClaudePID: 0, Started: "start-1"},
+		{MachineID: a.machine, ClaudePID: 4243, Started: "start-1", Space: k.Space},
+		{MachineID: a.machine, ClaudePID: 4242, Started: "start-2", Space: k.Space},
+		{MachineID: "other-machine", ClaudePID: 4242, Started: "start-1", Space: k.Space},
+		{MachineID: a.machine, ClaudePID: 0, Started: "start-1", Space: k.Space},
+		{MachineID: a.machine, ClaudePID: 4242, Started: "start-1"},
+		{MachineID: a.machine, ClaudePID: 4242, Started: "start-1", Space: "other-space"},
 	} {
 		if cc, ok := a.readConvBeacon(other); ok {
 			t.Errorf("좌표 %+v 로 이 창의 비콘(%q)을 읽었다", other, cc)
@@ -85,13 +87,13 @@ func TestReadConvBeaconFollowsOnlyThisWindow(t *testing.T) {
 	}
 	// 꼴이 틀린 cc 는 따라가지 않는다(카드 3중키 · 경로에 실을 값이다).
 	for _, bad := range []string{"cc with space", "../cc", "", strings.Repeat("c", 81)} {
-		put(window.ConvBeaconOf(k, window.Host{}, bad))
+		put(window.ConvBeaconOf(k, testBoot(), bad))
 		if cc, ok := a.readConvBeacon(k); ok {
 			t.Errorf("꼴이 틀린 cc %q 를 (%q) 로 따라갔다", bad, cc)
 		}
 	}
 	// 파일 이름은 이 창인데 내용이 다른 창을 주장하면 모름이다.
-	put(window.ConvBeaconOf(window.Key{MachineID: a.machine, ClaudePID: 9, Started: "start-1"}, window.Host{}, "cc-other"))
+	put(window.ConvBeaconOf(spaced(window.Key{MachineID: a.machine, ClaudePID: 9, Started: "start-1"}), testBoot(), "cc-other"))
 	if cc, ok := a.readConvBeacon(k); ok {
 		t.Errorf("내용의 좌표가 다른 비콘을 (%q) 로 따라갔다", cc)
 	}
@@ -135,7 +137,7 @@ func TestMCPConversationNeedsAWindow(t *testing.T) {
 // 읽음(꼴 · 판). 그리고 판(V)이 다른 비콘은 따라가지 않는다.
 func TestConvMissReasonTellsWhy(t *testing.T) {
 	a := convAppOf(t, nil)
-	k := window.Key{MachineID: a.machine, ClaudePID: 4242, Started: "start-1"}
+	k := spaced(window.Key{MachineID: a.machine, ClaudePID: 4242, Started: "start-1"})
 	if got := a.convMissReason(k); !strings.Contains(got, "폴더가 없다") {
 		t.Errorf("폴더 없음: %q", got)
 	}
@@ -149,7 +151,7 @@ func TestConvMissReasonTellsWhy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.close()
-	b := window.ConvBeaconOf(k, window.Host{}, "cc-v2")
+	b := window.ConvBeaconOf(k, testBoot(), "cc-v2")
 	b.V = window.ConvBeaconV + 1
 	buf, _ := json.Marshal(b)
 	if err := d.writeAtomic(k.FileName(), buf); err != nil {

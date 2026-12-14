@@ -17,20 +17,26 @@ import (
 
 // 대화 비콘과 /clear 배너 - 이 창(하네스 프로세스)이 마지막으로 연 대화를 이 기기에 적어 두고, SessionStart(clear) 에서 그 값이 새 대화와
 // 다르면 「옛 대화가 물은 카드」를 서버에 거꾸로 물어 한 줄을 낸다(DESIGN 「/clear 뒤 옛 물음」).
-// <상태>/convs/<기계>-<하네스 pid>-<시작 시각>.json   window.ConvBeacon - 그 창의 마지막 cc
+// <상태>/convs/<기계>-<하네스 pid>-<시작 시각>-<pid 표>.json   window.ConvBeacon - 그 창의 마지막 cc(이름은 window.Key.FileName)
 //
 // ★ 쓰는 훅은 동기 훅 셋(session-start · user-prompt · stop)뿐이다. 하네스는 동기 훅이 끝나기를 기다리므로 /clear 앞 대화의 그것은
 //   SessionStart(clear) 전에 끝난다. 비동기 훅(post-tool · pre-compact · session-end)은 /clear 뒤에 늦게 끝나 새 cc 를 옛 cc 로 되돌릴 수
 //   있어 쓰지 않는다(session-end 는 바로 /clear 의 끝에 옛 cc 로 뜬다).
 // ★ 값이 같으면 쓰지 않는다(매 프롬프트 · 매 턴 끝이다). 폴더 · 파일은 privDir 규율(0700 · 0600 · 심볼릭 안 따라감)이다.
-// ★ 창 식별은 채팅 답의 창 식별과 같은 harnessProcOf 다 - 못 가리면(하네스 못 잼 · 시작 시각 못 읽는 플랫폼) 비콘을 읽지도 쓰지도 않는다.
+// ★ 창 식별은 채팅 답의 창 식별과 같은 harnessWindow 다(하네스 프로세스 + pid 표) - 못 가리면(하네스 못 잼 · 시작 시각 · 부팅 판별자를 못
+//   읽음 · 그런 플랫폼) 비콘을 읽지도 쓰지도 않는다.
 
 const (
 	convsDirName = "convs"
 	convFileMax  = 4 << 10 // 비콘 하나의 읽기 상한
 	// convPruneMax 는 끝난 창 훑기 한 번(SessionStart 의 가지치기 · fd agent 의 끝 보고)이 읽어 재는 이 기계 창 수의 상한이다(넘는 것은 다음
-	// 훑기가 잰다 - 남의 기계 파일과 훑는 쪽이 고르지 않은 창은 세지 않는다, scanConvWindows).
+	// 훑기가 잰다 - 남의 기계 파일 · 훑는 쪽이 고르지 않은 창 · 남의 호스트 창은 세지 않는다, scanConvWindows).
 	convPruneMax = 256
+	// convScanReadMax 는 끝난 창 훑기 한 번이 읽는 창 수의 바깥 상한이다(남의 호스트 창까지 센다 - 그것이 쌓여도 훑기 한 번의 비용을 묶는다).
+	convScanReadMax = 4096
+	// convElsewhereOld 는 남의 호스트 창 파일을 「오래됐다」로 로그에 가르는 나이다. 지우지는 않는다: 산 창이 이 나이 안에 그 파일을 다시
+	// 쓴다는 보장이 없다(비콘은 값이 같으면 안 쓰고, 증표 파일은 새 방문에만 쓴다) - 나이로는 남의 산 창과 끝난 창을 못 가른다.
+	convElsewhereOld = 90 * 24 * time.Hour
 	// convRetireAge 는 SessionStart 의 가지치기가 끝난 창의 파일을 걷는 나이다(그 창 파일들 가운데 가장 새것 기준). 갓 끝난 창의 끝 보고와
 	// 파일 지우기는 fd agent 몫이고(분 단위), 이것은 agent 가 없는 설치의 상한이다 - 둘이 겹치지 않게 넉넉히 둔다.
 	convRetireAge = 30 * 24 * time.Hour
@@ -79,7 +85,7 @@ func (a *App) touchConvBeacon(cc string) (k window.Key, prev window.ConvBeacon, 
 	if !ccShape.MatchString(cc) || a.human().Config.Legacy {
 		return window.Key{}, window.ConvBeacon{}, false
 	}
-	if k = a.harnessWindow(); !k.Valid() {
+	if k = a.harnessWindow(); !k.Valid() || k.Space == "" {
 		return k, window.ConvBeacon{}, false
 	}
 	d, err := a.openConvs()
@@ -92,10 +98,20 @@ func (a *App) touchConvBeacon(cc string) (k window.Key, prev window.ConvBeacon, 
 	if raw, err := d.read(name, convFileMax); err == nil && json.Unmarshal(raw, &prev) == nil {
 		found = true
 	}
-	// 판별자를 못 읽었으면 이 창의 앞 비콘이 적은 것을 둔다 - 일시 실패로 판별자를 지우지 않는다(같은 좌표 = 같은 프로세스가 적었다).
-	h := convHost()
-	if !h.Marked() && found && prev.Key() == k {
-		h = prev.Host
+	// 이 이름의 파일이 이 창의 것이 아니면(내용의 좌표 · 판별자가 다르다 - 손상 · 남의 것) 덮어쓰지 않는다.
+	var mine window.Host
+	if found {
+		if prev.Key() != k {
+			a.log.Debug("이 창 좌표의 대화 비콘이 이 창의 것이 아니다 - 덮어쓰지 않는다", "reason", "not_this_window")
+			return k, prev, found
+		}
+		mine = prev.Host
+	}
+	// 판별자는 처음 쓸 때 정하고 바꾸지 않는다(앞 비콘의 것 - 같은 좌표 = 같은 pid 표). 지을 판별자가 이 좌표의 pid 표가 아니면 쓰지 않는다.
+	h := a.windowHostFor(k, mine)
+	if h.Space() != k.Space {
+		a.log.Debug("대화 비콘에 적을 판별자를 못 지었다", "reason", "host_unreadable")
+		return k, prev, found
 	}
 	next := window.ConvBeaconOf(k, h, cc)
 	if found && prev == next {
@@ -190,12 +206,15 @@ func (a *App) mcpConversation(ppid int) convFollow {
 		return convFollow{off: fmt.Sprintf("부모 프로세스(하네스)를 못 가렸다(부모 pid %d)", ppid)}
 	}
 	started, err := window.LaunchedOf(ppid)
-	k := window.Key{MachineID: a.machine, ClaudePID: ppid, Started: started}
+	boot, berr := convBootOf()
+	k := window.Key{MachineID: a.machine, ClaudePID: ppid, Started: started, Space: boot.Space()}
 	switch {
 	case errors.Is(err, window.ErrUnsupported):
 		return convFollow{off: "이 플랫폼(" + runtime.GOOS + ")은 프로세스 시작 시각을 못 읽어 대화 비콘이 없다(linux · darwin 만)"}
 	case err != nil:
 		return convFollow{off: "하네스 프로세스의 시작 시각을 못 읽었다: " + clip(err.Error(), 200)}
+	case berr != nil || k.Space == "":
+		return convFollow{off: "이 호스트의 부팅 판별자를 못 읽어 창 좌표를 못 지었다"}
 	case !k.Valid():
 		return convFollow{off: "이 창의 좌표를 못 지었다(기계 id · 시작 시각)"}
 	}
@@ -211,7 +230,8 @@ func (a *App) mcpConversation(ppid int) convFollow {
 // 끝(하네스 프로세스 사라짐)을 서버에 알리고 파일을 지우는 것은 fd agent 몫이다(agent_conv_end.go) - 가지치기가 먼저 지우면 그 보고의
 // 재료(증표 · 대화)가 사라진다. 그래서 이 함수는 agent 가 없는 설치(또는 agent 가 보고하지 못한 창)의 상한일 뿐이다. 시작 시각을 잠깐 못
 // 읽은 산 창(권한 · 일시 오류)은 둔다. 남의 기계 파일(공유 홈 - 파일 이름 머리로 거르고 상한에 세지 않는다)과 못 읽는 파일(쓰는 중일 수
-// 있다)은 안 건드린다. 시작 시각을 못 읽는 플랫폼이면 아무것도 안 지운다(그 플랫폼은 그 파일들을 쓰지도 않는다). SessionStart 만 부른다.
+// 있다)과 남의 호스트 창(나이와 상관없이 - 로그만)은 안 건드린다. 시작 시각을 못 읽는 플랫폼이면 아무것도 안 지운다(그 플랫폼은 그 파일들을
+// 쓰지도 않는다). SessionStart 만 부른다. 지금 호스트의 ID 는 다른 부팅의 창(앞 부팅일 수 있다)이 있을 때만 읽는다(hostProbe - darwin 은 외부 명령).
 func (a *App) pruneConvBeacons() {
 	if strings.TrimSpace(a.machine) == "" {
 		return
@@ -220,9 +240,14 @@ func (a *App) pruneConvBeacons() {
 		return
 	}
 	root, now := agentRoot(a.env, homeDir(a.env)), time.Now()
-	ended, _, _ := scanConvWindows(root, a.machine, convHost(), func(_ string, newest time.Time) bool { return now.Sub(newest) > convRetireAge }, convPruneMax)
-	for _, w := range ended {
+	boot, _ := convBootOf()
+	sc := scanConvWindows(root, a.machine, &hostProbe{cur: boot, id: a.hostID}, func(_ string, newest time.Time) bool { return now.Sub(newest) > convRetireAge },
+		convPruneMax)
+	for _, w := range sc.ended {
 		retireConvWindowAt(root, w.Key, a.log)
+	}
+	if len(sc.elsewhere) > 0 {
+		a.log.Debug("가지치기: 남의 호스트 창은 두었다", "elsewhere", len(sc.elsewhere), "elsewhere_old", sc.elsewhereOld(now))
 	}
 	a.pruneWcredTemps(now)
 }
@@ -234,28 +259,69 @@ type endedWindow struct {
 	Rel window.HostRelation
 }
 
-// scanConvWindows 는 상태 폴더 root 에서 기계 machine 의 창 파일(convWindowDirs - 같은 창은 폴더마다 같은 이름)을 지금 프로세스의 호스트
-// 판별자 cur(못 읽었으면 영값)로 훑는다. present 는 이 기계의 창 파일 이름 전부(못 읽는 것 포함)이고, ended 는 그 가운데 want(이름, 그 창
-// 파일들 가운데 가장 새 수정 시각)가 받은 것을 이름 순으로 많아야 max 개 읽어 끝난 창으로 잰 것이다. 내용의 좌표가 그 이름 · 이 기계와
-// 다르거나 못 읽은 파일은 끝난 창으로 치지 않는다. 나이를 못 잰 파일은 지금 쓴 것으로 친다(오래됐다고 지우지 않는다). 폴더 목록을 못 읽으면
-// ok 가 거짓이고 아무 창도 내지 않는다 - 다른 폴더의 같은 창 파일이 안 보이는 채로 그 창의 나이를 잴 수 없고, 부르는 쪽은 present 가 비었다고
-// 「파일이 사라졌다」로 읽으면 안 된다. 남의 기계 파일은 이름 머리로 거르고 상한에 세지 않는다.
+// elsewhereWindow 는 끝난 창 훑기가 읽은 남의 호스트 창(HostElsewhere) 하나다: 파일 이름과 그 창 파일들 가운데 가장 새 수정 시각.
+type elsewhereWindow struct {
+	Name   string
+	Newest time.Time
+}
+
+// convScan 은 끝난 창 훑기 한 번의 결과다(scanConvWindows).
+type convScan struct {
+	ended     []endedWindow
+	elsewhere []elsewhereWindow
+	// present 는 이 기계의 창 파일 이름 전부(못 읽는 것 포함)다.
+	present map[string]bool
+	// ok 가 거짓이면 폴더 목록을 못 읽었다 - 아무 창도 내지 않고, present 가 비었다고 「파일이 사라졌다」로 읽으면 안 된다.
+	ok bool
+}
+
+// elsewhereOld 는 남의 호스트 창 가운데 convElsewhereOld 보다 오래된 것의 수다(로그 몫).
+func (sc convScan) elsewhereOld(now time.Time) int {
+	n := 0
+	for _, e := range sc.elsewhere {
+		if now.Sub(e.Newest) > convElsewhereOld {
+			n++
+		}
+	}
+	return n
+}
+
+// hostProbe 는 훑는 쪽의 호스트 판별자다: 부팅 판별자 cur 는 미리 읽고, 부팅을 넘는 ID 는 cur.ID 가 비었고 앞 부팅일 수 있는 파일(부팅이
+// 다르고 ID 가 있음)을 처음 만났을 때 id 로 한 번 읽는다 - darwin 의 ID 는 외부 명령이라 앞 부팅 창이 없는 훑기는 읽지 않는다.
+type hostProbe struct {
+	cur    window.Host
+	id     func() string
+	idRead bool
+}
+
+// relation 은 파일의 판별자 h 가 훑는 쪽과 맺는 관계다(window.Host.Relation).
+func (p *hostProbe) relation(h window.Host) window.HostRelation {
+	if !p.idRead && p.id != nil && p.cur.ID == "" && p.cur.Marked() && h.Marked() && h.Boot != p.cur.Boot && h.ID != "" {
+		p.cur.ID, p.idRead = p.id(), true
+	}
+	return h.Relation(p.cur)
+}
+
+// scanConvWindows 는 상태 폴더 root 에서 기계 machine 의 창 파일(convWindowDirs - 같은 창은 폴더마다 같은 이름)을 훑는 쪽의 호스트
+// 판별자 probe(부팅 판별자를 못 읽었으면 영값)로 훑는다. want(이름, 그 창 파일들 가운데 가장 새 수정 시각)가 받은 창을 이름 순으로 읽어
+// 끝난 창(ended)과 남의 호스트 창(elsewhere)으로 가른다. 내용의 좌표가 그 이름 · 이 기계와 다르거나 못 읽은 파일은 끝난 창으로 치지 않는다.
+// 나이를 못 잰 파일은 지금 쓴 것으로 친다(오래됐다고 지우지 않는다). 남의 기계 파일은 이름 머리로 거르고 상한에 세지 않는다.
 //
 // ★ 끝은 그 창 파일의 판별자(window.Host.Relation)로 먼저 가른다 - pid 를 재기 **전에**:
 //   - 이 호스트의 이 부팅 · 이 pid 이름공간(HostThisBoot): pid 표로 잰다(convWindowDead).
 //   - 이 호스트의 앞 부팅(HostPastBoot): 재부팅이 그 부팅의 프로세스를 모두 끝냈다 - 재지 않고 끝.
-//   - 다른 호스트 · 다른 이름공간 · 지금 판별자를 못 읽음(HostElsewhere): 끝난 창으로 내지 않는다(보고도 지우기도 없음). 상태 폴더를 함께
-//     쓰는 남의 산 창을 이 pid 표로 재면 끝났다고 보기 때문이다. 그 파일은 그 호스트의 훑기가 맡는다.
-//   - 판별자 없음(HostUnmarked - 옛 판 훅 · 적을 때 못 읽음): pid 표로 잰다. 부르는 쪽이 정한다 - fd agent 는 보고하지 않고(어느 호스트의
-//     창인지 증명이 없다), 가지치기는 convRetireAge 를 넘은 것만 걷는다(옛 판의 가지치기와 같은 판정 - 그 파일이 영영 남지 않게 하는 상한).
+//   - 다른 호스트 · 다른 이름공간 · 지금 판별자를 못 읽음(HostElsewhere): 끝난 창으로 내지 않는다(보고도 지우기도 없음 - elsewhere 로만 낸다).
+//     상태 폴더를 함께 쓰는 남의 산 창을 이 pid 표로 재면 끝났다고 보기 때문이다. 그 파일은 그 호스트의 훑기가 맡는다.
+//   - 판별자 없음(HostUnmarked - 옛 판 훅): pid 표로 잰다. 부르는 쪽이 정한다 - fd agent 는 보고하지 않고(어느 호스트의 창인지 증명이
+//     없다), 가지치기는 convRetireAge 를 넘은 것만 걷는다(옛 판의 가지치기와 같은 판정 - 그 파일이 영영 남지 않게 하는 상한).
 //   - 한 창의 파일 둘이 다른 관계를 말하면 Elsewhere > ThisBoot > PastBoot > Unmarked 순으로 조심스러운 쪽을 따른다(cautiousRelation).
 //
-// ★ 상한은 want 가 받은 것만 센다. 가지치기에서 아직 젊은 끝난 창(agent 몫)이나 agent 가 이미 정리한 창이 이름 순 앞자리를 채워 뒤의 창을
-// 영영 못 보는 일이 없다.
-func scanConvWindows(root, machine string, cur window.Host, want func(name string, newest time.Time) bool, max int) (ended []endedWindow, present map[string]bool, ok bool) {
-	present = map[string]bool{}
+// ★ 상한 max 는 want 가 받고 남의 호스트 창이 아닌 것만 센다. 가지치기에서 아직 젊은 끝난 창(agent 몫), agent 가 이미 정리한 창, 남의 호스트
+// 창이 이름 순 앞자리를 채워 뒤의 창을 영영 못 보는 일이 없다. 읽기는 convScanReadMax 가 따로 묶는다(남의 호스트 창이 쌓여도).
+func scanConvWindows(root, machine string, probe *hostProbe, want func(name string, newest time.Time) bool, max int) convScan {
+	sc := convScan{present: map[string]bool{}}
 	if strings.TrimSpace(machine) == "" {
-		return nil, present, false
+		return sc
 	}
 	mine := window.MachineFilePrefix(machine)
 	type opened struct {
@@ -275,18 +341,18 @@ func scanConvWindows(root, machine string, cur window.Host, want func(name strin
 			continue
 		}
 		if err != nil {
-			return nil, map[string]bool{}, false
+			return convScan{present: map[string]bool{}}
 		}
 		dirs = append(dirs, opened{d, src.key})
 		names, err := d.names()
 		if err != nil {
-			return nil, map[string]bool{}, false
+			return convScan{present: map[string]bool{}}
 		}
 		for _, name := range names {
 			if !strings.HasSuffix(name, ".json") || !strings.HasPrefix(name, mine) {
 				continue
 			}
-			present[name] = true
+			sc.present[name] = true
 			at := time.Now()
 			if fi, err := d.stat(name); err == nil {
 				at = fi.ModTime()
@@ -296,19 +362,21 @@ func scanConvWindows(root, machine string, cur window.Host, want func(name strin
 			}
 		}
 	}
-	names := make([]string, 0, len(present))
-	for name := range present {
+	sc.ok = true
+	names := make([]string, 0, len(sc.present))
+	for name := range sc.present {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	seen := 0
+	counted, reads := 0, 0
 	for _, name := range names {
 		if !want(name, newest[name]) {
 			continue
 		}
-		if seen++; seen > max {
+		if counted >= max || reads >= convScanReadMax {
 			break
 		}
+		reads++
 		var k window.Key
 		rel, read := window.HostUnmarked, false
 		for _, o := range dirs {
@@ -321,18 +389,18 @@ func scanConvWindows(root, machine string, cur window.Host, want func(name strin
 				continue
 			}
 			k, read = fk, true
-			rel = cautiousRelation(rel, h.Relation(cur))
+			rel = cautiousRelation(rel, probe.relation(h))
 		}
-		if !read {
+		if read && rel == window.HostElsewhere {
+			sc.elsewhere = append(sc.elsewhere, elsewhereWindow{Name: name, Newest: newest[name]})
 			continue
 		}
-		switch {
-		case rel == window.HostElsewhere:
-		case rel == window.HostPastBoot, convWindowDead(k):
-			ended = append(ended, endedWindow{Key: k, Rel: rel})
+		counted++
+		if read && (rel == window.HostPastBoot || convWindowDead(k)) {
+			sc.ended = append(sc.ended, endedWindow{Key: k, Rel: rel})
 		}
 	}
-	return ended, present, true
+	return sc
 }
 
 // cautiousRelation 은 한 창의 두 파일이 말한 관계 a · b 가운데 조심스러운 쪽이다(Elsewhere > ThisBoot > PastBoot > Unmarked - 재지 않음 >
@@ -367,15 +435,47 @@ func convWindowDead(k window.Key) bool {
 // convLaunchedOf 는 가지치기가 쓰는 프로세스 시작 시각 읽기다(window.LaunchedOf). 시험이 바꿔 끼운다(일시 실패).
 var convLaunchedOf = window.LaunchedOf
 
-// convHostOf 는 창 파일을 적고 훑는 쪽의 호스트 판별자 읽기다(window.HostOf). 시험이 바꿔 끼운다(다른 호스트 · 앞 부팅 · 못 읽음).
-var convHostOf = window.HostOf
+// convBootOf · convHostIDOf 는 창 파일을 적고 훑는 쪽의 호스트 판별자 읽기다(window.BootOf - 부팅 · pid 이름공간, window.HostIDOf - 부팅을
+// 넘는 ID). 시험이 바꿔 끼운다(다른 호스트 · 앞 부팅 · 못 읽음).
+var (
+	convBootOf   = window.BootOf
+	convHostIDOf = window.HostIDOf
+)
 
-// convHost 는 지금 프로세스의 호스트 판별자다 - 못 읽으면 영값(판별자 없음)이다.
+// convHost 는 지금 프로세스의 호스트 판별자 전부다(부팅 + ID) - 부팅 판별자를 못 읽으면 영값(판별자 없음)이다. ID 는 외부 명령일 수 있어
+// 부르는 쪽이 자주 부르지 않는다(훅은 hostID 로 프로세스마다 한 번, agent 는 agentRunner.curHost 로 실행마다 한 번).
 func convHost() window.Host {
-	h, err := convHostOf()
-	if err != nil {
+	h, err := convBootOf()
+	if err != nil || !h.Marked() {
 		return window.Host{}
 	}
+	h.ID = convHostIDOf()
+	return h
+}
+
+// hostID 는 이 프로세스의 부팅을 넘는 호스트 ID 다(convHostIDOf 를 프로세스마다 한 번 - 빈 글도 그대로 둔다).
+func (a *App) hostID() string {
+	if !a.hostIDRead {
+		a.hostIDVal, a.hostIDRead = convHostIDOf(), true
+	}
+	return a.hostIDVal
+}
+
+// windowHostFor 는 좌표 k 의 창 파일에 적을 호스트 판별자다. 그 창의 앞 파일 판별자 prev 의 pid 표가 k 의 것이면 그것 그대로다(판별자는
+// 처음 쓸 때 정하고 바꾸지 않는다 - 그래서 ID 는 창마다 한 번 읽는다). 아니면 지금 부팅 판별자 + ID(hostID)이고, 그 pid 표가 k 의 것이
+// 아니면(부팅 판별자를 못 읽음) 영값이다 - 부르는 쪽은 쓰지 않는다. 판별자를 못 읽은 일시 실패에 앞 값을 이어 쓰지 않는다.
+func (a *App) windowHostFor(k window.Key, prev window.Host) window.Host {
+	if k.Space == "" {
+		return window.Host{}
+	}
+	if prev.Space() == k.Space {
+		return prev
+	}
+	h, err := convBootOf()
+	if err != nil || h.Space() != k.Space {
+		return window.Host{}
+	}
+	h.ID = a.hostID()
 	return h
 }
 
