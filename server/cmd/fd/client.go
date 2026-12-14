@@ -520,11 +520,15 @@ type ReadResult struct {
 	Banner string    // 낡았을 때만 채운다
 }
 
+// cache 는 이 클라이언트의 지금 자격증명(주소 · 토큰)의 캐시 칸이다(CacheScope). 캐시를 읽고 쓰는 자리는 모두 이것을 거친다 - 주소나 토큰이
+// 바뀐 클라이언트(사본 포함)는 앞 자격증명의 칸을 못 읽는다.
+func (c *Client) cache() ScopedCache { return c.Cache.For(c.URL, c.Token) }
+
 func (c *Client) Read(ctx context.Context, path string) (ReadResult, error) {
 	raw, _, err := c.do(ctx, http.MethodGet, path, nil, "")
 	if err == nil {
 		now := c.Now()
-		if cerr := c.Cache.Put(path, raw, now); cerr != nil {
+		if cerr := c.cache().Put(path, raw, now); cerr != nil {
 			// 캐시 실패는 이 요청의 실패가 아니다. 다만 삼키지 않는다 —
 			// 조용히 버리면 서버가 죽은 날 캐시가 왜 비었는지 아무도 모른다.
 			c.Log.Warn("캐시 보관 실패", "route", clip(path, 120), "error", cerr.Error())
@@ -535,11 +539,11 @@ func (c *Client) Read(ctx context.Context, path string) (ReadResult, error) {
 		return ReadResult{}, err
 	}
 	now := c.Now()
-	ent, cerr := c.Cache.Get(path)
+	ent, cerr := c.cache().Get(path)
 	if cerr != nil {
 		c.Log.Error("미도달이고 캐시도 없다",
 			"route", clip(path, 120), "error", err.Error(), "reason", cerr.Error())
-		return ReadResult{Banner: StaleBanner(now, c.Cache.LastContact(), c.URL)},
+		return ReadResult{Banner: StaleBanner(now, c.cache().LastContact(), c.URL)},
 			fmt.Errorf("%w · 캐시도 없다: %v", err, cerr)
 	}
 	return ReadResult{

@@ -136,6 +136,12 @@ var catalog = [][2]string{
 	{"항목 {w} 넘겨받기 거절: {$}", "item {1} take-over refused: {2}"},
 	{"항목 {w} 는 세션 {w} 가 쥐고 있다({}부터). {$}", "item {1} is held by session {2} (since {3}). {4}"},
 	{"세션 {w} 가 이미 선점하고 있다", "session {1} already holds it"},
+	// pick 밖의 claim_held 사유(store.ReleaseClaim · store.FinishItemAs · judge.UndisclosedSiblingReason) - 같은 머리 규칙 뒤 {$} 로 온다.
+	{"세션 {w} 의 선점이라 세션 {w} 가 반납할 수 없다 — 강제 반납은 사유를 받는 ForceReleaseClaim 이다",
+		"it is session {1}'s claim, so session {2} cannot release it — a forced release is ForceReleaseClaim, which takes a reason"},
+	{"세션 {w} 의 선점이라 세션 {w} 가 끝낼 수 없다", "it is session {1}'s claim, so session {2} cannot finish it"},
+	{"{w} 는 이 카드와 원장상 같은 대화인 다른 카드 {w} 가 쥔 선점인데, 이 요청이 대화(session_cc)를 밝히지 않아 이 요청의 것으로 못 잰다",
+		"{1} is a claim held by {2}, another card that is the same conversation in the ledger as this card, but this request did not disclose its conversation (session_cc), so it cannot be counted as this request's"},
 	{"같은 대화의 다른 카드 {w} 가 쥔 선점이다 — pick 재개는 카드마다다: 그 카드에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다",
 		"a claim held by {1}, another card of the same conversation — pick resumes per card: continue on that card, or close it from this card with finish · leave"},
 	{"쥔 카드의 워크트리: {}.", "the holding card's worktree: {1}."},

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -407,4 +409,43 @@ func TestJudgePersistIdempotencyAlwaysGivesReason(t *testing.T) {
 		JudgePersistIdempotency("POST", "/api/v1/judgments").Persist {
 		t.Fatal("메서드 대소문자에 따라 판정이 갈린다")
 	}
+}
+
+// 영속 표에 남은 기록이라도 지금 저장 판정(KeepIdemResponse)이 남기지 않을 응답이면 재생하지 않고 새로 처리한다 - 그 판정이 생기기 전의 판이
+// 남긴 남의 선점 거절(409 claim_held)이 배포 뒤 같은 키의 재시도에 TTL 동안 나가지 않게. 지금도 남기는 응답(200 · 다른 409)은 그대로 재생한다.
+func TestPersistedRecordIsReplayedOnlyWhenTheRuleStillKeepsIt(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name       string
+		status     int
+		code       string
+		wantReplay bool
+	}{
+		{"옛 판의 claim_held 409", http.StatusConflict, "claim_held", false},
+		{"옛 판의 넘겨받기 거절 409", http.StatusConflict, service.TakeRefusalCodes[0], false},
+		{"다른 409", http.StatusConflict, "item_closed", true},
+		{"성공", http.StatusOK, "", true},
+	} {
+		mem := newMemBacking()
+		s := newIdemStoreOn(mem)
+		body := []byte(`{"ok":true}`)
+		if c.code != "" {
+			body, _ = json.Marshal(ErrorBody{Error: ErrorDetail{Code: c.code, Message: "m"}})
+		}
+		mem.recs["k"] = store.IdemRecord{Key: "k", Fingerprint: "fp", Status: c.status, ContentType: "application/json", Body: body, At: time.Now()}
+		e, replay, m, err := s.begin(ctx, "k", "fp", idemRouteOf(PersistVerdict{Persist: true}, replayAsIs))
+		if err != nil || e == nil || replay != c.wantReplay || (m != nil && m.Conflict) {
+			t.Errorf("%s: entry=%v replay=%v match=%+v err=%v", c.name, e != nil, replay, m, err)
+		}
+		// 다른 지문은 기록이 무엇이든 충돌이다(재생 판정과 무관하다).
+		if _, replay, m, err := newIdemStoreOn(mem).begin(ctx, "k", "fp-other", idemRouteOf(PersistVerdict{Persist: true}, replayAsIs)); err != nil || replay || m == nil || !m.Conflict {
+			t.Errorf("%s: 다른 지문 = replay %v match %+v err %v", c.name, replay, m, err)
+		}
+	}
+}
+
+func newIdemStoreOn(b idemBacking) *idemStore {
+	s := newIdemStore(time.Hour, 16, time.Now)
+	s.db = b
+	return s
 }

@@ -39,7 +39,7 @@ func TestReadFreshNeverTouchesTheCache(t *testing.T) {
 	if !strings.Contains(string(body), "live") {
 		t.Fatalf("ReadFresh 본문이 %q 다", body)
 	}
-	if _, cerr := cli.Cache.Get(path); cerr == nil {
+	if _, cerr := cli.cache().Get(path); cerr == nil {
 		t.Fatal("ReadFresh 가 성공 응답을 캐시에 넣었다 — 계약 위반이다")
 	}
 

@@ -419,7 +419,7 @@ func (a *App) openSession(ctx context.Context, in openReq, retry func() time.Dur
 		// 캐시에는 창 증표를 뺀 본문만 둔다(sessionCacheBody) - 비밀 원값이 캐시 파일에 남지 않고, 캐시 재생으로 옛 증표를 다시 채택하는
 		// 길이 없다. 뺄 수 없으면 캐시하지 않는다.
 		if body := sessionCacheBody(raw); body != nil {
-			if cerr := a.cli.Cache.Put(sessionCachePath+"/"+ccSession, body, a.now()); cerr != nil {
+			if cerr := a.cli.cache().Put(sessionCachePath+"/"+ccSession, body, a.now()); cerr != nil {
 				a.log.Warn("세션 캐시 보관 실패", "error", cerr.Error())
 			}
 		}
@@ -428,7 +428,7 @@ func (a *App) openSession(ctx context.Context, in openReq, retry func() time.Dur
 	if !Unreachable(werr, 0) {
 		return res, false, werr
 	}
-	ent, cerr := a.cli.Cache.Get(sessionCachePath + "/" + ccSession)
+	ent, cerr := a.cli.cache().Get(sessionCachePath + "/" + ccSession)
 	if cerr != nil {
 		return res, true, fmt.Errorf("%w · 이 세션의 캐시도 없다: %v", werr, cerr)
 	}
@@ -759,7 +759,7 @@ func (a *App) ServerBanner(ctx context.Context) (banner string, reachable bool) 
 	h, err := a.cli.Healthz(ctx)
 	if err != nil {
 		if Unreachable(err, 0) {
-			return StaleBanner(a.now(), a.cli.Cache.LastContact(), a.cli.URL), false
+			return StaleBanner(a.now(), a.cli.cache().LastContact(), a.cli.URL), false
 		}
 		return fmt.Sprintf("⚠ 조정 서버가 응답했으나 거절했다(%s): %s",
 			clip(a.cli.URL, 120), clip(err.Error(), 200)), false

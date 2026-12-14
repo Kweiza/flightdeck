@@ -265,7 +265,8 @@ func (s *Service) judgeReclaim(ctx context.Context, p auth.Principal, holder, wh
 
 // reclaimVerdict 는 주체 p 가 카드 holder 의 몫을 회수할 수 있나다: 서버 소유자 계정(ownerOf)과 대상 세션의 계정(accountOf - 회수는
 // store.SessionAccount: 세션 행의 계정, 비면 그 기기의 계정)을 읽어 CanReclaim 으로 잰다. 대상 세션이 원장에 없으면 계정 없음으로 잰다(소유자 ·
-// 관리자만 통과). 원장을 읽을 것 없이 통과하는 주체(전환 단계 · 서버 안 호출 · 관리자)는 아무것도 읽지 않는다. 회수 판정(judgeReclaim)과 화면의
+// 관리자만 통과). 원장을 읽을 것 없이 통과하는 주체(전환 단계 · 서버 안 호출 · 관리자)는 아무것도 읽지 않고, 서버 소유자 계정은 대상 계정을
+// 읽지 않는다(대상과 무관한 통과라 통과 집합은 같다 - 대상 읽기 오류가 소유자 통과를 막지 않는 차이뿐이다). 회수 판정(judgeReclaim)과 화면의
 // 끝 관측 범위(endSeesOf)가 이 하나를 부른다 - 회수할 수 있는 사람과 끝을 보는 사람이 대상 계정을 읽는 규칙에서 갈리지 않게.
 func reclaimVerdict(p auth.Principal, holder string, ownerOf func() (string, error), accountOf func(string) (string, error)) (SessionAuthz, error) {
 	if v := CanReclaim(p, "", ""); v.OK {
@@ -274,6 +275,9 @@ func reclaimVerdict(p auth.Principal, holder string, ownerOf func() (string, err
 	owner, err := ownerOf()
 	if err != nil {
 		return SessionAuthz{}, err
+	}
+	if v := CanReclaim(p, owner, ""); v.OK {
+		return v, nil // 서버 소유자 계정은 대상과 무관하게 통과다 - 대상 계정을 안 읽는다(화면 범위에서 카드마다 도는 읽기)
 	}
 	target, err := accountOf(holder)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

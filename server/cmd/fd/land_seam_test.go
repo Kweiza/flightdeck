@@ -601,8 +601,10 @@ func TestLandIsNeverAnsweredFromCache(t *testing.T) {
 	}
 
 	// 캐시 파일 자체를 본다. "우연히 안 났다"와 "구조적으로 안 넣는다"를 가르는 자리다.
-	cache := newCache(ResolveStateDir(envOf(h.env), ""))
-	if _, err := cache.Get(landingPath); err == nil {
+	// 범위(서버 · 주체) 하위 폴더까지 모두 훑는다 - 어느 범위로 들어갔든 들어간 것 자체가 위반이다.
+	if got := cacheEntriesUnder(t, ResolveStateDir(envOf(h.env), "").sub("cache"), func(e CacheEntry) bool {
+		return strings.HasPrefix(e.Path, landingPath)
+	}); len(got) != 0 {
 		t.Fatal("land 응답이 캐시에 들어갔다 — 서버가 죽으면 옛 '네 차례다'가 그대로 나온다")
 	}
 

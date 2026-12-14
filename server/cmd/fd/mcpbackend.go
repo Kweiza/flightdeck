@@ -136,7 +136,7 @@ func (b *mcpBackend) read(ctx context.Context, what, cmd, path string) ([]byte, 
 
 // banner 는 지금 이 머신이 아는 마지막 접속 시각으로 만든 L1 배너다.
 func (b *mcpBackend) banner() string {
-	return StaleBanner(b.app.now(), b.app.cli.Cache.LastContact(), b.app.cli.URL)
+	return StaleBanner(b.app.now(), b.app.cli.cache().LastContact(), b.app.cli.URL)
 }
 
 // notFoundRelay 는 서버가 낸 404 를 **문구를 건드리지 않고** 올린다.

@@ -555,19 +555,34 @@ func (h *harness) metricsText() string {
 	return string(body)
 }
 
-// cacheFiles 는 상태 디렉토리에 실제로 생긴 캐시 파일 목록이다.
+// cacheFiles 는 상태 디렉토리에 실제로 생긴 캐시 칸 목록이다(범위 하위 폴더까지 - 캐시 폴더 기준 상대 경로).
 func (h *harness) cacheFiles(sd StateDir) []string {
 	h.t.Helper()
-	ents, err := os.ReadDir(sd.sub("cache"))
-	if err != nil {
-		return nil
-	}
+	return cacheEntriesUnder(h.t, sd.sub("cache"), nil)
+}
+
+// cacheEntriesUnder 는 캐시 폴더 root 아래(범위 하위 폴더 포함)의 캐시 칸 상대 경로들이다. keep 이 있으면 그 칸만 낸다. 폴더가 없으면 빈다.
+func cacheEntriesUnder(t *testing.T, root string, keep func(CacheEntry) bool) []string {
+	t.Helper()
 	var out []string
-	for _, e := range ents {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
-			out = append(out, e.Name())
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".json") {
+			return nil
 		}
-	}
+		if keep != nil {
+			raw, rerr := os.ReadFile(p)
+			if rerr != nil {
+				t.Fatalf("캐시 칸을 못 읽었다(%s): %v", p, rerr)
+			}
+			var e CacheEntry
+			if jerr := json.Unmarshal(raw, &e); jerr != nil || !keep(e) {
+				return nil
+			}
+		}
+		rel, _ := filepath.Rel(root, p)
+		out = append(out, rel)
+		return nil
+	})
 	return out
 }
 

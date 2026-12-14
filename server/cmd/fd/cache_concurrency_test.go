@@ -31,7 +31,8 @@ import (
 
 // 임시 파일 이름은 호출마다 다르다. 이것이 뒤섞임을 0 으로 만드는 계약이다.
 func TestCacheTempPathIsUniquePerCall(t *testing.T) {
-	c := &Cache{dir: t.TempDir()}
+	root := t.TempDir()
+	c := (&Cache{dir: root}).For("http://127.0.0.1:1", "tok")
 	const path = "/api/v1/board?project=p"
 
 	seen := map[string]bool{}
@@ -45,7 +46,7 @@ func TestCacheTempPathIsUniquePerCall(t *testing.T) {
 	}
 	// 그리고 그 이름은 여전히 이 키의 것이어야 한다 — 유일해지느라 키를 잃으면
 	// 정리·진단이 어느 키의 잔해인지 못 말한다.
-	if !strings.HasPrefix(c.tmpPath(path), c.dir) ||
+	if !strings.HasPrefix(c.tmpPath(path), c.dir()) ||
 		!strings.Contains(c.tmpPath(path), strings.TrimSuffix(CacheKey(path), ".json")) {
 		t.Errorf("임시 자리가 키를 안 담고 있다: %s", c.tmpPath(path))
 	}
@@ -57,8 +58,8 @@ func TestCacheTempPathIsUniquePerCall(t *testing.T) {
 // 청소가 공짜로 됐다. 유일해지는 순간 그 청소가 사라지므로, 정리를 함께 넣지 않으면
 // 이 축을 고치면서 "캐시에 쓰레기가 무한히 쌓인다"는 새 갈래를 연다.
 func TestCachePutLeavesNoTempFileBehind(t *testing.T) {
-	dir := t.TempDir()
-	c := &Cache{dir: dir}
+	c := (&Cache{dir: t.TempDir()}).For("http://127.0.0.1:1", "tok")
+	dir := c.dir()
 	for i := 0; i < 20; i++ {
 		body := json.RawMessage(fmt.Sprintf(`{"n":%d}`, i))
 		if err := c.Put(fmt.Sprintf("/api/v1/thing/%d", i), body, time.Now()); err != nil {

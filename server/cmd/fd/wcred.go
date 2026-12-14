@@ -97,12 +97,17 @@ func windowIDOf(k window.Key) string {
 // 이스케이프 경로)이다. 같은 origin 에서 경로 접두로 갈린 두 서버를 가르려고 접두를 넣는다(토큰을 빼서 생긴 빈자리). 못 풀면 원문(앞뒤 공백
 // 뗌)이다. 순수 함수다.
 func credScope(raw string) string {
-	base, ok := AttachDest(raw)
-	if !ok {
-		base = strings.TrimSpace(raw)
-	}
-	sum := sha256.Sum256([]byte(base))
+	sum := sha256.Sum256([]byte(serverBase(raw)))
 	return hex.EncodeToString(sum[:])[:16]
+}
+
+// serverBase 는 서버 주소 하나의 정규화한 기준 URL 이다(AttachDest 꼴, 못 풀면 앞뒤 공백 뗀 원문). 순수 함수다. 창 증표 범위(credScope)와
+// 응답 캐시 범위(CacheScope)가 이 한 규칙으로 서버를 가른다.
+func serverBase(raw string) string {
+	if base, ok := AttachDest(raw); ok {
+		return base
+	}
+	return strings.TrimSpace(raw)
 }
 
 // credScope 는 이 App 의 지금 서버의 증표 범위다.

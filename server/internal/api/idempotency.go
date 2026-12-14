@@ -519,12 +519,14 @@ type idemRoute struct {
 	// boardNS 는 보드 이름 공간의 화면 쓰기(회수 셋 · 부모 묶기 · 저장된 보기 · 탭 자리)다 - 서비스가 기록을 BoardIdemKey 이름 공간에 남기고 읽는다. 그 밖의
 	// 라우트는 그 이름 공간에 같은 키가 있으면 충돌이다(ledgerVerdict).
 	boardNS bool
+	// rule 은 이 라우트의 재생 갈래다 - 영속 기록을 재생하기 전에 같은 저장 판정(KeepIdemResponse)을 다시 잰다(ledgerVerdict).
+	rule replayRule
 }
 
 // idemRouteOf 는 미들웨어가 고른 라우트 종류와 영속 판정에서 idemRoute 를 짓는다(begin 의 입력).
 func idemRouteOf(pv PersistVerdict, rule replayRule) idemRoute {
 	return idemRoute{persist: pv.Persist, revision: rule == replaySubprojectWrite, txLedger: txLedgerRule(rule),
-		boardNS: rule == replayUIRecover || rule == replayUIParent || rule == replayUIView || rule == replayHandoff}
+		boardNS: rule == replayUIRecover || rule == replayUIParent || rule == replayUIView || rule == replayHandoff, rule: rule}
 }
 
 // BoardIdemKey 는 보드 이름 공간 화면 쓰기(회수 셋 /ui/reclaim · /ui/lane-release · /ui/drop, 부모 묶기 /ui/parent, 저장된 보기 /ui/views ·
@@ -666,6 +668,11 @@ func (s *idemStore) ledgerVerdict(ctx context.Context, key, fingerprint string, 
 	case err != nil, pm != nil && pm.Conflict:
 		return nil, pm, err
 	case pe != nil && route.txLedger:
+		return nil, nil, nil
+	case pe != nil && !KeepIdemResponse(route.rule, pe.status, RecordedErrorCode(pe.body)):
+		// 지금 판정이 남기지 않을 응답이다 - 그 판정이 생기기 전의 판(섞인 판 · 배포 전)이 남긴 기록이다(예: 남의 선점 거절 409). 재생하지
+		// 않고 새로 처리한다. 같은 지문이라 새 응답이 남으면 그 기록을 갈아 끼운다(store.PutIdemRecord). 두 층(메모리 · 영속)의 저장 판정이
+		// 이 한 함수다.
 		return nil, nil, nil
 	case pe != nil:
 		return pe, pm, nil

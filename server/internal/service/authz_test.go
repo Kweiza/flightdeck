@@ -459,3 +459,35 @@ func TestProjectWritesJudgeFirstAndRecheckInTx(t *testing.T) {
 		t.Fatalf("관리자 화면 세션의 지우기: %+v · %v", res, err)
 	}
 }
+
+// 회수 판정은 서버 소유자 계정이면 대상 세션의 계정을 읽지 않고 통과한다(통과 집합은 그대로 - CanReclaim 의 소유자 갈래). 소유자가 아니면 대상을
+// 읽어 같은 계정일 때만 통과하고, 대상 읽기 오류는 그대로 오류다.
+func TestReclaimVerdictSkipsTheTargetReadForTheOwnerAccount(t *testing.T) {
+	owner := func() (string, error) { return "acc-owner", nil }
+	errRead := errors.New("대상 읽기 실패")
+	for _, c := range []struct {
+		name     string
+		p        auth.Principal
+		target   string
+		readErr  error
+		wantOK   bool
+		wantRead bool
+		wantErr  error
+	}{
+		{"소유자 계정 회원", auth.Principal{Kind: auth.KindWeb, AccountID: "acc-owner", Role: auth.RoleMember}, "acc-x", errRead, true, false, nil},
+		{"소유자 계정 기기", auth.Principal{Kind: auth.KindDevice, AccountID: "acc-owner", MachineID: "m"}, "acc-x", errRead, true, false, nil},
+		{"대상과 같은 계정", auth.Principal{Kind: auth.KindWeb, AccountID: "acc-a", Role: auth.RoleMember}, "acc-a", nil, true, true, nil},
+		{"남의 계정", auth.Principal{Kind: auth.KindWeb, AccountID: "acc-a", Role: auth.RoleMember}, "acc-b", nil, false, true, nil},
+		{"대상 읽기 오류", auth.Principal{Kind: auth.KindWeb, AccountID: "acc-a", Role: auth.RoleMember}, "", errRead, false, true, errRead},
+		{"대상 없음", auth.Principal{Kind: auth.KindWeb, AccountID: "acc-a", Role: auth.RoleMember}, "", store.ErrNotFound, false, true, nil},
+	} {
+		read := false
+		v, err := reclaimVerdict(c.p, "s-1", owner, func(id string) (string, error) {
+			read = true
+			return c.target, c.readErr
+		})
+		if v.OK != c.wantOK || read != c.wantRead || !errors.Is(err, c.wantErr) || (c.wantErr == nil && err != nil) {
+			t.Errorf("%s: ok=%v read=%v err=%v", c.name, v.OK, read, err)
+		}
+	}
+}

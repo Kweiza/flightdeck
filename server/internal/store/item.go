@@ -128,6 +128,16 @@ func (e *ClaimHeldError) Error() string {
 // Message 는 이 거절을 받은 요청의 응답 글이다 - 쥔 세션 · 시각 · 사유에 응답 전용 칸(쥔 카드의 워크트리 - judge.HeldWorktreeNote)을
 // 덧붙인다. 오류 글(Error - 실패 이벤트가 싣는다)에는 그 칸이 없다(judge.WorktreeNote 의 ★). API 의 claim_held 와 같은 프로세스 MCP 가
 // 이 하나를 쓴다.
+// ReleaseHeldReason 은 남의 선점을 반납하려는 요청(ReleaseClaim)의 claim_held 사유다. 순수 함수다. 영어 규칙은 lang 표에 같은 꼴로 있다.
+func ReleaseHeldReason(holder, requester string) string {
+	return fmt.Sprintf("세션 %s 의 선점이라 세션 %s 가 반납할 수 없다 — 강제 반납은 사유를 받는 ForceReleaseClaim 이다", holder, requester)
+}
+
+// FinishHeldReason 은 남의 선점을 끝내려는 요청(FinishItemAs)의 claim_held 사유다. 순수 함수다. 영어 규칙은 lang 표에 같은 꼴로 있다.
+func FinishHeldReason(holder, requester string) string {
+	return fmt.Sprintf("세션 %s 의 선점이라 세션 %s 가 끝낼 수 없다", holder, requester)
+}
+
 func (e *ClaimHeldError) Message() string {
 	m := fmt.Sprintf("항목 %s 는 세션 %s 가 쥐고 있다(%s부터). %s", e.ItemID, e.Holder, e.At.UTC().Format("2006-01-02 15:04Z"), e.Reason)
 	if note := judge.HeldWorktreeNote(e.HolderWorktree); note != "" {
@@ -1505,8 +1515,7 @@ func (t *Tx) ReleaseClaim(project, itemID, sessionID string) error {
 	if !own.Owns() {
 		return &ClaimHeldError{
 			Project: project, ItemID: itemID, Holder: cur.SessionID, At: cur.At,
-			Reason: fmt.Sprintf("세션 %s 의 선점이라 세션 %s 가 반납할 수 없다 "+
-				"— 강제 반납은 사유를 받는 ForceReleaseClaim 이다", cur.SessionID, sessionID)}
+			Reason: ReleaseHeldReason(cur.SessionID, sessionID)}
 	}
 	if _, err := t.tx.ExecContext(t.ctx,
 		`UPDATE claim SET released_at = ? WHERE project = ? AND item_id = ?`,
@@ -1609,7 +1618,7 @@ func (t *Tx) FinishItemAs(ref model.ItemRef, outcome model.ItemState, closeReaso
 	case err == nil && cur.ReleasedAt == nil && !own.Owns():
 		return nil, &ClaimHeldError{
 			Project: project, ItemID: itemID, Holder: cur.SessionID, At: cur.At,
-			Reason: fmt.Sprintf("세션 %s 의 선점이라 세션 %s 가 끝낼 수 없다", cur.SessionID, sessionID)}
+			Reason: FinishHeldReason(cur.SessionID, sessionID)}
 	case err == nil && cur.ReleasedAt == nil:
 		if _, err := t.tx.ExecContext(t.ctx,
 			`UPDATE claim SET released_at = ? WHERE project = ? AND item_id = ?`,

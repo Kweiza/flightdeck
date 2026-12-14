@@ -100,12 +100,18 @@ func OutboxBinding(serverURL, token string) (server, principal string) {
 		}
 		server = origin + base
 	}
-	principal = "none"
-	if t := strings.TrimSpace(token); t != "" {
-		sum := sha256.Sum256([]byte(t))
-		principal = "sha256:" + hex.EncodeToString(sum[:16])
+	return server, tokenPrincipal(token)
+}
+
+// tokenPrincipal 은 토큰 하나가 가리는 인증 주체의 지문이다: 토큰 sha256 앞 16바이트의 16진(sha256: 접두), 토큰이 없으면 none. 순수
+// 함수다. 원값은 안 남는다. 아웃박스 묶음(OutboxBinding)과 응답 캐시 범위(CacheScope)가 이 한 규칙으로 주체를 가른다.
+func tokenPrincipal(token string) string {
+	t := strings.TrimSpace(token)
+	if t == "" {
+		return "none"
 	}
-	return server, principal
+	sum := sha256.Sum256([]byte(t))
+	return "sha256:" + hex.EncodeToString(sum[:16])
 }
 
 // ReplayBindingMismatch 는 줄을 쌓은 자격증명과 지금 자격증명이 달라 자동 재생하지 않았다는 뜻이다. 보내지 않았다 - 서버는 이

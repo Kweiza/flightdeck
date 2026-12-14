@@ -122,6 +122,44 @@ func TestReportEndMarksTheProvenVisit(t *testing.T) {
 	if seen.Latest == nil || seen.Latest.Seq != eb.Visit || len(seen.Marks) != 0 || seen.View().How != judge.EndNone {
 		t.Fatalf("최신 방문의 끝 관측 = %+v", seen)
 	}
+	// 범위 판정이 못 읽으면 그 오류가 그대로 올라온다 - 「범위 밖(안 보임)」으로 접지 않는다. 범위 밖은 오류 없이 방문을 안 읽는다.
+	errScope := errors.New("범위 판정 읽기 실패")
+	for _, c := range []struct {
+		name    string
+		verdict bool
+		err     error
+	}{{"판정 오류", false, errScope}, {"범위 밖", false, nil}} {
+		var got HolderEndSeen
+		err := f.s.Tx(f.devA, func(tx *Tx) (err error) {
+			var id string
+			if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM session WHERE machine_id = 'm-a' AND cc_session_id = 'cc-h'`).Scan(&id); err != nil {
+				return err
+			}
+			got, err = tx.HolderEndSeen(id, func(judge.OwnerCard) (bool, error) { return c.verdict, c.err })
+			if errors.Is(err, errScope) {
+				return nil // 단정은 아래에서 - Tx 는 오류 없이 닫는다
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if !got.Found || got.Shown || got.Latest != nil || got.Marks != nil {
+			t.Fatalf("%s: 끝 관측 = %+v", c.name, got)
+		}
+	}
+	var gotErr error
+	_ = f.s.Tx(f.devA, func(tx *Tx) error {
+		var id string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM session WHERE machine_id = 'm-a' AND cc_session_id = 'cc-h'`).Scan(&id); err != nil {
+			return err
+		}
+		_, gotErr = tx.HolderEndSeen(id, func(judge.OwnerCard) (bool, error) { return false, errScope })
+		return nil
+	})
+	if !errors.Is(gotErr, errScope) {
+		t.Fatalf("범위 판정 오류를 삼켰다: %v", gotErr)
+	}
 }
 
 // 방문 번호가 없는 보고(기기 파일에 그 대화의 방문이 없음)는 표지 없이 계측 사건 하나다.

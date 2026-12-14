@@ -151,7 +151,8 @@ func TestHolderEndShowsProcessGone(t *testing.T) {
 	}
 }
 
-// 창 기록이 없는 쥔 대화(옛 클라이언트로 연 카드 a1 - 방문 행 0)의 claim_held 는 「끝 보고 없음」이 아니라 「창 기록이 없어 끝을 알 수 없다」다.
+// 창 기록이 없는 쥔 대화(옛 클라이언트로 연 카드 a1 - 방문 행 0)의 claim_held 는 「끝 보고 없음」이 아니라 「창 기록이 없거나 창을 증명 못 해 끝을
+// 알 수 없다」(no_record)다.
 func TestClaimHeldOfAConversationWithoutAWindowRecord(t *testing.T) {
 	f := newEndViewFix(t)
 	if n := countRows(t, f.st, `SELECT count(*) FROM conversation_visit v JOIN session s ON s.cc_session_id = v.cc_session_id AND s.machine_id = v.machine_id
@@ -486,6 +487,11 @@ func TestHolderUnseenTakeRefusalDoesNotRepeatTheMissingRecord(t *testing.T) {
 	if !errors.As(err, &r) || r.Why == judge.TakeHolderUnseen || !strings.Contains(r.Message(), judge.EndLine(judge.EndView{How: judge.EndNone})) {
 		t.Fatalf("다른 사유의 거절에는 끝 줄이 붙어야 한다: %v", err)
 	}
+	// holder_unseen 이라도 끝 관측이 「창 기록 없음」이 아니면(못 읽었다) 그 줄은 사유가 말하지 않는 것이라 붙는다.
+	unread := &TakeRefusedError{Why: judge.TakeHolderUnseen, Project: "p", Item: "x", end: &takeEndMeasure{Obs: holderEndObs{End: judge.EndUnread}}}
+	if m := unread.Message(); !strings.Contains(m, judge.EndLine(judge.EndView{How: judge.EndUnread})) {
+		t.Fatalf("holder_unseen · 끝 못 읽음 거절이 「못 읽었다」 줄을 뗐다: %q", m)
+	}
 }
 
 // 남의 선점 거절(claim_held) · 넘겨받기 거절의 409 message(끝 관측 줄을 이은 것)는 영어로 한글 없이 옮겨진다 - 머리 틀이 없으면 줄 전체가
@@ -504,6 +510,10 @@ func TestRefusalMessagesWithTheHolderEndTranslateWithoutHangul(t *testing.T) {
 			{Reason: other.Reason},
 			{Reason: judge.SameCardNotOwner, SameCard: true},
 			{Reason: sibling.Reason, Sibling: true, HolderWorktree: sibling.HolderWorktree},
+			// pick 밖(finish · leave · 대화를 안 밝힌 형제)의 사유도 같은 머리로 온다.
+			{Reason: store.FinishHeldReason("01HOLDERAAAAA", "01REQAAAAAAAA")},
+			{Reason: store.ReleaseHeldReason("01HOLDERAAAAA", "01REQAAAAAAAA")},
+			{Reason: judge.UndisclosedSiblingReason("x", "01HOLDERAAAAA"), Undisclosed: true, HolderWorktree: "wt-h"},
 		} {
 			held.Project, held.ItemID, held.Holder, held.At, held.End = "p", "x", "01HOLDERAAAAA", at, e
 			m := held.Message()

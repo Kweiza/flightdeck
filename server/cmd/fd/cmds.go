@@ -188,7 +188,7 @@ func (a *App) runOpen(ctx context.Context, args []string, out io.Writer) int {
 		return 1
 	}
 	if stale {
-		fmt.Fprintln(out, StaleBanner(a.now(), a.cli.Cache.LastContact(), a.cli.URL))
+		fmt.Fprintln(out, StaleBanner(a.now(), a.cli.cache().LastContact(), a.cli.URL))
 	}
 	verb := "재개"
 	if res.Created {
