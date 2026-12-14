@@ -4,8 +4,11 @@
 -- ★ 창(window)은 하네스 프로세스 하나다. 식별(window_id)은 기기가 짓는 신고값이라 그것만으로는 그 창이 보낸 요청인지 증명되지 않는다. 그래서
 --   서버가 그 창의 **첫** 띄움(SessionStart - 띄움 관측을 실은 기기 토큰 주체의 세션 열기)에 증표를 발급하고 원장에는 그 sha256 만 둔다
 --   (conversation_window.cred_sha). 같은 창의 다음 띄움은 증표로 창을 증명해야 그 창의 방문으로 적힌다. 창 행이 있는데 증표가 없거나 틀리면
---   그 창을 **폐기**한다(cred_sha NULL · revoked_seq) - 같은 창 식별을 다시 내는 것만으로는 발급도 복구도 안 된다. 창 행이 없을 때만 발급한다
---   (행이 없는 창은 방문 이력도 없다 - 방문은 창과 함께 지워진다).
+--   그 창을 **폐기**한다(cred_sha NULL · revoked_seq · revoked_at) - 같은 창 식별을 다시 내는 것만으로는 발급도 복구도 안 된다. 창 행이 없을
+--   때만 발급한다(행이 없는 창은 방문 이력도 없다 - 방문은 창과 함께 지워진다).
+-- ★ 정리 기준은 둘이다. 창 행은 30일 동안 아무 띄움도 없을 때(touched_at - 폐기된 창도 쓰이는 동안은 닿는다) 그 방문과 함께 지운다 - 쓰이는
+--   폐기 창이 정리돼 새 증표를 받지 않게. 폐기된 창의 **방문**은 폐기 시각(revoked_at)에서 30일 뒤 지운다(창 행은 남는다) - 폐기된 창은 다시
+--   증명되지 않아 폐기 직전의 열린 방문이 닫힐 길이 없으므로, 창 행 보존을 따르면 그 방문이 그 창이 쓰이는 동안 내내 남는다.
 -- ★ 방문(conversation_visit)은 한 창에서 한 대화(cc)가 지금 대화인 구간이다. 같은 대화의 compact · 재개는 방문을 잇고, 대화가 바뀌면 앞 방문을
 --   닫고(left_seq) 새 방문을 연다 - 떠났다 돌아오면 새 방문이다. 창을 증명하지 못한 띄움은 **증명 안 된 방문**(window_id NULL - 닫히지 않는다)
 --   한 행이다: 그 대화의 이전 자격을 무효화한다. 창마다 열린 방문은 하나다(conversation_visit_open - 코드 버그가 둘을 만들면 커밋이 실패한다).
@@ -33,12 +36,16 @@ CREATE TABLE conversation_window (
   window_id   text NOT NULL CHECK (window_id ~ '^w[0-9a-f]{16}$'),
   cred_sha    text CHECK (cred_sha IS NULL OR cred_sha ~ '^[0-9a-f]{64}$'),
   revoked_seq bigint CHECK (revoked_seq IS NULL OR revoked_seq >= 1),
+  revoked_at  text CHECK (revoked_at IS NULL OR revoked_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'),
   touched_at  text NOT NULL CHECK (touched_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'),
   CHECK ((cred_sha IS NULL) = (revoked_seq IS NOT NULL)),
+  CHECK ((revoked_seq IS NULL) = (revoked_at IS NULL)),
   PRIMARY KEY (machine_id, window_id)
 );
 
 CREATE INDEX conversation_window_by_touched ON conversation_window (touched_at);
+-- 폐기된 창의 방문 정리(revoked_at - 폐기 시각 기준)가 탄다. 창 행 보존(touched_at - 쓰이는 동안 폐기 상태 유지)과 따로 잰다.
+CREATE INDEX conversation_window_revoked ON conversation_window (revoked_at) WHERE revoked_at IS NOT NULL;
 
 CREATE TABLE conversation_visit (
   machine_id      text NOT NULL REFERENCES machine(id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,

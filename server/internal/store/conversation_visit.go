@@ -31,28 +31,30 @@ type WindowEntry struct {
 	Visit int64
 }
 
-// windowPruneAge 는 창 · 증명 안 된 방문을 지우는 나이(touched_at · entered_at 기준 - 정리 전용 시각)다. windowPruneMax 는 한 번에 지우는 상한이다.
+// windowPruneAge 는 창 · 폐기된 창의 방문 · 증명 안 된 방문을 지우는 나이(touched_at · revoked_at · entered_at 기준 - 정리 전용 시각)다.
+// windowPruneMax 는 갈래마다 한 번에 지우는 상한이다.
 const (
 	windowPruneAge = 30 * 24 * time.Hour
 	windowPruneMax = 16
 )
 
-// clockNext 는 순번 카운터를 하나 올린 값이다. 전역 쓰기 잠금 안에서만 부른다 - 그래서 순번 순서가 커밋 순서다.
+// clockNext 는 순번 카운터를 올린 값이다: 옛 값 + 1 과 원장 시계의 마이크로초(clockFloorSQL) 가운데 큰 쪽. 전역 쓰기 잠금 안에서만 부른다 -
+// 그래서 순번 순서가 커밋 순서다(늘 옛 값보다 크다).
 //
-// ★ 카운터 행이 없을 때(갓 올린 046 · 내림 왕복으로 비운 뒤)의 첫 값은 1 이 아니라 원장 시계의 마이크로초(clockFloorSQL)다. 순번은 원장
-// 밖에도 남는다 - 기기의 증표 파일이 든 방문 번호, 끝 보고의 중복 키(기계, 방문, 어떻게), 넘겨받기 사건의 방문 번호. 내림 왕복 뒤 1 부터
-// 다시 세면 같은 번호가 다른 방문을 가리킨다. 옛 카운터는 시작값에 커밋 하나당 몇씩만 더했으므로(한 커밋은 마이크로초보다 길다) 다시 세운
-// 시작값이 옛 순번 전부보다 크다. 판정은 여전히 순번끼리의 비교뿐이다 - 시계는 시작점만 정한다.
+// ★ 바닥은 늘 건다 - 카운터 행이 없을 때(갓 올린 046 · 내림 왕복으로 비운 뒤)만이 아니라 행이 옛 값으로 되돌아갔을 때(백업 복원 · 다시
+// 올림)도 같은 규칙 하나로 선다. 순번은 원장 밖에도 남는다 - 기기의 증표 파일이 든 방문 번호, 끝 보고의 중복 키(기계, 방문, 어떻게),
+// 넘겨받기 사건의 방문 번호. 되돌아간 카운터가 n+1 부터 다시 세면 같은 번호가 다른 방문을 가리킨다. 한 커밋은 마이크로초보다 길어 바닥이
+// 옛 순번 전부보다 크다. 대가는 순번의 틈뿐이고 판정은 순번끼리의 크기 비교뿐이다 - 시계는 바닥만 정한다.
 func (t *Tx) clockNext() (int64, error) {
 	var n int64
 	if err := t.tx.QueryRowContext(t.ctx, `INSERT INTO conversation_clock(id, n) VALUES (1, `+clockFloorSQL+`)
-		ON CONFLICT (id) DO UPDATE SET n = conversation_clock.n + 1 RETURNING n`).Scan(&n); err != nil {
+		ON CONFLICT (id) DO UPDATE SET n = GREATEST(conversation_clock.n + 1, `+clockFloorSQL+`) RETURNING n`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("대화 순번 발급 실패: %w", err)
 	}
 	return n, nil
 }
 
-// clockFloorSQL 은 카운터를 새로 세울 때의 첫 값이다: 원장 시계(clock_timestamp - 트랜잭션 시작이 아니라 지금)의 유닉스 마이크로초, 적어도 1.
+// clockFloorSQL 은 순번의 바닥이다: 원장 시계(clock_timestamp - 트랜잭션 시작이 아니라 지금)의 유닉스 마이크로초, 적어도 1.
 const clockFloorSQL = `GREATEST(1, floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint)`
 
 // EnterWindow 는 세션 카드 sessionID 를 띄운 열기(띄움 관측을 실은 SessionStart)를 그 창 · 방문에 적는다. 세션 열기와 같은 Tx 에서 부른다
@@ -61,8 +63,9 @@ const clockFloorSQL = `GREATEST(1, floor(extract(epoch FROM clock_timestamp()) *
 //   - 주체가 기기 토큰이 아니면(공용 토큰 · 무인증 · 화면) 아무것도 안 적는다 - 그 대화는 넘겨받을 자격이 없다.
 //   - 창이 없거나 꼴이 틀리면 증명 안 된 방문 한 행.
 //   - 그 (기계, 창) 행이 없으면 창 행을 만들고 증표를 새로 발급한다(원장엔 지문만). 이어서 증명된 방문을 적는다.
-//   - 창 행이 폐기됐으면 증명 안 된 방문 한 행.
-//   - 창 행이 살아 있는데 증표가 없거나 틀리면 그 창을 폐기하고 증명 안 된 방문 한 행. 새 증표는 안 낸다.
+//   - 창 행이 폐기됐으면 증명 안 된 방문 한 행(창 행은 닿은 것으로 적는다).
+//   - 창 행이 살아 있는데 증표가 없거나 틀리면 그 창을 폐기하고(revoked_seq · revoked_at) 증명 안 된 방문 한 행. 새 증표는 안 낸다. 그 창의
+//     열린 방문은 닫지 않는다(증명 못 한 띄움이 그 창의 것인지 모른다) - 폐기 30일 뒤 정리가 지운다(pruneWindows).
 //   - 증명됐으면: 그 창의 열린 방문이 이 대화이고 그것이 이 대화의 최신 방문이면 그대로(compact · 같은 대화 재개), 아니면 새 순번으로 열린
 //     방문을 닫고 이 대화의 새 방문을 연다(떠났다 돌아오면 새 방문이다 - 다른 창에 더 늦게 열렸다 돌아온 것도).
 //
@@ -106,7 +109,8 @@ func (t *Tx) EnterWindow(sessionID string, w LaunchWindow, at time.Time) (Window
 		out.Cred = cred
 	case judge.WindowRevoked:
 		// 폐기된 창도 쓰이는 동안은 닿은 것으로 적는다 - 안 그러면 폐기 30일 뒤 정리가 그 창 행을 지우고, 아직 살아 있는 그 창의 다음
-		// 띄움이 「행 없는 창」으로 새 증표를 받는다. 정리는 30일 동안 아무 띄움도 없던 창만 지운다.
+		// 띄움이 「행 없는 창」으로 새 증표를 받는다. 창 행은 30일 동안 아무 띄움도 없을 때만 지운다. 그 창의 방문은 따로 폐기 시각
+		// (revoked_at)에서 30일 뒤 지운다 - 닿음이 폐기 직전의 열린 방문을 기한 없이 살리지 않게.
 		if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_window SET touched_at = ? WHERE machine_id = ? AND window_id = ?`,
 			fmtTime(at), machine, w.Window); err != nil {
 			return WindowEntry{}, fmt.Errorf("폐기된 창 행 고치기 실패: %w", err)
@@ -117,8 +121,8 @@ func (t *Tx) EnterWindow(sessionID string, w LaunchWindow, at time.Time) (Window
 		if err != nil {
 			return WindowEntry{}, err
 		}
-		if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_window SET cred_sha = NULL, revoked_seq = ?, touched_at = ?
-			WHERE machine_id = ? AND window_id = ?`, n, fmtTime(at), machine, w.Window); err != nil {
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_window SET cred_sha = NULL, revoked_seq = ?, revoked_at = ?, touched_at = ?
+			WHERE machine_id = ? AND window_id = ?`, n, fmtTime(at), fmtTime(at), machine, w.Window); err != nil {
 			return WindowEntry{}, fmt.Errorf("창 폐기 실패: %w", err)
 		}
 		return WindowEntry{}, t.unprovenVisit(machine, cc, n, at)
@@ -197,12 +201,18 @@ const (
 	visitCols        = `entered_seq, COALESCE(window_id, ''), cc_session_id, COALESCE(left_seq, 0), COALESCE(last_signal_seq, 0)`
 	openVisitQuery   = `SELECT ` + visitCols + ` FROM conversation_visit WHERE machine_id = ? AND window_id = ? AND left_seq IS NULL`
 	latestVisitQuery = `SELECT ` + visitCols + ` FROM conversation_visit WHERE machine_id = ? AND cc_session_id = ? ORDER BY entered_seq DESC LIMIT 1`
-	// openElsewhereQuery 는 대화 cc 에게 순번 seq 의 방문 말고 열린 증명된 방문이 있나다(TakeFacts 의 HolderOpenElsewhere).
+	// openElsewhereQuery 는 대화 cc 에게 순번 seq 의 방문 말고 열린 방문이 있나다(TakeFacts 의 HolderOpenElsewhere). 증명 안 된 방문도
+	// 센다 - 닫히지 않으므로 「어느 창인지 모르는 곳에 아직 열림」이다.
 	openElsewhereQuery = `SELECT EXISTS (SELECT 1 FROM conversation_visit WHERE machine_id = ? AND cc_session_id = ? AND entered_seq <> ?
-		AND window_id IS NOT NULL AND left_seq IS NULL)`
+		AND left_seq IS NULL)`
 	// windowConversationsQuery 는 창 window 에 방문한 대화마다 그 창의 마지막 방문 순번이다(정리의 지울 단위).
 	windowConversationsQuery = `SELECT cc_session_id, max(entered_seq) AS upto FROM conversation_visit WHERE machine_id = ? AND window_id = ?
 		GROUP BY cc_session_id`
+	// staleWindowsQuery 는 30일 넘게 아무 띄움도 없던 창이다(창 행과 방문을 함께 지운다).
+	staleWindowsQuery = `SELECT machine_id, window_id FROM conversation_window WHERE touched_at < ? ORDER BY touched_at, machine_id, window_id LIMIT ?`
+	// revokedVisitWindowsQuery 는 폐기된 지 30일 넘었는데 방문이 남은 창이다(방문만 지운다 - 창 행은 쓰이는 동안 폐기 상태로 남는다).
+	revokedVisitWindowsQuery = `SELECT w.machine_id, w.window_id FROM conversation_window w WHERE w.revoked_at < ? AND EXISTS (SELECT 1
+		FROM conversation_visit v WHERE v.machine_id = w.machine_id AND v.window_id = w.window_id) ORDER BY w.revoked_at, w.machine_id, w.window_id LIMIT ?`
 )
 
 // openVisit 은 창 window 의 열린 방문이다(없으면 nil).
@@ -257,8 +267,12 @@ func (t *Tx) noteSignalAfterLeave(sessionID string) error {
 	return nil
 }
 
-// pruneWindows 는 오래 안 닿은 창(touched_at)과 오래된 증명 안 된 방문(entered_at)을 지운다(각각 한 번에 windowPruneMax 개). 띄움 Tx 에서
-// 부른다(EnterWindow).
+// pruneWindows 는 오래된 창 · 방문을 지운다(갈래마다 한 번에 windowPruneMax 개). 띄움 Tx 에서 부른다(EnterWindow). 갈래는 셋이다:
+//
+//	30일 동안 아무 띄움도 없던 창(touched_at): 그 창의 방문과 창 행을 지운다.
+//	폐기된 지 30일 넘은 창(revoked_at): 그 창의 방문만 지운다. 창 행은 쓰이는 동안 폐기 상태로 남는다(다시 발급되지 않게) - 폐기 직전의 열린
+//	  방문은 다시 증명된 띄움이 오지 않아 닫히지 않으므로, 창 행 보존을 따르면 그 창이 쓰이는 동안 내내 남아 넘겨받기를 막는다.
+//	30일 넘은 증명 안 된 방문(entered_at).
 //
 // ★ 지우기가 자격을 새로 만들면 안 된다. 그래서 지우는 단위는 「대화 하나의 앞쪽 방문 전부」다: 지울 창 · 방문에 든 대화마다 그 순번 이하의
 // 그 대화 방문을 다 지운다(창 무관). 대화의 최신 방문이 지워지면 그 대화는 방문이 하나도 없다(넘겨받기는 holder_unseen · not_current -
@@ -266,27 +280,25 @@ func (t *Tx) noteSignalAfterLeave(sessionID string) error {
 // ★ 시각은 정리에만 쓴다(판정은 순번뿐이다).
 func (t *Tx) pruneWindows(at time.Time) error {
 	cut := fmtTime(at.Add(-windowPruneAge))
-	type win struct{ machine, window string }
-	var stale []win
-	if err := eachRow(t.ctx, t.tx, `SELECT machine_id, window_id FROM conversation_window WHERE touched_at < ?
-		ORDER BY touched_at, machine_id, window_id LIMIT ?`, []any{cut, windowPruneMax}, "오래된 창", func(r *rowSet) error {
-		var w win
-		if err := r.Scan(&w.machine, &w.window); err != nil {
-			return err
-		}
-		stale = append(stale, w)
-		return nil
-	}); err != nil {
+	stale, err := t.windowsAt(staleWindowsQuery, cut, "오래된 창")
+	if err != nil {
 		return err
 	}
 	for _, w := range stale {
-		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM conversation_visit v USING (`+windowConversationsQuery+`) s
-			WHERE v.machine_id = ? AND v.cc_session_id = s.cc_session_id AND v.entered_seq <= s.upto`,
-			w.machine, w.window, w.machine); err != nil {
-			return fmt.Errorf("오래된 창의 방문 지우기 실패: %w", err)
+		if err := t.dropWindowVisits(w.machine, w.window); err != nil {
+			return err
 		}
 		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM conversation_window WHERE machine_id = ? AND window_id = ?`, w.machine, w.window); err != nil {
 			return fmt.Errorf("오래된 창 지우기 실패: %w", err)
+		}
+	}
+	revoked, err := t.windowsAt(revokedVisitWindowsQuery, cut, "오래전에 폐기된 창")
+	if err != nil {
+		return err
+	}
+	for _, w := range revoked {
+		if err := t.dropWindowVisits(w.machine, w.window); err != nil {
+			return err
 		}
 	}
 	type old struct {
@@ -310,6 +322,33 @@ func (t *Tx) pruneWindows(at time.Time) error {
 			o.machine, o.cc, o.seq); err != nil {
 			return fmt.Errorf("오래된 증명 안 된 방문 지우기 실패: %w", err)
 		}
+	}
+	return nil
+}
+
+// windowKey 는 창 한 행의 좌표다.
+type windowKey struct{ machine, window string }
+
+// windowsAt 은 정리 갈래 하나(staleWindowsQuery · revokedVisitWindowsQuery)가 고른 창이다(나이 기준 cut, 상한 windowPruneMax).
+func (t *Tx) windowsAt(q, cut, what string) ([]windowKey, error) {
+	var out []windowKey
+	err := eachRow(t.ctx, t.tx, q, []any{cut, windowPruneMax}, what, func(r *rowSet) error {
+		var w windowKey
+		if err := r.Scan(&w.machine, &w.window); err != nil {
+			return err
+		}
+		out = append(out, w)
+		return nil
+	})
+	return out, err
+}
+
+// dropWindowVisits 는 창 window 에 방문한 대화마다 그 창의 마지막 방문 순번 이하의 그 대화 방문을 지운다(창 무관 - 정리의 지울 단위).
+func (t *Tx) dropWindowVisits(machine, window string) error {
+	if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM conversation_visit v USING (`+windowConversationsQuery+`) s
+		WHERE v.machine_id = ? AND v.cc_session_id = s.cc_session_id AND v.entered_seq <= s.upto`,
+		machine, window, machine); err != nil {
+		return fmt.Errorf("창의 방문 지우기 실패: %w", err)
 	}
 	return nil
 }

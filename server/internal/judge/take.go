@@ -56,8 +56,9 @@ type TakeFacts struct {
 	// HolderCC 는 쥔 카드의 원장 대화 H 다. HolderLatest 는 H 의 최신 방문(그 기기)이다(없으면 nil).
 	HolderCC     string
 	HolderLatest *Visit
-	// HolderOpenElsewhere 는 H 에게 최신 방문(HolderLatest) 말고도 아직 열린 증명된 방문이 있나다 - H 가 다른 창에서 지금 대화로 열려
-	// 있다(그 창이 아직 다른 대화를 안 받았다). 증명 안 된 방문은 닫히지 않으므로 세지 않는다(최신이면 C4 가 따로 잰다).
+	// HolderOpenElsewhere 는 H 에게 최신 방문(HolderLatest) 말고도 아직 열린 방문이 있나다 - H 가 다른 창에서 지금 대화로 열려 있을 수
+	// 있다(그 창이 아직 다른 대화를 안 받았다). 증명 안 된 방문도 센다: 닫히지 않는 그 방문은 「어느 창인지 모르는 곳에 아직 열림」이라,
+	// 같은 창의 옛 훅 다시 띄움인지 다른 창에 함께 열린 것인지 원장이 가를 수 없다 - 가를 수 없으면 거절이다(정리될 때까지).
 	HolderOpenElsewhere bool
 }
 
@@ -72,8 +73,10 @@ const (
 	TakeHolderRelaunched = "holder_relaunched"
 	TakeHolderCurrent    = "holder_current"
 	TakeHolderSignaled   = "holder_signaled"
-	// TakeHolderOpenElsewhere 는 쥔 대화가 다른 창에 아직 열려 있다는 거절이다. 그 창이 죽었어도(하네스가 끝났는데 그 창이 다음 대화를
-	// 안 받았다) 원장은 그것을 모른다 - 끝 관측은 자격이 아니므로 그 방문이 정리될 때까지(30일) 넘겨받기는 거절이고 사람 회수가 남는다.
+	// TakeHolderOpenElsewhere 는 쥔 대화가 다른 창(또는 증명 못 한 띄움)에 아직 열려 있다는 거절이다. 그 창이 죽었어도(하네스가 끝났는데
+	// 그 창이 다음 대화를 안 받았다) 원장은 그것을 모른다 - 끝 관측은 자격이 아니므로 그 방문이 정리될 때까지(창은 마지막 띄움 · 폐기에서,
+	// 증명 안 된 방문은 그 띄움에서 30일) 넘겨받기는 거절이고 사람 회수가 남는다. 흔한 길이다: 터미널을 닫고 새 창에서 재개한 뒤 /clear 하면
+	// 닫은 창의 마지막 방문이 열린 채라 30일 동안 이 사유다(받아들인 대가 - 2주 계측 재료가 이 사유의 거절 수다).
 	TakeHolderOpenElsewhere = "holder_open_elsewhere"
 )
 
@@ -108,8 +111,9 @@ func TakeRequester(f TakeFacts) string {
 //	C1 쥔 카드가 요청 주체의 계정 · 기기 것(other_device)
 //	C2 · C3 쥔 카드의 원장 대화 H 가 있고 H 의 방문 기록이 있다(holder_unseen)
 //	C4 H 의 최신 방문이 요청 창의 것(other_window - 증명 안 된 방문이면 holder_relaunched)
-//	C4b H 가 다른 창에 열린 증명된 방문이 없다(holder_open_elsewhere) - H 가 W1 에 열린 채 W2 에서 재개됐다가 W2 가 /clear 한 경우,
-//	    W1 의 compact 가 H 의 최신 방문을 W1 로 되돌린 뒤 W1 이 /clear 한 경우 모두 H 는 다른 창에 살아 있다. 조용하면 C7 이 못 잡는다
+//	C4b H 에게 최신 방문 말고 열린 방문이 없다(holder_open_elsewhere) - H 가 W1 에 열린 채 W2 에서 재개됐다가 W2 가 /clear 한 경우,
+//	    W1 의 compact 가 H 의 최신 방문을 W1 로 되돌린 뒤 W1 이 /clear 한 경우 모두 H 는 다른 창에 살아 있다. 조용하면 C7 이 못 잡는다.
+//	    증명 안 된 방문(닫히지 않는다)도 센다 - 어느 창인지 가를 수 없다
 //	C5 그 방문이 닫혔고 요청 창의 지금 방문(R)보다 앞에 닫혔다(holder_current)
 //	C7 그 방문이 떠난 뒤 낸 신호가 없거나 R 의 진입보다 앞이다(holder_signaled)
 //

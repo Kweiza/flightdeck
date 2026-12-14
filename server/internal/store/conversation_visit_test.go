@@ -396,6 +396,8 @@ func TestWindowQueriesUseIndexes(t *testing.T) {
 	const ts = `'2026-12-01T00:00:00.000000Z'`
 	pgExec(t, s, `INSERT INTO conversation_window(machine_id, window_id, cred_sha, touched_at)
 		SELECT 'm-a', 'w' || lpad(to_hex(i), 16, '0'), repeat('a', 64), `+ts+` FROM generate_series(1, 5000) AS i`)
+	pgExec(t, s, `INSERT INTO conversation_window(machine_id, window_id, revoked_seq, revoked_at, touched_at)
+		SELECT 'm-a', 'w' || lpad(to_hex(i), 16, '0'), i, `+ts+`, `+ts+` FROM generate_series(10001, 10050) AS i`)
 	pgExec(t, s, `INSERT INTO conversation_visit(machine_id, entered_seq, window_id, cc_session_id, left_seq, left_at, entered_at)
 		SELECT 'm-a', i, 'w' || lpad(to_hex(i), 16, '0'), 'cc-' || i, i + 100000, `+ts+`, `+ts+` FROM generate_series(1, 5000) AS i`)
 	pgExec(t, s, `INSERT INTO conversation_visit(machine_id, entered_seq, cc_session_id, entered_at)
@@ -424,8 +426,8 @@ func TestWindowQueriesUseIndexes(t *testing.T) {
 		{"대화의 최신 방문", latestVisitQuery, `('m-a', 'cc-1')`, "conversation_visit", "conversation_visit_by_cc"},
 		{"창 행", `SELECT cred_sha FROM conversation_window WHERE machine_id = ? AND window_id = ?`, `('m-a', 'w0000000000000001')`,
 			"conversation_window", "conversation_window_pkey"},
-		{"오래된 창", `SELECT machine_id, window_id FROM conversation_window WHERE touched_at < ? ORDER BY touched_at, machine_id, window_id LIMIT ?`,
-			`('2026-01-01T00:00:00.000000Z', 16)`, "conversation_window", "conversation_window_by_touched"},
+		{"오래된 창", staleWindowsQuery, `('2026-01-01T00:00:00.000000Z', 16)`, "conversation_window", "conversation_window_by_touched"},
+		{"오래전에 폐기된 창", revokedVisitWindowsQuery, `('2026-01-01T00:00:00.000000Z', 16)`, "conversation_window", "conversation_window_revoked"},
 		{"오래된 증명 안 된 방문", `SELECT machine_id, cc_session_id, entered_seq FROM conversation_visit WHERE window_id IS NULL AND entered_at < ?
 			ORDER BY entered_at, machine_id, entered_seq LIMIT ?`, `('2026-01-01T00:00:00.000000Z', 16)`, "conversation_visit", "conversation_visit_unproven"},
 		{"카드의 살아 있는 선점", cardClaimsQuery, `('s1')`, "claim", "claim_live_by_session"},
@@ -612,7 +614,8 @@ func TestTakeRefusesHolderOpenInAnotherWindow(t *testing.T) {
 
 // H→R→H: 같은 창으로 돌아온 H 는 새 방문이고, 이제 R 이 그 창의 앞 방문이라 H 가 R 의 선점을 넘겨받을 수 있다(R 은 지나간 방문이라
 // 못 넘겨받는다). 증명 안 된 띄움 뒤 증명된 compact 는 새 방문을 연다 - 열린 방문이 같은 대화여도 그 대화의 최신 방문이 아니기 때문이다
-// (그대로 두면 그 대화는 영영 증명 안 된 방문에 갇힌다).
+// (그대로 두면 그 대화는 영영 증명 안 된 방문에 갇힌다). 그래도 앞의 증명 안 된 방문은 열린 채라 그 대화의 선점은 그 방문이 정리될 때까지
+// 넘겨받지 못한다(holder_open_elsewhere) - 같은 창의 옛 훅 다시 띄움인지 다른 창에 함께 열린 것인지 원장이 가를 수 없다.
 func TestVisitReturnAndProvenAfterUnproven(t *testing.T) {
 	f := newWinFixture(t)
 	h, hs := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
@@ -635,11 +638,20 @@ func TestVisitReturnAndProvenAfterUnproven(t *testing.T) {
 		got[0] != fmt.Sprintf("%d %s cc-h %d 0", first.Visit, winA, again.Visit) {
 		t.Fatalf("증명 안 된 방문 뒤 증명된 compact: 방문 %q(새 방문 %d)", got, again.Visit)
 	}
-	// 앞의 증명 안 된 방문은 닫히지 않지만 「다른 창에 열림」이 아니다 - 그 뒤 증명된 방문이 최신이고 같은 창의 /clear 가 넘겨받는다.
 	wa := LaunchWindow{Window: winA, Cred: first.Cred}
 	_, gr := g.launch(t, g.devA, "m-a", "cc-r", wa, winT0)
-	if v := g.verdict(t, g.devA, TakeInput{Requester: gr, Holder: gh, Window: wa}); v != "ok" {
-		t.Fatalf("증명 안 된 앞 방문이 있는 H 의 선점을 같은 창의 /clear 가 = %s", v)
+	in := TakeInput{Requester: gr, Holder: gh, Window: wa}
+	if v := g.verdict(t, g.devA, in); v != judge.TakeHolderOpenElsewhere {
+		t.Fatalf("증명 안 된 앞 방문이 열린 H 의 선점을 같은 창의 /clear 가 = %s(기대 holder_open_elsewhere)", v)
+	}
+	// 그 방문이 30일 뒤 정리되면(창 A 는 그동안 쓰인다) 거절이 풀린다 - 정리는 그 대화의 그 순번 이하만 지운다.
+	g.launch(t, g.devA, "m-a", "cc-r", wa, winT0.Add(20*24*time.Hour)) // 같은 대화 재개 - 창 A 를 닿는다
+	if v := g.verdict(t, g.devA, in); v != judge.TakeHolderOpenElsewhere {
+		t.Fatalf("증명 안 된 방문 20일 뒤 = %s(기대 holder_open_elsewhere)", v)
+	}
+	g.launch(t, g.devA, "m-a", "cc-r", wa, winT0.Add(31*24*time.Hour)) // 정리를 부른다
+	if v := g.verdict(t, g.devA, in); v != "ok" {
+		t.Fatalf("증명 안 된 방문이 정리된 뒤 = %s - 방문 %q", v, g.visits(t, "m-a"))
 	}
 }
 
@@ -784,5 +796,96 @@ func TestRevokedWindowStaysRevokedWhileUsed(t *testing.T) {
 	f.launch(t, f.devA, "m-a", "cc-z", LaunchWindow{}, later) // 정리를 부르는 띄움
 	if e, _ := f.launch(t, f.devA, "m-a", "cc-r", LaunchWindow{Window: winA}, later); e.Cred == "" {
 		t.Fatalf("30일 안 쓰인 폐기 창 뒤 띄움 = %+v - 새 증표여야 한다", e)
+	}
+}
+
+// 폐기된 창의 방문은 폐기 시각에서 30일 뒤 지워진다 - 창 행은 쓰이는 동안 폐기 상태로 남는다. 폐기 직전에 그 창에 열려 있던 대화 H 가 다른
+// 창에서 재개된 뒤 그 창의 /clear 는 holder_open_elsewhere 지만, 폐기된 창이 계속 쓰여도 거절이 기한 없이 이어지지 않는다.
+func TestRevokedWindowVisitsPrunedFromRevocation(t *testing.T) {
+	f := newWinFixture(t)
+	_, hs := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+	f.launch(t, f.devA, "m-a", "cc-x", LaunchWindow{Window: winA}, winT0.Add(time.Hour)) // 증표 없음 - 창 A 폐기(H 의 방문은 열린 채)
+	b, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winB}, winT0.Add(2*time.Hour))
+	wb := LaunchWindow{Window: winB, Cred: b.Cred}
+	_, rs := f.launch(t, f.devA, "m-a", "cc-r", wb, winT0.Add(3*time.Hour))
+	in := TakeInput{Requester: rs, Holder: hs, Window: wb}
+	if got := f.verdict(t, f.devA, in); got != judge.TakeHolderOpenElsewhere {
+		t.Fatalf("폐기된 창 A 에 열린 H = %s(기대 holder_open_elsewhere)", got)
+	}
+	// 폐기된 창 A 는 계속 쓰인다(20일 · 31일). 창 B 도 쓰인다.
+	f.launch(t, f.devA, "m-a", "cc-x", LaunchWindow{Window: winA}, winT0.Add(20*24*time.Hour))
+	f.launch(t, f.devA, "m-a", "cc-r", wb, winT0.Add(20*24*time.Hour))
+	if got := f.verdict(t, f.devA, in); got != judge.TakeHolderOpenElsewhere {
+		t.Fatalf("폐기 20일 뒤 = %s(기대 holder_open_elsewhere)", got)
+	}
+	later := winT0.Add(31 * 24 * time.Hour)
+	f.launch(t, f.devA, "m-a", "cc-r", wb, later)
+	if got := f.verdict(t, f.devA, in); got != "ok" {
+		t.Fatalf("폐기 31일 뒤 = %s - 방문 %q", got, f.visits(t, "m-a"))
+	}
+	if n := pgCount(t, f.s, `SELECT count(*) FROM conversation_visit WHERE window_id = ?`, winA); n != 0 {
+		t.Fatalf("폐기 31일 뒤 창 A 의 방문 %d 행이 남았다", n)
+	}
+	// 창 행은 폐기된 채 남아 다시 발급되지 않는다.
+	if e, _ := f.launch(t, f.devA, "m-a", "cc-x", LaunchWindow{Window: winA}, later); e != (WindowEntry{}) {
+		t.Fatalf("쓰이는 폐기 창이 다시 발급됐다: %+v", e)
+	}
+	if n := pgCount(t, f.s, `SELECT count(*) FROM conversation_window WHERE window_id = ? AND revoked_at IS NOT NULL`, winA); n != 1 {
+		t.Fatalf("폐기된 창 A 행 %d", n)
+	}
+}
+
+// 다른 창에 열린 방문 때문인 거절(holder_open_elsewhere)은 그 창이 30일 동안 아무 띄움도 없어 정리되면 풀린다 - 터미널을 닫고 새 창에서
+// 재개한 뒤 /clear 하는 흔한 길의 대가가 30일에서 끝난다.
+func TestTakeOpenElsewhereReleasedWhenWindowPruned(t *testing.T) {
+	f := newWinFixture(t)
+	_, hs := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0) // 창 A - 이 뒤로 닫혀 다시 안 뜬다
+	b, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winB}, winT0.Add(24*time.Hour))
+	wb := LaunchWindow{Window: winB, Cred: b.Cred}
+	_, rs := f.launch(t, f.devA, "m-a", "cc-r", wb, winT0.Add(25*time.Hour))
+	in := TakeInput{Requester: rs, Holder: hs, Window: wb}
+	if got := f.verdict(t, f.devA, in); got != judge.TakeHolderOpenElsewhere {
+		t.Fatalf("닫은 창 A 에 열린 H = %s(기대 holder_open_elsewhere)", got)
+	}
+	f.launch(t, f.devA, "m-a", "cc-r", wb, winT0.Add(29*24*time.Hour)) // 30일 전 - 아직 거절
+	if got := f.verdict(t, f.devA, in); got != judge.TakeHolderOpenElsewhere {
+		t.Fatalf("창 A 의 마지막 띄움 29일 뒤 = %s(기대 holder_open_elsewhere)", got)
+	}
+	f.launch(t, f.devA, "m-a", "cc-r", wb, winT0.Add(31*24*time.Hour))
+	if got := f.verdict(t, f.devA, in); got != "ok" {
+		t.Fatalf("창 A 의 마지막 띄움 31일 뒤 = %s - 방문 %q", got, f.visits(t, "m-a"))
+	}
+}
+
+// 순번 바닥은 늘 선다: 카운터 행이 옛 값으로 되돌아가도(백업 복원) 다음 순번은 옛 값 + 1 이 아니라 원장 시계의 마이크로초 이상이다 - 기기
+// 파일 · 사건에 남은 번호가 새 방문을 가리키지 않는다. 바닥보다 큰 값에서는 + 1 이다(순번 순서 = 커밋 순서).
+func TestClockFloorHoldsAfterRestore(t *testing.T) {
+	f := newWinFixture(t)
+	first, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+	pgExec(t, f.s, `UPDATE conversation_clock SET n = 5 WHERE id = 1`) // 옛 백업의 카운터
+	floor := time.Now().UnixMicro()
+	e, _ := f.launch(t, f.devA, "m-a", "cc-r", LaunchWindow{Window: winA, Cred: first.Cred}, winT0)
+	if e.Visit <= first.Visit || e.Visit < floor {
+		t.Fatalf("되돌린 카운터 뒤 순번 = %d - 앞 방문 %d · 바닥 %d 보다 커야 한다", e.Visit, first.Visit, floor)
+	}
+	ahead := time.Now().Add(24 * time.Hour).UnixMicro()
+	pgExec(t, f.s, `UPDATE conversation_clock SET n = ? WHERE id = 1`, ahead)
+	e2, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA, Cred: first.Cred}, winT0)
+	if e2.Visit != ahead+1 {
+		t.Fatalf("바닥보다 큰 카운터 뒤 순번 = %d(기대 %d)", e2.Visit, ahead+1)
+	}
+}
+
+// 요청 카드가 원장에 없으면 판정 재료는 「주체의 카드가 아님」이라 other_device 로 접힌다. 「없는 카드」(404)와 「남의 카드」를 가르는 것은
+// 넘겨받기 쓰기 경로(서비스)의 앞 관문 몫이다 - 이 시험은 판정 재료가 없는 카드를 자격으로 접지 않는 것만 잠근다.
+func TestTakeFactsMissingRequesterCard(t *testing.T) {
+	f := newWinFixture(t)
+	h, hs := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+	in := TakeInput{Requester: "s-none", Holder: hs, Window: LaunchWindow{Window: winA, Cred: h.Cred}}
+	if fa := f.facts(t, f.devA, in); fa.RequesterOwned || fa.RequesterCC != "" || fa.RequesterLatest != nil {
+		t.Fatalf("없는 요청 카드의 재료 = %+v", fa)
+	}
+	if got := f.verdict(t, f.devA, in); got != judge.TakeOtherDevice {
+		t.Fatalf("없는 요청 카드 = %s(기대 other_device)", got)
 	}
 }

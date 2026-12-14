@@ -532,7 +532,7 @@ var pgOnly = []Table{
 	// 비밀 칸이다(행 좌표에 싣지 않는다 - 원값은 원장 어디에도 없다).
 	{Name: "conversation_clock", Since: 46, Cols: []Column{key(num("id")), nn(num("n"))}},
 	{Name: "conversation_window", Since: 46, Cols: []Column{key(txt("machine_id")), key(txt("window_id")), secret(txt("cred_sha")),
-		num("revoked_seq"), nn(txt("touched_at"))}},
+		num("revoked_seq"), txt("revoked_at"), nn(txt("touched_at"))}},
 	{Name: "conversation_visit", Since: 46, Cols: []Column{key(txt("machine_id")), key(num("entered_seq")), ref(txt("window_id")),
 		ref(nn(txt("cc_session_id"))), num("left_seq"), num("last_signal_seq"), nn(txt("entered_at")), txt("left_at")}},
 	{Name: "conversation_end", Since: 46, Cols: []Column{key(txt("machine_id")), key(num("entered_seq")), key(txt("how")), txt("reason"),
