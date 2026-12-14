@@ -41,7 +41,8 @@ type ConversationEndInput struct {
 	Reason     string
 }
 
-// ConversationEndResult 는 끝 보고의 응답이다(store.EndResult 와 같은 뜻).
+// ConversationEndResult 는 끝 보고의 응답이다(store.EndResult 와 같은 뜻 - 성공 응답은 marked · duplicate · no_visit 가운데 하나가 늘 참이다,
+// store.EndResult 의 계약. 클라이언트의 받음 판정이 그것에 기댄다).
 type ConversationEndResult struct {
 	Marked    bool `json:"marked"`
 	Duplicate bool `json:"duplicate,omitempty"`

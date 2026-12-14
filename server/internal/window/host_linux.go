@@ -28,15 +28,9 @@ func BootOf() (Host, error) {
 	return Host{Boot: strings.TrimSpace(string(boot)), PidNS: strconv.FormatUint(st.Ino, 10)}, nil
 }
 
-// HostIDOf 는 부팅을 넘는 이 호스트의 ID 다: /etc/machine-id 의 해시(HostIDHash). 못 읽으면 빈 글이다 - 호스트 이름으로 물러나지 않는다(부팅
-// 사이에 바뀔 수 있고 호스트마다 유일하지도 않다).
-func HostIDOf() string {
-	b, err := os.ReadFile("/etc/machine-id")
-	if err != nil {
-		return ""
-	}
-	return HostIDHash("linux-mid", string(b))
-}
+// HostIDOf 는 부팅을 넘는 이 호스트의 ID 다: machine-id 의 해시(MachineIDFrom - /etc/machine-id, 없으면 /var/lib/dbus/machine-id). 둘 다 없으면
+// 빈 글이다 - 호스트 이름으로 물러나지 않는다(부팅 사이에 바뀔 수 있고 호스트마다 유일하지도 않다).
+func HostIDOf() string { return MachineIDFrom(LinuxMachineIDPaths...) }
 
 // HostOf 는 지금 프로세스의 호스트 판별자 전부다(BootOf + HostIDOf).
 func HostOf() (Host, error) {

@@ -125,9 +125,6 @@ func (e *ClaimHeldError) Error() string {
 		e.Project, e.ItemID, e.Reason, e.At.Format(time.RFC3339))
 }
 
-// Message 는 이 거절을 받은 요청의 응답 글이다 - 쥔 세션 · 시각 · 사유에 응답 전용 칸(쥔 카드의 워크트리 - judge.HeldWorktreeNote)을
-// 덧붙인다. 오류 글(Error - 실패 이벤트가 싣는다)에는 그 칸이 없다(judge.WorktreeNote 의 ★). API 의 claim_held 와 같은 프로세스 MCP 가
-// 이 하나를 쓴다.
 // ReleaseHeldReason 은 남의 선점을 반납하려는 요청(ReleaseClaim)의 claim_held 사유다. 순수 함수다. 영어 규칙은 lang 표에 같은 꼴로 있다.
 func ReleaseHeldReason(holder, requester string) string {
 	return fmt.Sprintf("세션 %s 의 선점이라 세션 %s 가 반납할 수 없다 — 강제 반납은 사유를 받는 ForceReleaseClaim 이다", holder, requester)
@@ -138,6 +135,9 @@ func FinishHeldReason(holder, requester string) string {
 	return fmt.Sprintf("세션 %s 의 선점이라 세션 %s 가 끝낼 수 없다", holder, requester)
 }
 
+// Message 는 이 거절을 받은 요청의 응답 글이다 - 쥔 세션 · 시각 · 사유에 응답 전용 칸(쥔 카드의 워크트리 - judge.HeldWorktreeNote)을
+// 덧붙인다. 오류 글(Error - 실패 이벤트가 싣는다)에는 그 칸이 없다(judge.WorktreeNote 의 ★). API 의 claim_held 와 같은 프로세스 MCP 가
+// 이 하나를 쓴다.
 func (e *ClaimHeldError) Message() string {
 	m := fmt.Sprintf("항목 %s 는 세션 %s 가 쥐고 있다(%s부터). %s", e.ItemID, e.Holder, e.At.UTC().Format("2006-01-02 15:04Z"), e.Reason)
 	if note := judge.HeldWorktreeNote(e.HolderWorktree); note != "" {
@@ -1639,7 +1639,6 @@ func (s *Store) FinishItem(ctx context.Context, project, itemID, sessionID strin
 	})
 }
 
-// ClaimedItems 는 세션이 지금 쥐고 있는 항목 id 를 낸다.
 // ReleasedItems 는 이 세션이 since 이후에 **반납한** 항목이다.
 //
 // ★ ClaimedItems 의 짝이다. 처방이 "선점 0건"만 보면 "한 번도 안 집었다"와
@@ -1673,6 +1672,7 @@ func (s *Store) ReleasedItems(ctx context.Context, sessionID string, since time.
 	return out, nil
 }
 
+// ClaimedItems 는 세션이 지금 쥐고 있는 항목 id 를 낸다.
 func (s *Store) ClaimedItems(ctx context.Context, sessionID string) ([]string, error) {
 	return claimedItems(ctx, s.db, sessionID)
 }

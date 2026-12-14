@@ -437,6 +437,15 @@ func TestPersistedRecordIsReplayedOnlyWhenTheRuleStillKeepsIt(t *testing.T) {
 		if err != nil || e == nil || replay != c.wantReplay || (m != nil && m.Conflict) {
 			t.Errorf("%s: entry=%v replay=%v match=%+v err=%v", c.name, e != nil, replay, m, err)
 		}
+		// 재생하지 않는 기록은 「기록 없음」과 한 경로다 - 같은 키가 보드 이름 공간에 있으면 그 충돌 확인을 건너뛰지 않는다.
+		if !c.wantReplay {
+			mem.recs[BoardIdemKey("k")] = store.IdemRecord{Key: BoardIdemKey("k"), Fingerprint: "fp-b", Status: http.StatusOK, ContentType: "application/json",
+				Body: []byte(`{}`), At: time.Now()}
+			if _, replay, m, err := newIdemStoreOn(mem).begin(ctx, "k", "fp", idemRouteOf(PersistVerdict{Persist: true}, replayAsIs)); err != nil || replay || m == nil || !m.Conflict {
+				t.Errorf("%s: 보드 이름 공간 충돌 = replay %v match %+v err %v", c.name, replay, m, err)
+			}
+			delete(mem.recs, BoardIdemKey("k"))
+		}
 		// 다른 지문은 기록이 무엇이든 충돌이다(재생 판정과 무관하다).
 		if _, replay, m, err := newIdemStoreOn(mem).begin(ctx, "k", "fp-other", idemRouteOf(PersistVerdict{Persist: true}, replayAsIs)); err != nil || replay || m == nil || !m.Conflict {
 			t.Errorf("%s: 다른 지문 = replay %v match %+v err %v", c.name, replay, m, err)

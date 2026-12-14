@@ -593,6 +593,8 @@ type serverAgent struct {
 	convEndPause time.Time
 	// convElsewhere 는 끝 보고 고루틴이 마지막으로 로그에 남긴 남의 호스트 창 수다(바뀔 때만 다시 남긴다).
 	convElsewhere int
+	// convScanFrom 은 다음 끝난 창 훑기가 「지금 pid 표가 아닌 창」을 읽기 시작할 자리다(scanConvWindows 의 next - 끝 보고 고루틴 하나만 쓴다).
+	convScanFrom int
 
 	wakePut, wakeFetch, wakeUnacked chan struct{}
 

@@ -91,10 +91,11 @@ func (s *serverAgent) reportGoneWindows(ctx context.Context) {
 	if s.gone == nil {
 		s.gone = map[string]*goneWindow{}
 	}
-	sc := scanConvWindows(s.r.root, machine, &hostProbe{cur: cur, idRead: true}, func(name string, _ time.Time) bool {
+	sc := scanConvWindows(s.r.root, machine, &hostProbe{cur: cur, idRead: true}, func(name string, _ func() time.Time) bool {
 		g := s.gone[name]
 		return g == nil || !g.settled
-	}, convPruneMax)
+	}, convPruneMax, s.convScanFrom)
+	s.convScanFrom = sc.next
 	if sc.ok { // 폴더를 못 읽은 훑기는 「파일이 사라졌다」가 아니다 - 기억(유예 · 횟수 · settled)을 지우지 않는다
 		for name := range s.gone {
 			if !sc.present[name] {

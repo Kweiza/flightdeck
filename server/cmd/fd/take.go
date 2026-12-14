@@ -39,12 +39,13 @@ func (a *App) harnessWindow() window.Key {
 
 // takeProof 는 좌표 k 의 창을 넘겨받기에서 증명할 창 식별 · 증표와 그 증표 파일(방문 목록 - wcredFile.visitOf)이다. 호출을 시작할 때 한 번
 // 읽는다 - 방문 번호는 그때의 것이어야 같은 대화가 창을 떠났다 돌아온 뒤 도착한 늦은 요청을 서버가 가른다. 증표가 없으면 why 가 그
-// 까닭이다(요청하지 않는다). 증표를 고르는 규칙(이 창의 파일 · 이 서버 기준 URL 이 발급한 것)은 띄움의 증명과 같은 windowProofFile 하나다.
+// 까닭이다(요청하지 않는다). 증표를 고르는 규칙(이 창의 파일 · 이 서버 기준 URL 이 발급한 것)은 띄움의 증명과 같은 windowProofAt 하나이고,
+// 읽기만 하는 이 자리는 이 창 이름의 파일이 없을 때 옛 판 훅이 적은 옛 이름 파일로 물러난다(windowProofReadAt - 배포 때 열려 있던 창).
 func (a *App) takeProof(k window.Key) (win string, f wcredFile, why string) {
 	if !k.Valid() {
 		return "", wcredFile{}, "이 창(하네스 프로세스)을 못 가렸다"
 	}
-	if win, f = a.windowProofFile(k); f.Cred == "" {
+	if win, f = windowProofReadAt(agentRoot(a.env, homeDir(a.env)), k, a.credScope()); f.Cred == "" {
 		return "", wcredFile{}, "이 창의 증표 파일이 없다(옛 fd 로 띄운 창 · 못 읽은 파일 · 다른 서버가 발급한 증표)"
 	}
 	return win, f, ""

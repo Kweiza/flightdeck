@@ -6,7 +6,7 @@ package window
 // 이 부팅 · 이 이름공간」에서 적힌 창만 고른다(HostOf.Relation). 같은 까닭으로 창 좌표에는 pid 표(Space - 부팅 · 이름공간)를 넷째 축으로 싣는다
 // (Key.Space): 두 이름공간의 같은 pid · 같은 시작 틱이 한 창이 되지 않는다.
 //
-//   - ID: 부팅을 넘어 같은 호스트(HostIDOf). darwin 은 IOPlatformUUID(하드웨어 UUID - ioreg), linux 는 /etc/machine-id. 원값은 어디에도 적지
+//   - ID: 부팅을 넘어 같은 호스트(HostIDOf). darwin 은 IOPlatformUUID(하드웨어 UUID - ioreg), linux 는 machine-id(LinuxMachineIDPaths). 원값은 어디에도 적지
 //     않는다 - 응용 몫 접두를 둔 해시(HostIDHash)만 싣는다(같은 값끼리 견주는 데만 쓴다). 못 읽으면 빈 글이다(앞 부팅을 못 가를 뿐이다).
 //   - Boot: 이 부팅. darwin 은 kern.bootsessionuuid, linux 는 /proc/sys/kernel/random/boot_id. 필수다.
 //   - PidNS: pid 이름공간. linux 는 /proc/self/ns/pid 의 inode(컨테이너마다 다르다), darwin 은 빈 글(이름공간이 없다). linux 에서 필수다.
@@ -18,6 +18,7 @@ package window
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"regexp"
 	"strings"
 )
@@ -53,6 +54,33 @@ func HostIDHash(kind, raw string) string {
 	}
 	sum := sha256.Sum256([]byte("fd-host-id\x00" + kind + "\x00" + raw))
 	return kind + ":" + hex.EncodeToString(sum[:16])
+}
+
+// LinuxMachineIDPaths 는 linux 의 machine-id 자리다(앞 것부터): systemd 의 /etc/machine-id 와, 그것이 없는 배포(최소 컨테이너 · systemd 없는
+// 배포)에서 같은 값을 두는 D-Bus 자리. 뜻이 같은 값이라 같은 종류(linux-mid)로 해시한다 - 한쪽만 남아도 같은 ID 다.
+var LinuxMachineIDPaths = []string{"/etc/machine-id", "/var/lib/dbus/machine-id"}
+
+// MachineIDFrom 은 paths 가운데 처음 읽히고 비지 않은 machine-id 의 ID(HostIDHash("linux-mid", …))다. 다 없으면 빈 글이다.
+func MachineIDFrom(paths ...string) string {
+	for _, p := range paths {
+		if b, err := os.ReadFile(p); err == nil {
+			if id := HostIDHash("linux-mid", string(b)); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+// FileNameInSpace 는 창 파일 이름 name 의 넷째 조각(pid 표 - Key.FileName)이 space 인가다. 빈 space · 넷째 조각이 없는 이름(옛 판)은 거짓이다.
+// 끝난 창 훑기가 내용을 읽기 전에 이 pid 표의 창을 먼저 고르는 데 쓴다(이름은 실마리일 뿐 - 판정은 내용의 판별자다). 순수 함수다.
+func FileNameInSpace(name, space string) bool {
+	base, ok := strings.CutSuffix(name, ".json")
+	if !ok || space == "" {
+		return false
+	}
+	parts := strings.Split(base, "-")
+	return len(parts) == 4 && parts[3] == scrub(space)
 }
 
 // ioPlatformUUID 는 ioreg 출력의 IOPlatformUUID 줄이다.

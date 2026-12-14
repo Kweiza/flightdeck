@@ -35,6 +35,10 @@ type EndReport struct {
 // EndResult 는 끝 보고를 적은 결과다. Marked 는 끝 표지를 새로 적었다, Duplicate 는 같은 (기계, 방문, 갈래) 표지가 이미 있었다, Stale 은 그
 // 방문이 그 대화의 최신 방문이 아니다(같은 대화가 다시 열린 뒤 도착한 앞 방문의 보고 - 표지는 그 앞 방문에 붙고 사건에 stale 이 붙는다.
 // Marked · Duplicate 와 함께 온다), NoVisit 은 방문 번호 없이 와 계측만 남겼다.
+//
+// ★ 계약: 오류 없이 끝난 ReportEnd 의 결과는 Marked · Duplicate · NoVisit 가운데 하나가 늘 참이다(Stale 홀로는 없다). 클라이언트는 이 셋으로
+// 「원장이 받았다」를 읽고 그때만 창 파일을 지운다(cmd/fd convEndResultOf) - 새 성공 갈래도 셋 가운데 하나를 싣는다
+// (TestReportEndSuccessAlwaysSaysWhichWay 가 소스의 모든 return 으로 잰다).
 type EndResult struct {
 	Marked, Duplicate, Stale, NoVisit bool
 }

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -64,13 +66,32 @@ func CacheScope(serverURL, token string) string {
 // Cache 는 상태 디렉토리 아래의 캐시 하나다. 칸은 범위(CacheScope)마다 하위 폴더에 있고, 읽고 쓰기는 늘 범위 하나를 거친다(For).
 //
 // ★ 옛 판은 범위 없이 이 폴더 바로 아래에 `<키>.json` 을 썼다. 새 판은 그 자리를 **읽지 않고**(범위를 모르는 본문이다), 이 프로세스의 첫
-// Put 에서 지운다(pruneLegacy). 옛 판 바이너리가 아직 떠 있으면 다시 쓸 수 있는데, 새 판은 그 파일을 끝내 안 읽고 다음 프로세스가 또 지운다.
+// Put 에서 지운다(tidy). 옛 판 바이너리가 아직 떠 있으면 다시 쓸 수 있는데, 새 판은 그 파일을 끝내 안 읽고 다음 프로세스가 또 지운다.
+// ★ 범위 폴더는 자격증명(서버 · 주체)마다 생겨 토큰 · 계정 · 서버 항목을 바꿀 때마다 늘고, 앞 주체에게만 허용된 본문을 담는다. 그래서 같은
+// 첫 Put 이 지금 범위가 아닌 범위 폴더 가운데 cacheScopeIdle 넘게 안 쓰인 것(폴더 수정 시각 - 칸을 바꿀 때마다 rename 이 고친다)을 지운다.
 type Cache struct {
-	dir    string
-	legacy sync.Once
+	dir  string
+	tidy sync.Once
+	log  *slog.Logger
 }
 
+const (
+	// cacheScopeIdle 은 지금 범위가 아닌 범위 폴더를 지우는 나이다(마지막 칸 교체부터).
+	cacheScopeIdle = 30 * 24 * time.Hour
+	// cacheTmpAge 는 쓰다 죽은 임시 파일(.tmp - 옛 판 자리 · 범위 폴더)을 지우는 나이다. 쓰는 중인 파일과 겹치지 않게 넉넉히 둔다.
+	cacheTmpAge = 24 * time.Hour
+)
+
+// cacheScopeName 은 범위 폴더 이름의 꼴이다(CacheScope - 16진 32자). 이 꼴이 아닌 폴더는 정리하지 않는다.
+var cacheScopeName = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 func newCache(sd StateDir) *Cache { return &Cache{dir: sd.sub("cache")} }
+
+// withLogger 는 정리 실패를 남길 로거를 단 이 캐시다(없으면 남기지 않는다).
+func (c *Cache) withLogger(log *slog.Logger) *Cache {
+	c.log = log
+	return c
+}
 
 // For 는 자격증명 하나의 캐시 칸이다.
 func (c *Cache) For(serverURL, token string) ScopedCache {
@@ -85,31 +106,70 @@ type ScopedCache struct {
 
 func (s ScopedCache) dir() string { return filepath.Join(s.c.dir, s.scope) }
 
-// pruneLegacy 는 범위 없이 쌓인 옛 판 캐시 칸(캐시 폴더 바로 아래의 .json 파일)을 지운다. 프로세스(Cache)마다 한 번이다. 실패는 사유를
-// 돌려준다 - 지우지 못해도 그 파일은 안 읽히므로 이 요청의 실패가 아니다. 임시 파일(.tmp)은 안 건드린다 - 옛 판이 지금 쓰는 중일 수 있다.
-func (c *Cache) pruneLegacy() (err error) {
-	c.legacy.Do(func() {
-		ents, rerr := os.ReadDir(c.dir)
-		if rerr != nil {
-			if !errors.Is(rerr, os.ErrNotExist) {
-				err = fmt.Errorf("옛 캐시 정리 실패: %w", rerr)
-			}
-			return
-		}
-		for _, de := range ents {
-			if !de.Type().IsRegular() || !strings.HasSuffix(de.Name(), ".json") {
-				continue
-			}
-			if rerr := os.Remove(filepath.Join(c.dir, de.Name())); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && err == nil {
-				err = fmt.Errorf("옛 캐시 정리 실패(%s): %w", de.Name(), rerr)
+// tidyOnce 는 캐시 폴더 정리를 프로세스(Cache)마다 한 번 한다(tidyAt - 지금 범위 keep). 실패는 Put 의 결과가 아니라 따로 로그(Warn)다 - 지우지
+// 못한 옛 칸 · 다른 범위 폴더는 안 읽히므로 이번 보관의 실패가 아니다.
+func (c *Cache) tidyOnce(keep string) {
+	c.tidy.Do(func() {
+		for _, err := range c.tidyAt(keep, time.Now()) {
+			if c.log != nil {
+				c.log.Warn("옛 캐시 정리 실패", "error", err.Error())
 			}
 		}
 	})
-	return err
+}
+
+// tidyAt 은 캐시 폴더를 시각 now 기준으로 정리하고 실패를 모두 낸다:
+//   - 옛 판 칸(폴더 바로 아래의 .json - 범위를 모르는 본문)은 지운다.
+//   - 쓰다 죽은 임시 파일(.tmp - 폴더 바로 아래와 범위 폴더 안)은 cacheTmpAge 넘은 것만 지운다(그보다 젊으면 지금 쓰는 중일 수 있다).
+//   - 지금 범위 keep 이 아닌 범위 폴더는 cacheScopeIdle 넘게 안 쓰였으면 통째로 지운다. 범위 꼴이 아닌 폴더 · 심볼릭 링크는 안 건드린다.
+func (c *Cache) tidyAt(keep string, now time.Time) (errs []error) {
+	ents, err := os.ReadDir(c.dir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+		return errs
+	}
+	remove := func(p string, all bool) {
+		rm := os.Remove
+		if all {
+			rm = os.RemoveAll
+		}
+		if err := rm(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("%s: %w", filepath.Base(p), err))
+		}
+	}
+	old := func(p string, age time.Duration) bool {
+		fi, err := os.Lstat(p)
+		return err == nil && now.Sub(fi.ModTime()) > age
+	}
+	staleTemps := func(dir string, ents []os.DirEntry) {
+		for _, de := range ents {
+			if p := filepath.Join(dir, de.Name()); de.Type().IsRegular() && strings.HasSuffix(de.Name(), ".tmp") && old(p, cacheTmpAge) {
+				remove(p, false)
+			}
+		}
+	}
+	for _, de := range ents {
+		p := filepath.Join(c.dir, de.Name())
+		switch {
+		case de.Type().IsRegular() && strings.HasSuffix(de.Name(), ".json"):
+			remove(p, false)
+		case de.IsDir() && cacheScopeName.MatchString(de.Name()) && de.Name() != keep && old(p, cacheScopeIdle):
+			remove(p, true)
+		case de.IsDir() && cacheScopeName.MatchString(de.Name()):
+			if sub, err := os.ReadDir(p); err == nil {
+				staleTemps(p, sub)
+			}
+		}
+	}
+	staleTemps(c.dir, ents)
+	return errs
 }
 
 // Put 은 성공 응답을 보관한다. 실패해도 상위 동작을 죽이지 않고 사유를 돌려준다 —
-// 캐시 쓰기 실패는 지금 이 요청의 실패가 아니다. 다만 **삼키지도 않는다.**
+// 캐시 쓰기 실패는 지금 이 요청의 실패가 아니다. 다만 **삼키지도 않는다.** 돌려주는 것은 이 칸의 보관 결과뿐이다 - 캐시 폴더 정리(tidyOnce)의
+// 실패는 따로 로그에 남는다.
 //
 // ★ 임시 파일 이름은 **호출마다 다르다**(tmpPath). 고정 이름이던 시절에는 같은 path 로
 // 둘이 동시에 들어오면 같은 tmp 파일을 O_TRUNC 로 열고 각자 offset 0 부터 써서,
@@ -117,7 +177,7 @@ func (c *Cache) pruneLegacy() (err error) {
 // 달라도 JSON 이 깨진다. rename 이 막아 주는 것은 부분 기록이지 동시 기록이 아니다 —
 // 원자여야 했던 것은 rename 한 단계가 아니라 "임시 파일에 쓰고 옮긴다"는 두 단계다.
 func (s ScopedCache) Put(path string, body []byte, at time.Time) error {
-	perr := s.c.pruneLegacy()
+	s.c.tidyOnce(s.scope)
 	if err := os.MkdirAll(s.dir(), 0o755); err != nil {
 		return fmt.Errorf("캐시 디렉토리 생성 실패: %w", err)
 	}
@@ -137,7 +197,7 @@ func (s ScopedCache) Put(path string, body []byte, at time.Time) error {
 		os.Remove(tmp) // 이름이 유일해졌으니 실패한 tmp 를 다음 Put 이 안 덮는다
 		return fmt.Errorf("캐시 교체 실패: %w", err)
 	}
-	return perr
+	return nil
 }
 
 // tmpPath 는 이번 Put 만 쓰는 임시 파일 자리다. **호출마다 달라야 한다.**

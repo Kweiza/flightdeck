@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"runtime"
 	"slices"
@@ -32,8 +33,10 @@ const (
 	// convPruneMax 는 끝난 창 훑기 한 번(SessionStart 의 가지치기 · fd agent 의 끝 보고)이 읽어 재는 이 기계 창 수의 상한이다(넘는 것은 다음
 	// 훑기가 잰다 - 남의 기계 파일 · 훑는 쪽이 고르지 않은 창 · 남의 호스트 창은 세지 않는다, scanConvWindows).
 	convPruneMax = 256
-	// convScanReadMax 는 끝난 창 훑기 한 번이 읽는 창 수의 바깥 상한이다(남의 호스트 창까지 센다 - 그것이 쌓여도 훑기 한 번의 비용을 묶는다).
+	// convScanReadMax 는 끝난 창 훑기 한 번이 내용을 읽는 창 수의 바깥 상한이다(남의 호스트 창까지 센다 - 그것이 쌓여도 훑기 한 번의 비용을
+	// 묶는다). convScanLookMax 는 want 에 묻는(나이를 재는) 창 수의 상한이다 - 받지 않는 창(젊은 창 · 정리한 창)이 쌓여도 묶는다.
 	convScanReadMax = 4096
+	convScanLookMax = 2 * convScanReadMax
 	// convElsewhereOld 는 남의 호스트 창 파일을 「오래됐다」로 로그에 가르는 나이다. 지우지는 않는다: 산 창이 이 나이 안에 그 파일을 다시
 	// 쓴다는 보장이 없다(비콘은 값이 같으면 안 쓰고, 증표 파일은 새 방문에만 쓴다) - 나이로는 남의 산 창과 끝난 창을 못 가른다.
 	convElsewhereOld = 90 * 24 * time.Hour
@@ -95,16 +98,21 @@ func (a *App) touchConvBeacon(cc string) (k window.Key, prev window.ConvBeacon, 
 	}
 	defer d.close()
 	name := k.FileName()
-	if raw, err := d.read(name, convFileMax); err == nil && json.Unmarshal(raw, &prev) == nil {
+	raw, rerr := d.read(name, convFileMax)
+	if rerr == nil && json.Unmarshal(raw, &prev) == nil {
 		found = true
 	}
-	// 이 이름의 파일이 이 창의 것이 아니면(내용의 좌표 · 판별자가 다르다 - 손상 · 남의 것) 덮어쓰지 않는다.
+	// 이 이름의 파일이 이 창의 것이 아니면 남의 것(판별자의 pid 표가 다름 · 새 판의 꼴 - foreignWindowFile)은 덮어쓰지 않고, 손상(꼴이 깨짐 ·
+	// 좌표만 안 맞음)은 새로 짓는다. 있는데 못 읽은 파일(일시 오류일 수 있다)은 건드리지 않는다.
 	var mine window.Host
-	if found {
-		if prev.Key() != k {
-			a.log.Debug("이 창 좌표의 대화 비콘이 이 창의 것이 아니다 - 덮어쓰지 않는다", "reason", "not_this_window")
-			return k, prev, found
-		}
+	switch {
+	case rerr != nil && !errors.Is(rerr, os.ErrNotExist):
+		a.log.Debug("이 창 좌표의 대화 비콘을 못 읽었다 - 덮어쓰지 않는다", "reason", "read_failed")
+		return k, prev, found
+	case rerr == nil && foreignWindowFile(raw, window.ConvBeaconV, k):
+		a.log.Debug("이 창 좌표의 대화 비콘이 이 창의 것이 아니다 - 덮어쓰지 않는다", "reason", "not_this_window")
+		return k, prev, found
+	case found && prev.Key() == k:
 		mine = prev.Host
 	}
 	// 판별자는 처음 쓸 때 정하고 바꾸지 않는다(앞 비콘의 것 - 같은 좌표 = 같은 pid 표). 지을 판별자가 이 좌표의 pid 표가 아니면 쓰지 않는다.
@@ -117,6 +125,7 @@ func (a *App) touchConvBeacon(cc string) (k window.Key, prev window.ConvBeacon, 
 	if found && prev == next {
 		return k, prev, found
 	}
+	next.Host = a.withHostID(next.Host)
 	buf, err := json.Marshal(next)
 	if err == nil {
 		err = d.writeAtomic(name, buf)
@@ -241,8 +250,9 @@ func (a *App) pruneConvBeacons() {
 	}
 	root, now := agentRoot(a.env, homeDir(a.env)), time.Now()
 	boot, _ := convBootOf()
-	sc := scanConvWindows(root, a.machine, &hostProbe{cur: boot, id: a.hostID}, func(_ string, newest time.Time) bool { return now.Sub(newest) > convRetireAge },
-		convPruneMax)
+	// 기억이 없는 프로세스라 시작 자리는 무작위다 - 지금 pid 표가 아닌 창이 읽기 상한보다 많아도 띄움을 거듭하면 모두 읽힌다.
+	sc := scanConvWindows(root, a.machine, &hostProbe{cur: boot, id: a.hostID},
+		func(_ string, newest func() time.Time) bool { return now.Sub(newest()) > convRetireAge }, convPruneMax, rand.Int())
 	for _, w := range sc.ended {
 		retireConvWindowAt(root, w.Key, a.log)
 	}
@@ -273,6 +283,8 @@ type convScan struct {
 	present map[string]bool
 	// ok 가 거짓이면 폴더 목록을 못 읽었다 - 아무 창도 내지 않고, present 가 비었다고 「파일이 사라졌다」로 읽으면 안 된다.
 	ok bool
+	// next 는 다음 훑기가 「지금 pid 표가 아닌 창」을 읽기 시작할 자리다(scanConvWindows 의 start - 돌려 가며 읽기).
+	next int
 }
 
 // elsewhereOld 는 남의 호스트 창 가운데 convElsewhereOld 보다 오래된 것의 수다(로그 몫).
@@ -303,7 +315,7 @@ func (p *hostProbe) relation(h window.Host) window.HostRelation {
 }
 
 // scanConvWindows 는 상태 폴더 root 에서 기계 machine 의 창 파일(convWindowDirs - 같은 창은 폴더마다 같은 이름)을 훑는 쪽의 호스트
-// 판별자 probe(부팅 판별자를 못 읽었으면 영값)로 훑는다. want(이름, 그 창 파일들 가운데 가장 새 수정 시각)가 받은 창을 이름 순으로 읽어
+// 판별자 probe(부팅 판별자를 못 읽었으면 영값)로 훑는다. want(이름, 그 창 파일들 가운데 가장 새 수정 시각을 재는 함수)가 받은 창을 읽어
 // 끝난 창(ended)과 남의 호스트 창(elsewhere)으로 가른다. 내용의 좌표가 그 이름 · 이 기계와 다르거나 못 읽은 파일은 끝난 창으로 치지 않는다.
 // 나이를 못 잰 파일은 지금 쓴 것으로 친다(오래됐다고 지우지 않는다). 남의 기계 파일은 이름 머리로 거르고 상한에 세지 않는다.
 //
@@ -314,11 +326,17 @@ func (p *hostProbe) relation(h window.Host) window.HostRelation {
 //     상태 폴더를 함께 쓰는 남의 산 창을 이 pid 표로 재면 끝났다고 보기 때문이다. 그 파일은 그 호스트의 훑기가 맡는다.
 //   - 판별자 없음(HostUnmarked - 옛 판 훅): pid 표로 잰다. 부르는 쪽이 정한다 - fd agent 는 보고하지 않고(어느 호스트의 창인지 증명이
 //     없다), 가지치기는 convRetireAge 를 넘은 것만 걷는다(옛 판의 가지치기와 같은 판정 - 그 파일이 영영 남지 않게 하는 상한).
-//   - 한 창의 파일 둘이 다른 관계를 말하면 Elsewhere > ThisBoot > PastBoot > Unmarked 순으로 조심스러운 쪽을 따른다(cautiousRelation).
+//   - 한 창의 두 파일은 같은 pid 표(이름의 넷째 조각)라 부팅 · 이름공간이 같다. ID 는 한쪽에만 있을 수 있어(처음 쓸 때 못 읽고 뒤 쓰기에서
+//     채움 - withHostID) 빈 ID 를 다른 파일의 ID 로 채운 뒤 잰다. 그래도 둘이 다른 관계를 말하면(ID 가 서로 다름) Elsewhere > ThisBoot >
+//     PastBoot > Unmarked 순으로 조심스러운 쪽을 따른다(cautiousRelation).
 //
-// ★ 상한 max 는 want 가 받고 남의 호스트 창이 아닌 것만 센다. 가지치기에서 아직 젊은 끝난 창(agent 몫), agent 가 이미 정리한 창, 남의 호스트
-// 창이 이름 순 앞자리를 채워 뒤의 창을 영영 못 보는 일이 없다. 읽기는 convScanReadMax 가 따로 묶는다(남의 호스트 창이 쌓여도).
-func scanConvWindows(root, machine string, probe *hostProbe, want func(name string, newest time.Time) bool, max int) convScan {
+// ★ 읽는 차례: 이름의 넷째 조각이 지금 pid 표인 창(이 부팅 · 이 이름공간 - ID 없이도 잰다)을 이름 순으로 먼저, 나머지(다른 pid 표 · 옛 판
+// 이름)는 start 자리부터 돌려 가며 읽는다. 다음 훑기의 시작 자리가 next 다 - 부르는 쪽이 기억하거나(agent) 기억 없이 무작위로 준다(가지치기).
+// 그래서 남의 것 창이 아무리 쌓여도 이 부팅의 끝난 창은 굶지 않고, 나머지도 언젠가 모두 읽힌다.
+// ★ 상한: max 는 want 가 받고 남의 호스트 창이 아닌 것만 센다(가지치기에서 아직 젊은 끝난 창, agent 가 이미 정리한 창, 남의 호스트 창이
+// 자리를 채워 뒤의 창을 영영 못 보는 일이 없다). 내용 읽기는 convScanReadMax, want 에 묻기(나이 재기 - 파일마다 stat)는 convScanLookMax 가
+// 따로 묶는다 - 훑기 한 번의 비용이 파일 수와 상관없이 묶인다. 목록 읽기(이름)만 파일 수에 비례한다.
+func scanConvWindows(root, machine string, probe *hostProbe, want func(name string, newest func() time.Time) bool, max, start int) convScan {
 	sc := convScan{present: map[string]bool{}}
 	if strings.TrimSpace(machine) == "" {
 		return sc
@@ -334,7 +352,6 @@ func scanConvWindows(root, machine string, probe *hostProbe, want func(name stri
 			o.d.close()
 		}
 	}()
-	newest := map[string]time.Time{}
 	for _, src := range convWindowDirs {
 		d, err := openPrivDirExisting(root, src.name)
 		if errors.Is(err, os.ErrNotExist) {
@@ -349,36 +366,70 @@ func scanConvWindows(root, machine string, probe *hostProbe, want func(name stri
 			return convScan{present: map[string]bool{}}
 		}
 		for _, name := range names {
-			if !strings.HasSuffix(name, ".json") || !strings.HasPrefix(name, mine) {
-				continue
-			}
-			sc.present[name] = true
-			at := time.Now()
-			if fi, err := d.stat(name); err == nil {
-				at = fi.ModTime()
-			}
-			if at.After(newest[name]) {
-				newest[name] = at
+			if strings.HasSuffix(name, ".json") && strings.HasPrefix(name, mine) {
+				sc.present[name] = true
 			}
 		}
 	}
 	sc.ok = true
-	names := make([]string, 0, len(sc.present))
-	for name := range sc.present {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	counted, reads := 0, 0
-	for _, name := range names {
-		if !want(name, newest[name]) {
-			continue
+	newestOf := func(name string) time.Time {
+		var newest time.Time
+		for _, o := range dirs {
+			at := time.Now()
+			if fi, err := o.d.stat(name); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err == nil {
+				at = fi.ModTime()
+			}
+			if at.After(newest) {
+				newest = at
+			}
 		}
-		if counted >= max || reads >= convScanReadMax {
-			break
+		return newest
+	}
+	space := probe.cur.Space()
+	var own, rest []string
+	for name := range sc.present {
+		if window.FileNameInSpace(name, space) {
+			own = append(own, name)
+		} else {
+			rest = append(rest, name)
+		}
+	}
+	slices.Sort(own)
+	slices.Sort(rest)
+	from := 0
+	if len(rest) > 0 {
+		from = ((start % len(rest)) + len(rest)) % len(rest)
+	}
+	sc.next = from
+	counted, reads, looks := 0, 0, 0
+	for i := range len(own) + len(rest) {
+		var name string
+		if i < len(own) {
+			name = own[i]
+		} else {
+			j := i - len(own)
+			name = rest[(from+j)%len(rest)]
+			sc.next = (from + j) % len(rest)
+		}
+		if counted >= max || reads >= convScanReadMax || looks >= convScanLookMax {
+			return sc
+		}
+		looks++
+		var newest time.Time
+		newestFn := func() time.Time {
+			if newest.IsZero() {
+				newest = newestOf(name)
+			}
+			return newest
+		}
+		if !want(name, newestFn) {
+			continue
 		}
 		reads++
 		var k window.Key
-		rel, read := window.HostUnmarked, false
+		var hosts []window.Host
 		for _, o := range dirs {
 			raw, err := o.d.read(name, convFileMax)
 			if err != nil {
@@ -388,19 +439,46 @@ func scanConvWindows(root, machine string, probe *hostProbe, want func(name stri
 			if !ok || fk.MachineID != machine || fk.FileName() != name {
 				continue
 			}
-			k, read = fk, true
+			k = fk
+			hosts = append(hosts, h)
+		}
+		rel := window.HostUnmarked
+		for _, h := range sharedHostID(hosts) {
 			rel = cautiousRelation(rel, probe.relation(h))
 		}
-		if read && rel == window.HostElsewhere {
-			sc.elsewhere = append(sc.elsewhere, elsewhereWindow{Name: name, Newest: newest[name]})
+		if len(hosts) > 0 && rel == window.HostElsewhere {
+			sc.elsewhere = append(sc.elsewhere, elsewhereWindow{Name: name, Newest: newestFn()})
 			continue
 		}
 		counted++
-		if read && (rel == window.HostPastBoot || convWindowDead(k)) {
+		if len(hosts) > 0 && (rel == window.HostPastBoot || convWindowDead(k)) {
 			sc.ended = append(sc.ended, endedWindow{Key: k, Rel: rel})
 		}
 	}
+	sc.next = from // 끝까지 읽었다 - 다음 훑기도 같은 자리부터
 	return sc
+}
+
+// sharedHostID 는 한 창의 파일들이 적은 판별자 hosts 에서 빈 ID 를 다른 파일의 ID 로 채운 것이다(한 창의 판별자는 하나 - 같은 pid 표이고 ID
+// 는 뒤 쓰기에서 채워질 수 있다, withHostID). 서로 다른 ID 가 둘 이상이면 그대로 둔다(조심스러운 쪽 - cautiousRelation 이 가른다). 순수 함수다.
+func sharedHostID(hosts []window.Host) []window.Host {
+	id := ""
+	for _, h := range hosts {
+		switch {
+		case h.ID == "":
+		case id == "":
+			id = h.ID
+		case id != h.ID:
+			return hosts
+		}
+	}
+	out := slices.Clone(hosts)
+	for i := range out {
+		if out[i].ID == "" && out[i].Marked() {
+			out[i].ID = id
+		}
+	}
+	return out
 }
 
 // cautiousRelation 은 한 창의 두 파일이 말한 관계 a · b 가운데 조심스러운 쪽이다(Elsewhere > ThisBoot > PastBoot > Unmarked - 재지 않음 >
@@ -461,8 +539,19 @@ func (a *App) hostID() string {
 	return a.hostIDVal
 }
 
+// withHostID 는 창 파일에 적을 판별자 h 의 ID 가 비었으면 이 프로세스의 ID(hostID)로 채운 것이다. 판별자의 부팅 · 이름공간은 처음 쓸 때
+// 굳지만 ID 는 좌표(pid 표)의 재료가 아니라 채워도 좌표가 그대로다 - 첫 쓰기에서 ID 를 못 읽은 창(로그인 직후 부하로 ioreg 가 늦음 ·
+// machine-id 가 늦게 생김)이 재부팅 뒤 「ID 모름 = 남의 것」으로 영영 남지 않게, 그 파일을 어차피 다시 쓸 때 채운다(쓰기가 없는 훅은 ID 를
+// 다시 읽지 않는다 - 비용이 늘지 않는다). 이미 있는 ID 는 바꾸지 않는다.
+func (a *App) withHostID(h window.Host) window.Host {
+	if h.Marked() && strings.TrimSpace(h.ID) == "" {
+		h.ID = a.hostID()
+	}
+	return h
+}
+
 // windowHostFor 는 좌표 k 의 창 파일에 적을 호스트 판별자다. 그 창의 앞 파일 판별자 prev 의 pid 표가 k 의 것이면 그것 그대로다(판별자는
-// 처음 쓸 때 정하고 바꾸지 않는다 - 그래서 ID 는 창마다 한 번 읽는다). 아니면 지금 부팅 판별자 + ID(hostID)이고, 그 pid 표가 k 의 것이
+// 처음 쓸 때 정하고 바꾸지 않는다 - 그래서 ID 는 창마다 한 번 읽고, 빈 ID 는 쓸 때 withHostID 가 채운다). 아니면 지금 부팅 판별자 + ID(hostID)이고, 그 pid 표가 k 의 것이
 // 아니면(부팅 판별자를 못 읽음) 영값이다 - 부르는 쪽은 쓰지 않는다. 판별자를 못 읽은 일시 실패에 앞 값을 이어 쓰지 않는다.
 func (a *App) windowHostFor(k window.Key, prev window.Host) window.Host {
 	if k.Space == "" {

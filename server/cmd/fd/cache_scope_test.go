@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -123,5 +125,97 @@ func TestLegacyFlatCacheIsNeverReadAndIsPruned(t *testing.T) {
 	}
 	if _, err := s.Get(path); err == nil {
 		t.Fatal("다시 쓰인 옛 판 칸을 읽었다")
+	}
+}
+
+// 캐시 폴더 정리(프로세스마다 첫 Put 한 번): 지금 범위가 아닌 범위 폴더는 30일 넘게 안 쓰였을 때만 지우고(지금 범위 · 젊은 범위 · 범위 꼴이
+// 아닌 폴더는 둔다), 쓰다 죽은 임시 파일(옛 판 자리 · 범위 폴더 안)은 하루 넘은 것만 지운다.
+func TestCacheTidiesIdleScopesAndStaleTemps(t *testing.T) {
+	root := t.TempDir()
+	c := &Cache{dir: root}
+	s := c.For("http://127.0.0.1:1", "fdd_x")
+	now := time.Now()
+	mk := func(p string, dir bool, age time.Duration) string {
+		t.Helper()
+		if dir {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(p, "a.json"), []byte(`{}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(p, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	idle := mk(filepath.Join(root, strings.Repeat("a", 32)), true, cacheScopeIdle+time.Hour)
+	young := mk(filepath.Join(root, strings.Repeat("b", 32)), true, cacheScopeIdle-time.Hour)
+	odd := mk(filepath.Join(root, "not-a-scope"), true, cacheScopeIdle+time.Hour)
+	mine := mk(s.dir(), true, cacheScopeIdle+time.Hour)
+	oldTmp := mk(filepath.Join(root, "x.json.abc.tmp"), false, cacheTmpAge+time.Hour)
+	newTmp := mk(filepath.Join(root, "y.json.abc.tmp"), false, cacheTmpAge-time.Hour)
+	oldTmpIn := mk(filepath.Join(young, "z.json.abc.tmp"), false, cacheTmpAge+time.Hour)
+	newTmpIn := mk(filepath.Join(young, "w.json.abc.tmp"), false, time.Minute)
+	if err := os.Chtimes(young, now.Add(-time.Hour), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put("/p", []byte(`{}`), now); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		p    string
+		keep bool
+	}{
+		{"오래 안 쓴 다른 범위", idle, false},
+		{"젊은 다른 범위", young, true},
+		{"범위 꼴이 아닌 폴더", odd, true},
+		{"지금 범위(오래됨)의 칸", filepath.Join(mine, "a.json"), true},
+		{"오래된 옛 자리 임시 파일", oldTmp, false},
+		{"젊은 옛 자리 임시 파일", newTmp, true},
+		{"범위 폴더 안 오래된 임시 파일", oldTmpIn, false},
+		{"범위 폴더 안 젊은 임시 파일", newTmpIn, true},
+	} {
+		if _, err := os.Lstat(c.p); (err == nil) != c.keep {
+			t.Errorf("%s: 남음 %v, want %v", c.name, err == nil, c.keep)
+		}
+	}
+}
+
+// 정리 실패는 Put 의 실패가 아니다 - 이번 칸을 보관했으면 Put 은 성공이고, 정리 실패는 따로 로그 한 줄이다.
+func TestCacheTidyFailureIsNotAPutFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 는 권한으로 지우기를 못 막는다")
+	}
+	root := t.TempDir()
+	var logs bytes.Buffer
+	c := (&Cache{dir: root}).withLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	s := c.For("http://127.0.0.1:1", "fdd_x")
+	if err := os.MkdirAll(s.dir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(root, CacheKey("/old"))
+	if err := os.WriteFile(legacy, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0o755) })
+	if err := s.Put("/p", []byte(`{}`), time.Now()); err != nil {
+		t.Fatalf("정리 실패를 Put 의 실패로 냈다: %v", err)
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		t.Fatalf("전제: 옛 칸 지우기가 실패해야 한다: %v", err)
+	}
+	if _, err := s.Get("/p"); err != nil {
+		t.Fatalf("보관하지 못했다: %v", err)
+	}
+	if !strings.Contains(logs.String(), "옛 캐시 정리 실패") {
+		t.Fatalf("정리 실패 로그가 없다: %s", logs.String())
 	}
 }

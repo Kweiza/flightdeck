@@ -669,14 +669,12 @@ func (s *idemStore) ledgerVerdict(ctx context.Context, key, fingerprint string, 
 		return nil, pm, err
 	case pe != nil && route.txLedger:
 		return nil, nil, nil
-	case pe != nil && !KeepIdemResponse(route.rule, pe.status, RecordedErrorCode(pe.body)):
-		// 지금 판정이 남기지 않을 응답이다 - 그 판정이 생기기 전의 판(섞인 판 · 배포 전)이 남긴 기록이다(예: 남의 선점 거절 409). 재생하지
-		// 않고 새로 처리한다. 같은 지문이라 새 응답이 남으면 그 기록을 갈아 끼운다(store.PutIdemRecord). 두 층(메모리 · 영속)의 저장 판정이
-		// 이 한 함수다.
-		return nil, nil, nil
-	case pe != nil:
+	case pe != nil && KeepIdemResponse(route.rule, pe.status, RecordedErrorCode(pe.body)):
 		return pe, pm, nil
 	}
+	// 여기부터는 「기록 없음」 한 경로다. 지금 판정이 남기지 않을 응답의 기록(그 판정이 생기기 전의 판 - 섞인 판 · 배포 전, 예: 남의 선점
+	// 거절 409)도 재생하지 않고 이 경로로 떨어져 새로 처리한다 - 다른 이름 공간 · 개정 원장의 충돌 확인을 건너뛰지 않는다. 같은 지문이라 새
+	// 응답이 남으면 그 기록을 갈아 끼운다(store.PutIdemRecord). 두 층(메모리 · 영속)의 저장 판정이 KeepIdemResponse 한 함수다.
 	// 보드 이름 공간 - 그 라우트(회수 셋 · 부모 묶기) 자신은 서비스가 그 이름 공간에서 재생 · 충돌을 잰다. 다른 라우트는 기록이 있으면(지문과
 	// 무관하게) 충돌이다.
 	if !route.boardNS {

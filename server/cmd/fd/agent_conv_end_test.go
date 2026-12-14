@@ -688,6 +688,9 @@ func TestAgentJudgesTheWindowsHost(t *testing.T) {
 		{"앞 부팅인데 지금 ID 를 모름", pastBoot, pastBoot, window.Host{Boot: "boot-1", PidNS: "ns-1"}, nil, true, false},
 		{"같은 이름 · 비콘만 다른 ID 의 앞 부팅", pastBootOtherID, pastBoot, hostA, nil, false, false},
 		{"같은 이름 · 증표만 다른 ID 의 앞 부팅", pastBoot, pastBootOtherID, hostA, nil, false, false},
+		// 한 창의 판별자는 하나다 - ID 를 한 파일만 채웠어도(뒤 쓰기의 채움) 그 ID 로 앞 부팅을 가린다.
+		{"앞 부팅 · 증표만 ID 없음", pastBoot, window.Host{Boot: "boot-0", PidNS: "ns-1"}, hostA, nil, false, true},
+		{"앞 부팅 · 비콘만 ID 없음", window.Host{Boot: "boot-0", PidNS: "ns-1"}, pastBoot, hostA, nil, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFakeEnd(t, http.StatusOK, `{"marked":true}`)

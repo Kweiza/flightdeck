@@ -308,7 +308,7 @@ func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir 
 		ep.Warn = joinWarn(ep.Warn, ep.Refuse)
 	}
 	c.Endpoint = ep // 출처를 들고 있는다 - fd doctor · fd setup 이 '왜 저 주소인가'를 찍는다
-	c.Cache, c.Outbox, c.Legacy = newCache(sd), ob, legacy
+	c.Cache, c.Outbox, c.Legacy = newCache(sd).withLogger(log), ob, legacy
 	return c
 }
 

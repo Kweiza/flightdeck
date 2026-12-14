@@ -23,8 +23,9 @@ import (
 //
 // ★ 증표 · 방문은 대화 비콘 파일에 칸을 더하지 않는다. 옛 판 훅이 그 파일을 다시 쓰면 모르는 칸이 사라진다 - 판정 재료는 옛 판이 안 쓰는
 //   별도 파일이다. 호스트 판별자(window.Host)만은 두 파일 모두에 싣는다: 그 pid 표(Host.Space)가 좌표의 넷째 축이라 파일 이름에 붙고, 옛 판
-//   fd 는 넷째 조각이 붙은 이름을 내용의 좌표와 안 맞는 파일로 보아 읽지도 다시 쓰지도 않는다. 판별자는 파일을 처음 쓸 때 정하고 그 뒤
-//   바꾸지 않는다(nextWcred) - 이름이 같은 파일의 판별자가 이 창과 다르면(손상 · 남의 것) 그 파일의 증표를 싣지도 덮어쓰지도 않는다.
+//   fd 는 넷째 조각이 붙은 이름을 내용의 좌표와 안 맞는 파일로 보아 읽지도 다시 쓰지도 않는다. 판별자의 부팅 · 이름공간은 파일을 처음 쓸 때
+//   정하고 그 뒤 바꾸지 않으며(nextWcred), 빈 ID 만 뒤 쓰기에서 채운다(withHostID - 좌표 그대로). 이름이 같은 파일의 판별자가 이 창과 다르면
+//   그 파일의 증표를 싣지 않고, 남의 것(foreignWindowFile)은 덮어쓰지 않으며 손상은 새로 짓는다.
 // ★ 쓰는 곳은 SessionStart 훅 하나이고 서버에서 **새로 받은** 응답으로만 쓴다(캐시 갈래는 안 쓴다). 응답 캐시에는 증표를 지운 뒤 넣는다
 //   (sessionCacheBody) - 원값은 이 파일 밖 어디에도(캐시 · 로그 · 오류 · 아웃박스 · 파일 이름) 남지 않는다.
 // ★ 읽는 것은 이 창 좌표의 파일 하나다. 내용의 좌표 · 창 식별이 이 창과 다르면(남의 창 · 손상) 안 읽은 것으로 본다. 증표는 발급한 서버
@@ -214,6 +215,31 @@ func windowProofAt(root string, k window.Key, scope string) (win string, f wcred
 	return win, f
 }
 
+// windowProofReadAt 은 창 파일을 **읽기만** 하는 증명(넘겨받기 · 일반 선점의 표시용 증명 - takeProof)의 몸이다: 좌표 k 의 이름 파일이 있으면
+// 그것뿐이고(windowProofAt), 없으면 넷째 조각 없는 옛 이름(옛 판 훅이 적은 파일)을 옛 식별로 읽는다 - 판별자 없는 파일일 때만이다.
+//
+// ★ 배포 때 열려 있던 창은 훅 · MCP 가 그 창이 뜬 판(옛 판)으로 돌고 Bash 의 fd 는 새 판이라, 새 판 CLI 가 찾는 넷째 조각 이름의 파일이 없다.
+// 옛 판 훅은 옛 이름 · 옛 식별(pid 표 없는 windowIDOf)로 서버의 창 행을 세웠으니 그 파일을 옛 식별로 실어야 그 창이 증명된다.
+// ★ 쓰는 쪽(훅의 세션 열기 · 종료 훅 · agent)은 물러서지 않는다 - 옛 이름 파일을 새 판이 쓰거나 지우는 길은 없다(지우기는 retireConvWindowAt
+// 한 자리, 가지치기 규칙 그대로). 같은 pid · 시작 시각의 다른 pid 이름공간 창이 옛 이름을 함께 쓰는 위험은 옛 판 파일에만 있고 옛 판에도
+// 있던 것이다 - 옛 판 창이 사라지고 30일 가지치기가 돌면 끝난다.
+// ★ 새 이름 파일이 있으면(못 읽어도) 옛 이름으로 물러나지 않는다 - 새 판 훅이 이 창을 맡은 뒤에는 그 파일만이 이 창의 증표다.
+func windowProofReadAt(root string, k window.Key, scope string) (win string, f wcredFile) {
+	if !k.Valid() || k.Space == "" {
+		return windowProofAt(root, k, scope)
+	}
+	if _, found, _ := readWcredIn(root, k); found {
+		return windowProofAt(root, k, scope)
+	}
+	old := k
+	old.Space = ""
+	// 옛 이름 파일은 판별자가 없어야 읽힌다(readWcredAt 의 좌표 대조 - 판별자가 있으면 그 pid 표가 좌표에 붙어 옛 좌표와 안 맞는다).
+	if ow, of := windowProofAt(root, old, scope); of.Cred != "" {
+		return ow, of
+	}
+	return windowIDOf(k), wcredFile{}
+}
+
 // visitOf 는 파일의 방문 목록에서 대화 cc 의 마지막 방문 순번이다(없으면 0). 순수 함수다. 목록은 그 증표 아래의 것뿐이다(증표가 바뀌면
 // nextWcred 가 비운다) - 번호는 그 증표와 함께만 뜻이 있다.
 func (f wcredFile) visitOf(cc string) int64 {
@@ -270,7 +296,9 @@ func nextWcred(prev wcredFile, ok bool, k window.Key, h window.Host, scope, cred
 }
 
 // keepWindowCred 는 서버에서 **새로 받은** 세션 열기 응답 res 의 증표 · 방문을 좌표 k 의 증표 파일에 적는다(대화 cc). 폴더 잠금 아래
-// 다시 읽고-고쳐-쓴다. 그 이름의 파일이 있는데 이 창의 것으로 안 읽히면(손상 · 판별자가 다름) 덮어쓰지 않는다. 실패는 로그(Debug)만이다 -
+// 다시 읽고-고쳐-쓴다. 그 이름의 파일이 있는데 이 창의 것으로 안 읽히면 남의 것(foreignWindowFile - 판별자의 pid 표가 다름 · 새 판의 꼴 · 못
+// 읽음)은 덮어쓰지 않고, 손상(꼴이 깨짐 · 좌표나 식별이 안 맞음)은 새로 짓는다 - 이름에 이 창의 pid 표가 든 파일은 같은 프로세스의 것이라 남의
+// 것일 수 없다. 적을 때 판별자의 ID 가 비었으면 채운다(withHostID - 좌표는 그대로). 실패는 로그(Debug)만이다 -
 // 세션을 막지 않는다(그 창은 다음 띄움에서 증명에 실패해 닫힌 쪽이 된다). 로그에는 증표를 싣지 않는다.
 func (a *App) keepWindowCred(k window.Key, scope, cc string, res service.SessionResult) {
 	if !k.Valid() || (res.WindowCred == "" && res.Visit == 0) {
@@ -285,8 +313,12 @@ func (a *App) keepWindowCred(k window.Key, scope, cc string, res service.Session
 	err = withDirLock(d, wcredLockBudget, func() error {
 		prev, found, ok := readWcredAt(d, k)
 		if found && !ok {
-			a.log.Debug("이 창 좌표의 증표 파일이 이 창의 것으로 안 읽힌다 - 덮어쓰지 않는다", "reason", "not_this_window")
-			return nil
+			raw, err := d.read(k.FileName(), wcredFileMax)
+			if err != nil || foreignWindowFile(raw, wcredV, k) {
+				a.log.Debug("이 창 좌표의 증표 파일이 이 창의 것으로 안 읽힌다 - 덮어쓰지 않는다", "reason", "not_this_window")
+				return nil
+			}
+			prev = wcredFile{} // 손상 - 새로 짓는다
 		}
 		h := prev.Host
 		if !ok {
@@ -296,6 +328,7 @@ func (a *App) keepWindowCred(k window.Key, scope, cc string, res service.Session
 		if !write {
 			return nil
 		}
+		next.Host = a.withHostID(next.Host)
 		buf, err := json.Marshal(next)
 		if err != nil {
 			return err
@@ -305,6 +338,22 @@ func (a *App) keepWindowCred(k window.Key, scope, cc string, res service.Session
 	if err != nil {
 		a.log.Debug("창 증표 파일을 못 적었다", "reason", "write_failed")
 	}
+}
+
+// foreignWindowFile 은 이 창 좌표 k 의 이름인데 이 창의 것으로 안 읽힌 창 파일 raw(판 curV 의 꼴)가 덮어쓰면 안 되는 남의 것인가다: 판별자가
+// 있고 그 pid 표가 k 의 것이 아니거나(다른 부팅 · 이름공간이 적었다), 판이 이 판보다 새것이다(새 판이 쓴 꼴 - 옛 판이 다시 쓰면 모르는 칸을
+// 잃는다). 꼴이 깨진 파일 · 판별자 없는 파일 · 좌표나 식별만 안 맞는 파일은 손상이다 - 이름에 이 창의 pid 표가 든 파일은 같은 부팅 · 같은
+// 이름공간 · 같은 pid · 같은 시작 시각, 곧 이 프로세스의 것이라 덮어써도 남의 것을 잃지 않는다. 대화 비콘 · 창 증표가 이 하나로 가른다.
+// 순수 함수다.
+func foreignWindowFile(raw []byte, curV int, k window.Key) bool {
+	var p struct {
+		V    int         `json:"v"`
+		Host window.Host `json:"host"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return false
+	}
+	return p.V > curV || (p.Host.Marked() && p.Host.Space() != k.Space)
 }
 
 // sessionCacheBody 는 세션 열기 응답 raw 에서 창 증표(window_cred)를 뺀 캐시 본문이다. 증표 칸이 없으면 raw 그대로다. 못 풀면 nil 이다

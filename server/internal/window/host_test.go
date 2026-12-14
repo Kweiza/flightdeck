@@ -3,6 +3,8 @@ package window
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -156,5 +158,61 @@ func TestParseIOPlatformUUID(t *testing.T) {
 	}
 	if got := ParseIOPlatformUUID([]byte(`"IOPlatformSerialNumber" = "XXXX"`)); got != "" {
 		t.Fatalf("UUID 없는 출력 = %q", got)
+	}
+}
+
+// linux 의 ID 는 첫 machine-id 자리가 없거나 비면 D-Bus 자리로 물러나고, 두 자리의 같은 값은 같은 ID 다(같은 종류로 해시). 둘 다 없으면 빈 글.
+func TestMachineIDFallsBackToTheDBusPlace(t *testing.T) {
+	dir := t.TempDir()
+	etc, dbus, empty := filepath.Join(dir, "etc"), filepath.Join(dir, "dbus"), filepath.Join(dir, "empty")
+	for p, v := range map[string]string{etc: "abc123\n", dbus: "abc123\n", empty: "  \n"} {
+		if err := os.WriteFile(p, []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	missing := filepath.Join(dir, "missing")
+	want := HostIDHash("linux-mid", "abc123")
+	for _, c := range []struct {
+		name  string
+		paths []string
+		want  string
+	}{
+		{"첫 자리", []string{etc, missing}, want},
+		{"첫 자리 없음", []string{missing, dbus}, want},
+		{"첫 자리 빔", []string{empty, dbus}, want},
+		{"둘 다 없음", []string{missing, empty}, ""},
+	} {
+		if got := MachineIDFrom(c.paths...); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	if len(LinuxMachineIDPaths) != 2 || LinuxMachineIDPaths[0] != "/etc/machine-id" || LinuxMachineIDPaths[1] != "/var/lib/dbus/machine-id" {
+		t.Fatalf("자리 = %v", LinuxMachineIDPaths)
+	}
+}
+
+// 파일 이름의 넷째 조각이 그 pid 표인 창만 고른다(옛 판 이름 · 다른 pid 표 · 빈 pid 표는 아니다).
+func TestFileNameInSpace(t *testing.T) {
+	h, o := Host{Boot: "b1", PidNS: "n1"}, Host{Boot: "b2", PidNS: "n1"}
+	k := Key{MachineID: "m", ClaudePID: 7, Started: "1.5"}
+	old := k.FileName()
+	k.Space = h.Space()
+	mine := k.FileName()
+	k.Space = o.Space()
+	other := k.FileName()
+	for _, c := range []struct {
+		name, file, space string
+		want              bool
+	}{
+		{"이 pid 표", mine, h.Space(), true},
+		{"다른 pid 표", other, h.Space(), false},
+		{"옛 판 이름", old, h.Space(), false},
+		{"빈 pid 표", old, "", false},
+		{"json 아님", strings.TrimSuffix(mine, ".json"), h.Space(), false},
+		{"셋째 조각이 pid 표와 같은 옛 이름", "m-7-" + h.Space() + ".json", h.Space(), false},
+	} {
+		if got := FileNameInSpace(c.file, c.space); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
 	}
 }
