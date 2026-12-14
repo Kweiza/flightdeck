@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -221,16 +223,25 @@ func TestWindowProofFailureRevokes(t *testing.T) {
 	f := newWinFixture(t)
 	a, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
 	// 다른 계정의 기기가 같은 창 글 · 그 증표를 내도 제 기기의 새 창일 뿐이다(m-a 의 창은 그대로 증명된 채다).
-	b, _ := f.launch(t, f.devB, "m-b", "cc-h", LaunchWindow{Window: winA, Cred: a.Cred}, winT0)
+	b, bs := f.launch(t, f.devB, "m-b", "cc-h", LaunchWindow{Window: winA, Cred: a.Cred}, winT0)
 	if b.Cred == "" || b.Cred == a.Cred {
 		t.Fatalf("다른 기기의 같은 창 글 = %+v - 제 기기의 새 증표여야 한다", b)
 	}
 	if n := pgCount(t, f.s, `SELECT count(*) FROM conversation_window WHERE revoked_seq IS NOT NULL`); n != 0 {
 		t.Fatalf("다른 기기의 띄움이 창 %d 개를 폐기했다", n)
 	}
-	if got := f.verdict(t, f.devB, TakeInput{Window: LaunchWindow{Window: winA, Cred: a.Cred}}); got != judge.TakeWindowUnproven {
+	if got := f.verdict(t, f.devB, TakeInput{Requester: bs, Window: LaunchWindow{Window: winA, Cred: a.Cred}}); got != judge.TakeWindowUnproven {
 		t.Fatalf("남의 기기 증표로 잰 창 = %s", got)
 	}
+}
+
+func mustDeviceToken(t *testing.T) string {
+	t.Helper()
+	v, err := auth.NewToken(auth.DeviceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
 }
 
 func mustWinCred(t *testing.T) string {
@@ -332,12 +343,16 @@ func TestTakeFactsFollowCommitOrderNotTime(t *testing.T) {
 	}
 	// 요청 카드도 마찬가지다: 다른 계정 카드가 이 창의 지금 대화 글(cc-r2)을 실어도 요청 쪽 대화로 읽히지 않는다.
 	_, br := f.launch(t, f.devB, "m-b", "cc-r2", LaunchWindow{}, winT0)
-	if got := f.verdict(t, f.devA, TakeInput{Requester: br, Holder: hs, Window: w}); got == "ok" {
-		t.Fatal("다른 계정 카드를 요청 쪽으로 읽었다")
+	if got := f.verdict(t, f.devA, TakeInput{Requester: br, Holder: hs, Window: w}); got != judge.TakeOtherDevice {
+		t.Fatalf("다른 계정 카드를 요청 쪽으로 = %s(기대 other_device)", got)
 	}
-	// 다른 계정의 기기 토큰은 같은 카드 id · 같은 창 글 · 진짜 증표로도 넘겨받지 못한다.
-	if got := f.verdict(t, f.devB, TakeInput{Requester: r2, Holder: hs, Window: w}); got != judge.TakeWindowUnproven && got != judge.TakeNoWindow {
+	// 다른 계정의 기기 토큰은 같은 카드 id · 같은 창 글 · 진짜 증표로도 넘겨받지 못한다 - 남의 요청 카드는 창보다 먼저 거절이다.
+	if got := f.verdict(t, f.devB, TakeInput{Requester: r2, Holder: hs, Window: w}); got != judge.TakeOtherDevice {
 		t.Fatalf("다른 계정 기기 = %s", got)
+	}
+	// 제 카드로 와도 남의 기기의 증표로는 제 기기의 창(같은 창 글)을 증명하지 못한다.
+	if got := f.verdict(t, f.devB, TakeInput{Requester: br, Holder: hs, Window: w}); got != judge.TakeWindowUnproven {
+		t.Fatalf("다른 계정 기기 · 제 카드 = %s", got)
 	}
 }
 
@@ -414,6 +429,8 @@ func TestWindowQueriesUseIndexes(t *testing.T) {
 		{"오래된 증명 안 된 방문", `SELECT machine_id, cc_session_id, entered_seq FROM conversation_visit WHERE window_id IS NULL AND entered_at < ?
 			ORDER BY entered_at, machine_id, entered_seq LIMIT ?`, `('2026-01-01T00:00:00.000000Z', 16)`, "conversation_visit", "conversation_visit_unproven"},
 		{"카드의 살아 있는 선점", cardClaimsQuery, `('s1')`, "claim", "claim_live_by_session"},
+		{"다른 창에 열린 방문", openElsewhereQuery, `('m-a', 'cc-1', 1)`, "conversation_visit", "conversation_visit_by_cc"},
+		{"정리할 창의 대화", windowConversationsQuery, `('m-a', 'w0000000000000001')`, "conversation_visit", "conversation_visit_by_window"},
 	} {
 		t.Run(st.name, func(t *testing.T) {
 			bound, err := enginePG.bind(st.sql)
@@ -453,11 +470,13 @@ func TestWindowQueriesUseIndexes(t *testing.T) {
 // 46 → 45 → 46 왕복: 행이 찬 46 원장(창 · 방문 · 끝 표지 · 카운터 + 선점 · 사건)을 45 로 내리면 네 표를 비우고 지워 갓 깐 판 45 와 같은
 // 카탈로그가 되고(색인 claim_live_by_session 도 걷힌다), 다시 올리면 선점 · 사건은 그대로이고 네 표는 비었다. 새 방문 증거가 없으면 넘겨받기는
 // 거절 쪽이고(no_window · holder_unseen), 새 띄움 둘(H · R) 뒤에야 선다. 옛 증표를 든 띄움은 행이 없으므로 새로 발급받는다.
-// (판 45 바이너리로 그 원장을 실제로 여는 것은 이 시험 밖 - 작업 기록의 실기동이 잰다.)
+// 내린 원장은 판 45 바이너리(이력에서 지은 것)가 실제로 띄워 세션을 열고 선점한다 - 카탈로그 맞댐은 그 필요조건일 뿐이다.
+// 다시 세운 순번은 옛 순번 전부보다 크다 - 기기 파일 · 사건에 남은 옛 방문 번호가 새 방문을 가리키지 않는다.
 func TestConversationWindowRoundTrip46To45(t *testing.T) {
 	ctx := context.Background()
 	_, fresh45 := ledgerAtVersion(t, 45)
 	want45 := catalogSnapshot(t, fresh45)
+	fd45 := buildFDAtSchema(t, 45)
 
 	path, s := ledgerAtVersion(t, 46)
 	f := winFixtureOn(t, s)
@@ -476,6 +495,10 @@ func TestConversationWindowRoundTrip46To45(t *testing.T) {
 	if got := f.verdict(t, f.devA, in); got != "ok" {
 		t.Fatalf("내리기 전 넘겨받기 = %s", got)
 	}
+	if err := s.AddItem(ctx, model.Item{Project: "p", ID: "y", Title: "y", Body: "y", CreatedAt: winT0}); err != nil {
+		t.Fatal(err)
+	}
+	oldMax := f.clock(t)
 	events := pgCount(t, s, `SELECT count(*) FROM event`)
 
 	if err := MigrateTo(ctx, path, 45, quietLog()); err != nil {
@@ -485,6 +508,28 @@ func TestConversationWindowRoundTrip46To45(t *testing.T) {
 		added, removed := catalogDiff(want45, got)
 		t.Fatalf("46→45 내린 원장이 갓 깐 판 45 와 다르다: 더함 %q 지움 %q", added, removed)
 	}
+	// 판 45 바이너리가 내린 원장으로 뜨고, 기기 토큰으로 세션을 열고 항목 하나를 선점한다.
+	// 등록 단계 전 서버는 소유자 계정의 기기만 세션을 연다 - 소유자 계정과 그 기기를 판 45 원장에 직접 넣는다.
+	tok := mustDeviceToken(t)
+	addAccount(t, s, OwnerAccountID, auth.RoleAdmin)
+	pgExec(t, s, `INSERT INTO machine(id, hostname, first_seen, last_seen, account_id, name, token_hash, token_prefix) VALUES ('m-45', 'm-45', ?, ?, ?, 'm-45', ?, ?)`,
+		fmtTime(authT0), fmtTime(authT0), OwnerAccountID, auth.Hash(tok), auth.Prefix(tok))
+	old := serveOld(t, fd45, path)
+	code, body := old.post(t, "/api/v1/sessions", tok, map[string]any{"project": "p", "project_path": "/repo/p", "machine_id": "m-45",
+		"worktree": "/repo/p", "cc_session_id": "cc-45", "harness": "claude", "attended": true, "window": winA})
+	sess, _ := body["session"].(map[string]any)
+	sid, _ := sess["ID"].(string)
+	if code != http.StatusOK && code != http.StatusCreated || sid == "" {
+		t.Fatalf("판 45 서버의 세션 열기 = %d %v\n%s", code, body, old.logs.String())
+	}
+	if code, body := old.post(t, "/api/v1/items/y/claim", tok, map[string]any{"project": "p", "session_id": sid, "session_cc": "cc-45"}); code != http.StatusOK {
+		t.Fatalf("판 45 서버의 선점 = %d %v\n%s", code, body, old.logs.String())
+	}
+	old.stop()
+	if got := pgString(t, s, `SELECT session_id FROM claim WHERE project = 'p' AND item_id = 'y' AND released_at IS NULL`); got != sid {
+		t.Fatalf("판 45 서버가 한 선점이 원장에 없다(%q, 기대 %q)", got, sid)
+	}
+	events = pgCount(t, s, `SELECT count(*) FROM event`)
 	if err := raiseLedger(t, path, 46, nil); err != nil {
 		t.Fatalf("45→46 다시 올림: %v", err)
 	}
@@ -506,6 +551,9 @@ func TestConversationWindowRoundTrip46To45(t *testing.T) {
 	if r2.Cred == "" || r2.Cred == h.Cred {
 		t.Fatalf("왕복 뒤 첫 띄움 = %+v - 새 증표여야 한다", r2)
 	}
+	if r2.Visit <= oldMax {
+		t.Fatalf("왕복 뒤 첫 방문 순번 %d 이 옛 순번의 최대 %d 보다 크지 않다 - 옛 방문 번호가 새 방문을 가리킨다", r2.Visit, oldMax)
+	}
 	w2 := LaunchWindow{Window: winA, Cred: r2.Cred}
 	in2 := TakeInput{Requester: rs, Holder: hs, Window: w2}
 	if got := f.verdict(t, f.devA, in2); got != judge.TakeHolderUnseen {
@@ -515,5 +563,226 @@ func TestConversationWindowRoundTrip46To45(t *testing.T) {
 	f.launch(t, f.devA, "m-a", "cc-r", w2, winT0)
 	if got := f.verdict(t, f.devA, in2); got != "ok" {
 		t.Fatalf("새 띄움 둘(H · R) 뒤 = %s", got)
+	}
+}
+
+// 쥔 대화 H 가 다른 창에 아직 열려 있으면 넘겨받기는 거절이다(holder_open_elsewhere) - 같은 대화가 두 창에 열린 것을 원장이 가를 수
+// 없으므로 닫힌 쪽이다. 두 길을 실제 띄움으로 만든다:
+//
+//	A: H 가 창 A 에 열린 채 창 B 에서 재개됐다가 창 B 가 /clear(B) - H 의 최신 방문은 창 B 의 닫힌 방문이지만 창 A 에 열려 있다.
+//	B: H 가 창 A · 창 B 에 열린 채 창 A 가 compact(창 A 의 새 방문이 H 의 최신) 뒤 창 A 가 /clear(R) - 창 B 에 열려 있다.
+//
+// 그 창이 다음 대화를 받아 H 의 방문이 닫히면 거절이 풀린다.
+func TestTakeRefusesHolderOpenInAnotherWindow(t *testing.T) {
+	t.Run("A 다른 창에서 재개된 뒤 그 창의 /clear", func(t *testing.T) {
+		f := newWinFixture(t)
+		a, hs := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+		b, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winB}, winT0)
+		wb := LaunchWindow{Window: winB, Cred: b.Cred}
+		_, bs := f.launch(t, f.devA, "m-a", "cc-b", wb, winT0)
+		in := TakeInput{Requester: bs, Holder: hs, Window: wb}
+		if got := f.verdict(t, f.devA, in); got != judge.TakeHolderOpenElsewhere {
+			t.Fatalf("창 A 에 열린 H = %s(기대 holder_open_elsewhere)", got)
+		}
+		// 창 A 가 다른 대화를 받으면 H 는 어디에도 열려 있지 않다.
+		f.launch(t, f.devA, "m-a", "cc-x", LaunchWindow{Window: winA, Cred: a.Cred}, winT0)
+		if got := f.verdict(t, f.devA, in); got != "ok" {
+			t.Fatalf("창 A 가 넘어간 뒤 = %s", got)
+		}
+	})
+	t.Run("B 다른 창에 열린 채 compact 뒤 /clear", func(t *testing.T) {
+		f := newWinFixture(t)
+		a, hs := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+		b, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winB}, winT0)
+		wa := LaunchWindow{Window: winA, Cred: a.Cred}
+		if c, _ := f.launch(t, f.devA, "m-a", "cc-h", wa, winT0); c.Visit <= b.Visit {
+			t.Fatalf("창 B 에 더 늦게 열린 뒤 창 A 의 compact = 방문 %d - 새 방문이어야 한다(창 B %d)", c.Visit, b.Visit)
+		}
+		_, rs := f.launch(t, f.devA, "m-a", "cc-r", wa, winT0)
+		in := TakeInput{Requester: rs, Holder: hs, Window: wa}
+		if got := f.verdict(t, f.devA, in); got != judge.TakeHolderOpenElsewhere {
+			t.Fatalf("창 B 에 열린 H = %s(기대 holder_open_elsewhere)", got)
+		}
+		f.launch(t, f.devA, "m-a", "cc-y", LaunchWindow{Window: winB, Cred: b.Cred}, winT0)
+		if got := f.verdict(t, f.devA, in); got != "ok" {
+			t.Fatalf("창 B 가 넘어간 뒤 = %s", got)
+		}
+	})
+}
+
+// H→R→H: 같은 창으로 돌아온 H 는 새 방문이고, 이제 R 이 그 창의 앞 방문이라 H 가 R 의 선점을 넘겨받을 수 있다(R 은 지나간 방문이라
+// 못 넘겨받는다). 증명 안 된 띄움 뒤 증명된 compact 는 새 방문을 연다 - 열린 방문이 같은 대화여도 그 대화의 최신 방문이 아니기 때문이다
+// (그대로 두면 그 대화는 영영 증명 안 된 방문에 갇힌다).
+func TestVisitReturnAndProvenAfterUnproven(t *testing.T) {
+	f := newWinFixture(t)
+	h, hs := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+	w := LaunchWindow{Window: winA, Cred: h.Cred}
+	_, rs := f.launch(t, f.devA, "m-a", "cc-r", w, winT0)
+	f.launch(t, f.devA, "m-a", "cc-h", w, winT0)
+	if got := f.verdict(t, f.devA, TakeInput{Requester: hs, Holder: rs, Window: w}); got != "ok" {
+		t.Fatalf("돌아온 H 가 R 의 선점을 = %s", got)
+	}
+	if got := f.verdict(t, f.devA, TakeInput{Requester: rs, Holder: hs, Window: w}); got != judge.TakeNotCurrent {
+		t.Fatalf("지나간 R 이 H 의 선점을 = %s", got)
+	}
+
+	g := newWinFixture(t)
+	first, gh := g.launch(t, g.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+	g.launch(t, g.devA, "m-a", "cc-h", LaunchWindow{}, winT0) // 옛 훅의 다시 띄움 - 증명 안 된 방문
+	again, _ := g.launch(t, g.devA, "m-a", "cc-h", LaunchWindow{Window: winA, Cred: first.Cred}, winT0)
+	got := g.visits(t, "m-a")
+	if again.Visit == first.Visit || len(got) != 3 || got[2] != fmt.Sprintf("%d %s cc-h 0 0", again.Visit, winA) ||
+		got[0] != fmt.Sprintf("%d %s cc-h %d 0", first.Visit, winA, again.Visit) {
+		t.Fatalf("증명 안 된 방문 뒤 증명된 compact: 방문 %q(새 방문 %d)", got, again.Visit)
+	}
+	// 앞의 증명 안 된 방문은 닫히지 않지만 「다른 창에 열림」이 아니다 - 그 뒤 증명된 방문이 최신이고 같은 창의 /clear 가 넘겨받는다.
+	wa := LaunchWindow{Window: winA, Cred: first.Cred}
+	_, gr := g.launch(t, g.devA, "m-a", "cc-r", wa, winT0)
+	if v := g.verdict(t, g.devA, TakeInput{Requester: gr, Holder: gh, Window: wa}); v != "ok" {
+		t.Fatalf("증명 안 된 앞 방문이 있는 H 의 선점을 같은 창의 /clear 가 = %s", v)
+	}
+}
+
+// 떠난 뒤 신호는 대화의 신호(prompt · tool · mcp)만 적는다 - 옛 MCP 의 실제 길은 mcp 다. commit · push 는 워크트리의 일이라 안 적는다.
+func TestSignalAfterLeaveKinds(t *testing.T) {
+	for _, c := range []struct {
+		kind  model.SignalKind
+		marks bool
+	}{{model.SignalPrompt, true}, {model.SignalTool, true}, {model.SignalMCP, true}, {model.SignalCommit, false}, {model.SignalPush, false}} {
+		t.Run(string(c.kind), func(t *testing.T) {
+			f := newWinFixture(t)
+			h, hs := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+			w := LaunchWindow{Window: winA, Cred: h.Cred}
+			_, rs := f.launch(t, f.devA, "m-a", "cc-r", w, winT0)
+			if err := f.s.Tx(f.devA, func(tx *Tx) error { return tx.Beat(hs, c.kind, winT0.Add(time.Second)) }); err != nil {
+				t.Fatal(err)
+			}
+			want := "ok"
+			if c.marks {
+				want = judge.TakeHolderSignaled
+			}
+			if got := f.verdict(t, f.devA, TakeInput{Requester: rs, Holder: hs, Window: w}); got != want {
+				t.Fatalf("%s 신호 뒤 = %s(기대 %s)", c.kind, got, want)
+			}
+		})
+	}
+}
+
+// 순번은 요청이 시작한 차례가 아니라 커밋 차례다. 쓰기 잠금을 쥔 띄움 Tx 가 서 있는 동안 다른 요청을 별도 고루틴으로 띄우고, 그 요청이
+// 잠금을 **기다리기 시작한 것**(권고 잠금 대기자)을 본 뒤에 놓는다 - 순차 실행으로 접히지 않게. 뒤에 커밋한 쪽은 이른 시각을 실었다.
+//
+//	신호: R 의 진입 Tx 가 커밋하기 전에 시작한 H 의 신호(시각은 R 보다 이르다)는 R 뒤에 커밋되므로 떠난 뒤 신호다(holder_signaled).
+//	두 열기: R1 의 진입 Tx 가 서 있는 동안 시작한 R2 의 열기(시각은 R1 보다 이르다)가 뒤에 커밋되므로 그 창의 지금 방문은 R2 다.
+func TestVisitSeqFollowsCommitOrderUnderContention(t *testing.T) {
+	// hold 는 주체 c 로 대화 cc 를 창 w 에 띄우는 Tx 를 쥔 채 서 있다가, other 가 잠금을 기다리기 시작한 뒤 놓는다. 둘 다 끝날 때까지 기다린다.
+	hold := func(t *testing.T, f winFixture, cc string, w LaunchWindow, at time.Time, other func() error) string {
+		t.Helper()
+		entered, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		rel := func() { once.Do(func() { close(release) }) }
+		defer rel()
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		var sid string
+		firstDone := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			defer close(firstDone)
+			errs[0] = f.s.Tx(f.devA, func(tx *Tx) error {
+				sess, _, err := tx.OpenSessionAs("p", "m-a", "/repo/p", cc, "", model.HarnessClaude, at)
+				if err != nil {
+					return err
+				}
+				sid = sess.ID
+				if _, err := tx.EnterWindow(sess.ID, w, at); err != nil {
+					return err
+				}
+				close(entered)
+				<-release
+				return nil
+			})
+		}()
+		select {
+		case <-entered:
+		case <-firstDone:
+			t.Fatalf("쥔 Tx 가 잠금을 쥐기 전에 끝났다: %v", errs[0])
+		case <-time.After(30 * time.Second):
+			t.Fatal("쥔 Tx 가 30초 안에 띄움을 적지 못했다")
+		}
+		if n := lockWaiters(t, f.s); n != 0 {
+			t.Fatalf("다른 요청을 띄우기 전에 잠금 대기자 %d", n)
+		}
+		go func() {
+			defer wg.Done()
+			errs[1] = other()
+		}()
+		waitUntil(t, "다른 요청이 쓰기 잠금을 기다리기 시작한다(직렬화 안 됨이면 대기자가 0 으로 남는다)", func() bool { return lockWaiters(t, f.s) == 1 })
+		rel()
+		wg.Wait()
+		if errs[0] != nil || errs[1] != nil {
+			t.Fatal(errs)
+		}
+		return sid
+	}
+
+	t.Run("신호", func(t *testing.T) {
+		f := newWinFixture(t)
+		h, hs := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+		w := LaunchWindow{Window: winA, Cred: h.Cred}
+		rs := hold(t, f, "cc-r", w, winT0.Add(time.Hour), func() error {
+			return f.s.Tx(f.devA, func(tx *Tx) error { return tx.Beat(hs, model.SignalMCP, winT0.Add(time.Minute)) })
+		})
+		if got := f.verdict(t, f.devA, TakeInput{Requester: rs, Holder: hs, Window: w}); got != judge.TakeHolderSignaled {
+			t.Fatalf("R 진입 뒤 커밋된(시각은 앞선) H 의 신호 = %s(기대 holder_signaled)", got)
+		}
+	})
+	t.Run("두 열기", func(t *testing.T) {
+		f := newWinFixture(t)
+		h, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+		w := LaunchWindow{Window: winA, Cred: h.Cred}
+		var r2 string
+		var e2 WindowEntry
+		r1 := hold(t, f, "cc-r1", w, winT0.Add(2*time.Hour), func() error {
+			return f.s.Tx(f.devA, func(tx *Tx) error {
+				sess, _, err := tx.OpenSessionAs("p", "m-a", "/repo/p", "cc-r2", "", model.HarnessClaude, winT0.Add(time.Hour))
+				if err != nil {
+					return err
+				}
+				r2 = sess.ID
+				e2, err = tx.EnterWindow(sess.ID, w, winT0.Add(time.Hour))
+				return err
+			})
+		})
+		cur := f.facts(t, f.devA, TakeInput{Requester: r2, Window: w}).Current
+		if cur == nil || cur.CC != "cc-r2" || cur.Seq != e2.Visit {
+			t.Fatalf("창의 지금 방문 = %+v - 뒤에 커밋한 R2(%d)여야 한다", cur, e2.Visit)
+		}
+		if got := f.verdict(t, f.devA, TakeInput{Requester: r2, Holder: r1, Window: w}); got != "ok" {
+			t.Fatalf("R2 가 앞 방문 R1 의 선점을 = %s", got)
+		}
+		if got := f.verdict(t, f.devA, TakeInput{Requester: r1, Holder: r2, Window: w}); got != judge.TakeNotCurrent {
+			t.Fatalf("R1 이 R2 의 선점을 = %s", got)
+		}
+	})
+}
+
+// 폐기된 창도 쓰이는 동안은 닿은 것으로 적힌다 - 폐기 30일 뒤에도 그 사이 띄움이 있었으면 정리되지 않아 다시 발급되지 않는다. 30일 동안
+// 아무 띄움도 없던 폐기 창만 정리되고, 그 뒤의 띄움은 새 증표를 받는다(방문도 함께 지워져 앞 자격이 생기지 않는다).
+func TestRevokedWindowStaysRevokedWhileUsed(t *testing.T) {
+	f := newWinFixture(t)
+	old := winT0.Add(-40 * 24 * time.Hour)
+	f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, old)
+	f.launch(t, f.devA, "m-a", "cc-r", LaunchWindow{Window: winA}, old) // 증표 없음 - 폐기
+	if e, _ := f.launch(t, f.devA, "m-a", "cc-r", LaunchWindow{Window: winA}, old.Add(20*24*time.Hour)); e != (WindowEntry{}) {
+		t.Fatalf("폐기된 창의 띄움 = %+v", e)
+	}
+	if e, _ := f.launch(t, f.devA, "m-a", "cc-r", LaunchWindow{Window: winA}, winT0); e != (WindowEntry{}) {
+		t.Fatalf("쓰이는 폐기 창이 정리돼 다시 발급됐다: %+v", e)
+	}
+	later := winT0.Add(31 * 24 * time.Hour)
+	f.launch(t, f.devA, "m-a", "cc-z", LaunchWindow{}, later) // 정리를 부르는 띄움
+	if e, _ := f.launch(t, f.devA, "m-a", "cc-r", LaunchWindow{Window: winA}, later); e.Cred == "" {
+		t.Fatalf("30일 안 쓰인 폐기 창 뒤 띄움 = %+v - 새 증표여야 한다", e)
 	}
 }

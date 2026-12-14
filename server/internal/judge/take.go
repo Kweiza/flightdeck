@@ -42,10 +42,12 @@ func (v Visit) Open() bool { return v.LeftSeq == 0 }
 
 // TakeFacts 는 넘겨받기 판정의 재료다. 요청 쪽 R(요청 카드의 원장 대화)과 쥔 쪽 H(쥔 카드의 원장 대화)를 같은 Tx 에서 읽는다.
 type TakeFacts struct {
+	// RequesterOwned 는 요청 카드가 요청 주체(기기 토큰)의 계정 · 기기 것인가다.
+	RequesterOwned bool
 	// Window 는 요청이 댄 창의 증명 결과, WindowID 는 그 창이다.
 	Window   WindowProof
 	WindowID string
-	// RequesterCC 는 요청 카드의 원장 대화 R 이다.
+	// RequesterCC 는 요청 카드의 원장 대화 R 이다(요청 카드가 주체의 것일 때만).
 	RequesterCC string
 	// Current 는 그 창의 열린 방문이다(없으면 nil). RequesterLatest 는 R 의 최신 방문(순번 최대, 창 무관)이다.
 	Current, RequesterLatest *Visit
@@ -54,6 +56,9 @@ type TakeFacts struct {
 	// HolderCC 는 쥔 카드의 원장 대화 H 다. HolderLatest 는 H 의 최신 방문(그 기기)이다(없으면 nil).
 	HolderCC     string
 	HolderLatest *Visit
+	// HolderOpenElsewhere 는 H 에게 최신 방문(HolderLatest) 말고도 아직 열린 증명된 방문이 있나다 - H 가 다른 창에서 지금 대화로 열려
+	// 있다(그 창이 아직 다른 대화를 안 받았다). 증명 안 된 방문은 닫히지 않으므로 세지 않는다(최신이면 C4 가 따로 잰다).
+	HolderOpenElsewhere bool
 }
 
 // 넘겨받기 거절의 사유 코드다(409 take_refused 의 current.why · item.claim.fail 의 why).
@@ -67,15 +72,22 @@ const (
 	TakeHolderRelaunched = "holder_relaunched"
 	TakeHolderCurrent    = "holder_current"
 	TakeHolderSignaled   = "holder_signaled"
+	// TakeHolderOpenElsewhere 는 쥔 대화가 다른 창에 아직 열려 있다는 거절이다. 그 창이 죽었어도(하네스가 끝났는데 그 창이 다음 대화를
+	// 안 받았다) 원장은 그것을 모른다 - 끝 관측은 자격이 아니므로 그 방문이 정리될 때까지(30일) 넘겨받기는 거절이고 사람 회수가 남는다.
+	TakeHolderOpenElsewhere = "holder_open_elsewhere"
 )
 
-// TakeRequester 는 요청 쪽 창 · 방문 줄(A5 · A6)이다. 빈 글이면 통과, 아니면 사유 코드다. 순수 함수다. 쥔 선점을 보기 전에 재는 자리
-// (쓰기 경로의 A 단)가 이것을 부르고, TakeVerdict 도 맨 앞에서 이것을 부른다 - 두 자리가 같은 줄을 따로 적지 않는다.
+// TakeRequester 는 요청 쪽 카드 · 창 · 방문 줄(A2 · A5 · A6)이다. 빈 글이면 통과, 아니면 사유 코드다. 순수 함수다. 쥔 선점을 보기 전에
+// 재는 자리(쓰기 경로의 A 단)가 이것을 부르고, TakeVerdict 도 맨 앞에서 이것을 부른다 - 두 자리가 같은 줄을 따로 적지 않는다.
 //
+//	A2 요청 카드: 요청 주체의 계정 · 기기 것이다(other_device) - 창보다 먼저 잰다(남의 카드면 창 증명을 말하지 않는다).
 //	A5 창: 그 (기계, 창) 행이 있고(no_window) · 폐기 안 됐고 · 증표가 맞다(window_unproven).
 //	A6 현재 방문: 그 창의 열린 방문이 R 이고, R 의 최신 방문이 바로 그것이다(not_current) - R 이 다른 창에서 더 늦게 열렸거나 증명 안 된
 //	   띄움으로 다시 열렸으면 이 창의 지금 대화가 아니다.
 func TakeRequester(f TakeFacts) string {
+	if !f.RequesterOwned {
+		return TakeOtherDevice
+	}
 	switch f.Window {
 	case WindowProven:
 	case WindowUnknown:
@@ -96,6 +108,8 @@ func TakeRequester(f TakeFacts) string {
 //	C1 쥔 카드가 요청 주체의 계정 · 기기 것(other_device)
 //	C2 · C3 쥔 카드의 원장 대화 H 가 있고 H 의 방문 기록이 있다(holder_unseen)
 //	C4 H 의 최신 방문이 요청 창의 것(other_window - 증명 안 된 방문이면 holder_relaunched)
+//	C4b H 가 다른 창에 열린 증명된 방문이 없다(holder_open_elsewhere) - H 가 W1 에 열린 채 W2 에서 재개됐다가 W2 가 /clear 한 경우,
+//	    W1 의 compact 가 H 의 최신 방문을 W1 로 되돌린 뒤 W1 이 /clear 한 경우 모두 H 는 다른 창에 살아 있다. 조용하면 C7 이 못 잡는다
 //	C5 그 방문이 닫혔고 요청 창의 지금 방문(R)보다 앞에 닫혔다(holder_current)
 //	C7 그 방문이 떠난 뒤 낸 신호가 없거나 R 의 진입보다 앞이다(holder_signaled)
 //
@@ -116,6 +130,9 @@ func TakeVerdict(f TakeFacts) (ok bool, why string) {
 			return false, TakeHolderRelaunched
 		}
 		return false, TakeOtherWindow
+	}
+	if f.HolderOpenElsewhere {
+		return false, TakeHolderOpenElsewhere
 	}
 	cur := f.Current
 	if hv.Open() || hv.LeftSeq > cur.Seq {

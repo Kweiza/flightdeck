@@ -10,8 +10,9 @@
 --   닫고(left_seq) 새 방문을 연다 - 떠났다 돌아오면 새 방문이다. 창을 증명하지 못한 띄움은 **증명 안 된 방문**(window_id NULL - 닫히지 않는다)
 --   한 행이다: 그 대화의 이전 자격을 무효화한다. 창마다 열린 방문은 하나다(conversation_visit_open - 코드 버그가 둘을 만들면 커밋이 실패한다).
 -- ★ 순서는 순번(seq)으로만 잰다: conversation_clock 의 한 행 카운터를 **쓰기 잠금 안에서** 하나 올려 얻는다(전역 쓰기 잠금이라 순번 순서 =
---   커밋 순서). 방문 진입 · 떠남 · 창 폐기 · 떠난 뒤 신호(last_signal_seq - 열린 방문이 하나도 없는 대화의 신호) · 끝 표지가 순번을 받는다.
---   *_at 칸은 표시 · 정리 전용이다 - 권한 판정에 안 들어간다.
+--   커밋 순서). 방문 진입 · 떠남 · 창 폐기 · 떠난 뒤 신호(last_signal_seq - 최신 방문이 닫힌 대화의 신호) · 끝 표지가 순번을 받는다.
+--   *_at 칸은 표시 · 정리 전용이다 - 권한 판정에 안 들어간다. 카운터 행은 이 증분이 넣지 않는다: 첫 순번 발급이 원장 시계의 마이크로초에서
+--   세운다(store 의 clockNext) - 내림 왕복으로 비운 뒤에도 순번이 옛 값(기기 파일 · 사건에 남은 방문 번호)보다 작아지지 않는다.
 -- ★ 끝 표지(conversation_end)는 그 방문의 끝 관측(종료 훅 · 하네스 프로세스 사라짐)이다. 표시 · 계측 전용이고 넘겨받을 자격에 안 들어간다.
 --   seq 는 같은 방문의 창 떠남(left_seq)과 어느 쪽이 먼저 적혔나를 가르는 순번이다.
 -- ★ 넷 다 생존 표다 - 내림은 행이 있어도 비우고 내린다(store 의 downVolatileTables). 비면 모든 대화가 「창 기록 없음」이고 넘겨받기는 거절
@@ -55,6 +56,8 @@ CREATE TABLE conversation_visit (
 );
 
 CREATE INDEX conversation_visit_by_cc ON conversation_visit (machine_id, cc_session_id, entered_seq);
+-- 창 하나의 방문 전부(닫힌 것 포함) - 정리가 지울 대화를 고르는 읽기와 창 행 삭제의 cascade 가 탄다. 열린 방문만 담은 부분 UNIQUE 로는 못 탄다.
+CREATE INDEX conversation_visit_by_window ON conversation_visit (machine_id, window_id, entered_seq);
 CREATE UNIQUE INDEX conversation_visit_open ON conversation_visit (machine_id, window_id) WHERE window_id IS NOT NULL AND left_seq IS NULL;
 CREATE INDEX conversation_visit_unproven ON conversation_visit (entered_at) WHERE window_id IS NULL;
 

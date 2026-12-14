@@ -1527,8 +1527,8 @@ var downVolatileTables = map[string]string{
 	"answer_delivery": "보드 답의 전달 상태 - 비면 그 전의 답은 계정 알림으로만 닿고 다음 보드 고르기가 다시 채운다",
 	// 대화 창의 증표 · 방문 세대 · 순번 · 끝 표지(증분 046)는 넘겨받기(pick --take)의 재료다 - 비면 모든 대화가 「창 기록 없음」이라 넘겨받기는
 	// 거절 쪽이고(사람 회수만 남는다), 다음 띄움(SessionStart)이 창을 새로 발급하고 방문을 다시 적는다. 비우는 것이 옳기도 하다: 내린 동안
-	// 옛 판이 띄운 대화의 방문이 빠져 있으므로, 남은 옛 방문으로 자격을 재면 그 사이의 다시 띄움을 못 본다. 카운터도 비운다 - 방문이 다
-	// 비었으므로 1 부터 다시 세도 옛 순번과 비교될 행이 없다.
+	// 옛 판이 띄운 대화의 방문이 빠져 있으므로, 남은 옛 방문으로 자격을 재면 그 사이의 다시 띄움을 못 본다. 카운터도 비운다 - 다시 올린 뒤
+	// 첫 순번 발급이 원장 시계의 마이크로초에서 다시 세우므로(clockNext) 기기 파일 · 사건에 남은 옛 방문 번호보다 작아지지 않는다.
 	"conversation_clock":  conversationWindowVolatile,
 	"conversation_window": conversationWindowVolatile,
 	"conversation_visit":  conversationWindowVolatile,

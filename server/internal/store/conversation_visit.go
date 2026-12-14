@@ -38,14 +38,22 @@ const (
 )
 
 // clockNext 는 순번 카운터를 하나 올린 값이다. 전역 쓰기 잠금 안에서만 부른다 - 그래서 순번 순서가 커밋 순서다.
+//
+// ★ 카운터 행이 없을 때(갓 올린 046 · 내림 왕복으로 비운 뒤)의 첫 값은 1 이 아니라 원장 시계의 마이크로초(clockFloorSQL)다. 순번은 원장
+// 밖에도 남는다 - 기기의 증표 파일이 든 방문 번호, 끝 보고의 중복 키(기계, 방문, 어떻게), 넘겨받기 사건의 방문 번호. 내림 왕복 뒤 1 부터
+// 다시 세면 같은 번호가 다른 방문을 가리킨다. 옛 카운터는 시작값에 커밋 하나당 몇씩만 더했으므로(한 커밋은 마이크로초보다 길다) 다시 세운
+// 시작값이 옛 순번 전부보다 크다. 판정은 여전히 순번끼리의 비교뿐이다 - 시계는 시작점만 정한다.
 func (t *Tx) clockNext() (int64, error) {
 	var n int64
-	if err := t.tx.QueryRowContext(t.ctx, `INSERT INTO conversation_clock(id, n) VALUES (1, 1)
+	if err := t.tx.QueryRowContext(t.ctx, `INSERT INTO conversation_clock(id, n) VALUES (1, `+clockFloorSQL+`)
 		ON CONFLICT (id) DO UPDATE SET n = conversation_clock.n + 1 RETURNING n`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("대화 순번 발급 실패: %w", err)
 	}
 	return n, nil
 }
+
+// clockFloorSQL 은 카운터를 새로 세울 때의 첫 값이다: 원장 시계(clock_timestamp - 트랜잭션 시작이 아니라 지금)의 유닉스 마이크로초, 적어도 1.
+const clockFloorSQL = `GREATEST(1, floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint)`
 
 // EnterWindow 는 세션 카드 sessionID 를 띄운 열기(띄움 관측을 실은 SessionStart)를 그 창 · 방문에 적는다. 세션 열기와 같은 Tx 에서 부른다
 // (service 의 OpenSession - 띄움 기록 MarkLaunched 옆).
@@ -97,6 +105,12 @@ func (t *Tx) EnterWindow(sessionID string, w LaunchWindow, at time.Time) (Window
 		}
 		out.Cred = cred
 	case judge.WindowRevoked:
+		// 폐기된 창도 쓰이는 동안은 닿은 것으로 적는다 - 안 그러면 폐기 30일 뒤 정리가 그 창 행을 지우고, 아직 살아 있는 그 창의 다음
+		// 띄움이 「행 없는 창」으로 새 증표를 받는다. 정리는 30일 동안 아무 띄움도 없던 창만 지운다.
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_window SET touched_at = ? WHERE machine_id = ? AND window_id = ?`,
+			fmtTime(at), machine, w.Window); err != nil {
+			return WindowEntry{}, fmt.Errorf("폐기된 창 행 고치기 실패: %w", err)
+		}
 		return WindowEntry{}, t.unprovenVisit(machine, cc, 0, at)
 	case judge.WindowMismatch:
 		n, err := t.clockNext()
@@ -177,11 +191,18 @@ func (t *Tx) enterProven(machine, window, cc string, at time.Time) (int64, error
 	return n, nil
 }
 
-// 방문 읽기 문장이다. 셋 다 색인을 탄다(conversation_visit_open · conversation_visit_by_cc) - 전역 쓰기 잠금 안의 질의다.
+// 방문 읽기 문장이다. 모두 색인을 탄다(conversation_visit_open · conversation_visit_by_cc · conversation_visit_by_window) - 전역 쓰기
+// 잠금 안의 질의다(TestWindowQueriesUseIndexes).
 const (
 	visitCols        = `entered_seq, COALESCE(window_id, ''), cc_session_id, COALESCE(left_seq, 0), COALESCE(last_signal_seq, 0)`
 	openVisitQuery   = `SELECT ` + visitCols + ` FROM conversation_visit WHERE machine_id = ? AND window_id = ? AND left_seq IS NULL`
 	latestVisitQuery = `SELECT ` + visitCols + ` FROM conversation_visit WHERE machine_id = ? AND cc_session_id = ? ORDER BY entered_seq DESC LIMIT 1`
+	// openElsewhereQuery 는 대화 cc 에게 순번 seq 의 방문 말고 열린 증명된 방문이 있나다(TakeFacts 의 HolderOpenElsewhere).
+	openElsewhereQuery = `SELECT EXISTS (SELECT 1 FROM conversation_visit WHERE machine_id = ? AND cc_session_id = ? AND entered_seq <> ?
+		AND window_id IS NOT NULL AND left_seq IS NULL)`
+	// windowConversationsQuery 는 창 window 에 방문한 대화마다 그 창의 마지막 방문 순번이다(정리의 지울 단위).
+	windowConversationsQuery = `SELECT cc_session_id, max(entered_seq) AS upto FROM conversation_visit WHERE machine_id = ? AND window_id = ?
+		GROUP BY cc_session_id`
 )
 
 // openVisit 은 창 window 의 열린 방문이다(없으면 nil).
@@ -259,8 +280,7 @@ func (t *Tx) pruneWindows(at time.Time) error {
 		return err
 	}
 	for _, w := range stale {
-		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM conversation_visit v USING (SELECT cc_session_id, max(entered_seq) AS upto
-			FROM conversation_visit WHERE machine_id = ? AND window_id = ? GROUP BY cc_session_id) s
+		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM conversation_visit v USING (`+windowConversationsQuery+`) s
 			WHERE v.machine_id = ? AND v.cc_session_id = s.cc_session_id AND v.entered_seq <= s.upto`,
 			w.machine, w.window, w.machine); err != nil {
 			return fmt.Errorf("오래된 창의 방문 지우기 실패: %w", err)
@@ -314,7 +334,7 @@ func (t *Tx) TakeFacts(in TakeInput) (judge.TakeFacts, error) {
 		return judge.TakeFacts{}, err
 	}
 	if ok && oa.Owns(req) {
-		f.RequesterCC = req.CC
+		f.RequesterOwned, f.RequesterCC = true, req.CC
 	}
 	hold, ok, err := ownerCardIn(t.ctx, t.tx, in.Holder)
 	if err != nil {
@@ -343,6 +363,11 @@ func (t *Tx) TakeFacts(in TakeInput) (judge.TakeFacts, error) {
 	if f.HolderCC != "" {
 		if f.HolderLatest, err = t.latestVisit(oa.Machine, f.HolderCC); err != nil {
 			return judge.TakeFacts{}, err
+		}
+	}
+	if f.HolderLatest != nil {
+		if err := t.tx.QueryRowContext(t.ctx, openElsewhereQuery, oa.Machine, f.HolderCC, f.HolderLatest.Seq).Scan(&f.HolderOpenElsewhere); err != nil {
+			return judge.TakeFacts{}, fmt.Errorf("쥔 대화의 다른 창 방문 읽기 실패: %w", err)
 		}
 	}
 	return f, nil

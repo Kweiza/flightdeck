@@ -66,4 +66,16 @@ func TestOpenSessionIssuesWindowCredOnlyForDeviceLaunches(t *testing.T) {
 	if n := count(`SELECT count(*) FROM conversation_window WHERE revoked_seq IS NOT NULL`); n != 0 {
 		t.Fatalf("폐기된 창 %d", n)
 	}
+	// 옛 훅(0.111 이하)의 띄움: 띄움 관측은 싣고 창은 안 싣는다 - 증명 안 된 방문 한 행이고 증표 · 방문 번호가 없다.
+	oldHook, err := f.s.OpenSession(f.devA, OpenSessionInput{Project: "p", ProjectPath: f.repo, MachineID: "claimed", Hostname: "h", Worktree: f.repo,
+		CCSessionID: "cc-r", Harness: model.HarnessClaude, Attended: &yes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oldHook.WindowCred != "" || oldHook.Visit != 0 {
+		t.Fatalf("옛 훅 꼴 띄움 = %q %d", oldHook.WindowCred, oldHook.Visit)
+	}
+	if n := count(`SELECT count(*) FROM conversation_visit WHERE machine_id = 'm-a' AND cc_session_id = 'cc-r' AND window_id IS NULL`); n != 1 {
+		t.Fatalf("옛 훅 꼴 띄움의 증명 안 된 방문 %d 행", n)
+	}
 }
