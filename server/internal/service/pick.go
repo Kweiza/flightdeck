@@ -1123,7 +1123,8 @@ func rejectionOf(id string, err error) *model.Rejection {
 			Detail: clip(strings.TrimSpace(err.Error()+" "+judge.HeldWorktreeNote(held.HolderWorktree)), 200)}
 	case errors.As(err, &held) && held.SameCard:
 		// 이 카드 자신의 선점인데 이 요청이 그 주인이 아니다(/clear 전 대화 · 그 카드를 연 계정 · 기기의 토큰이 아님) - 적격 판정이 이 카드의
-		// 선점에 내는 코드와 같다. 처방은 회수가 아니라 지금 대화 · 그 토큰으로 다시 부르기다(단건 409 의 안내와 같은 뜻 - 상세는 원문).
+		// 선점에 내는 코드와 같다. 처방은 단건 409 의 안내(judge.SameCardNotOwnerGuidance - 그 토큰으로 다시, 또는 /clear 뒤면 사유를 단
+		// 회수)와 같은 뜻이다 - 상세는 원문.
 		code = judge.RejectClaimedBySelf
 	case errors.As(err, &held):
 		code = judge.RejectClaimed // 남이 이미 선점했다 — 적격 판정 축과 같은 코드를 쓴다

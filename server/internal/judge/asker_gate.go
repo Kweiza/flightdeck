@@ -170,7 +170,8 @@ type GateWriter struct {
 // WriterOf 는 쓴 세션 행 row(ok 가 거짓이면 원장에 없다)와 요청이 밝힌 대화 proof(session_cc - 그 요청을 만들 때 본 그 행의 cc, 비면
 // 밝히지 않음)로 쓴 대화를 짓는다. 순수 함수다.
 //
-// ★ 세션 행은 /clear 를 지나도 같은 id 로 이어진다(rekey 가 cc 만 바꾼다). 그래서 행의 **지금** cc 만으로는 요청을 만든 대화를 모른다 - /clear
+// ★ 옛 판 linux 훅은 /clear 때 빈 카드를 새 cc 로 옮겼다(rekey 가 cc 만 바꾼다 - 서버는 지금도 아무것도 안 든 카드의 rekey 를
+// 받는다). 그런 행은 /clear 를 지나 같은 id 로 이어지므로 행의 **지금** cc 만으로는 요청을 만든 대화를 모른다 - /clear
 // 전 대화 A 가 보낸 늦은 요청이 그 사이 같은 행으로 넘겨받은 새 대화 B 의 쓰기로 읽힌다. 밝힌 cc 가 있으면 그것이 쓴 대화이고(지금 cc 와
 // 다르면 Past), 없으면 지금 cc 로 읽되 밝히지 않았음(Unproven)을 남긴다.
 func WriterOf(row CardSession, ok bool, proof string) GateWriter {

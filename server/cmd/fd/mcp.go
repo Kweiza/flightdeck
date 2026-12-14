@@ -68,7 +68,7 @@ func runMCP(ctx context.Context, app *App, log *slog.Logger, stdin io.Reader, st
 	// 이 프로세스는 이미 App 을 들고 있으므로 값을 새로 만들 필요가 애초에 없었다.
 
 	// 이 창의 대화를 따라가는 읽기 · 못 따라가는 까닭(기동 때 한 번 - 그 까닭은 첫 도구 호출이 한 번 말한다).
-	follow, followOff := app.mcpConversation(os.Getppid())
+	follow := app.mcpConversation(os.Getppid())
 	srv := mcpsrv.New(newMCPBackend(app), log,
 		mcpsrv.WithProject(app.proj.ID, app.proj.Path),
 		mcpsrv.WithMachine(app.machine),
@@ -81,8 +81,8 @@ func runMCP(ctx context.Context, app *App, log *slog.Logger, stdin io.Reader, st
 		mcpsrv.WithHarness(app.harness),
 		// ★ 이 창의 지금 대화를 **매 도구 호출** 따라간다(대화 비콘 - 이 기기 · 이 창의 것만). 이 줄이 빠지면 /clear 뒤에도 MCP 가 옛 대화의
 		// 카드로 신호 · 쓰기를 낸다 - TestRunMCPFollowsTheConversationBeacon 이 이 배선을 운영 진입점으로 잰다.
-		mcpsrv.WithConversation(follow), mcpsrv.WithConversationOff(followOff),
-		mcpsrv.WithConversationMiss(app.mcpConversationMiss(os.Getppid())))
+		mcpsrv.WithConversation(follow.read), mcpsrv.WithConversationOff(follow.off),
+		mcpsrv.WithConversationMiss(follow.miss))
 	if err := srv.Serve(ctx, stdin, stdout); err != nil {
 		log.Error("MCP 서버 종료", "error", err.Error())
 		return 1

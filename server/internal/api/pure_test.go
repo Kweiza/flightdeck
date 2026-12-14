@@ -177,8 +177,10 @@ func TestClassifyError(t *testing.T) {
 }
 
 // claim_held 의 처방은 쥔 쪽과의 관계마다 하나다: 남은 그 세션 · 회수(사람), 같은 대화의 다른 카드는 그 카드에서 이어 하기 · 이 카드에서
-// 닫기, 이 카드인데 주인 아님은 그 카드를 연 계정 · 기기의 현재 대화 · 그 토큰, 대화를 안 밝힌 형제 finish 는 그 카드에서 또는 대화를 밝히는
-// 클라이언트로 같은 finish 를 원래 프로젝트로 다시(leave 의 같은 거절과 한 함수 - judge). 회수로 보내는 것은 남의 선점뿐이다. 제어 문자가
+// 닫기, 이 카드인데 주인 아님은 그 카드를 연 계정 · 기기의 토큰으로 다시 또는 (/clear 전 대화의 늦은 요청이면) 앞 대화 카드 줄과 같은
+// 사유를 단 회수 명령(judge.PriorConversationClaimAdvice - /clear 뒤 대화는 새 카드다), 대화를 안 밝힌 형제 finish 는 그 카드에서 또는 대화를
+// 밝히는 클라이언트로 같은 finish 를 원래 프로젝트로 다시(leave 의 같은 거절과 한 함수 - judge). 「그 세션에 물어라 · 회수는 사람만」은 남의
+// 선점뿐이고, 회수 명령 줄은 같은 카드 갈래에만 선다. 제어 문자가
 // 든 id · 프로젝트면 칠 명령 줄을 내지 않고, 본문 없는 `fd finish <id>` 는 어느 갈래에도 없다. 쥔 카드의 워크트리는 응답 메시지에만 있다.
 func TestClassifyClaimHeldGuidanceFollowsTheHoldersRelation(t *testing.T) {
 	at := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
@@ -190,7 +192,7 @@ func TestClassifyClaimHeldGuidanceFollowsTheHoldersRelation(t *testing.T) {
 		"남":            {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at}, "그 세션에 물어라", true},
 		"같은 대화의 다른 카드": {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at, Sibling: true, HolderWorktree: "wt-x"}, "`fd pick x --project p --leave \"사유\"`", false},
 		"같은 대화의 다른 카드 · 제어 문자 프로젝트": {&store.ClaimHeldError{Project: "p\nq", ItemID: "x", Holder: "S1", At: at, Sibling: true}, "finish(본문 · 옵션을 갖춰) · leave 로 닫는다", false},
-		"이 카드 · 주인 아님":              {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at, SameCard: true}, judge.SameCardNotOwnerGuidance, false},
+		"이 카드 · 주인 아님":              {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at, SameCard: true}, judge.SameCardNotOwnerGuidance("x"), false},
 		"대화를 안 밝힌 형제":               {&store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "S1", At: at, Undisclosed: true, HolderWorktree: "wt-x"}, judge.UndisclosedSiblingGuidance(judge.CloseFinish, "p", "x"), false},
 		"대화를 안 밝힌 형제 · 제어 문자 id": {&store.ClaimHeldError{Project: "p", ItemID: "x\ny", Holder: "S1", At: at, Undisclosed: true},
 			"이 카드에서 같은 finish 를 본문 · 옵션 그대로(`--project p`) 다시", false},
@@ -202,8 +204,11 @@ func TestClassifyClaimHeldGuidanceFollowsTheHoldersRelation(t *testing.T) {
 		if recovery := strings.Contains(got.Guidance, "회수는 사람만"); recovery != c.recovery {
 			t.Errorf("%s: 회수로 보냄 = %v (기대 %v): %q", name, recovery, c.recovery, got.Guidance)
 		}
-		if strings.Contains(got.Guidance, "\n") || strings.Contains(got.Guidance, "fd claim release --item") || strings.Contains(got.Guidance, "`fd finish") {
-			t.Errorf("%s: 처방에 칠 수 없는 명령 · 회수 명령이 섰다: %q", name, got.Guidance)
+		if release := strings.Contains(got.Guidance, "fd claim release --item x --reason"); release != c.err.SameCard {
+			t.Errorf("%s: 회수 명령 줄 = %v (기대 %v - 같은 카드 갈래만): %q", name, release, c.err.SameCard, got.Guidance)
+		}
+		if strings.Contains(got.Guidance, "\n") || strings.Contains(got.Guidance, "`fd finish") {
+			t.Errorf("%s: 처방에 칠 수 없는 명령이 섰다: %q", name, got.Guidance)
 		}
 		// 쥔 카드의 워크트리는 응답 메시지에만 붙는다(오류 글 · Reason 에는 없다 - 실패 이벤트가 그 글을 싣는다).
 		wantNote := c.err.HolderWorktree != ""

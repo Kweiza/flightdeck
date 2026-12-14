@@ -144,40 +144,40 @@ func (a *App) convMissReason(k window.Key) string {
 	return "이 기기에 대화 비콘이 하나도 없다 - 훅이 비콘을 안 쓴다(옛 판 훅 · 훅 없음)"
 }
 
-// mcpConversation 은 MCP 프로세스(부모 = 하네스 pid ppid)가 매 도구 호출 부를 「이 창의 지금 대화」 읽기와, 못 따라갈 때의 까닭이다. 창
-// 좌표는 기동 때 한 번 짓는다: 이 기계 · 부모 pid · 그 프로세스의 시작 시각 - 훅이 대화 비콘을 적는 좌표(harnessProcOf)와 같은 하네스
-// 프로세스다(MCP 는 하네스가 바로 띄운다). 못 지으면 읽기는 nil 이고 off 가 그 까닭이다(플랫폼 미지원 - 대화 비콘은 linux · darwin 만 ·
-// 부모가 init · 시작 시각 못 읽음). 사람 손 판정을 끈 손잡이(FD_HUMAN_DRIVEN=legacy)면 훅이 비콘을 안 쓰므로 nil 이다. MCP 는 기동 때 cc
-// 그대로이고, 그 사실을 첫 도구 호출이 한 번 말한다(mcpsrv.WithConversationOff).
-func (a *App) mcpConversation(ppid int) (read func() (string, bool), off string) {
+// convFollow 는 MCP 가 이 창의 대화를 따라가는 재료다: 매 도구 호출 부를 「이 창의 지금 대화」 읽기(read), 그 읽기가 못 읽었을 때의 까닭
+// (miss), 아예 못 따라갈 때의 까닭(off - 이때 read · miss 는 nil 이다).
+type convFollow struct {
+	read func() (string, bool)
+	miss func() string
+	off  string
+}
+
+// mcpConversation 은 MCP 프로세스(부모 = 하네스 pid ppid)의 convFollow 다. 창 좌표는 기동 때 **한 번** 짓는다: 이 기계 · 부모 pid · 그
+// 프로세스의 시작 시각 - 훅이 대화 비콘을 적는 좌표(harnessProcOf)와 같은 하네스 프로세스다(MCP 는 하네스가 바로 띄운다). 읽기와 까닭
+// 짓기가 같은 좌표를 쓴다(시작 시각을 두 번 재면 둘이 다른 프로세스를 볼 수 있다). 못 지으면 off 가 그 까닭이다(플랫폼 미지원 - 대화 비콘은
+// linux · darwin 만 · 부모가 init · 시작 시각 못 읽음). 사람 손 판정을 끈 손잡이(FD_HUMAN_DRIVEN=legacy)면 훅이 비콘을 안 쓰므로 off 다.
+// MCP 는 기동 때 cc 그대로이고, 그 사실을 첫 도구 호출이 한 번 말한다(mcpsrv.WithConversationOff).
+func (a *App) mcpConversation(ppid int) convFollow {
 	if loadHumanConfig(a.env, homeDir(a.env)).Legacy {
-		return nil, EnvHumanDriven + "=legacy 라 훅이 대화 비콘을 안 쓴다"
+		return convFollow{off: EnvHumanDriven + "=legacy 라 훅이 대화 비콘을 안 쓴다"}
 	}
 	if ppid <= 1 {
-		return nil, fmt.Sprintf("부모 프로세스(하네스)를 못 가렸다(부모 pid %d)", ppid)
+		return convFollow{off: fmt.Sprintf("부모 프로세스(하네스)를 못 가렸다(부모 pid %d)", ppid)}
 	}
 	started, err := window.LaunchedOf(ppid)
 	k := window.Key{MachineID: a.machine, ClaudePID: ppid, Started: started}
 	switch {
 	case errors.Is(err, window.ErrUnsupported):
-		return nil, "이 플랫폼(" + runtime.GOOS + ")은 프로세스 시작 시각을 못 읽어 대화 비콘이 없다(linux · darwin 만)"
+		return convFollow{off: "이 플랫폼(" + runtime.GOOS + ")은 프로세스 시작 시각을 못 읽어 대화 비콘이 없다(linux · darwin 만)"}
 	case err != nil:
-		return nil, "하네스 프로세스의 시작 시각을 못 읽었다: " + clip(err.Error(), 200)
+		return convFollow{off: "하네스 프로세스의 시작 시각을 못 읽었다: " + clip(err.Error(), 200)}
 	case !k.Valid():
-		return nil, "이 창의 좌표를 못 지었다(기계 id · 시작 시각)"
+		return convFollow{off: "이 창의 좌표를 못 지었다(기계 id · 시작 시각)"}
 	}
-	return func() (string, bool) { return a.readConvBeacon(k) }, ""
-}
-
-// mcpConversationMiss 는 ppid 창 좌표의 비콘을 못 읽은 까닭을 짓는 함수다(mcpsrv.WithConversationMiss). 좌표를 못 지으면 nil 이다(그때는
-// mcpConversation 의 off 가 까닭이다).
-func (a *App) mcpConversationMiss(ppid int) func() string {
-	started, err := window.LaunchedOf(ppid)
-	k := window.Key{MachineID: a.machine, ClaudePID: ppid, Started: started}
-	if err != nil || !k.Valid() {
-		return nil
+	return convFollow{
+		read: func() (string, bool) { return a.readConvBeacon(k) },
+		miss: func() string { return a.convMissReason(k) },
 	}
-	return func() string { return a.convMissReason(k) }
 }
 
 // pruneConvBeacons 는 이 기계의 끝난 창 비콘을 걷는다: 그 pid 의 지금 시작 시각을 읽었는데 비콘의 것과 다르거나(pid 가 다른 프로세스로

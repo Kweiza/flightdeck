@@ -3,6 +3,9 @@ package mcpsrv
 import (
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/judge"
 )
 
 // 같은 워크트리에 cc 가 다른 카드가 여러 장 — **합치지 않는다. 여기는 그 사실과 정리할 명령을 말한다.**
@@ -32,7 +35,8 @@ type LiveIdentity struct {
 	MachineID   string
 	Worktree    string
 	CCSessionID string
-	Claims      []string // 그 카드가 쥔 선점 항목 id(보드 응답의 것 - 표시 전용)
+	Claims      []string  // 그 카드가 쥔 선점 항목 id(보드 응답의 것 - 표시 전용)
+	LastSignal  time.Time // 그 카드의 가장 최근 신호(서버 시각, 없으면 제로값) - 앞 대화 카드가 다른 창에서 되살아났는가를 가른다(SplitPrior)
 }
 
 // CoordinateTwin 은 나와 **같은 (machine, worktree)** 인데 cc 가 갈린 세션이다.
@@ -40,6 +44,13 @@ type CoordinateTwin struct {
 	SessionID   string
 	CCSessionID string
 	Claims      []string
+	LastSignal  time.Time
+}
+
+// PriorCard 는 이 프로세스가 앞서 열었다가 대화를 따라 떠나 온 카드 하나다: 카드 id 와 떠난 시각(이 프로세스의 시계).
+type PriorCard struct {
+	ID   string
+	Left time.Time
 }
 
 // DriftedTwins 는 표류한 쌍둥이를 찾는다. 순수 함수다.
@@ -74,7 +85,7 @@ func DriftedTwins(mine LiveIdentity, live []LiveIdentity) []CoordinateTwin {
 		if l.MachineID != mine.MachineID || l.Worktree != mine.Worktree {
 			continue
 		}
-		out = append(out, CoordinateTwin{SessionID: l.SessionID, CCSessionID: l.CCSessionID, Claims: l.Claims})
+		out = append(out, CoordinateTwin{SessionID: l.SessionID, CCSessionID: l.CCSessionID, Claims: l.Claims, LastSignal: l.LastSignal})
 	}
 	return out
 }
@@ -126,11 +137,20 @@ func RenderDrift(twins []CoordinateTwin, mineID, mineCC string) string {
 	return s
 }
 
-// SplitPrior 는 쌍둥이를 이 프로세스가 앞서 열었다가 대화를 따라 떠나 온 카드(prior 에 있는 id)와 나머지로 가른다. 순수 함수다. 순서는
-// 받은 순서 그대로다.
-func SplitPrior(twins []CoordinateTwin, prior []string) (mine, others []CoordinateTwin) {
+// priorResumeSlack 은 앞 대화 카드의 신호가 떠난 시각보다 이만큼 넘게 늦어야 「다른 창이 그 대화를 되살렸다」로 보는 여유다. 떠나기 앞에
+// 걸린 비동기 훅의 늦은 신호와 이 프로세스 · 서버의 시계 차이를 흡수한다.
+const priorResumeSlack = 2 * time.Minute
+
+// SplitPrior 는 쌍둥이를 이 프로세스가 앞서 열었다가 대화를 따라 떠나 온 카드(prior)와 나머지로 가른다. 순수 함수다. 순서는 받은 순서
+// 그대로다.
+//
+// ★ prior 에 있어도 **떠난 뒤 신호가 온 카드**는 나머지(⚠ 쌍둥이)로 돌린다 - 같은 기계 · 같은 워크트리의 다른 창이 `claude --resume <앞
+// 대화>` 하면 3중키가 같아 같은 카드가 되살아나고, 그 창이 지금 쓰는 선점을 이 창의 앞 대화 카드로 말하면 회수를 권하게 된다. 쌍둥이 줄은
+// 두 갈래(앞 대화 · 다른 창)를 그대로 말하고 사람이 가른다.
+func SplitPrior(twins []CoordinateTwin, prior []PriorCard) (mine, others []CoordinateTwin) {
 	for _, t := range twins {
-		if slices.Contains(prior, t.SessionID) {
+		i := slices.IndexFunc(prior, func(p PriorCard) bool { return p.ID == t.SessionID })
+		if i >= 0 && !t.LastSignal.After(prior[i].Left.Add(priorResumeSlack)) {
 			mine = append(mine, t)
 		} else {
 			others = append(others, t)
@@ -144,9 +164,10 @@ const priorClaimLimit = 3
 
 // RenderPriorCards 는 이 창의 앞 대화 카드들의 줄이다(없으면 빈 글). 순수 함수다.
 //
-// ★ ⚠ 를 달지 않는다 - 결함이 아니라 /clear 뒤의 정상 상태다. `fd close` 도 권하지 않는다 - 선점을 든 카드는 닫기가 거절되고, 선점이 없는
-// 카드는 SessionEnd(clear)가 닫는다(그 뒤의 보드에는 안 보인다). 앞 대화의 선점을 푸는 길(사유를 단 회수)은 틀 명령으로만 싣는다 - 붙여
-// 넣어도 자리표시(<항목>)에서 멈춘다.
+// ★ ⚠ 를 달지 않는다 - 결함이 아니라 /clear 뒤의 정상 상태다. `fd close` 도 권하지 않는다 - 선점을 든 카드는 닫기가 거절되고, 아무것도
+// 안 든 카드는 SessionEnd(clear)가 닫는다(그 뒤의 보드에는 안 보인다). 레인 · 줄 행만 든 카드는 열린 채 남는다(close-idle 거절) - 선점
+// 수(Claims)는 이 보드 프로젝트의 것만이라 「선점 없음」을 「아무것도 안 듦」으로 말하지 않는다. 앞 대화의 선점을 푸는 길은 같은 카드 거절의
+// 처방과 한 글(judge.PriorConversationClaimAdvice)이고, 틀 명령으로만 싣는다 - 붙여 넣어도 자리표시(<항목>)에서 멈춘다.
 func RenderPriorCards(prior []CoordinateTwin) string {
 	if len(prior) == 0 {
 		return ""
@@ -160,7 +181,7 @@ func RenderPriorCards(prior []CoordinateTwin) string {
 		b.WriteString("이 창의 앞 대화(/clear · 재개 전) 카드: " + clip(t.SessionID, 64))
 		switch n := len(t.Claims); {
 		case n == 0:
-			b.WriteString(" - 든 선점 없음\n")
+			b.WriteString(" - 이 프로젝트의 선점은 없다(레인 · 줄 행을 들었으면 그 카드는 그것을 풀 때까지 열려 있다)\n")
 		default:
 			ids := t.Claims
 			if n > priorClaimLimit {
@@ -174,7 +195,7 @@ func RenderPriorCards(prior []CoordinateTwin) string {
 		}
 	}
 	if slices.ContainsFunc(prior, func(t CoordinateTwin) bool { return len(t.Claims) > 0 }) {
-		b.WriteString("  앞 대화의 선점은 이 대화의 것이 아니다 - 이어서 하려면 사유를 달아 회수한다: fd claim release --item <항목> --reason \"…\"\n")
+		b.WriteString("  " + judge.PriorConversationClaimAdvice("") + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

@@ -318,12 +318,12 @@ func TestStaleConversationOnTheSameCardIsNotTheOwner(t *testing.T) {
 		Outcome: model.ItemDone, Title: "t", Body: "b"}); !errors.As(err, &held) || !held.SameCard {
 		t.Fatalf("/clear 전 대화의 finish 가 같은 카드 거절이 아니다: %v", err)
 	}
-	// leave 도 pick · finish 와 같은 사유 · 처방이다(judge.SameCardNotOwner*): 회수가 아니라 지금 대화 · 그 토큰으로 다시.
+	// leave 도 pick · finish 와 같은 사유 · 처방이다(judge.SameCardNotOwner*): 그 토큰으로 다시, 또는 /clear 뒤면 사유를 단 회수.
 	assertSameCardLeave := func(name string, c context.Context, cc, item string) {
 		t.Helper()
 		var refused *RefusedError
 		if _, err := f.leave(c, f.a1, cc, item); !errors.As(err, &refused) || refused.Reason != "x 는 "+judge.SameCardNotOwner ||
-			refused.Guidance != judge.SameCardNotOwnerGuidance {
+			refused.Guidance != judge.SameCardNotOwnerGuidance("x") {
 			t.Fatalf("%s 의 같은 카드 leave 가 같은 카드 거절이 아니다: %v / %+v", name, err, refused)
 		}
 	}

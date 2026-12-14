@@ -1,6 +1,7 @@
 package judge
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -109,5 +110,24 @@ func TestPassHolderUsesTheClaimOwnerPredicate(t *testing.T) {
 	unproven.WriterUnproven = true
 	if got := AskerGate(unproven).Kind; got != Refuse {
 		t.Errorf("대화를 밝히지 않은 형제의 finish: %s, want %s", got, Refuse)
+	}
+}
+
+// ★ 같은 카드 거절의 처방과 보드의 앞 대화 카드 줄은 한 글이다(PriorConversationClaimAdvice) - /clear 뒤 대화는 새 카드라 「지금 대화에서
+// 다시」는 길이 아니고, 맞는 길은 사유를 단 회수다. 명령 줄에 못 끼우는 항목 id 는 자리표시로 바꾼다.
+func TestSameCardGuidanceSharesThePriorConversationAdvice(t *testing.T) {
+	for item, want := range map[string]string{
+		"x":    "fd claim release --item x --reason",
+		"a b":  "fd claim release --item 'a b' --reason",
+		"x\ny": "fd claim release --item <항목> --reason",
+		"":     "fd claim release --item <항목> --reason",
+	} {
+		adv := PriorConversationClaimAdvice(item)
+		if !strings.Contains(adv, want) || strings.Contains(adv, "\n") {
+			t.Errorf("항목 %q 의 앞 대화 처방 %q - %q 를 담고 한 줄이어야 한다", item, adv, want)
+		}
+		if g := SameCardNotOwnerGuidance(item); !strings.Contains(g, adv) || !strings.Contains(g, "`fd login`") || strings.Contains(g, "지금 대화") {
+			t.Errorf("항목 %q 의 같은 카드 처방이 두 갈래(토큰 · 앞 대화 회수)를 한 글로 말하지 않거나 「지금 대화에서 다시」를 낸다: %q", item, g)
+		}
 	}
 }

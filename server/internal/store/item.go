@@ -102,7 +102,8 @@ type ClaimHeldError struct {
 	Holder  string // 점유 중인 session_id
 	At      time.Time
 	Reason  string // JudgeClaim 이 낸 사유 전문
-	// Sibling · SameCard 는 ClaimVerdict 의 같은 칸이다 - API 가 처방 문구를 가른다(남에게 묻기 · 그 카드에서 이어 하기 · 지금 대화로 다시).
+	// Sibling · SameCard 는 ClaimVerdict 의 같은 칸이다 - API 가 처방 문구를 가른다(남에게 묻기 · 그 카드에서 이어 하기 · 그 토큰으로 다시
+	// 또는 앞 대화의 선점이면 사유를 단 회수).
 	Sibling  bool
 	SameCard bool
 	// Undisclosed 는 대화를 안 밝힌 요청의 finish 가 같은 대화의 형제 카드 선점에서 거절된 것이다(ClaimOwnership.Undisclosed - 표시 전용).
@@ -130,14 +131,14 @@ func (e *ClaimHeldError) Message() string {
 }
 
 // Guidance 는 이 거절의 처방이다: 남이면 그 세션에 묻기(회수는 사람), 같은 대화의 다른 카드면 그 카드에서 이어 하거나 이 카드에서 닫기,
-// 이 카드 자신이면 지금 대화 · 그 토큰으로 다시, 대화를 안 밝힌 형제 finish 면 그 카드에서 · 대화를 밝히는 클라이언트로 다시(글은 judge 한
+// 이 카드 자신이면 그 토큰으로 다시 또는 (/clear 전 대화의 늦은 요청이면) 사유를 단 회수, 대화를 안 밝힌 형제 finish 면 그 카드에서 · 대화를 밝히는 클라이언트로 다시(글은 judge 한
 // 자리). API 의 claim_held 와 같은 프로세스 MCP 가 이 하나를 쓴다.
 func (e *ClaimHeldError) Guidance() string {
 	switch {
 	case e.Sibling:
 		return judge.SiblingClaimGuidance(e.Project, e.ItemID)
 	case e.SameCard:
-		return judge.SameCardNotOwnerGuidance
+		return judge.SameCardNotOwnerGuidance(e.ItemID)
 	case e.Undisclosed:
 		// 대화를 안 밝힌 형제 finish(같은 계정 · 같은 기기 · 같은 원장 cc 일 때만 선다) - leave 의 같은 거절과 한 처방이다(동작만 finish).
 		return judge.UndisclosedSiblingGuidance(judge.CloseFinish, e.Project, e.ItemID)

@@ -63,8 +63,8 @@ type Server struct {
 	// conversation 은 이 창의 지금 대화(cc)를 읽는다(WithConversation - 진입점이 대화 비콘을 읽어 준다). nil 이면 따라가지 않는다.
 	conversation func() (string, bool)
 	// followOff 는 기동 때부터 대화를 못 따라가는 까닭이다(WithConversationOff). convMiss 는 비콘을 못 읽은 호출의 까닭을 짓는다
-	// (WithConversationMiss). 둘 다 사람에게 **한 번만** 말한다(followNoted) - 조용히 옛 거동으로 떨어지면 /clear 뒤 옛 대화로 쓰는 것을
-	// 아무도 모른다.
+	// (WithConversationMiss - 연속 convMissQuorum 번 못 읽었을 때만 묻는다). 둘 다 사람에게 **한 번만** 말한다(followNoted - 응답에 실제로
+	// 실은 때에만 선다) - 조용히 옛 거동으로 떨어지면 /clear 뒤 옛 대화로 쓰는 것을 아무도 모른다.
 	followOff string
 	convMiss  func() string
 
@@ -75,11 +75,21 @@ type Server struct {
 	mu        sync.Mutex
 	sessionID string // 게으르게 연다. 도구를 한 번도 안 부르면 세션 행도 안 생긴다
 	openedCC  string // 그 카드를 **실제로 연** cc. 대화 비콘을 따라갔으면 s.id.CCSessionID 와 다르다
+	// openedMachine 은 그 카드의 machine_id 다 - **서버가 확정한 값**(OpenSession 응답의 Session.MachineID, 캐시면 그 응답을 담은 값)이다.
+	// 기기 토큰으로 연 카드면 서버가 요청의 machine_id(s.id.MachineID - 로컬 machine-id 파일)를 토큰의 기기 id 로 바꿔 적는다(service
+	// OpenSession · machineOf) - 로그인 때 그 둘이 갈린 기기에서 s.id.MachineID 로 재면 캐시 대조는 늘 「다른 기계」, 쌍둥이 · 앞 대화
+	// 카드 판정(openedIdentity)은 늘 0건이다. 그래서 기계 축은 이 값 하나로 잰다.
+	openedMachine string
 	// prior 는 이 프로세스가 앞서 열었다가 대화를 따라 떠난 카드들이다(오래된 것 먼저, priorCardsMax 까지). 보드는 이것을 표류 쌍둥이에서
 	// 빼 「이 창의 앞 대화 카드」로 따로 말한다 - /clear 뒤 선점을 든 채 남은 앞 카드는 정상 상태다.
-	prior       []string
-	followNoted bool // 따라가기 없음을 이미 말했다
+	prior       []PriorCard
+	followNoted bool // 따라가기 없음을 이미 응답에 실었다(markFollowNoted)
+	convMisses  int  // 비콘을 연달아 못 읽은 호출 수(읽으면 0)
 }
+
+// convMissQuorum 은 「비콘을 못 읽는다」를 말하기 전에 연달아 못 읽어야 하는 호출 수다. 한 번 못 읽은 것(훅이 아직 안 적은 첫 순간 등)으로
+// 거짓 경보를 내고 그 뒤 실제로 계속 못 읽을 때 입을 닫는 것을 막는다. 기동 때부터 못 따라가는 것(followOff)은 첫 호출에 말한다.
+const convMissQuorum = 2
 
 // priorCardsMax 는 prior 가 기억하는 앞 카드 수의 상한이다. 넘으면 오래된 것부터 잊는다(잊힌 카드는 보드에서 쌍둥이로 다시 보인다).
 const priorCardsMax = 8
@@ -90,9 +100,12 @@ type callIdent struct {
 	Session string
 	CC      string
 	Moved   string
+	// Machine 은 그 카드의 machine_id(서버가 확정한 값 - Server.openedMachine)다. 쌍둥이 · 앞 대화 카드 판정의 기계 축이다.
+	Machine string
 	// Prior 는 이 호출이 시작할 때 이 프로세스가 앞서 열었다가 떠난 카드들의 사본이다(Server.prior). Moved 도 들어 있다.
-	Prior []string
-	// FollowNote 는 이 호출에서 처음 알게 된 「대화를 못 따라간다」의 한 줄이다(프로세스에 한 번).
+	Prior []PriorCard
+	// FollowNote 는 「대화를 못 따라간다」의 한 줄 후보다. 응답에 실을 때 markFollowNoted 가 프로세스에 한 번만 통과시킨다 - 세션 열기가
+	// 실패한 호출 · 관문에서 끝난 호출도 싣는다(withCallLines).
 	FollowNote string
 }
 
@@ -484,7 +497,7 @@ func (s *Server) toolsCall(ctx context.Context, id json.RawMessage, params json.
 }
 
 // callTool 은 도구 하나를 실행한다. **실패도 여기서 내용으로 낸다**(isError).
-func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage) toolResult {
+func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage) (res toolResult) {
 	start := s.now()
 
 	ok, reason := GateTool(name, s.id)
@@ -498,6 +511,9 @@ func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage
 	// 세션 신호. 도구 호출 자체가 "살아 있다"는 사실이다(설계 §4의 mcp 신호).
 	// ★ 이 호출의 (카드, cc) 를 **여기서 한 번** 확정한다. 신호와 아래 모든 쓰기가 그 쌍을 그대로 싣는다(callIdent).
 	var call callIdent
+	// ★ 이 호출의 덧붙임 줄(카드 옮김 · 따라가기 없음)은 어느 갈래로 끝나든 싣는다 - 세션 열기 실패 · 인자 관문 거절로 끝난 호출이 그 줄을
+	// 버리면 「한 번만」 말하는 줄이 영영 사라진다(withCallLines).
+	defer func() { res = s.withCallLines(res, call) }()
 	if s.canAttribute() {
 		var err error
 		if call, err = s.ensureSession(ctx); err != nil {
@@ -546,7 +562,6 @@ func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage
 				"그대로 받으면 U+FFFD 로 바뀌어 다른 글로 남는다."), tailOpts{}), true)
 	}
 
-	var res toolResult
 	switch name {
 	case "board":
 		res = s.toolBoard(ctx, call, args)
@@ -579,19 +594,26 @@ func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage
 			res.Content = append(res.Content, contentBlock{Type: "text", Text: n})
 		}
 	}
-	// 카드를 옮긴 첫 호출은 그 사실을 본문 끝에 말한다 - 옛 대화의 선점이 옛 카드에 남았다는 것을 모르면 「내 선점이 사라졌다」로 읽는다.
-	if call.Moved != "" && len(res.Content) > 0 {
-		res.Content[0].Text += "\n\n" + convMovedLine(call.Moved, call.Session)
-	}
-	// 대화를 못 따라가는 것은 조용히 두지 않는다 - 프로세스에 한 번, 그것을 처음 안 호출의 본문 끝에 싣는다.
-	if call.FollowNote != "" && len(res.Content) > 0 {
-		res.Content[0].Text += "\n\n" + call.FollowNote
-	}
-
 	s.log.InfoContext(ctx, "도구 호출",
 		"mode", name, "session_id", clip(sessionID, 64), "project", s.id.ProjectID,
 		"status", map[bool]string{true: "error", false: "ok"}[res.IsError],
 		"duration", s.now().Sub(start).Seconds())
+	return res
+}
+
+// withCallLines 는 도구 응답 본문 끝에 이 호출의 덧붙임 줄을 싣는다(callTool 의 모든 갈래가 지난다).
+//   - 카드를 옮긴 첫 호출은 그 사실 - 옛 대화의 선점이 옛 카드에 남았다는 것을 모르면 「내 선점이 사라졌다」로 읽는다.
+//   - 대화를 못 따라가는 것 - 조용히 두지 않는다. 프로세스에 한 번이고, **실제로 실을 때** 그 한 번을 쓴다(markFollowNoted).
+func (s *Server) withCallLines(res toolResult, call callIdent) toolResult {
+	if len(res.Content) == 0 {
+		return res
+	}
+	if call.Moved != "" {
+		res.Content[0].Text += "\n\n" + convMovedLine(call.Moved, call.Session)
+	}
+	if call.FollowNote != "" && s.markFollowNoted(call.FollowNote) {
+		res.Content[0].Text += "\n\n" + call.FollowNote
+	}
 	return res
 }
 
@@ -623,14 +645,18 @@ func (s *Server) ensureSession(ctx context.Context) (callIdent, error) {
 	if s.conversation != nil {
 		if now, ok := s.conversation(); ok && strings.TrimSpace(now) != "" {
 			cc = strings.TrimSpace(now)
-		} else if s.convMiss != nil {
-			note = s.followNote(s.convMiss)
+			s.convMisses = 0
+		} else {
+			s.convMisses++
+			if s.convMiss != nil && s.convMisses >= convMissQuorum {
+				note = s.followNote(s.convMiss)
+			}
 		}
 	} else if s.followOff != "" {
 		note = s.followNote(func() string { return s.followOff })
 	}
 	if s.sessionID != "" && cc == s.openedCC {
-		return callIdent{Session: s.sessionID, CC: s.openedCC, Prior: slices.Clone(s.prior), FollowNote: note}, nil
+		return callIdent{Session: s.sessionID, CC: s.openedCC, Machine: s.openedMachine, Prior: slices.Clone(s.prior), FollowNote: note}, nil
 	}
 	prev, prevCC := s.sessionID, s.openedCC
 
@@ -648,9 +674,11 @@ func (s *Server) ensureSession(ctx context.Context) (callIdent, error) {
 	// **조용히 쓰지 않는다**: 그 세션이 지금 서버에 없을 수도 있다는 사실을 로그에 남기고,
 	// 이 호출의 실제 열화 결과는 도구 응답 본문이 배너로 나른다.
 	// ★ 캐시는 **이 호출의 좌표(대화 · 워크트리 · 기계) 그대로의 카드**만 쓴다(cachedCardMismatch) - 캐시 자리는 cc 하나로 열쇠를 지어
-	// 훅(페이로드의 워크트리)과 이 프로세스가 같은 자리를 쓰므로, cc 만 맞대면 같은 대화가 다른 워크트리에서 연 카드를 받는다.
+	// 훅(페이로드의 워크트리)과 이 프로세스가 같은 자리를 쓰므로, cc 만 맞대면 같은 대화가 다른 워크트리에서 연 카드를 받는다. 기계 축은
+	// 서버가 확정한 값(openedMachine)이다 - 아직 아무 카드도 안 열었으면 잴 기준이 없어 재지 않는다(캐시는 이 기기 상태 폴더의 것이고, 그
+	// 카드로 쌓인 아웃박스는 서버가 되보낼 때 카드 인가를 다시 잰다).
 	if deg, ok := AsDegraded(err); ok && DegradedUsable(deg.Mode) && res.Session.ID != "" {
-		if why := cachedCardMismatch(res.Session, cc, s.id.Worktree, s.id.MachineID); why != "" {
+		if why := cachedCardMismatch(res.Session, cc, s.id.Worktree, s.openedMachine); why != "" {
 			err = fmt.Errorf("캐시된 카드 %s 를 쓰지 않는다 - %s", clip(res.Session.ID, 64), why)
 		} else {
 			s.log.WarnContext(ctx, "캐시된 세션 좌표로 진행한다",
@@ -659,26 +687,32 @@ func (s *Server) ensureSession(ctx context.Context) (callIdent, error) {
 		}
 	}
 	if err != nil {
+		// 실패한 호출도 「대화를 못 따라간다」 후보는 들고 간다 - 그 호출의 오류 응답에 실린다(withCallLines).
 		if prev != "" {
-			return callIdent{}, &convSwitchError{from: prevCC, to: cc, cause: err}
+			return callIdent{FollowNote: note}, &convSwitchError{from: prevCC, to: cc, cause: err}
 		}
-		return callIdent{}, err
+		return callIdent{FollowNote: note}, err
 	}
-	s.sessionID, s.openedCC = res.Session.ID, cc
+	machine := strings.TrimSpace(res.Session.MachineID)
+	if machine == "" {
+		machine = s.id.MachineID // 그 칸을 안 싣는 응답(옛 서버 · 시험 백엔드) - 서버는 요청의 machine_id 를 그대로 적는다
+	}
+	s.sessionID, s.openedCC, s.openedMachine = res.Session.ID, cc, machine
 	if prev != "" && prev != res.Session.ID {
-		s.prior = rememberPrior(s.prior, prev, res.Session.ID)
+		s.prior = rememberPrior(s.prior, prev, res.Session.ID, s.now())
 	}
 	s.log.InfoContext(ctx, "세션 귀속",
 		"session_id", res.Session.ID, "project", res.Project.ID,
 		"created", res.Created, "branch", res.Branch, "moved_from", clip(prev, 64))
-	call := callIdent{Session: res.Session.ID, CC: cc, Prior: slices.Clone(s.prior), FollowNote: note}
+	call := callIdent{Session: res.Session.ID, CC: cc, Machine: machine, Prior: slices.Clone(s.prior), FollowNote: note}
 	if prev != "" && prev != res.Session.ID {
 		call.Moved = prev
 	}
 	return call, nil
 }
 
-// followNote 는 「대화를 못 따라간다」 한 줄을 프로세스에 한 번만 낸다(s.mu 아래에서 부른다). 까닭이 비면 아무것도 안 낸다.
+// followNote 는 「대화를 못 따라간다」 한 줄의 후보를 짓는다(s.mu 아래에서 부른다). 이미 응답에 실었으면 · 까닭이 비면 빈 글이다. 표시는
+// 여기서 세우지 않는다 - 실제로 응답에 실은 때(markFollowNoted)에만 선다.
 func (s *Server) followNote(why func() string) string {
 	if s.followNoted {
 		return ""
@@ -687,9 +721,20 @@ func (s *Server) followNote(why func() string) string {
 	if w == "" {
 		return ""
 	}
-	s.followNoted = true
-	s.log.Warn("MCP 가 이 창의 대화를 못 따라간다", "reason", clip(w, 300))
 	return followOffLine(w)
+}
+
+// markFollowNoted 는 「대화를 못 따라간다」 한 줄을 이 응답에 실어도 되는가다 - 프로세스에 한 번, 처음 실은 호출만 참이다(동시 호출 둘이
+// 같은 후보를 들고 와도 한쪽만 싣는다).
+func (s *Server) markFollowNoted(line string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.followNoted {
+		return false
+	}
+	s.followNoted = true
+	s.log.Warn("MCP 가 이 창의 대화를 못 따라간다", "reason", clip(line, 300))
+	return true
 }
 
 // followOffLine 은 따라가기 없음의 한 줄이다. 순수 함수다.
@@ -698,8 +743,9 @@ func followOffLine(why string) string {
 		"`fd doctor` 로 축을 재라(이 줄은 한 번만 낸다)."
 }
 
-// cachedCardMismatch 는 캐시에서 꺼낸 카드를 이 호출이 쓰면 안 되는 까닭이다(쓸 수 있으면 빈 글). 순수 함수다. 대화 · 워크트리 · 기계가
-// 이 호출의 좌표와 모두 같아야 한다 - 빈 cc 의 캐시도 거절한다(어느 대화의 카드인지 모른다).
+// cachedCardMismatch 는 캐시에서 꺼낸 카드를 이 호출이 쓰면 안 되는 까닭이다(쓸 수 있으면 빈 글). 순수 함수다. 대화 · 워크트리가 이 호출의
+// 좌표와 같아야 하고, machine 이 있으면(서버가 확정한 이 프로세스의 기기 id - Server.openedMachine) 기계도 같아야 한다 - 빈 cc 의 캐시도
+// 거절한다(어느 대화의 카드인지 모른다).
 func cachedCardMismatch(sess model.Session, cc, worktree, machine string) string {
 	got := strings.TrimSpace(sess.CCSessionID)
 	switch {
@@ -709,22 +755,22 @@ func cachedCardMismatch(sess model.Session, cc, worktree, machine string) string
 		return "다른 대화(" + clip(got, 64) + ")의 카드다"
 	case sess.Worktree != worktree:
 		return "다른 워크트리(" + clip(sess.Worktree, 200) + ")의 카드다"
-	case sess.MachineID != machine:
+	case machine != "" && sess.MachineID != machine:
 		return "다른 기계(" + clip(sess.MachineID, 64) + ")의 카드다"
 	}
 	return ""
 }
 
-// rememberPrior 는 앞 카드 목록에 prev 를 더한다(cur · 이미 있는 것은 빼고, 상한을 넘으면 오래된 것부터 잊는다). 순수 함수다. 새 조각을
-// 돌려준다 - 호출들이 들고 있는 사본(callIdent.Prior)을 건드리지 않는다.
-func rememberPrior(prior []string, prev, cur string) []string {
-	out := make([]string, 0, len(prior)+1)
-	for _, id := range prior {
-		if id != prev && id != cur {
-			out = append(out, id)
+// rememberPrior 는 앞 카드 목록에 prev 를 떠난 시각 left 와 함께 더한다(cur · 이미 있는 것은 빼고, 상한을 넘으면 오래된 것부터 잊는다).
+// 순수 함수다. 새 조각을 돌려준다 - 호출들이 들고 있는 사본(callIdent.Prior)을 건드리지 않는다.
+func rememberPrior(prior []PriorCard, prev, cur string, left time.Time) []PriorCard {
+	out := make([]PriorCard, 0, len(prior)+1)
+	for _, p := range prior {
+		if p.ID != prev && p.ID != cur {
+			out = append(out, p)
 		}
 	}
-	out = append(out, prev)
+	out = append(out, PriorCard{ID: prev, Left: left})
 	if len(out) > priorCardsMax {
 		out = out[len(out)-priorCardsMax:]
 	}
@@ -734,9 +780,14 @@ func rememberPrior(prior []string, prev, cur string) []string {
 // convMovedLine 은 대화를 따라 카드를 옮긴 첫 호출의 한 줄이다. 순수 함수다.
 //
 // ★ 옛 카드에 선점이 있는지 이 계층은 모른다(옮길 때 원장을 다시 읽지 않는다) - 「있으면 거기 남았다」로만 말한다.
+//
+// ★ 이 MCP 프로세스는 창 하나에 하나라 그 창의 서브에이전트도 함께 쓴다. 요청에는 어느 대화 · 작업자의 호출인지가 실려 오지 않으므로(설계
+// 「남은 불확실」), /clear 앞에 띄워 아직 도는 작업자의 fd 호출도 이 뒤로는 새 카드로 간다 - 그 작업자가 앞 대화에서 집은 선점은 새 카드의
+// 것이 아니라 finish · leave 가 거절된다(안전 쪽). 그 사실을 이 줄이 함께 말한다.
 func convMovedLine(from, to string) string {
 	return "이 창의 대화가 바뀌어(/clear · 재개) MCP 도 새 대화의 카드 " + clip(to, 64) + "(으)로 옮겼다 - 옛 대화가 든 선점이 있으면 그것은 " +
-		"옛 카드 " + clip(from, 64) + " 에 남았다(보드의 「이 창의 앞 대화 카드」 줄)"
+		"옛 카드 " + clip(from, 64) + " 에 남았다(보드의 「이 창의 앞 대화 카드」 줄). /clear 앞에 띄운 작업자가 아직 돌면 그 fd 호출도 이제 새 " +
+		"카드로 가 앞 대화의 선점을 끝내지 못한다 - 작업자가 끝난 뒤 /clear 하라."
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -855,8 +906,14 @@ func (s *Server) openedIdentity(call callIdent) LiveIdentity {
 	if cc == "" {
 		cc = s.id.CCSessionID
 	}
+	// 기계 축은 그 카드의 서버 확정 machine_id 다(call.Machine - Server.openedMachine 의 ★). 보드의 카드 좌표(liveIdentitiesOf)도 서버가 적은
+	// 값이라 같은 축끼리 맞댄다. 카드를 안 열었으면 로컬 값으로 떨어진다.
+	machine := call.Machine
+	if machine == "" {
+		machine = s.id.MachineID
+	}
 	return LiveIdentity{
-		SessionID: call.Session, MachineID: s.id.MachineID,
+		SessionID: call.Session, MachineID: machine,
 		Worktree: s.id.Worktree, CCSessionID: cc,
 	}
 }
@@ -871,6 +928,7 @@ func liveIdentitiesOf(cards []service.SessionCard) []LiveIdentity {
 			Worktree:    c.View.Session.Worktree,
 			CCSessionID: c.View.Session.CCSessionID,
 			Claims:      c.View.Claims,
+			LastSignal:  lastSignal(c, time.Time{}),
 		})
 	}
 	return out

@@ -6,7 +6,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -416,6 +418,10 @@ func TestBoardNamesThePriorCardWithoutAWarning(t *testing.T) {
 	if !strings.Contains(body, "이 창의 앞 대화(/clear · 재개 전) 카드: "+cardA+" - 선점 1건(q1)") {
 		t.Errorf("앞 대화 카드를 따로 말하지 않는다:\n%s", body)
 	}
+	// 앞 대화 선점의 길은 같은 카드 거절의 처방과 한 글이다(judge.PriorConversationClaimAdvice).
+	if !strings.Contains(body, judge.PriorConversationClaimAdvice("")) {
+		t.Errorf("앞 대화 카드 줄이 같은 카드 처방과 같은 글(사유를 단 회수)을 싣지 않는다:\n%s", body)
+	}
 	if strings.Contains(body, "cc_session_id 가 갈린") || strings.Contains(body, "fd close --session "+cardA) {
 		t.Errorf("앞 대화 카드를 ⚠ 쌍둥이로 고발하거나 거절될 닫기를 권한다:\n%s", body)
 	}
@@ -446,16 +452,30 @@ func TestFollowOffIsSaidOnce(t *testing.T) {
 		}
 	})
 	t.Run("비콘 못 읽음", func(t *testing.T) {
+		// 한 번 못 읽은 것으로는 말하지 않는다(convMissQuorum) - 연달아 못 읽은 둘째 호출이 말하고, 그 뒤로는 말하지 않는다.
 		conv := &convProbe{}
 		asked := 0
 		s, _, _, _ := newFollowServer(t, conv, WithConversationMiss(func() string { asked++; return "이 창 좌표의 비콘이 없다" }))
-		first, _ := callTool(t, s, "board", map[string]any{})
-		if !strings.Contains(first, "따라가지 못한다(이 창 좌표의 비콘이 없다)") {
-			t.Errorf("첫 호출이 못 읽은 까닭을 말하지 않는다:\n%s", first)
+		if first, _ := callTool(t, s, "board", map[string]any{}); strings.Contains(first, "따라가지 못한다") {
+			t.Errorf("한 번 못 읽은 첫 호출이 벌써 말한다:\n%s", first)
 		}
 		second, _ := callTool(t, s, "board", map[string]any{})
-		if strings.Contains(second, "따라가지 못한다") || asked != 1 {
-			t.Errorf("까닭을 %d번 지었거나 둘째 호출이 또 말한다:\n%s", asked, second)
+		if !strings.Contains(second, "따라가지 못한다(이 창 좌표의 비콘이 없다)") {
+			t.Errorf("연달아 못 읽은 둘째 호출이 까닭을 말하지 않는다:\n%s", second)
+		}
+		third, _ := callTool(t, s, "board", map[string]any{})
+		if strings.Contains(third, "따라가지 못한다") || asked != 1 {
+			t.Errorf("까닭을 %d번 지었거나 셋째 호출이 또 말한다:\n%s", asked, third)
+		}
+	})
+	t.Run("사이에 읽으면 셈이 처음부터다", func(t *testing.T) {
+		conv := &convProbe{}
+		s, _, _, _ := newFollowServer(t, conv, WithConversationMiss(func() string { return "이 창 좌표의 비콘이 없다" }))
+		for i, ok := range []bool{false, true, false, true, false} {
+			conv.set(map[bool]string{true: "cc-a"}[ok], ok)
+			if body, _ := callTool(t, s, "board", map[string]any{}); strings.Contains(body, "따라가지 못한다") {
+				t.Fatalf("%d번째 호출: 연달아 못 읽은 적이 없는데 말한다:\n%s", i+1, body)
+			}
 		}
 	})
 	t.Run("따라가면 말하지 않는다", func(t *testing.T) {
@@ -479,5 +499,115 @@ func TestTailFiltersByTheCallsOwnCard(t *testing.T) {
 	}
 	if strings.Contains(body, "내가 남긴 물음 tq1") {
 		t.Errorf("내 카드가 남긴 물음이 내 꼬리에 미확인으로 뜬다:\n%s", body)
+	}
+}
+
+// ★ 「대화를 못 따라간다」 한 줄은 **응답에 실은 때에만** 말한 것으로 친다 - 첫 호출의 세션 열기가 실패해도(기동 직후 서버 미도달은 흔하다)
+// 그 오류 응답에 싣고, 그 뒤로는 다시 말하지 않는다. 열기 실패 갈래가 그 줄을 버리면 이 줄이 영영 사라진다.
+func TestFollowNoteRidesAFailedFirstCall(t *testing.T) {
+	s, rb, _, _ := newFollowServer(t, nil, WithConversationOff("이 플랫폼은 못 잰다"))
+	rb.mu.Lock()
+	rb.failCC, rb.failErr = "cc-env", errors.New("서버에 못 닿았다")
+	rb.mu.Unlock()
+	first, isErr := callTool(t, s, "board", map[string]any{})
+	if !isErr || !strings.Contains(first, "따라가지 못한다(이 플랫폼은 못 잰다)") {
+		t.Fatalf("열기가 실패한 첫 호출(오류 %v)이 따라가기 없음을 싣지 않는다:\n%s", isErr, first)
+	}
+	rb.mu.Lock()
+	rb.failCC = ""
+	rb.mu.Unlock()
+	if second, _ := callTool(t, s, "board", map[string]any{}); strings.Contains(second, "따라가지 못한다") {
+		t.Errorf("이미 실은 줄을 둘째 호출이 또 싣는다:\n%s", second)
+	}
+}
+
+// deviceBackend 는 기기 토큰으로 붙은 서버 흉내다: 서버가 카드의 machine_id 를 요청의 값(로컬 machine-id - local)이 아니라 토큰의 기기
+// id(device)로 적는다. 세션 열기 응답과 보드의 카드 좌표가 그 값을 싣는다(캐시 흉내 failRes 는 시험이 준 그대로).
+type deviceBackend struct {
+	*recBackend
+	local, device string
+}
+
+func (d *deviceBackend) OpenSession(ctx context.Context, in service.OpenSessionInput) (service.SessionResult, error) {
+	res, err := d.recBackend.OpenSession(ctx, in)
+	if err == nil && res.Session.MachineID == d.local {
+		res.Session.MachineID = d.device
+	}
+	return res, err
+}
+
+func (d *deviceBackend) Board(ctx context.Context, project string, opt service.BoardOptions) (service.BoardView, error) {
+	v, err := d.recBackend.Board(ctx, project, opt)
+	for i := range v.Sessions {
+		if v.Sessions[i].View.Session.MachineID == d.local {
+			v.Sessions[i].View.Session.MachineID = d.device
+		}
+	}
+	return v, err
+}
+
+// ★ 기계 축은 서버가 확정한 기기 id 로 잰다 - 로그인 때 기기 id 가 로컬 machine-id 와 갈린 기기에서 로컬 값으로 재면 캐시 갈래가 늘 「다른
+// 기계」로 막히고 앞 대화 카드 · 쌍둥이 판정이 늘 0건이다.
+func TestMachineAxisIsTheServersDeviceID(t *testing.T) {
+	conv := &convProbe{cc: "cc-a", ok: true}
+	s0, rb, svc, repo := newFollowServer(t, conv)
+	db := &deviceBackend{recBackend: rb, local: s0.id.MachineID, device: "device-1"}
+	s := New(db, discard(), WithEnv(env(func() map[string]string { e := fullEnv(repo); e[EnvSessionID] = "cc-env"; return e }())),
+		WithCwd(repo, nil), WithHostname("testhost", nil), WithConversation(conv.read))
+	addItems(t, svc, s, repo, "d1")
+	if body, isErr := callTool(t, s, "pick", map[string]any{"item_id": "d1"}); isErr {
+		t.Fatalf("pick 실패:\n%s", body)
+	}
+	cardA := cardOfCC(t, svc, s, "cc-a")
+
+	// /clear 뒤 보드: 앞 대화 카드 줄은 서버의 기기 id 로 잰 쌍둥이에서 선다.
+	conv.set("cc-b", true)
+	body, isErr := callTool(t, s, "board", map[string]any{})
+	if isErr || !strings.Contains(body, "이 창의 앞 대화(/clear · 재개 전) 카드: "+cardA) {
+		t.Fatalf("기기 id ≠ machine-id 인 기기에서 앞 대화 카드 줄이 안 선다:\n%s", body)
+	}
+
+	// 미도달 캐시: 서버가 확정한 기기 id 의 캐시 카드는 쓰고, 로컬 machine-id 로 적힌(= 서버가 확정한 값이 아닌) 캐시는 안 쓴다.
+	// 경우마다 새 대화라 매번 열기(→ 캐시 갈래)를 탄다 - 앞 경우가 캐시 카드를 받아들였어도 다음 경우가 그 카드를 그대로 쓰지 않는다.
+	rb.take()
+	for _, tc := range []struct {
+		cc, machine string
+		use         bool
+	}{{"cc-c", s.id.MachineID, false}, {"cc-d", "device-1", true}} {
+		conv.set(tc.cc, true)
+		rb.mu.Lock()
+		rb.failCC, rb.failErr = tc.cc, &Degraded{What: "session open", Mode: DegradedCache, Reason: "캐시"}
+		rb.failRes = &service.SessionResult{Session: model.Session{ID: "cached-" + tc.cc, CCSessionID: tc.cc, Worktree: s.id.Worktree, MachineID: tc.machine}}
+		rb.mu.Unlock()
+		body, isErr := callTool(t, s, "board", map[string]any{})
+		_, beats, _ := rb.take()
+		if used := !isErr && strings.Join(beats, ",") == "cached-"+tc.cc; used != tc.use {
+			t.Errorf("기계 %q 의 캐시 카드: 썼다 %v (기대 %v) 신호 %v:\n%s", tc.machine, used, tc.use, beats, body)
+		}
+	}
+}
+
+// ★ 앞 대화 카드라도 **떠난 뒤 신호가 온 카드**(다른 창이 그 대화를 `--resume` 으로 되살렸다)는 이 창의 앞 대화 카드로 말하지 않는다 - 그
+// 창이 쓰는 선점에 회수를 권하게 된다. 두 갈래를 말하는 ⚠ 쌍둥이 줄로 돌린다.
+func TestSplitPriorReturnsAResumedCardToTheTwins(t *testing.T) {
+	left := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	prior := []PriorCard{{ID: "old", Left: left}}
+	for _, c := range []struct {
+		name  string
+		sig   time.Time
+		prior bool
+	}{
+		{"신호 없음", time.Time{}, true},
+		{"떠나기 전 신호", left.Add(-time.Minute), true},
+		{"여유 안의 늦은 신호", left.Add(priorResumeSlack), true},
+		{"여유를 넘긴 신호", left.Add(priorResumeSlack + time.Second), false},
+	} {
+		mine, others := SplitPrior([]CoordinateTwin{{SessionID: "old", CCSessionID: "cc-old", LastSignal: c.sig}}, prior)
+		if (len(mine) == 1) != c.prior || len(mine)+len(others) != 1 {
+			t.Errorf("%s: 앞 대화 %d · 쌍둥이 %d (앞 대화 기대 %v)", c.name, len(mine), len(others), c.prior)
+		}
+	}
+	if mine, _ := SplitPrior([]CoordinateTwin{{SessionID: "other", CCSessionID: "cc-x"}}, prior); len(mine) != 0 {
+		t.Errorf("prior 에 없는 카드가 앞 대화 카드다")
 	}
 }

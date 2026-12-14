@@ -58,6 +58,19 @@ func TestCloseIdleRefusesACardHoldingAnything(t *testing.T) {
 			t.Fatalf("빈 카드가 %q 다 - 닫혀야 한다", got.State)
 		}
 	})
+	t.Run("이미 닫힌 카드는 쓰기 0", func(t *testing.T) {
+		// 참 멱등: 같은 /clear 의 SessionEnd 가 다시 와도 상태 사건이 겹쳐 쌓이지 않는다.
+		f := newRekeyFixture(t)
+		card := f.card(t, "cc-old")
+		for i := 0; i < 2; i++ {
+			if err := f.s.CloseIdle(ownerDevice(), card, "/clear"); err != nil {
+				t.Fatalf("%d번째 비었을 때만 닫기 = %v", i+1, err)
+			}
+		}
+		if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'session.state' AND session_id = $1`, card); n != 1 {
+			t.Fatalf("두 번 닫은 카드의 session.state 사건이 %d건 - 1건이어야 한다", n)
+		}
+	})
 	t.Run("사람의 닫기는 레인을 안 본다", func(t *testing.T) {
 		f := newRekeyFixture(t)
 		card := f.card(t, "cc-old")
@@ -88,7 +101,8 @@ func TestCloseIdleCountsHoldsUnderTheWriteLock(t *testing.T) {
 	f.stillOpen(t, card)
 }
 
-// stillOpen 은 거절 뒤 원장 변화 0 을 잰다: 카드가 닫히지 않았고 상태 사건이 없다.
+// stillOpen 은 거절 뒤 원장 변화 0 을 잰다: 카드가 닫히지 않았고 상태 사건이 없다. 무언가 든 카드를 열어 두는 것은 설계상 정상이라 실패
+// 사건(session.state.fail)도 남기지 않는다 - 레인을 든 채 /clear 할 때마다 원장에 실패가 쌓이면 안 된다.
 func (f rekeyFixture) stillOpen(t *testing.T, card string) {
 	t.Helper()
 	got, err := f.st.GetSession(ctx(), card)
@@ -100,6 +114,9 @@ func (f rekeyFixture) stillOpen(t *testing.T, card string) {
 	}
 	if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'session.state' AND session_id = $1`, card); n != 0 {
 		t.Fatalf("거절인데 session.state 사건 %d건", n)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'session.state.fail' AND session_id = $1`, card); n != 0 {
+		t.Fatalf("예상된 거절인데 session.state.fail 사건 %d건", n)
 	}
 }
 

@@ -597,8 +597,8 @@ func (a *App) writeSession(ctx context.Context, flag, cmd string, open bool, fai
 }
 
 // writerRef 는 쓰기 요청이 실을 세션 몫이다: 세션 행 id 와, 그 행을 방금 읽은 순간의 cc(요청의 대화 증명 session_cc - 비면 싣지 않는다).
-// 세션 행은 /clear 를 지나도 같은 id 로 이어지므로 id 만으로는 요청을 만든 대화를 모른다 - 서버의 물은 차례 관문이 이 cc 로 /clear 전
-// 대화의 늦은 요청을 가른다(judge.WriterOf).
+// 옛 판 훅이 /clear 때 빈 카드를 새 cc 로 옮긴 행은 같은 id 로 이어지므로 id 만으로는 요청을 만든 대화를 모른다 - 서버의 물은 차례
+// 관문이 이 cc 로 /clear 전 대화의 늦은 요청을 가른다(judge.WriterOf).
 type writerRef struct{ ID, CC string }
 
 // writerOf 는 방금 읽은 세션 행의 쓰기 몫이다.

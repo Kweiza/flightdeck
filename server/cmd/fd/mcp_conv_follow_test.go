@@ -116,18 +116,18 @@ func TestMCPConversationNeedsAWindow(t *testing.T) {
 		{"부모 pid 없음", 0, nil, "부모 프로세스(하네스)를 못 가렸다"},
 		{"끄는 손잡이", os.Getpid(), map[string]string{EnvHumanDriven: "legacy"}, "=legacy 라 훅이 대화 비콘을 안 쓴다"},
 	} {
-		if f, off := convAppOf(t, c.env).mcpConversation(c.ppid); f != nil || !strings.Contains(off, c.want) {
-			t.Errorf("%s: 따라가기 %v · 까닭 %q - nil · %q 여야 한다", c.name, f != nil, off, c.want)
+		if cf := convAppOf(t, c.env).mcpConversation(c.ppid); cf.read != nil || cf.miss != nil || !strings.Contains(cf.off, c.want) {
+			t.Errorf("%s: 따라가기 %v · 까닭 %q - nil · %q 여야 한다", c.name, cf.read != nil, cf.off, c.want)
 		}
 	}
 	if _, err := window.LaunchedOf(os.Getpid()); err != nil {
-		if f, off := convAppOf(t, nil).mcpConversation(os.Getpid()); f != nil || !strings.Contains(off, "대화 비콘이 없다(linux · darwin 만)") {
-			t.Errorf("시작 시각을 못 읽는 플랫폼: 따라가기 %v · 까닭 %q", f != nil, off)
+		if cf := convAppOf(t, nil).mcpConversation(os.Getpid()); cf.read != nil || cf.miss != nil || !strings.Contains(cf.off, "대화 비콘이 없다(linux · darwin 만)") {
+			t.Errorf("시작 시각을 못 읽는 플랫폼: 따라가기 %v · 까닭 %q", cf.read != nil, cf.off)
 		}
 		return
 	}
-	if f, off := convAppOf(t, nil).mcpConversation(os.Getpid()); f == nil || off != "" {
-		t.Errorf("창 좌표를 지을 수 있는데 따라가기 %v · 까닭 %q", f != nil, off)
+	if cf := convAppOf(t, nil).mcpConversation(os.Getpid()); cf.read == nil || cf.miss == nil || cf.off != "" {
+		t.Errorf("창 좌표를 지을 수 있는데 따라가기 %v · 까닭 %q", cf.read != nil, cf.off)
 	}
 }
 
@@ -311,8 +311,9 @@ func TestRunMCPSaysWhyItDoesNotFollow(t *testing.T) {
 	}
 }
 
-// ★ 운영 진입점이 비콘을 못 읽은 까닭도 넘긴다: 창 좌표는 지었는데 이 창의 비콘이 없으면 첫 호출이 그 까닭(여기서는 이 기기에 비콘 폴더가
-// 없다)을 한 번 말한다. mcp.go 에서 WithConversationMiss 를 빼면 이 시험이 빨개진다.
+// ★ 운영 진입점이 비콘을 못 읽은 까닭도 넘긴다: 창 좌표는 지었는데 이 창의 비콘이 없으면 연달아 못 읽은 둘째 호출이 그 까닭(여기서는 이
+// 기기에 비콘 폴더가 없다)을 한 번 말한다(한 번 못 읽은 것으로는 말하지 않는다 - mcpsrv.convMissQuorum). mcp.go 에서 WithConversationMiss 를
+// 빼면 이 시험이 빨개진다.
 func TestRunMCPSaysWhyItCannotReadTheBeacon(t *testing.T) {
 	ppid := os.Getppid()
 	if _, err := window.LaunchedOf(ppid); err != nil || ppid <= 1 {
@@ -330,7 +331,8 @@ func TestRunMCPSaysWhyItCannotReadTheBeacon(t *testing.T) {
 	app := newApp(envOf(env), quietLogger(), dir, strings.NewReader(""))
 	ask, stop := driveRunMCP(t, app)
 	defer stop()
+	_ = ask("board", map[string]any{})
 	if body := ask("board", map[string]any{}); !strings.Contains(body, "따라가지 못한다(이 기기에 대화 비콘 폴더가 없다") {
-		t.Errorf("첫 호출이 비콘을 못 읽은 까닭을 말하지 않는다:\n%s", body)
+		t.Errorf("연달아 못 읽은 둘째 호출이 비콘을 못 읽은 까닭을 말하지 않는다:\n%s", body)
 	}
 }

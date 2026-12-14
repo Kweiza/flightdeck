@@ -394,10 +394,10 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 			// 선점은 회수로 간다(그 글은 이 자리의 것이다).
 			switch {
 			case !own.Owns() && live.SessionID == sessionID:
-				// 이 카드 자신의 선점인데 이 요청이 주인이 아니다(/clear 전 대화의 늦은 요청 · 계정 카드에 그 계정 · 기기가 아닌 토큰). 회수가
-				// 아니라 그 카드를 연 계정 · 기기의 현재 대화에서 다시다.
+				// 이 카드 자신의 선점인데 이 요청이 주인이 아니다(/clear 전 대화의 늦은 요청 · 계정 카드에 그 계정 · 기기가 아닌 토큰). 처방은
+				// 두 갈래를 그대로 말한다 - 그 토큰으로 다시, 또는 /clear 뒤 대화는 새 카드라 사유를 단 회수(judge.SameCardNotOwnerGuidance).
 				return &RefusedError{What: "claim leave", Reason: id + " 는 " + judge.SameCardNotOwner,
-					Guidance: judge.SameCardNotOwnerGuidance}
+					Guidance: judge.SameCardNotOwnerGuidance(id)}
 			case !own.Owns() && own.Undisclosed:
 				// 같은 대화의 형제 카드가 쥔 선점인데 요청이 대화를 안 밝혔다(옛 클라이언트 · cc 를 못 읽은 fd) - 판정은 그대로 거절이지만 처방은
 				// 회수가 아니다: 그 카드에서 닫거나 대화를 밝히는 클라이언트로 다시 부른다.

@@ -843,6 +843,11 @@ func (s *Service) setState(ctx context.Context, sessionID string, st model.Sessi
 		if err != nil {
 			return err
 		}
+		// 비었을 때만 닫기는 참 멱등이다 - 이미 닫힌 카드면 아무것도 안 쓰고 성공한다(같은 /clear 의 SessionEnd 가 두 번 와도 이벤트가
+		// 겹쳐 쌓이지 않는다). 사람의 닫기(PATCH)는 예전 그대로 매번 적는다.
+		if idleOnly && sess.State == model.SessionDone {
+			return nil
+		}
 		// ★ 선점을 든 카드는 어느 길로도 안 닫는다(설계 §4 「세션은 어떻게 닫히나」). CLI(fd close)와 훅이 미리 보지만 서버는 그것에
 		//   기대지 않는다 - 남의 카드 닫기(CanCloseCard)가 열린 뒤로는 다른 기기 · 화면이 선점 중인 카드를 닫을 수 있다. done 을 쓰는
 		//   이 트랜잭션(쓰기 잠금) 안에서 잰다 - 읽은 뒤 쓰기 전에 선점이 생길 틈이 없다. 거절은 아무것도 안 쓴다.
@@ -872,12 +877,25 @@ func (s *Service) setState(ctx context.Context, sessionID string, st model.Sessi
 		}
 		return nil
 	})
+	if err != nil && idleOnly && holdsRefusal(err) {
+		// 무언가 든 카드를 /clear 가 열어 두는 것은 설계상 정상이다(레인을 든 채 /clear 할 때마다) - 실패 이벤트로 원장에 쌓지 않는다.
+		s.log.InfoContext(ctx, "든 것이 있어 카드를 열어 둔다",
+			"session_id", clip(sessionID, 64), "error", err.Error())
+		return err
+	}
 	if err != nil {
 		s.logFail(ctx, "session.state", "", sessionID, err, failAbout{Mode: string(st)})
 		s.log.ErrorContext(ctx, "세션 상태 변경 실패",
 			"session_id", clip(sessionID, 64), "state", string(st), "error", err.Error())
 	}
 	return err
+}
+
+// holdsRefusal 은 err 가 「카드가 무언가 들어 닫지 않는다」 거절(선점 - session_holds_claims, 레인 · 줄 행 - session_holds_work)인가다.
+func holdsRefusal(err error) bool {
+	var claims *store.SessionHoldsClaimsError
+	var work *store.SessionHoldsWorkError
+	return errors.As(err, &claims) || errors.As(err, &work)
 }
 
 // Rekey 는 카드 하나의 cc_session_id 를 갈아끼운다 - **아무것도 안 든 카드만**(설계 「/clear 는 새 카드」).

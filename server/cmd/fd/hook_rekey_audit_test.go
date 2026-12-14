@@ -30,6 +30,17 @@ func TestHookPathsDoNotRekey(t *testing.T) {
 	windowCalls := 0
 	for _, p := range pkgs {
 		for name, f := range p.Files {
+			// window 패키지를 가리키는 이 파일의 이름들 - 별칭 import(`win "…/internal/window"`)도 센다.
+			windowNames := map[string]bool{}
+			for _, im := range f.Imports {
+				if path, err := strconv.Unquote(im.Path.Value); err == nil && strings.HasSuffix(path, "/internal/window") {
+					local := "window"
+					if im.Name != nil {
+						local = im.Name.Name
+					}
+					windowNames[local] = true
+				}
+			}
 			ast.Inspect(f, func(n ast.Node) bool {
 				switch x := n.(type) {
 				case *ast.BasicLit:
@@ -43,7 +54,7 @@ func TestHookPathsDoNotRekey(t *testing.T) {
 					if !ok {
 						return true
 					}
-					if id, ok := sel.X.(*ast.Ident); ok && id.Name == "window" {
+					if id, ok := sel.X.(*ast.Ident); ok && windowNames[id.Name] {
 						windowCalls++
 						if banned[sel.Sel.Name] {
 							hits = append(hits, fset.Position(x.Pos()).String()+" window."+sel.Sel.Name)

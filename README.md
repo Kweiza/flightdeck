@@ -82,8 +82,9 @@ conversation id on another device or another person's machine is someone else, a
 unauthenticated stay per card as before (a card opened under an account is handled only with that account's device token, even for its own
 claim). An older `fd` or MCP that does not send the conversation can neither finish nor drop another card's claim - from the current
 conversation of the account and device that opened that card, run the same action for the same project on that card or after updating `fd`.
-A late request that carries the pre-`/clear` conversation (`session_cc`) cannot handle even its own card's claim - call again from the current
-conversation (neither case is a reclaim). A request that carries no conversation cannot be placed in one, so it is judged by card as before -
+A late request that carries the pre-`/clear` conversation (`session_cc`) cannot handle even its own card's claim - the conversation after
+`/clear` is a new card, so the earlier conversation's claim is not the current conversation's. To continue it, reclaim it with a reason
+(`fd claim release --item <item> --reason "…"` - the board's "this window's earlier-conversation card" line gives the same way). A request that carries no conversation cannot be placed in one, so it is judged by card as before -
 the same card with the device token of the account and device that opened it (for a card opened without an account, the card id) handles it.
 The response of a `finish` (since 0.110.0) or leave (since 0.111.0) that handles another card's claim names that
 card (with its worktree's last path element) when the server and `fd` · MCP are both at that version or later. If either side is older, the

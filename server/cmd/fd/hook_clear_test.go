@@ -254,3 +254,38 @@ func TestClearOnAnOldServerFallsBackToThePlainClose(t *testing.T) {
 		t.Errorf("옛 서버에서 빈 앞 카드가 %q - 옛 닫기로 닫혀야 한다", got.State)
 	}
 }
+
+// ★ fd 꼴 404(코드가 실린 「그 세션이 없다」)는 옛 서버가 아니다 - 훅은 조건 없는 닫기(PATCH)로 떨어지지 않는다. 그 가름(OldServerStatus 의
+// 코드 축)이 바뀌면 새 서버에서도 레인을 든 카드를 PATCH 로 닫는 길이 조용히 열린다.
+func TestClearDoesNotFallBackOnAnFdShaped404(t *testing.T) {
+	h := newHarness(t)
+	var idleHits, patches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/close-idle") {
+			idleHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"session_not_found","message":"세션이 없다","request_id":"r1"}}`))
+			return
+		}
+		if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/sessions/") {
+			patches.Add(1)
+		}
+		h.srv.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	env := map[string]string{}
+	for k, v := range h.env {
+		env[k] = v
+	}
+	env["FD_URL"] = srv.URL
+	cwd := t.TempDir()
+	if code, out := h.runEnv(env, sessionStartPayload("cc-f-old", cwd), "hook", "session-start"); code != 0 {
+		t.Fatalf("첫 SessionStart(%d): %s", code, out)
+	}
+	h.runEnv(env, sessionStartPayload("cc-f-new", cwd), "hook", "session-start")
+	h.runEnv(env, clearEndPayload(t, "cc-f-old", cwd), "hook", "session-end")
+	if idleHits.Load() != 1 || patches.Load() != 0 {
+		t.Fatalf("비었을 때만 닫기 %d번 · PATCH %d번 - 1번 · 0번이어야 한다(fd 꼴 404 는 옛 서버가 아니다)", idleHits.Load(), patches.Load())
+	}
+}
