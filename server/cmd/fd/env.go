@@ -504,10 +504,8 @@ func envWithout(get func(string) (string, bool), key string) func(string) (strin
 // 사람이 원인에 도달할 수 있다(이번에는 그 줄이 없어 /proc 을 뒤져야 했다).
 func MachineID(get func(string) (string, bool), home string) (id, source, warn string) {
 	path, source := MachineIDPath(get, home)
-	if b, err := os.ReadFile(path); err == nil {
-		if v := strings.TrimSpace(string(b)); v != "" {
-			return v, source, ""
-		}
+	if v := storedMachineID(path); v != "" {
+		return v, source, ""
 	}
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
@@ -523,6 +521,16 @@ func MachineID(get func(string) (string, bool), home string) (id, source, warn s
 		return id, source, "machine-id 를 못 적어 다음 실행에 다른 값이 된다: " + err.Error()
 	}
 	return id, source, ""
+}
+
+// storedMachineID 는 path 에 이미 적힌 머신 id 다(없거나 못 읽거나 비었으면 빈 글). **읽기만** 한다 - 만들지 않는다. 이 기기의 훅이 적은
+// 파일을 읽는 상주 프로세스(fd agent 의 끝난 창 보고)가 쓴다: 그것이 id 를 새로 지으면 훅과 다른 값을 적어 창 파일 이름 머리가 갈린다.
+func storedMachineID(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }
 
 // BeaconDir 는 창 비콘을 둘 디렉토리다.

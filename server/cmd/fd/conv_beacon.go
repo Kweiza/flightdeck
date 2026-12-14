@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,9 +28,12 @@ import (
 const (
 	convsDirName = "convs"
 	convFileMax  = 4 << 10 // 비콘 하나의 읽기 상한
-	// convPruneMax 는 SessionStart 한 번이 가지치기에서 재는 이 기계 비콘 수의 상한이다(넘는 것은 다음 SessionStart 가 잰다 - 남의 기계
-	// 비콘은 이름으로 거르고 세지 않는다).
+	// convPruneMax 는 끝난 창 훑기 한 번(SessionStart 의 가지치기 · fd agent 의 끝 보고)이 읽어 재는 이 기계 창 수의 상한이다(넘는 것은 다음
+	// 훑기가 잰다 - 남의 기계 파일과 훑는 쪽이 고르지 않은 창은 세지 않는다, scanConvWindows).
 	convPruneMax = 256
+	// convRetireAge 는 SessionStart 의 가지치기가 끝난 창의 파일을 걷는 나이다(그 창 파일들 가운데 가장 새것 기준). 갓 끝난 창의 끝 보고와
+	// 파일 지우기는 fd agent 몫이고(분 단위), 이것은 agent 가 없는 설치의 상한이다 - 둘이 겹치지 않게 넉넉히 둔다.
+	convRetireAge = 30 * 24 * time.Hour
 	// pastAsksBudget 은 SessionStart(clear) 의 역조회 하위 기한의 상한이다 - 배너 한 줄 몫이라 넘으면 그 줄만 버린다. 훅의 남은 몫이 더
 	// 짧으면 그것이다(pastAsksBudgetAt).
 	pastAsksBudget = 1500 * time.Millisecond
@@ -105,10 +109,15 @@ func (a *App) touchConvBeacon(cc string) (k window.Key, prev window.ConvBeacon, 
 // readConvBeacon 은 좌표 k 의 창 비콘이 적은 대화(cc)를 **읽기만** 한다(폴더도 만들지 않는다 - 비콘을 고치는 것은 훅뿐이다). 좌표가 반쪽 ·
 // 폴더나 파일이 없음 · 못 읽음 · 내용의 좌표가 k 와 다름(남의 창 · 다른 기계) · cc 꼴이 틀림이면 ok 가 거짓이다 - 모르면 따라가지 않는다.
 func (a *App) readConvBeacon(k window.Key) (cc string, ok bool) {
+	return readConvBeaconIn(agentRoot(a.env, homeDir(a.env)), k)
+}
+
+// readConvBeaconIn 은 상태 폴더 root 에서 좌표 k 의 창 비콘이 적은 대화를 읽는다(readConvBeacon 의 몸 - fd agent 도 쓴다).
+func readConvBeaconIn(root string, k window.Key) (cc string, ok bool) {
 	if !k.Valid() {
 		return "", false
 	}
-	d, err := openPrivDirExisting(agentRoot(a.env, homeDir(a.env)), convsDirName)
+	d, err := openPrivDirExisting(root, convsDirName)
 	if err != nil {
 		return "", false
 	}
@@ -192,11 +201,12 @@ func (a *App) mcpConversation(ppid int) convFollow {
 	}
 }
 
-// pruneConvBeacons 는 이 기계의 끝난 창 파일(대화 비콘 · 창 증표 - convWindowDirs)을 걷는다: 그 pid 의 지금 시작 시각을 읽었는데 파일의 것과
-// 다르거나(pid 가 다른 프로세스로 다시 쓰였다), 못 읽었고 그 pid 의 프로세스가 없으면(ESRCH - processGone) 그 창의 파일을 함께 지운다
-// (retireConvWindow). 시작 시각을 잠깐 못 읽은 산 창(권한 · 일시 오류)은 둔다. 남의 기계 파일(공유 홈 - 파일 이름 머리로 거르고 상한에 세지
-// 않는다)과 못 읽는 파일(쓰는 중일 수 있다)은 안 건드린다. 시작 시각을 못 읽는 플랫폼이면 아무것도 안 지운다(그 플랫폼은 그 파일들을 쓰지도
-// 않는다). SessionStart 만 부른다(창 비콘 가지치기와 같은 자리). 상한(convPruneMax)은 폴더마다 센다.
+// pruneConvBeacons 는 이 기계의 끝난 지 오래된 창 파일(대화 비콘 · 창 증표 - convWindowDirs)을 걷는다: 그 창의 파일 가운데 가장 새것도
+// convRetireAge 보다 오래됐고 그 창이 끝났으면(convWindowDead) 그 창의 파일을 함께 지운다(retireConvWindowAt). 갓 끝난 창은 두고, 그 창의
+// 끝(하네스 프로세스 사라짐)을 서버에 알리고 파일을 지우는 것은 fd agent 몫이다(agent_conv_end.go) - 가지치기가 먼저 지우면 그 보고의
+// 재료(증표 · 대화)가 사라진다. 그래서 이 함수는 agent 가 없는 설치(또는 agent 가 보고하지 못한 창)의 상한일 뿐이다. 시작 시각을 잠깐 못
+// 읽은 산 창(권한 · 일시 오류)은 둔다. 남의 기계 파일(공유 홈 - 파일 이름 머리로 거르고 상한에 세지 않는다)과 못 읽는 파일(쓰는 중일 수
+// 있다)은 안 건드린다. 시작 시각을 못 읽는 플랫폼이면 아무것도 안 지운다(그 플랫폼은 그 파일들을 쓰지도 않는다). SessionStart 만 부른다.
 func (a *App) pruneConvBeacons() {
 	if strings.TrimSpace(a.machine) == "" {
 		return
@@ -204,47 +214,95 @@ func (a *App) pruneConvBeacons() {
 	if _, err := convLaunchedOf(os.Getpid()); errors.Is(err, window.ErrUnsupported) {
 		return
 	}
-	root, mine := agentRoot(a.env, homeDir(a.env)), window.MachineFilePrefix(a.machine)
-	dead := map[string]window.Key{}
+	root, now := agentRoot(a.env, homeDir(a.env)), time.Now()
+	dead, _ := scanConvWindows(root, a.machine, func(_ string, newest time.Time) bool { return now.Sub(newest) > convRetireAge }, convPruneMax)
+	for _, k := range dead {
+		retireConvWindowAt(root, k, a.log)
+	}
+	a.pruneWcredTemps(now)
+}
+
+// scanConvWindows 는 상태 폴더 root 에서 기계 machine 의 창 파일(convWindowDirs - 같은 창은 폴더마다 같은 이름)을 훑는다. present 는 이 기계의
+// 창 파일 이름 전부(못 읽는 것 포함)이고, dead 는 그 가운데 want(이름, 그 창 파일들 가운데 가장 새 수정 시각)가 받은 것을 이름 순으로 많아야
+// max 개 읽어 끝난 창(convWindowDead)으로 잰 좌표다. 내용의 좌표가 그 이름 · 이 기계와 다르거나 못 읽은 파일은 끝난 창으로 치지 않는다.
+// 나이를 못 잰 파일은 지금 쓴 것으로 친다(오래됐다고 지우지 않는다). 폴더 목록을 못 읽으면 아무 창도 내지 않는다 - 다른 폴더의 같은 창
+// 파일이 안 보이는 채로 그 창의 나이를 잴 수 없다. 남의 기계 파일은 이름 머리로 거르고 상한에 세지 않는다.
+//
+// ★ 상한은 want 가 받은 것만 센다. 가지치기에서 아직 젊은 끝난 창(agent 몫)이나 agent 가 이미 정리한 창이 이름 순 앞자리를 채워 뒤의 창을
+// 영영 못 보는 일이 없다.
+func scanConvWindows(root, machine string, want func(name string, newest time.Time) bool, max int) (dead []window.Key, present map[string]bool) {
+	present = map[string]bool{}
+	if strings.TrimSpace(machine) == "" {
+		return nil, present
+	}
+	mine := window.MachineFilePrefix(machine)
+	type opened struct {
+		d   *privDir
+		key func(raw []byte) (window.Key, bool)
+	}
+	var dirs []opened
+	defer func() {
+		for _, o := range dirs {
+			o.d.close()
+		}
+	}()
+	newest := map[string]time.Time{}
 	for _, src := range convWindowDirs {
 		d, err := openPrivDirExisting(root, src.name)
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
+		if err != nil {
+			return nil, map[string]bool{}
+		}
+		dirs = append(dirs, opened{d, src.key})
 		names, err := d.names()
 		if err != nil {
-			d.close()
-			continue
+			return nil, map[string]bool{}
 		}
-		seen := 0
 		for _, name := range names {
 			if !strings.HasSuffix(name, ".json") || !strings.HasPrefix(name, mine) {
 				continue
 			}
-			if seen++; seen > convPruneMax {
-				break
+			present[name] = true
+			at := time.Now()
+			if fi, err := d.stat(name); err == nil {
+				at = fi.ModTime()
 			}
-			if _, done := dead[name]; done {
-				continue
+			if at.After(newest[name]) {
+				newest[name] = at
 			}
-			raw, err := d.read(name, convFileMax)
+		}
+	}
+	names := make([]string, 0, len(present))
+	for name := range present {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	seen := 0
+	for _, name := range names {
+		if !want(name, newest[name]) {
+			continue
+		}
+		if seen++; seen > max {
+			break
+		}
+		for _, o := range dirs {
+			raw, err := o.d.read(name, convFileMax)
 			if err != nil {
 				continue
 			}
-			k, ok := src.key(raw)
-			if !ok || k.MachineID != a.machine || k.FileName() != name {
+			k, ok := o.key(raw)
+			if !ok || k.MachineID != machine || k.FileName() != name {
 				continue
 			}
 			if convWindowDead(k) {
-				dead[name] = k
+				dead = append(dead, k)
 			}
+			break
 		}
-		d.close()
 	}
-	for _, k := range dead {
-		a.retireConvWindow(k)
-	}
-	a.pruneWcredTemps(time.Now())
+	return dead, present
 }
 
 // convWindowDead 는 좌표 k 의 창이 끝났나다: 그 pid 의 시작 시각을 읽었고 다르거나, 못 읽었고 그 프로세스가 없을 때.

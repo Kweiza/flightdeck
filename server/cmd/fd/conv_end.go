@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -58,6 +59,57 @@ func endReason(raw string) string {
 	return ""
 }
 
+// convEndReqOf 는 창 식별 win · 그 창의 증표 파일 f 로 대화 cc 의 방문이 how 갈래(사유 reason)로 끝났다는 보고 본문이다. 방문 번호는 그
+// 파일에 적힌 그 대화의 마지막 방문이다(없으면 0 - 원장은 표지 없이 계측만). 종료 훅과 fd agent 가 이 하나로 짓는다. 순수 함수다.
+func convEndReqOf(win string, f wcredFile, cc, how, reason string) convEndReq {
+	return convEndReq{SessionCC: cc, Window: win, WindowCred: f.Cred, Visit: f.visitOf(cc), How: how, Reason: endReason(reason)}
+}
+
+// convEndOutcome 은 끝 보고 한 번의 결과 갈래다(convEndOutcomeOf).
+type convEndOutcome int
+
+const (
+	convEndSent     convEndOutcome = iota // 서버가 받았다(표지 · 계측 - 되풀이 포함)
+	convEndNoRoute                        // 서버에 그 경로가 없다(옛 판) - 보내지 않은 것과 같다
+	convEndUnproven                       // 서버가 이 기기에서 그 창 · 방문을 증명하지 못했다(404 conversation_unknown)
+	convEndRefused                        // 그 밖의 확정 거절(받은 4xx - 같은 본문을 다시 보내도 같다)
+	convEndUnsure                         // 못 닿음 · 결과 모름 · 5xx · 429 - 같은 본문을 다시 보낼 수 있다
+)
+
+// convEndOutcomeOf 는 끝 보고 요청의 오류 err 를 결과 갈래로 가른다. 순수 함수다. 받은 4xx 는 확정(429 · 408 만 다시 보낼 수 있다)이고,
+// 상태를 못 받았거나 5xx 면 결과 모름이다.
+func convEndOutcomeOf(err error) convEndOutcome {
+	var ae *APIError
+	switch {
+	case err == nil:
+		return convEndSent
+	case !errors.As(err, &ae):
+		return convEndUnsure
+	case OldServerStatus(ae):
+		return convEndNoRoute
+	case ae.Code == service.CodeConversationUnknown:
+		return convEndUnproven
+	case ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests && ae.Status != http.StatusRequestTimeout:
+		return convEndRefused
+	}
+	return convEndUnsure
+}
+
+// logConvEnd 는 끝 보고 한 번의 결과 o(오류 err)를 로그 log 에 한 줄로 남긴다 - 받음 · 옛 서버 · 증명 못 함은 Debug, 그 밖은 Info 다. 증표는
+// 싣지 않는다. 종료 훅과 fd agent 가 같은 줄을 낸다.
+func logConvEnd(log *slog.Logger, o convEndOutcome, err error, req convEndReq) {
+	switch o {
+	case convEndSent:
+		log.Debug("끝 보고를 보냈다", "how", req.How, "visit", req.Visit)
+	case convEndNoRoute:
+		log.Debug("끝 보고: 서버에 그 경로가 없다(옛 판) - 보내지 않은 것과 같다", "how", req.How, "shape", "no_route")
+	case convEndUnproven:
+		log.Debug("끝 보고: 서버가 이 창 · 방문을 증명하지 못했다", "how", req.How, "code", service.CodeConversationUnknown)
+	default:
+		log.Info("끝 보고 실패(아웃박스에 안 넣는다)", "how", req.How, "error", clip(err.Error(), 200))
+	}
+}
+
 // reportConversationEnd 는 좌표 k 의 창에서 대화 cc 의 방문이 how 갈래(사유 reason)로 끝났다고 기한 budget 안에 한 번 알린다(0 이하면 안
 // 보낸다). 결과는 로그뿐이다(Debug · 실패는 Info) - 끝 보고는 훅을 막지 않는다. 보냈으면 sent 가 참이다.
 func (a *App) reportConversationEnd(ctx context.Context, k window.Key, cc, how, reason string, budget time.Duration) (sent bool) {
@@ -74,20 +126,10 @@ func (a *App) reportConversationEnd(ctx context.Context, k window.Key, cc, how, 
 		a.log.Debug("끝 보고: 이 창의 증표가 없어 안 보낸다", "how", how)
 		return false
 	}
-	req := convEndReq{SessionCC: cc, Window: win, WindowCred: f.Cred, Visit: f.visitOf(cc), How: how, Reason: endReason(reason)}
+	req := convEndReqOf(win, f, cc, how, reason)
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	_, _, err := a.cli.do(ctx, http.MethodPost, conversationEndedPath, req, FreshKey(a.cli.Session))
-	var ae *APIError
-	switch {
-	case err == nil:
-		a.log.Debug("끝 보고를 보냈다", "how", how, "visit", req.Visit)
-	case errors.As(err, &ae) && OldServerStatus(ae):
-		a.log.Debug("끝 보고: 서버에 그 경로가 없다(옛 판) - 보내지 않은 것과 같다", "how", how, "shape", "no_route")
-	case errors.As(err, &ae) && ae.Code == service.CodeConversationUnknown:
-		a.log.Debug("끝 보고: 서버가 이 창 · 방문을 증명하지 못했다", "how", how, "code", ae.Code)
-	default:
-		a.log.Info("끝 보고 실패(아웃박스에 안 넣는다)", "how", how, "error", clip(err.Error(), 200))
-	}
+	logConvEnd(a.log, convEndOutcomeOf(err), err, req)
 	return true
 }

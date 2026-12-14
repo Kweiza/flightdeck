@@ -595,7 +595,8 @@ func TestSessionCacheBody(t *testing.T) {
 	}
 }
 
-// 끝난 창은 대화 비콘 · 증표 파일을 함께 걷고(증표 파일만 남은 창도), 산 창 · 남의 기계 파일은 둔다.
+// 끝난 지 오래된 창은 대화 비콘 · 증표 파일을 함께 걷고(증표 파일만 남은 창도), 산 창 · 남의 기계 파일과, 한 파일이라도 아직 젊은 끝난 창은
+// 둔다(창의 나이는 그 창 파일 가운데 가장 새것).
 func TestPruneRetiresWcredWithTheBeacon(t *testing.T) {
 	r := newPastRig(t)
 	r.hook("user-prompt", "UserPromptSubmit", "cc-live", "")
@@ -628,6 +629,14 @@ func TestPruneRetiresWcredWithTheBeacon(t *testing.T) {
 	plantW(deadBoth)
 	deadAlone := plantW(window.Key{MachineID: machine, ClaudePID: pid, Started: "1.000002"})
 	foreign := plantW(window.Key{MachineID: "other-machine", ClaudePID: pid, Started: "1.000001"})
+	halfYoung := window.Key{MachineID: machine, ClaudePID: pid, Started: "1.000003"}
+	plantC(halfYoung)
+	plantW(halfYoung)
+	old := convRetireAge + time.Hour
+	for _, p := range []string{filepath.Join(r.state, convsDirName, deadBoth.FileName()), filepath.Join(wdir, deadBoth.FileName()),
+		filepath.Join(wdir, deadAlone), filepath.Join(wdir, foreign), filepath.Join(wdir, halfYoung.FileName())} {
+		ageFile(t, p, old)
+	}
 	r.hook("session-start", "SessionStart", "cc-live", "resume")
 	names := map[string]bool{}
 	ents, _ := os.ReadDir(wdir)
@@ -639,5 +648,8 @@ func TestPruneRetiresWcredWithTheBeacon(t *testing.T) {
 	}
 	if !names[live] || !names[foreign] {
 		t.Errorf("산 창 · 남의 기계 증표 파일을 지웠다: %v", names)
+	}
+	if !names[halfYoung.FileName()] || !r.beacons2(t)[halfYoung.FileName()] {
+		t.Errorf("비콘이 아직 젊은 끝난 창의 파일을 지웠다: %v", names)
 	}
 }

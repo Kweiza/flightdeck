@@ -31,7 +31,7 @@ import (
 // fd agent - 원장 초인종을 이 기기의 받는 세션 소켓에 울리는 상주 프로세스다(`fd agent run` 앞에서 돌기 · `fd agent status`).
 //
 // 서버 항목마다(계정 기기 토큰 fdd_ 만) 독립으로 돈다 - 한 서버의 실패가 다른 서버를 안 막는다. 서버 하나에 고루틴은 스트림 · 세션 목록 ·
-// 시도 처리 · 미확인 맞추기 · 상태 쓰기(하나)다.
+// 시도 처리 · 미확인 맞추기 · 끝난 창 보고 · 상태 쓰기(하나)다.
 //
 //   - 세션 목록(PUT /api/v1/devices/self/sessions): 받는 곳 파일을 훑어 소켓을 쓰지 않는 connect 로 재고, 살아 있는 세션과 관측 번호를
 //     싣는다(생존 · 관측 · 점유). 차지(gen 0)는 그 서버에 대한 이 실행의 첫 PUT 과 409 agent_superseded 뒤에만이다.
@@ -39,6 +39,8 @@ import (
 //     있을 때만 회수한다. 울린 뒤 기록하고, 기록한 뒤 보고한다(울리고 기록 전에 죽으면 다시 운다 - 최소 한 번).
 //   - 미확인 맞추기(GET /api/v1/notifications?state=unacked): 모든 ready · resync 곧, 그 밖은 5분마다 - 세션 목록 · 시도와 무관하게 돈다.
 //   - 스트림(GET /api/v1/stream, agent_stream.go)은 힌트다: 정본은 미완료 시도 목록과 미확인 목록이다.
+//   - 끝난 창 보고(POST /api/v1/conversations/ended, agent_conv_end.go): 하네스 프로세스가 사라진 이 기기의 창마다 그 서버가 발급한 증표로
+//     마지막 방문의 끝(process_gone)을 한 번 알리고, 받으면 그 창의 파일을 지운다 - 1분마다, 세션 목록 · 시도와 무관하게 돈다.
 //
 // ★ 다시 띄우기는 사용자 서비스(`fd agent install` - agent_service*.go)다: 서비스 모드(`--service`)는 실행 파일이 바뀌거나 새 판 후보가
 //   검증을 지나면 75 로 끝나고, 관리자(launchd · systemd)가 진입 스크립트(launch)로 검증된 판을 다시 띄운다. 손 `fd agent run` 은 실행
@@ -63,6 +65,9 @@ type agentKnobs struct {
 	DeadClean     time.Duration // 확정 죽음 · 끝 표지를 지우기까지(1시간)
 	SelfWatch     time.Duration // 실행 파일 바뀜 · 서비스 모드의 새 판 후보를 재는 주기(30초)
 	LockRetry     time.Duration // 서비스 모드가 남이 쥔 agent 잠금을 다시 재는 주기(5초)
+	ConvEndEvery  time.Duration // 끝난 창 훑기 · 끝 보고 주기(60초 - agent_conv_end.go)
+	ConvEndGrace  time.Duration // 끝난 창을 처음 본 뒤 보고까지 기다리는 몫(30초 - 그 창의 종료 훅이 증표 파일을 다 읽게)
+	ConvEndTries  int           // 결과 모름인 끝 보고를 한 창에 보내는 상한(6번 - 간격은 주기의 곱절, convEndRetryAfter)
 	UnreportedCap int           // 미보고 기록의 발송 용량(1,000) - 차면 새 울림을 멈추고 보고부터
 	AuditKeep     int           // 끝난 기록을 감사용으로 남기는 수(1,000)
 	NoByte        func(pingS int64) time.Duration
@@ -104,6 +109,7 @@ func defaultAgentKnobs() agentKnobs {
 		APITimeout: 5 * time.Second, FirstRetry: judge.AgentFirstRetry, RingMargin: 10 * time.Second,
 		LineGap: judge.DoorbellLineGap, BatchGap: judge.DoorbellBatchGap, Collect: judge.DoorbellCollect, ProbeBudget: probeBudget,
 		CacheFresh: 60 * time.Second, DeadClean: time.Hour, SelfWatch: 30 * time.Second, LockRetry: 5 * time.Second,
+		ConvEndEvery: 60 * time.Second, ConvEndGrace: 30 * time.Second, ConvEndTries: 6,
 		UnreportedCap: 1000, AuditKeep: 1000,
 		NoByte:  judge.NoByteTimeout,
 		Backoff: func(in judge.BackoffIn) time.Duration { return judge.Backoff(in, rand.Float64()) },
@@ -562,6 +568,8 @@ type serverAgent struct {
 	// 다음 묶음의 때다(ringDue). 기다리는 동안 그 세션만 미루고(다른 세션 · 다음 회수는 안 막는다) 때가 되면 다시 회수한다. 시도 처리
 	// 고루틴 하나만 쓴다.
 	batchEnd, ringAt map[string]time.Time
+	// gone 은 끝난 창 이름(window.Key.FileName)마다 이 실행의 끝 보고 기억이다 - 끝 보고 고루틴 하나만 쓴다(agent_conv_end.go).
+	gone map[string]*goneWindow
 
 	wakePut, wakeFetch, wakeUnacked chan struct{}
 
@@ -637,7 +645,7 @@ func (s *serverAgent) run(ctx context.Context) {
 	s.persist(false)
 	var wg sync.WaitGroup
 	relay := s.startObs(ctx, &wg) // 점유 전이(세션 목록 PUT)보다 먼저 관측 범위의 부모를 세운다
-	for _, loop := range []func(context.Context){s.streamLoop, s.sessionsLoop, s.attemptsLoop, s.unackedLoop} {
+	for _, loop := range []func(context.Context){s.streamLoop, s.sessionsLoop, s.attemptsLoop, s.unackedLoop, s.convEndLoop} {
 		wg.Add(1)
 		go func(f func(context.Context)) { defer wg.Done(); f(ctx) }(loop)
 	}
@@ -1305,7 +1313,7 @@ func (s *serverAgent) call(ctx context.Context, method, path string, body any) (
 		if err != nil {
 			return agentReply{}, fmt.Errorf("요청 직렬화 실패: %w", err)
 		}
-		idem = IdempotencyKey(agentKeySession, append([]byte(method+" "+path+"\n"), raw...))
+		idem = agentWriteKey(method, path, raw)
 		body = json.RawMessage(raw)
 	}
 	resp, err := s.api.open(ctx, method, path, body, idem, nil)
@@ -1314,6 +1322,11 @@ func (s *serverAgent) call(ctx context.Context, method, path string, body any) (
 	}
 	defer resp.Body.Close()
 	return readReply(resp)
+}
+
+// agentWriteKey 는 agent 쓰기(본문 raw)의 멱등 키다 - (메서드, 경로, 본문)에서 짓는다(call · 끝 보고 sendConvEnd).
+func agentWriteKey(method, path string, raw []byte) string {
+	return IdempotencyKey(agentKeySession, append([]byte(method+" "+path+"\n"), raw...))
 }
 
 // agentKeySession 은 agent 쓰기의 멱등 키 머리다(세션이 없는 상주 프로세스 - 키의 고유성은 본문의 agent id 가 진다).

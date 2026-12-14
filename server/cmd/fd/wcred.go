@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -29,7 +30,7 @@ import (
 //   그 (기계, 창) 행이 없어 새로 발급한다 - 보낸 증표는 대조조차 안 된다).
 // ★ 판(v)이 2 다: 판 1 파일의 범위는 토큰을 섞은 지문이라 판 2 의 범위와 맞지 않는다. 판이 다른 파일은 「못 읽음 → 둘 다 뺌」이라(폐기 안 함)
 //   올린 순간 산 창이 폐기되지 않고, 옛 판 fd 는 판 2 파일을 같은 이유로 안 읽고 안 고친다.
-// ★ 끝난 창의 이 파일과 대화 비콘은 한 함수(retireConvWindow)가 함께 지운다.
+// ★ 끝난 창의 이 파일과 대화 비콘은 한 함수(retireConvWindowAt)가 함께 지운다.
 
 const (
 	wcredDirName = "wcred"
@@ -95,7 +96,12 @@ func (a *App) credScope() string { return credScope(a.cli.URL) }
 // readWcred 는 좌표 k 의 증표 파일을 읽는다. found 는 파일이 있었나, ok 는 이 창의 파일로 읽혔나다(판 · 꼴 · 좌표 · 창 식별이 맞음).
 // 폴더가 없으면 둘 다 거짓이다.
 func (a *App) readWcred(k window.Key) (f wcredFile, found, ok bool) {
-	d, err := openPrivDirExisting(agentRoot(a.env, homeDir(a.env)), wcredDirName)
+	return readWcredIn(agentRoot(a.env, homeDir(a.env)), k)
+}
+
+// readWcredIn 은 상태 폴더 root 에서 좌표 k 의 증표 파일을 읽는다(readWcred 의 몸).
+func readWcredIn(root string, k window.Key) (f wcredFile, found, ok bool) {
+	d, err := openPrivDirExisting(root, wcredDirName)
 	if err != nil {
 		return wcredFile{}, !errors.Is(err, os.ErrNotExist), false
 	}
@@ -166,17 +172,23 @@ func (a *App) windowProof(k window.Key) (win, cred string) {
 // windowProofFile 은 windowProof 의 몸이다: 창 식별과, 증표를 실을 수 있으면 그 증표 파일(아니면 영값 - Cred 가 빈 글). 넘겨받기 · 일반
 // 선점은 같은 한 번의 읽기에서 방문 목록도 쓴다(takeProof - 증표와 방문 번호가 같은 파일 · 같은 세대에서 온다).
 func (a *App) windowProofFile(k window.Key) (win string, f wcredFile) {
+	return windowProofAt(agentRoot(a.env, homeDir(a.env)), k, a.credScope())
+}
+
+// windowProofAt 은 windowProofFile 의 몸이다: 상태 폴더 root 의 좌표 k 증표 파일을 범위 scope(그 서버의 credScope)로 읽는다. 상주 프로세스(fd
+// agent - 서버 항목마다 범위가 다르다)도 이것으로 읽는다.
+func windowProofAt(root string, k window.Key, scope string) (win string, f wcredFile) {
 	if !k.Valid() {
 		return "", wcredFile{}
 	}
 	win = windowIDOf(k.ClaudePID, k.Started)
-	f, found, ok := a.readWcred(k)
+	f, found, ok := readWcredIn(root, k)
 	switch {
 	case !found:
 		return win, wcredFile{}
 	case !ok:
 		return "", wcredFile{}
-	case f.Scope != a.credScope():
+	case f.Scope != scope:
 		return win, wcredFile{}
 	}
 	return win, f
@@ -277,7 +289,7 @@ func sessionCacheBody(raw []byte) []byte {
 }
 
 // convWindowDirs 는 창 좌표 이름(window.Key.FileName)으로 창마다 파일을 두는 폴더와 그 내용에서 좌표를 읽는 법이다. 끝난 창의 파일은
-// retireConvWindow 가 모두 함께 지운다.
+// retireConvWindowAt 이 모두 함께 지운다.
 var convWindowDirs = []struct {
 	name string
 	key  func(raw []byte) (window.Key, bool)
@@ -294,19 +306,21 @@ var convWindowDirs = []struct {
 	}},
 }
 
-// retireConvWindow 는 끝난 창 k 의 파일(대화 비콘 · 창 증표)을 지운다 - 창 파일 지우기의 한 자리다. 없는 폴더 · 파일은 건너뛴다.
-func (a *App) retireConvWindow(k window.Key) {
+// retireConvWindowAt 은 상태 폴더 root 에서 끝난 창 k 의 파일(대화 비콘 · 창 증표)을 지운다 - 창 파일 지우기의 한 자리다. 없는 폴더 · 파일은
+// 건너뛴다. 부르는 곳은 둘이다: fd agent 가 그 창의 하네스 프로세스 사라짐을 서버에 알리는 데 성공한 뒤(agent_conv_end.go - 서버가 이 기기의
+// 그 창으로 증명했다)와, SessionStart 의 가지치기가 끝난 지 오래된(convRetireAge) 창을 걷을 때(pruneConvBeacons - agent 가 없는 설치의 상한).
+// 끝 보고가 이 파일들(증표 · 그 창의 대화)을 재료로 쓰므로 보고 전에 지우면 그 보고는 영영 못 나간다 - 그래서 가지치기는 오래된 창만 걷는다.
+func retireConvWindowAt(root string, k window.Key, log *slog.Logger) {
 	if !k.Valid() {
 		return
 	}
-	root := agentRoot(a.env, homeDir(a.env))
 	for _, src := range convWindowDirs {
 		d, err := openPrivDirExisting(root, src.name)
 		if err != nil {
 			continue
 		}
 		if err := d.remove(k.FileName()); err != nil {
-			a.log.Debug("끝난 창 파일을 못 지웠다", "dir", src.name, "error", err.Error())
+			log.Debug("끝난 창 파일을 못 지웠다", "dir", src.name, "error", err.Error())
 		}
 		d.close()
 	}

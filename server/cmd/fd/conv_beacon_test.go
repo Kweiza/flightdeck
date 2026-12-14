@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -263,7 +264,8 @@ func TestParsePastAsks(t *testing.T) {
 	}
 }
 
-// 가지치기는 이 기계의 끝난 창(그 pid 의 시작 시각이 다름)만 걷고, 산 창 · 남의 기계 · 못 읽는 파일은 둔다.
+// 가지치기는 이 기계의 끝난 지 오래된 창(그 pid 의 시작 시각이 다름 · convRetireAge 넘음)만 걷고, 갓 끝난 창(그 끝 보고와 지우기는 fd agent
+// 몫) · 산 창 · 남의 기계 · 못 읽는 파일은 둔다.
 func TestPruneConvBeaconsKeepsLiveAndForeign(t *testing.T) {
 	r := newPastRig(t)
 	r.hook("user-prompt", "UserPromptSubmit", "cc-live", "")
@@ -282,14 +284,21 @@ func TestPruneConvBeaconsKeepsLiveAndForeign(t *testing.T) {
 		machine = b.MachineID
 	}
 	dead := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: os.Getpid(), Started: "1.000001"}, "cc-dead"))
+	young := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: os.Getpid(), Started: "1.000002"}, "cc-young"))
 	foreign := plant(window.ConvBeaconOf(window.Key{MachineID: "other-machine", ClaudePID: os.Getpid(), Started: "1.000001"}, "cc-far"))
 	if err := os.WriteFile(filepath.Join(dir, "junk.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	ageFile(t, filepath.Join(dir, dead), convRetireAge+time.Hour)
+	ageFile(t, filepath.Join(dir, young), convRetireAge-time.Hour)
+	ageFile(t, filepath.Join(dir, foreign), convRetireAge+time.Hour)
 	r.hook("session-start", "SessionStart", "cc-live", "resume")
 	got := r.beacons2(t)
 	if got[dead] {
-		t.Errorf("끝난 창 비콘 %s 가 남았다", dead)
+		t.Errorf("끝난 지 오래된 창 비콘 %s 가 남았다", dead)
+	}
+	if !got[young] {
+		t.Errorf("갓 끝난 창 비콘 %s 를 지웠다(fd agent 의 끝 보고 재료)", young)
 	}
 	for name := range live {
 		if !got[name] {
@@ -298,6 +307,15 @@ func TestPruneConvBeaconsKeepsLiveAndForeign(t *testing.T) {
 	}
 	if !got[foreign] || !got["junk.json"] {
 		t.Errorf("남의 기계 · 못 읽는 파일을 지웠다: %v", got)
+	}
+}
+
+// ageFile 은 path 의 수정 시각을 age 전으로 돌린다.
+func ageFile(t *testing.T, path string, age time.Duration) {
+	t.Helper()
+	at := time.Now().Add(-age)
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -427,8 +445,8 @@ func TestConvBeaconOffUnderTheLegacyHumanSwitch(t *testing.T) {
 	}
 }
 
-// 가지치기 상한은 이 기계 비콘만 센다(남의 기계 파일이 상한을 채워 제 끝난 창을 못 걷는 일이 없다). 시작 시각을 잠깐 못 읽은 산 창은
-// 두고, 못 읽었고 프로세스가 없는 창은 걷는다.
+// 가지치기 상한은 이 기계의 오래된 창 파일만 센다(남의 기계 파일 · 갓 끝난 창이 이름 순 앞자리에서 상한을 채워 뒤의 오래된 끝난 창을 못
+// 걷는 일이 없다). 시작 시각을 잠깐 못 읽은 산 창은 두고, 못 읽었고 프로세스가 없는 창은 걷는다.
 func TestPruneConvBeaconsCapCountsOnlyThisMachine(t *testing.T) {
 	r := newPastRig(t)
 	r.hook("user-prompt", "UserPromptSubmit", "cc-live", "")
@@ -449,10 +467,16 @@ func TestPruneConvBeaconsCapCountsOnlyThisMachine(t *testing.T) {
 		t.Skip("이 기계 id 가 남의 기계 시험 값과 같다")
 	}
 	for i := range convPruneMax + 10 { // 이름 순으로 이 기계 비콘보다 앞서는 남의 기계 파일(「0-」 머리 - 「-」는 이스케이프 안 하는 가름이라 가장 앞)
-		plant(window.ConvBeaconOf(window.Key{MachineID: "0", ClaudePID: i + 2, Started: "1.000001"}, "cc-far"))
+		ageFile(t, filepath.Join(dir, plant(window.ConvBeaconOf(window.Key{MachineID: "0", ClaudePID: i + 2, Started: "1.000001"}, "cc-far"))),
+			convRetireAge+time.Hour)
+	}
+	for i := range convPruneMax + 10 { // 이름 순으로 이 기계의 다른 창 모두보다 앞서는 갓 끝난 창(pid 1 - 「1-」는 어느 pid 보다 앞)
+		plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: 1, Started: fmt.Sprintf("0.%06d", i+1)}, "cc-young"))
 	}
 	dead := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: os.Getpid(), Started: "1.000001"}, "cc-dead"))
 	gone := plant(window.ConvBeaconOf(window.Key{MachineID: machine, ClaudePID: 1 << 30, Started: "1.000001"}, "cc-gone"))
+	ageFile(t, filepath.Join(dir, dead), convRetireAge+time.Hour)
+	ageFile(t, filepath.Join(dir, gone), convRetireAge+time.Hour)
 	prev := convLaunchedOf
 	convLaunchedOf = func(pid int) (string, error) {
 		if pid == os.Getpid() || pid == 1<<30 {
