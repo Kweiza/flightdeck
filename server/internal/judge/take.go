@@ -160,6 +160,10 @@ const (
 	TakeNothing     = "nothing_to_take"
 )
 
+// TakeOneItem 은 넘겨받기를 다른 갈래와 섞은 호출의 거절 사유다(CLI `fd pick --take` 와 MCP `pick(take: true)` 가 같은 글을 쓴다) - 항목 없는
+// take 가 추천으로, leave 와 함께 온 take 가 반납으로 내려가지 않게 다른 갈래보다 먼저 거른다.
+const TakeOneItem = "넘겨받기(take)는 항목 하나를 지목해서만 한다 - 추천 · 묶음 · 반납 · 회수 사유와 섞지 않는다"
+
 // TakeWriter 는 요청 쪽 앞 관문 A1 · A3 이다: 주체가 기기 토큰이고(not_device), 요청이 대화를 밝혔고(undisclosed), 그 대화가 요청 카드의
 // 원장 대화다(past - /clear 전 대화의 늦은 요청). 빈 글이면 통과다. 순수 함수다. 넘겨받기 쓰기 경로와 일반 pick 409 의 넘겨받기 한 줄이 이
 // 하나를 지난 뒤 TakeVerdict 를 부른다.
@@ -175,10 +179,16 @@ func TakeWriter(device bool, w GateWriter) string {
 	return ""
 }
 
+// ReclaimLine 은 넘겨받기가 서지 않을 때의 처방 「사람 회수: `<명령>`(조건).」이다 - 서버의 거절(TakeRefusal)과 클라이언트가 보내기 전에
+// 멈춘 거절(증표 없음 · 옛 서버)이 같은 글을 쓴다. 명령은 ReclaimCommand 하나가 짓는다. 순수 함수다.
+func ReclaimLine(project, item string) string {
+	return "사람 회수: `" + ReclaimCommand(project, item) + "`(" + ReclaimOnlyWhenGone + ")."
+}
+
 // TakeRefusal 은 넘겨받기 거절 사유 why 의 한 줄(무엇이 막았나)과 처방이다. 칠 명령은 project · item 으로 짓는다(사람 회수는
 // holder_open_elsewhere 줄에 바로 싣는다 - 흔한 길 「터미널을 닫고 새 창에서 재개 → /clear」의 처방이 곧 사람 회수다). 순수 함수다.
 func TakeRefusal(why, project, item string) (reason, guidance string) {
-	reclaim := "사람 회수: `" + ReclaimCommand(project, item) + "`(" + ReclaimOnlyWhenGone + ")."
+	reclaim := ReclaimLine(project, item)
 	switch why {
 	case TakeNothing:
 		reason = "넘겨받을 선점이 없다 - 그 항목은 지금 아무도 쥐지 않았다"

@@ -21,6 +21,9 @@ var prevToolArgs = []string{"add.after", "add.body", "add.id", "add.labels", "ad
 // cardToolArgs 는 카드 규약 판이 더한 최상위 인자다 - 결정 · 규약 줄 칸(finish 는 후속 객체 안이라 최상위에 없다).
 var cardToolArgs = []string{"add.decision", "add.lines", "amend.decision", "amend.lines"}
 
+// takeToolArgs 는 넘겨받기 판이 더한 최상위 인자다 - 새 도구 없이 pick 의 인자 하나(도구 수는 그대로).
+var takeToolArgs = []string{"pick.take"}
+
 func TestAddGainsExactlyOneParameterParent(t *testing.T) {
 	var got []string
 	var parent map[string]any
@@ -34,7 +37,7 @@ func TestAddGainsExactlyOneParameterParent(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	want := slices.Sorted(slices.Values(append(append(slices.Clone(prevToolArgs), "add.parent"), cardToolArgs...)))
+	want := slices.Sorted(slices.Values(append(append(append(slices.Clone(prevToolArgs), "add.parent"), cardToolArgs...), takeToolArgs...)))
 	if !slices.Equal(got, want) {
 		t.Fatalf("도구 인자 집합이 앞 판 + add.parent 가 아니다:\n got %q\nwant %q", got, want)
 	}

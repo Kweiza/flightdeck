@@ -42,14 +42,35 @@ func PlaceholderReason(raw string) bool {
 // (사람이 사유를 적어야 돈다). 프로젝트를 모르는 자리(409 의 보유물 목록 · 여러 프로젝트의 선점을 세는 줄)는 project 를 비워 부른다.
 // 순수 함수다.
 func ReclaimCommand(project, item string) string {
-	itemArg, projectArg := "<항목>", "<프로젝트>"
+	itemArg, projectArg := commandArgs(project, item)
+	return "fd claim release --item " + itemArg + " --project " + projectArg + " --reason " + ReasonPlaceholder
+}
+
+// 칠 명령의 끼울 값 자리표시다. 셸은 리다이렉트로 읽어 거기서 멈추고, 항목 자리표시는 카드 id 규칙(ItemIDError - `<` 를 못 쓴다)에 안 맞아
+// 어떤 카드도 가리키지 않는다(`fd pick` 파서도 거절한다 - 틀을 셸 밖에서 나눠 넣어도 원장 변화 0).
+const (
+	ItemPlaceholder    = "<항목>"
+	ProjectPlaceholder = "<프로젝트>"
+)
+
+// commandArgs 는 칠 명령에 끼울 항목 · 프로젝트 낱말이다: 파서가 그 글자 그대로 읽는 꼴(PickArg)이면 셸 인용한 값, 아니면 자리표시다.
+// 순수 함수다.
+func commandArgs(project, item string) (itemArg, projectArg string) {
+	itemArg, projectArg = ItemPlaceholder, ProjectPlaceholder
 	if PickArg(item) {
 		itemArg = shellq.Word(item)
 	}
 	if PickArg(project) {
 		projectArg = shellq.Word(project)
 	}
-	return "fd claim release --item " + itemArg + " --project " + projectArg + " --reason " + ReasonPlaceholder
+	return itemArg, projectArg
+}
+
+// TakeCommand 는 넘겨받기의 칠 명령이다: `fd pick <항목> --project <프로젝트> --take`(대상 프로젝트를 늘 싣는다). 끼울 값이 파서가 그대로
+// 못 읽는 꼴이면 그 자리는 자리표시라 명령은 틀이다(ReclaimCommand 와 같은 판정). 순수 함수다.
+func TakeCommand(project, item string) string {
+	itemArg, projectArg := commandArgs(project, item)
+	return "fd pick " + itemArg + " --project " + projectArg + " --take"
 }
 
 // ReclaimOnlyWhenGone 은 회수 안내가 회수 명령 앞에 다는 조건이다: 회수는 쥔 카드가 끝났거나 창 밖으로 오래 조용할 때의 사람 동작이고,

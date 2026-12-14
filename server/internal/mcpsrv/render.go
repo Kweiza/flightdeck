@@ -1518,6 +1518,31 @@ func firstLine(title, body string) string {
 //
 // 꼬리에 **브랜치 이름과 워크트리 준비 명령**을 낸다(설계 §6).
 // 명령을 못 만들었으면 그 사실과 사유를 낸다 — 침묵하면 "명령이 없는 도구"로 읽힌다.
+// renderTakenFrom 은 넘겨받기(take)가 선점을 넘겨받은 앞 카드의 줄이다(그 밖의 pick 은 빈 글). 레인 · 랜딩 줄 행은 카드 단위라 옮기지 않았으니
+// 그 카드에 남은 것을 말한다. 끼울 값은 서버가 낸 카드 id · 워크트리 끝 이름 · 대화 꼬리라 한 줄로 자른다. 순수 함수다.
+func renderTakenFrom(t service.TakenFrom) string {
+	if t.Card == "" {
+		return ""
+	}
+	flat := func(v string, n int) string { return strings.NewReplacer("\n", " ", "\t", " ").Replace(clip(v, n)) }
+	var b strings.Builder
+	b.WriteString("넘겨받음: 이 창의 앞 대화가 쥔 선점을 넘겨받았다 - 카드 " + flat(t.Card, 64))
+	if t.Worktree != "" {
+		b.WriteString(" · 워크트리 " + flat(t.Worktree, 80))
+	}
+	if t.HolderCCTail != "" {
+		b.WriteString(" · 대화 …" + flat(t.HolderCCTail, 16))
+	}
+	b.WriteString("\n")
+	if len(t.Lanes) > 0 {
+		b.WriteString("  그 카드에 랜딩 레인이 남았다(카드 단위라 옮기지 않았다): " + flat(strings.Join(t.Lanes, ", "), 200) + "\n")
+	}
+	if t.Queued {
+		b.WriteString("  그 카드에 랜딩 줄 행이 남았다(카드 단위라 옮기지 않았다)\n")
+	}
+	return b.String()
+}
+
 func RenderPick(r service.PickResult, now time.Time) string {
 	var b strings.Builder
 	if r.ServerCaveat != "" {
@@ -1576,6 +1601,7 @@ func RenderPick(r service.PickResult, now time.Time) string {
 	default:
 		b.WriteString("pick · 적격 0건\n")
 	}
+	b.WriteString(renderTakenFrom(r.TakenFrom))
 	fmt.Fprintf(&b, "사유: %s\n", r.Reason)
 	if r.Scope != "" {
 		fmt.Fprintf(&b, "범위: %s\n", r.Scope)

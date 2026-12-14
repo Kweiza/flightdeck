@@ -79,7 +79,9 @@ func newMCPServer(app *App, log *slog.Logger) *mcpsrv.Server {
 
 	// 이 창의 대화를 따라가는 읽기 · 못 따라가는 까닭(기동 때 한 번 - 그 까닭은 첫 도구 호출이 한 번 말한다).
 	follow := app.mcpConversation(os.Getppid())
-	return mcpsrv.New(newMCPBackend(app), log,
+	be := newMCPBackend(app)
+	be.win = follow.key // 넘겨받기 · 선점 요청이 싣는 이 창의 증표 좌표(대화 비콘과 같은 한 번의 잼)
+	return mcpsrv.New(be, log,
 		mcpsrv.WithProject(app.proj.ID, app.proj.Path),
 		mcpsrv.WithMachine(app.machine),
 		// 서버가 카드에 적을 기계 축 - 카드를 열기 전 캐시 대조의 처음 값이다(기기 토큰이면 그 기기 id, 기기 id 를 모르면 재지 않음, 그

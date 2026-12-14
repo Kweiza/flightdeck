@@ -85,8 +85,13 @@ conversation of the account and device that opened that card, run the same actio
 A late request that carries the pre-`/clear` conversation (`session_cc`) cannot handle even its own card's claim - that claim belongs to the
 current conversation of the account and device that opened the card. Call again from that conversation with that token and drop the late
 request (it is not a reclaim). The conversation after `/clear` is a new card, so claims held by the earlier conversation stay on the earlier
-card - the board's "this window's earlier-conversation card" line names them, and to continue one, reclaim it with a reason
-(`fd claim release --item <item> --project <project> --reason "…"`). A request that carries no conversation cannot be placed in one, so it is judged by card as before -
+card - the board's "this window's earlier-conversation card" line names them. To continue one, take it over from the new conversation in the
+same window (`fd pick <item> --take`, MCP `pick(item_id, take: true)`) - the server hands over one claim only within the same account and device
+token, when this window's current conversation, proven with the window credential, follows an earlier conversation of the same window that has
+neither reopened nor signaled since. Without a credential file (a window launched by an older `fd` · a credential from another server or token)
+`fd` does not send it, and an older server without the take-over route ends with a single "this server does not know `--take`" line (no ledger
+change either way). If the take-over is refused, reclaim it with a reason (`fd claim release --item <item> --project <project> --reason "…"`).
+When a plain `pick` is blocked by a claim held by this window's earlier conversation, the refusal's guidance carries a `--take` line. A request that carries no conversation cannot be placed in one, so it is judged by card as before -
 the same card with the device token of the account and device that opened it (for a card opened without an account, the card id) handles it.
 The response of a `finish` (since 0.110.0) or leave (since 0.111.0) that handles another card's claim names that
 card (with its worktree's last path element) when the server and `fd` · MCP are both at that version or later. If either side is older, the
@@ -188,6 +193,7 @@ There are four to remember: claim (`pick`) · record (`note`) · close (`finish`
 fd status                         # server status banner + board
 fd next                           # recommendation only
 fd pick <item-id>                 # claim
+fd pick <item-id> --take          # take over a claim held by this window's earlier conversation before /clear (one item only)
 fd finish <item-id> --outcome done --body "why · rejected · not done · verified"
 fd land && git merge --ff-only "$BRANCH"
 fd inbox                          # board notifications for your account (see "Board notifications" below)

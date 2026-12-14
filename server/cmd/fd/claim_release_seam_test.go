@@ -131,11 +131,11 @@ func TestPriorConversationReleaseCommandRoundTripsWithItsProject(t *testing.T) {
 	cmdOf := func(project, item string) []string {
 		t.Helper()
 		adv := judge.PriorConversationClaimAdvice(project, item)
-		_, cmd, ok := strings.Cut(adv, ": ")
-		if !ok || !strings.HasPrefix(cmd, "fd claim release ") {
+		at := strings.LastIndex(adv, "fd claim release ")
+		if at < 0 {
 			t.Fatalf("(%q, %q) 의 안내에 칠 명령이 없다: %q", project, item, adv)
 		}
-		return shellWords(t, cmd)
+		return shellWords(t, adv[at:])
 	}
 	// 사람이 사유 자리표시를 실제 사유로 바꾼 명령이다(마지막 낱말이 사유).
 	const reason = "앞 대화가 끝나 이어 한다"

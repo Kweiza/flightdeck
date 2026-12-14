@@ -69,9 +69,7 @@ func (a *App) touchConvBeacon(cc string) (k window.Key, prev window.ConvBeacon, 
 	if !ccShape.MatchString(cc) || a.human().Config.Legacy {
 		return window.Key{}, window.ConvBeacon{}, false
 	}
-	pid, started := harnessProcOf(a)
-	k = window.Key{MachineID: a.machine, ClaudePID: pid, Started: started}
-	if !k.Valid() {
+	if k = a.harnessWindow(); !k.Valid() {
 		return k, window.ConvBeacon{}, false
 	}
 	d, err := a.openConvs()
@@ -155,6 +153,8 @@ type convFollow struct {
 	read func() (string, bool)
 	miss func() string
 	off  string
+	// key 는 그 창의 좌표다(따라갈 수 있을 때만 - off 면 반쪽). 넘겨받기 · 선점 요청이 이 좌표의 증표 파일을 싣는다(mcpBackend.win).
+	key window.Key
 }
 
 // mcpConversation 은 MCP 프로세스(부모 = 하네스 pid ppid)의 convFollow 다. 창 좌표는 기동 때 **한 번** 짓는다: 이 기계 · 부모 pid · 그
@@ -182,6 +182,7 @@ func (a *App) mcpConversation(ppid int) convFollow {
 	return convFollow{
 		read: func() (string, bool) { return a.readConvBeacon(k) },
 		miss: func() string { return a.convMissReason(k) },
+		key:  k,
 	}
 }
 

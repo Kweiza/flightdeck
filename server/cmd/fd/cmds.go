@@ -349,6 +349,7 @@ type pickArgs struct {
 	ids                     []string
 	session, project, leave string
 	leaving                 bool // --leave 를 줬다(빈 사유도 - 사유 판정은 서버 몫이다)
+	take                    bool // --take: 이 창의 앞 대화가 쥔 선점 하나를 넘겨받는다(takeClaim)
 }
 
 // parsePickArgs 는 `fd pick` 의 인자를 읽는다: 읽었으면 (값, "", 0), 아니면 (_, 사유 한 줄, 종료 코드)다. runPick 과 칠 명령의 왕복 시험이
@@ -361,6 +362,7 @@ func parsePickArgs(args []string) (pickArgs, string, int) {
 	// 이 손잡이가 없으면 사람이 finish(dropped) 로 때우는데, 그러면 id 가 바뀌어 이력이
 	// 끊기고 일 없이 닫힌 항목 하나가 큐 수지에 완료로 쌓인다.
 	leave := fs.String("leave", "", "내 선점을 놓는 사유(필수). 항목 id 를 함께 주면 그 하나만, 안 주면 쥔 전부를 놓는다")
+	take := fs.Bool("take", false, "이 창의 앞 대화(/clear · 재개 전)가 쥔 선점 하나를 넘겨받는다. 항목 id 하나와만 쓴다")
 	itemIDs, rest := TakeLeadingPositionals(args)
 	if err := fs.Parse(rest); err != nil {
 		return pickArgs{}, "", 2
@@ -388,8 +390,18 @@ func parsePickArgs(args []string) (pickArgs, string, int) {
 	// **추천 경로**로 떨어졌다 — 아무것도 안 집었는데 종료코드 0·"브랜치: …"·
 	// 워크트리 명령이 나오는, 이 태스크가 닫으려던 바로 그 모양이다. 길이를 재기
 	// 전에 반드시 다듬어 걸러낸다.
-	return pickArgs{ids: nonBlankPositionals(itemIDs), session: *session, project: *project, leave: *leave,
-		leaving: flagsSet(fs)["leave"]}, "", 0
+	pa := pickArgs{ids: nonBlankPositionals(itemIDs), session: *session, project: *project, leave: *leave,
+		leaving: flagsSet(fs)["leave"], take: *take}
+	// 안내의 틀 명령(judge.TakeCommand · PickCommand 의 자리표시)을 자리표시 그대로 셸 밖에서 나눠 넣어도 서버로 가지 않는다 - 카드 id 규칙에
+	// 안 맞는 글이라 어떤 카드도 가리키지 않는다.
+	if slices.Contains(pa.ids, judge.ItemPlaceholder) {
+		return pickArgs{}, "항목 자리표시 " + judge.ItemPlaceholder + " 를 실제 항목 id 로 바꿔라", 2
+	}
+	// 넘겨받기는 항목 하나를 지목해서만이다 - 반납 · 묶음과 섞이면 어느 쪽도 하지 않는다(반납 갈래가 앞서 쥔 전부를 놓지 않게).
+	if pa.take && (pa.leaving || len(pa.ids) != 1) {
+		return pickArgs{}, judge.TakeOneItem + ": fd pick <항목> --take", 2
+	}
+	return pa, "", 0
 }
 
 func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
@@ -401,6 +413,10 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 		return code
 	}
 	itemIDs, session, project := pa.ids, &pa.session, &pa.project
+	// 넘겨받기는 다른 갈래보다 먼저다(파서가 반납 · 묶음과 섞인 것을 이미 거절했다).
+	if pa.take {
+		return a.takeClaim(ctx, pa, out)
+	}
 	// ★ 반납 갈래는 항목 id 검사보다 **앞**이다 — id 없이 부르는 것이 정상 용법이기 때문이다
 	// (쥔 전부를 놓는다). 뒤에 두면 `fd pick --leave "사유"` 가 "집을 항목을 줘라"로 거절된다.
 	// 대상 프로젝트는 --project(비면 이 세션의 것)다 - 집기와 같은 좌표로 놓는다.
@@ -419,6 +435,7 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 	}
 	a.cli.Session = sess.ID
 	req := claimReq{Project: a.TargetProject(*project), SessionID: sess.ID, SessionCC: sess.CC}
+	req.Window, req.WindowCred = a.claimProof(a.harnessWindow()) // 남의 선점 거절에 넘겨받기 한 줄이 서게(표시 전용)
 	if len(itemIDs) > 1 {
 		req.ItemIDs = itemIDs // 선두 포함 전체 순서 — 경로는 선두(itemIDs[0])로 보낸다
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/window"
 )
 
 // mcpBackend 는 mcpsrv.Backend 의 **REST 구현**이다.
@@ -46,6 +47,9 @@ import (
 // 거기서 빨강을 보고, 셋을 함께 고쳐야 초록으로 돌아온다.
 type mcpBackend struct {
 	app *App
+	// win 은 이 MCP 를 띄운 하네스 창의 좌표다(기동 때 한 번 - mcpConversation 이 대화 비콘과 같은 좌표로 짓는다). 못 지었으면 반쪽이라
+	// 넘겨받기는 보내기 전에 거절되고 선점 요청에는 증표를 안 싣는다.
+	win window.Key
 }
 
 // newMCPBackend 는 REST 백엔드 하나를 만든다.
@@ -73,6 +77,11 @@ func degraded(what string, res WriteResult, banner string) *mcpsrv.Degraded {
 // "저장했다"로 화면에 뜨고, 거절된 선점이 "선점했다"로 뜬다.
 func (b *mcpBackend) write(ctx context.Context, cmd, path string, body any) ([]byte, error) {
 	res, err := b.app.cli.Write(ctx, cmd, path, body)
+	return b.settle(cmd, res, err)
+}
+
+// settle 은 쓰기 한 번(cmd)의 결과를 mcpsrv 좌표계로 옮긴다(write 의 몸 - 경로를 고르는 쓰기 도우미 sendTake 도 이것을 지난다).
+func (b *mcpBackend) settle(cmd string, res WriteResult, err error) ([]byte, error) {
 	if err != nil {
 		if Unreachable(err, 0) {
 			return nil, degraded(cmd, WriteResult{Mode: res.Mode, Reason: reasonOr(res, err)}, b.banner())
@@ -171,8 +180,8 @@ func (b *mcpBackend) apiError(what string, err error) error {
 		return &judge.ParentRefusal{Code: ae.Code, Reason: ae.Message, Guidance: ae.Guidance}
 	}
 	switch {
-	// 클라이언트가 지은 「서버가 카드 칸을 모른다」(전용 경로 404)는 찾는 것이 없다는 뜻이 아니다 - 거절로 옮긴다(404 갈래보다 먼저).
-	case ae.Code == cardFieldsUnsupported:
+	// 클라이언트가 지은 「서버가 카드 칸 · 넘겨받기를 모른다」(전용 경로 404)는 찾는 것이 없다는 뜻이 아니다 - 거절로 옮긴다(404 갈래보다 먼저).
+	case ae.Code == cardFieldsUnsupported, ae.Code == takeUnsupported:
 		return &service.RefusedError{What: what, Reason: ae.Message, Guidance: ae.Guidance}
 	case ae.Status == http.StatusNotFound:
 		return &notFoundRelay{msg: ae.Message, guidance: ae.Guidance}
@@ -267,8 +276,9 @@ func (b *mcpBackend) Pick(ctx context.Context, in service.PickInput) (service.Pi
 		// 묶음 선점 — 경로는 선두(ItemIDs[0])다. 본문은 전체 순서를 그대로 싣는다.
 		// ★ 공유 상태를 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절을 보라.
 		b.app.cli.Session = in.SessionID
-		raw, err := b.write(ctx, "pick", "/api/v1/items/"+urlPath(in.ItemIDs[0])+"/claim",
-			claimReq{Project: in.Project, SessionID: in.SessionID, SessionCC: strings.TrimSpace(in.SessionCC), ItemIDs: in.ItemIDs})
+		req := claimReq{Project: in.Project, SessionID: in.SessionID, SessionCC: strings.TrimSpace(in.SessionCC), ItemIDs: in.ItemIDs}
+		req.Window, req.WindowCred = b.app.claimProof(b.win)
+		raw, err := b.write(ctx, "pick", "/api/v1/items/"+urlPath(in.ItemIDs[0])+"/claim", req)
 		if err != nil {
 			return r, err
 		}
@@ -300,8 +310,9 @@ func (b *mcpBackend) Pick(ctx context.Context, in service.PickInput) (service.Pi
 	}
 	// ★ 공유 상태를 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절을 보라.
 	b.app.cli.Session = in.SessionID
-	raw, err := b.write(ctx, "pick", "/api/v1/items/"+urlPath(in.ItemID)+"/claim",
-		claimReq{Project: in.Project, SessionID: in.SessionID, SessionCC: strings.TrimSpace(in.SessionCC)})
+	req := claimReq{Project: in.Project, SessionID: in.SessionID, SessionCC: strings.TrimSpace(in.SessionCC)}
+	req.Window, req.WindowCred = b.app.claimProof(b.win) // 남의 선점 거절에 넘겨받기 한 줄이 서게(표시 전용)
+	raw, err := b.write(ctx, "pick", "/api/v1/items/"+urlPath(in.ItemID)+"/claim", req)
 	if err != nil {
 		return r, err
 	}
@@ -309,6 +320,30 @@ func (b *mcpBackend) Pick(ctx context.Context, in service.PickInput) (service.Pi
 		return r, fmt.Errorf("선점 응답 해석 실패: %w", uerr)
 	}
 	r.ServerCaveat = pickServerCaveat(r, b.app.TargetProject(in.Project)) // 섞인 판(pickcaveat.go)
+	return r, nil
+}
+
+// Take 는 pick(take: true)다 - 이 창(기동 때 지은 b.win)의 증표를 실어 넘겨받기 전용 경로로 보낸다(sendTake). 증표가 없으면 보내지 않고
+// 거절한다(요청 0). in.Window 는 쓰지 않는다 - 창은 이 프로세스가 잰 것만이다.
+func (b *mcpBackend) Take(ctx context.Context, in service.TakeInput) (service.PickResult, error) {
+	var r service.PickResult
+	project := b.app.TargetProject(in.Project)
+	win, cred, why := b.app.takeProof(b.win)
+	if why != "" {
+		reason, guidance := takeNoProof(why, project, in.ItemID)
+		return r, &service.RefusedError{What: "pick", Reason: reason, Guidance: guidance}
+	}
+	// ★ 공유 상태를 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절을 보라.
+	b.app.cli.Session = in.SessionID
+	res, err := b.app.sendTake(ctx, takeReq{Item: in.ItemID, Project: in.Project, SessionID: in.SessionID,
+		SessionCC: strings.TrimSpace(in.SessionCC), Window: win, WindowCred: cred})
+	raw, err := b.settle("pick", res, err)
+	if err != nil {
+		return r, err
+	}
+	if uerr := json.Unmarshal(raw, &r); uerr != nil {
+		return r, fmt.Errorf("넘겨받기 응답 해석 실패: %w", uerr)
+	}
 	return r, nil
 }
 

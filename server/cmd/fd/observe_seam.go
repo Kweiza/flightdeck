@@ -62,6 +62,8 @@ func observeTargetProject(cmd, path string, body any) string {
 	switch b := body.(type) {
 	case claimReq:
 		return b.Project
+	case takeReq:
+		return b.Project
 	case finishReq:
 		return b.Project
 	case landReq:

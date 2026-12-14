@@ -104,6 +104,11 @@ func (r *recBackend) LeaveClaim(ctx context.Context, in service.LeaveInput) (ser
 	return r.Backend.LeaveClaim(ctx, in)
 }
 
+func (r *recBackend) Take(ctx context.Context, in service.TakeInput) (service.PickResult, error) {
+	r.wrote("take", in.SessionID, in.SessionCC)
+	return r.Backend.Take(ctx, in)
+}
+
 func (r *recBackend) take() (opens, beats, writes []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

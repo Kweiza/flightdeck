@@ -91,6 +91,21 @@ type claimReq struct {
 	// ItemIDs 는 묶음 선점이다. internal/api 의 claimRequest.ItemIDs 와 이름이 같아야 한다 —
 	// 어긋나면 서버가 조용히 0값을 받아 단독 선점으로 접힌다.
 	ItemIDs []string `json:"item_ids,omitempty"`
+	// Window · WindowCred 는 이 창의 좌표 · 증표다(창 증표 파일이 이 서버 · 토큰의 것일 때만 - claimProof). 표시 전용이다: 남의 선점 거절이
+	// 이 창의 앞 대화가 쥔 선점이면 서버가 처방에 `--take` 한 줄을 붙인다. 옛 서버는 이 칸을 버린다(줄이 없을 뿐). 비면 키째 빠진다.
+	Window     string `json:"window,omitempty"`
+	WindowCred string `json:"window_cred,omitempty"`
+}
+
+// takeReq 는 넘겨받기(POST /api/v1/items/{id}/take)의 본문이다. internal/api 의 takeRequest 와 칸 이름이 같아야 한다. 항목은 경로의 하나뿐이라
+// 본문에 싣지 않는다(Item 은 경로 · 칠 명령을 지을 몫). 묶음 · 반납 · 회수 사유 칸이 없다 - 넘겨받기는 항목 하나를 지목해서만이다.
+type takeReq struct {
+	Item       string `json:"-"`
+	Project    string `json:"project"`
+	SessionID  string `json:"session_id"`
+	SessionCC  string `json:"session_cc,omitempty"`
+	Window     string `json:"window"`
+	WindowCred string `json:"window_cred"`
 }
 
 type followupReq struct {

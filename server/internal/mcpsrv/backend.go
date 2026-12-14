@@ -64,6 +64,10 @@ type Backend interface {
 	// pick 이 steal_reason 을 거절해 잠근 축이다.
 	LeaveClaim(ctx context.Context, in service.LeaveInput) (service.ClaimLeaveResult, error)
 
+	// Take 는 이 창의 앞 대화가 쥔 선점 하나를 넘겨받는다(pick 의 take 인자 - 전용 경로 POST /items/{id}/take). in.Window(창 좌표 · 증표)는
+	// 백엔드가 채운다 - 이 서버는 창을 모른다(운영 REST 백엔드는 기동 때 지은 창 좌표의 증표 파일을 싣는다).
+	Take(ctx context.Context, in service.TakeInput) (service.PickResult, error)
+
 	// 랜딩 레인 셋 — land 도구 하나가 인자에 따라 이 셋 중 하나를 부른다.
 	// LandingLane 은 여기 없다: 보드가 레인 절을 낼 때 쓸 통로이지 land 도구가 직접 쓰지 않는다
 	// (레인 전체를 낸다는 것과 "내 자리"를 묻는 것은 다른 조회다 — Task 8 이 그 자리를 잇는다).

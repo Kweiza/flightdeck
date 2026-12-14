@@ -983,6 +983,11 @@ func (s *Server) toolPick(ctx context.Context, call callIdent, raw json.RawMessa
 	if err := decodeArgs(raw, &a); err != nil {
 		return textResult(s.withTail(ctx, s.errText("pick", err), tailOpts{}), true)
 	}
+	// ★ 넘겨받기(take)는 **다른 갈래보다 먼저** 거른다. 뒤에 두면 item_id 없는 take 가 추천으로, leave 와 함께 온 take 가 반납으로 내려가
+	//   요청하지 않은 일을 한다. 항목 하나를 지목한 take 만 전용 경로로 간다(toolTake).
+	if a.Take {
+		return s.toolTake(ctx, call, a)
+	}
 	// ★ 회수는 이 서버가 하지 않는다. 설계 §4: "회수는 사람만, 사유 필수,
 	//   근거를 여섯 축으로 나란히 보여준 뒤에." 인자를 조용히 무시하면
 	//   에이전트가 회수됐다고 믿고 남의 작업 위에서 일한다.
@@ -996,7 +1001,8 @@ func (s *Server) toolPick(ctx context.Context, call callIdent, raw json.RawMessa
 			"회수는 사람만 한다 — 마지막 신호 종류·나이, 발자국 경로 수, 원격 마지막 커밋 시각, "+
 				"미푸시 커밋 수, 마지막 판단, 그리고 그 항목의 종료 선언 여섯 축을 나란히 본 뒤에야 한다(설계 §4). "+
 				"하나의 신호로 판정해 두 번 틀렸다. 지금 할 수 있는 것: note(kind=ask) 로 점유자에게 묻거나, "+
-				"서버 보드 「진행」 화면의 「회수」(사유 필수)를 쓴다."), tailOpts{}), true)
+				"서버 보드 「진행」 화면의 「회수」(사유 필수)를 쓴다.\n"+
+				"이 창의 앞 대화(/clear · 재개 전)가 쥔 선점이면 steal_reason 대신 take: true 로 넘겨받는다."), tailOpts{}), true)
 	}
 	// ★ 반납은 **집기 앞**에서 갈린다. 뒤에 두면 leave 와 item_id 가 함께 온 호출이
 	//   먼저 집고 나서 놓는 꼴이 되고, 그러면 "놓으려던 것"과 "방금 집은 것"이 같은
@@ -1069,6 +1075,28 @@ func (s *Server) toolPick(ctx context.Context, call callIdent, raw json.RawMessa
 			notice+RenderPick(res, s.now())+"\n\n"+RenderBundleUnaccounted(missing), tail), true)
 	}
 	return textResult(joinTail(notice+RenderPick(res, s.now()), tail), false)
+}
+
+// toolTake 는 pick(take: true)다: 이 창의 앞 대화가 쥔 선점 하나를 넘겨받는다. 항목 하나를 지목하지 않았거나 다른 갈래(묶음 · 반납 · 회수
+// 사유)와 섞이면 백엔드를 부르지 않고 거절한다(judge.TakeOneItem). 렌더 · 꼬리는 지정 pick 과 같은 함수다.
+func (s *Server) toolTake(ctx context.Context, call callIdent, a pickArgs) toolResult {
+	item := strings.TrimSpace(a.ItemID)
+	if item == "" || len(a.ItemIDs) > 0 || strings.TrimSpace(a.Leave) != "" || strings.TrimSpace(a.StealReason) != "" {
+		return textResult(s.withTail(ctx, RenderRefusal("pick", judge.TakeOneItem,
+			"item_id 하나와 take: true 만 줘라."), tailOpts{}), true)
+	}
+	res, err := s.be.Take(ctx, service.TakeInput{Project: s.target(a.Project), SessionID: call.Session, SessionCC: call.CC, ItemID: item})
+	if err != nil {
+		if r, ok := s.degradedResult(ctx, "pick", err); ok {
+			return r
+		}
+		return textResult(s.withTail(ctx, s.errText("pick", err), tailOpts{}), true)
+	}
+	tail := s.tail(ctx, tailOpts{overlap: PickOverlapTail(res)})
+	if missing := judge.UnaccountedIDs([]string{item}, res.AccountedIDs()); len(missing) > 0 {
+		return textResult(joinTail(RenderPick(res, s.now())+"\n\n"+RenderBundleUnaccounted(missing), tail), true)
+	}
+	return textResult(joinTail(RenderPick(res, s.now()), tail), false)
 }
 
 func (s *Server) toolNote(ctx context.Context, sessionID string, raw json.RawMessage) toolResult {
