@@ -47,7 +47,7 @@ type CoordinateTwin struct {
 	LastSignal  time.Time
 }
 
-// PriorCard 는 이 프로세스가 앞서 열었다가 대화를 따라 떠나 온 카드 하나다: 카드 id 와 떠난 시각(이 프로세스의 시계).
+// PriorCard 는 이 프로세스가 앞서 열었다가 대화를 따라 떠나 온 카드 하나다: 카드 id 와 떠난 시각(서버 시각 - mcpsrv.leftAt).
 type PriorCard struct {
 	ID   string
 	Left time.Time
@@ -138,7 +138,7 @@ func RenderDrift(twins []CoordinateTwin, mineID, mineCC string) string {
 }
 
 // priorResumeSlack 은 앞 대화 카드의 신호가 떠난 시각보다 이만큼 넘게 늦어야 「다른 창이 그 대화를 되살렸다」로 보는 여유다. 떠나기 앞에
-// 걸린 비동기 훅의 늦은 신호와 이 프로세스 · 서버의 시계 차이를 흡수한다.
+// 걸린 비동기 훅의 늦은 신호를 흡수한다. 두 시각 모두 서버 시각이라(Left 는 leftAt) 기계 사이 시계 차이는 여기 들지 않는다.
 const priorResumeSlack = 2 * time.Minute
 
 // SplitPrior 는 쌍둥이를 이 프로세스가 앞서 열었다가 대화를 따라 떠나 온 카드(prior)와 나머지로 가른다. 순수 함수다. 순서는 받은 순서
@@ -162,13 +162,15 @@ func SplitPrior(twins []CoordinateTwin, prior []PriorCard) (mine, others []Coord
 // priorClaimLimit 는 앞 대화 카드 줄이 이름까지 적는 선점 수다(수는 전부 센다). 고정분이라 짧게 둔다(driftTwinLimit 와 같은 까닭).
 const priorClaimLimit = 3
 
-// RenderPriorCards 는 이 창의 앞 대화 카드들의 줄이다(없으면 빈 글). 순수 함수다.
+// RenderPriorCards 는 이 창의 앞 대화 카드들의 줄이다(없으면 빈 글). project 는 그 보드의 프로젝트다 - 줄이 세는 선점이 그 프로젝트의
+// 것이라 회수 명령이 그 프로젝트를 싣는다. 순수 함수다.
 //
 // ★ ⚠ 를 달지 않는다 - 결함이 아니라 /clear 뒤의 정상 상태다. `fd close` 도 권하지 않는다 - 선점을 든 카드는 닫기가 거절되고, 아무것도
 // 안 든 카드는 SessionEnd(clear)가 닫는다(그 뒤의 보드에는 안 보인다). 레인 · 줄 행만 든 카드는 열린 채 남는다(close-idle 거절) - 선점
-// 수(Claims)는 이 보드 프로젝트의 것만이라 「선점 없음」을 「아무것도 안 듦」으로 말하지 않는다. 앞 대화의 선점을 푸는 길은 같은 카드 거절의
-// 처방과 한 글(judge.PriorConversationClaimAdvice)이고, 틀 명령으로만 싣는다 - 붙여 넣어도 자리표시(<항목>)에서 멈춘다.
-func RenderPriorCards(prior []CoordinateTwin) string {
+// 수(Claims)는 이 보드 프로젝트의 것만이라 「선점 없음」을 「아무것도 안 듦」으로 말하지 않는다. 앞 대화의 선점을 푸는 길은 사유를 단
+// 회수(judge.PriorConversationClaimAdvice - 이 줄 전용, 같은 카드 거절의 처방과는 다르다)이고, 틀 명령으로만 싣는다 - 붙여 넣어도
+// 자리표시(<항목>)에서 멈춘다.
+func RenderPriorCards(prior []CoordinateTwin, project string) string {
 	if len(prior) == 0 {
 		return ""
 	}
@@ -195,7 +197,7 @@ func RenderPriorCards(prior []CoordinateTwin) string {
 		}
 	}
 	if slices.ContainsFunc(prior, func(t CoordinateTwin) bool { return len(t.Claims) > 0 }) {
-		b.WriteString("  " + judge.PriorConversationClaimAdvice("") + "\n")
+		b.WriteString("  " + judge.PriorConversationClaimAdvice(project, "") + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

@@ -318,12 +318,12 @@ func TestStaleConversationOnTheSameCardIsNotTheOwner(t *testing.T) {
 		Outcome: model.ItemDone, Title: "t", Body: "b"}); !errors.As(err, &held) || !held.SameCard {
 		t.Fatalf("/clear 전 대화의 finish 가 같은 카드 거절이 아니다: %v", err)
 	}
-	// leave 도 pick · finish 와 같은 사유 · 처방이다(judge.SameCardNotOwner*): 그 토큰으로 다시, 또는 /clear 뒤면 사유를 단 회수.
+	// leave 도 pick · finish 와 같은 사유 · 처방이다(judge.SameCardNotOwner*): 회수가 아니라 그 카드를 연 계정 · 기기의 지금 대화 · 그 토큰.
 	assertSameCardLeave := func(name string, c context.Context, cc, item string) {
 		t.Helper()
 		var refused *RefusedError
 		if _, err := f.leave(c, f.a1, cc, item); !errors.As(err, &refused) || refused.Reason != "x 는 "+judge.SameCardNotOwner ||
-			refused.Guidance != judge.SameCardNotOwnerGuidance("x") {
+			refused.Guidance != judge.SameCardNotOwnerGuidance {
 			t.Fatalf("%s 의 같은 카드 leave 가 같은 카드 거절이 아니다: %v / %+v", name, err, refused)
 		}
 	}
@@ -332,6 +332,33 @@ func TestStaleConversationOnTheSameCardIsNotTheOwner(t *testing.T) {
 	assertSameCardLeave("/clear 전 대화의 일괄 놓기", f.devA, "cc-old", "")
 	// 계정이 연 카드에 그 계정 · 기기가 아닌 주체(공용 토큰)가 카드 id 만 대고 놓으려 해도 같은 거절이다 - 회수로 보내지 않는다.
 	assertSameCardLeave("공용 토큰", auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}), "cc-x", "x")
+	// ★ 같은 계정의 **다른 기기**(m-a2) 토큰이 그 카드 id · 그 대화로 pick 재개 · finish · leave 를 불러도 그 선점을 못 다루고, 받는 처방
+	//   어디에도 회수 명령이 없다 - 회수는 같은 계정이면 서버가 받으므로(CanReclaim) 처방에 실으면 다른 기기가 첫 기기에서 살아 있는 선점을
+	//   푸는 길이 된다. 지금은 카드 인가(그 카드를 연 기기만 - actOnSession)가 주인 판정보다 먼저 거절하고, 그 관문이 없어도 주인 판정은
+	//   같은 카드 거절(judge 의 「계정이 연 카드는 다른 기기 토큰에 남」)이라 처방은 SameCardNotOwnerGuidance 다(api 의 claim_held 시험).
+	noReclaim := func(name string, err error) {
+		t.Helper()
+		var held *store.ClaimHeldError
+		var refused *RefusedError
+		text := ""
+		switch {
+		case err == nil:
+			t.Fatalf("같은 계정 다른 기기의 %s 가 지났다", name)
+		case errors.As(err, &held):
+			text = held.Guidance()
+		case errors.As(err, &refused):
+			text = refused.Guidance
+		}
+		if text += " " + err.Error(); strings.Contains(text, "fd claim release") {
+			t.Fatalf("같은 계정 다른 기기의 %s 거절이 회수 명령을 싣는다: %s", name, text)
+		}
+	}
+	_, err := f.s.Pick(f.devA2, PickInput{Project: "p", SessionID: f.a1, SessionCC: "cc-x", ItemID: "x"})
+	noReclaim("pick 재개", err)
+	_, err = f.s.Finish(f.devA2, FinishInput{Project: "p", SessionID: f.a1, SessionCC: "cc-x", ItemID: "x", Outcome: model.ItemDone, Title: "t", Body: "b"})
+	noReclaim("finish", err)
+	_, err = f.leave(f.devA2, f.a1, "cc-x", "x")
+	noReclaim("leave", err)
 	if h := f.holder(t, "x"); h != f.a1 {
 		t.Fatalf("거절 뒤 선점이 %q 다", h)
 	}

@@ -41,8 +41,8 @@ func TestCloseIdleRefusesACardHoldingAnything(t *testing.T) {
 			f := newRekeyFixture(t)
 			card := f.card(t, "cc-old")
 			c.hold(t, f, card)
-			err := f.s.CloseIdle(ownerDevice(), card, "/clear")
-			if !errorsAsSame(err, c.want) {
+			changed, err := f.s.CloseIdle(ownerDevice(), card, "/clear")
+			if !errorsAsSame(err, c.want) || changed {
 				t.Fatalf("무언가 든 카드의 비었을 때만 닫기 = %v, want %T", err, c.want)
 			}
 			f.stillOpen(t, card)
@@ -51,20 +51,21 @@ func TestCloseIdleRefusesACardHoldingAnything(t *testing.T) {
 	t.Run("빈 카드", func(t *testing.T) {
 		f := newRekeyFixture(t)
 		card := f.card(t, "cc-old")
-		if err := f.s.CloseIdle(ownerDevice(), card, "/clear"); err != nil {
-			t.Fatalf("빈 카드의 비었을 때만 닫기 = %v", err)
+		if changed, err := f.s.CloseIdle(ownerDevice(), card, "/clear"); err != nil || !changed {
+			t.Fatalf("빈 카드의 비었을 때만 닫기 = %v (닫음 %v)", err, changed)
 		}
 		if got, _ := f.st.GetSession(ctx(), card); got.State != model.SessionDone {
 			t.Fatalf("빈 카드가 %q 다 - 닫혀야 한다", got.State)
 		}
 	})
 	t.Run("이미 닫힌 카드는 쓰기 0", func(t *testing.T) {
-		// 참 멱등: 같은 /clear 의 SessionEnd 가 다시 와도 상태 사건이 겹쳐 쌓이지 않는다.
+		// 참 멱등: 같은 /clear 의 SessionEnd 가 다시 와도 상태 사건이 겹쳐 쌓이지 않고, 둘째는 「안 바꿨다」를 돌려준다(API 가 SSE 를 다시
+		// 안 낸다).
 		f := newRekeyFixture(t)
 		card := f.card(t, "cc-old")
-		for i := 0; i < 2; i++ {
-			if err := f.s.CloseIdle(ownerDevice(), card, "/clear"); err != nil {
-				t.Fatalf("%d번째 비었을 때만 닫기 = %v", i+1, err)
+		for i, want := range []bool{true, false} {
+			if changed, err := f.s.CloseIdle(ownerDevice(), card, "/clear"); err != nil || changed != want {
+				t.Fatalf("%d번째 비었을 때만 닫기 = %v (닫음 %v, 기대 %v)", i+1, err, changed, want)
 			}
 		}
 		if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'session.state' AND session_id = $1`, card); n != 1 {
@@ -95,7 +96,7 @@ func TestCloseIdleCountsHoldsUnderTheWriteLock(t *testing.T) {
 		}
 	}
 	var work *store.SessionHoldsWorkError
-	if err := f.s.CloseIdle(ownerDevice(), card, "/clear"); !errors.As(err, &work) {
+	if _, err := f.s.CloseIdle(ownerDevice(), card, "/clear"); !errors.As(err, &work) {
 		t.Fatalf("틈에 줄 행이 끼었는데 비었을 때만 닫기 = %v, want SessionHoldsWorkError", err)
 	}
 	f.stillOpen(t, card)

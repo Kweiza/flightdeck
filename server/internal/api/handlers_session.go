@@ -161,7 +161,7 @@ func (s *server) handlePatchSession(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.respondSessionState(w, r, id, req.State)
+	s.respondSessionState(w, r, id, req.State, true)
 }
 
 type closeIdleRequest struct {
@@ -177,15 +177,18 @@ func (s *server) handleCloseIdle(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	if err := s.svc.CloseIdle(r.Context(), id, req.Why); err != nil {
+	changed, err := s.svc.CloseIdle(r.Context(), id, req.Why)
+	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	s.respondSessionState(w, r, id, string(model.SessionDone))
+	// 이미 닫혀 있었으면(쓰기 0) 상태 알림을 다시 내지 않는다 - 같은 /clear 의 SessionEnd 가 두 번 와도 SSE 는 한 번이다.
+	s.respondSessionState(w, r, id, string(model.SessionDone), changed)
 }
 
-// respondSessionState 는 상태를 바꾼 뒤의 응답이다(PATCH · close-idle 공통) - 바뀐 행을 다시 읽어 알리고 낸다.
-func (s *server) respondSessionState(w http.ResponseWriter, r *http.Request, id, state string) {
+// respondSessionState 는 상태를 바꾼 뒤의 응답이다(PATCH · close-idle 공통) - 바뀐 행을 다시 읽어 낸다. notify 면 바뀜을 SSE 로 알린다
+// (원장에 쓴 바뀜이 없으면 거짓 - close-idle 의 이미 닫힌 카드).
+func (s *server) respondSessionState(w http.ResponseWriter, r *http.Request, id, state string, notify bool) {
 	// ★ **못 읽어도 5xx 를 내지 않는다**(DESIGN §5「쓰기 뒤 조회가 실패하면」). 상태 변경은
 	// 부른 쪽의 쓰기(SetState · CloseIdle)에서 이미 원장에 남았다 — 여기서 실패로 응답하면 호출자는 안 바뀐 줄 알고
 	// 다시 부르고, SSE 알림도 안 나가 다른 세션이 그 변경을 영영 못 본다.
@@ -199,7 +202,9 @@ func (s *server) respondSessionState(w http.ResponseWriter, r *http.Request, id,
 	if err != nil {
 		s.log.WarnContext(r.Context(), "세션 상태 변경 뒤 조회 실패 — 변경은 원장에 남았다",
 			"session_id", clip(id, 64), "state", clip(state, 32), "error", err.Error())
-		s.publish(r, "session.state", "", id, map[string]any{"state": state})
+		if notify {
+			s.publish(r, "session.state", "", id, map[string]any{"state": state})
+		}
 		s.writeJSON(w, r, http.StatusOK, map[string]any{
 			"session": map[string]any{"id": id, "state": state},
 			"partial": "세션 행을 못 읽었다 — 상태 변경은 원장에 남았다. 이 응답의 session 은 " +
@@ -207,7 +212,9 @@ func (s *server) respondSessionState(w http.ResponseWriter, r *http.Request, id,
 		})
 		return
 	}
-	s.publish(r, "session.state", sess.Project, id, map[string]any{"state": state})
+	if notify {
+		s.publish(r, "session.state", sess.Project, id, map[string]any{"state": state})
+	}
 	s.writeJSON(w, r, http.StatusOK, map[string]any{"session": sess})
 }
 

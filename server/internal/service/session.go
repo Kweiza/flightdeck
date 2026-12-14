@@ -805,7 +805,8 @@ func (s *Service) SetState(ctx context.Context, sessionID string, st model.Sessi
 	if err := s.authorizeSessionState(ctx, sessionID, st, why); err != nil {
 		return err
 	}
-	return s.setState(ctx, sessionID, st, why, false)
+	_, err := s.setState(ctx, sessionID, st, why, false)
+	return err
 }
 
 // CloseIdle 은 카드를 **아무것도 안 들었을 때만** 닫는다(POST /sessions/{id}/close-idle - /clear 의 SessionEnd 훅이 부른다).
@@ -819,26 +820,30 @@ func (s *Service) SetState(ctx context.Context, sessionID string, st model.Sessi
 //
 // ★ 인가는 그 카드를 연 기기만이다(actOnSession) - 남의 카드 닫기(CanCloseCard - 사람이 사유를 달아)는 이 길에 없다. 부르는 쪽은 떠나는
 // 대화의 훅 하나다.
-func (s *Service) CloseIdle(ctx context.Context, sessionID, why string) error {
+//
+// changed 는 이 호출이 카드를 실제로 닫았는가다 - 이미 닫혀 있었으면(쓰기 0) 거짓이고, API 는 그때 상태 알림(SSE)을 다시 내지 않는다.
+func (s *Service) CloseIdle(ctx context.Context, sessionID, why string) (changed bool, err error) {
 	if err := s.actOnSession(ctx, sessionID, "session close-idle"); err != nil {
-		return err
+		return false, err
 	}
 	return s.setState(ctx, sessionID, model.SessionDone, why, true)
 }
 
 // setState 는 SetState · CloseIdle 의 몸이다. idleOnly 면 done 으로 바꾸기 전에 카드의 보유물 전부(선점 · 레인 · 줄 행)를 같은 잠금 안에서
-// 센다 - 아니면 선점만 센다(사람의 닫기 관문). 인가는 부르는 쪽(공개 메서드)의 첫 문장이다 - 길마다 다르다.
-func (s *Service) setState(ctx context.Context, sessionID string, st model.SessionState, why string, idleOnly bool) error {
+// 센다 - 아니면 선점만 센다(사람의 닫기 관문). 인가는 부르는 쪽(공개 메서드)의 첫 문장이다 - 길마다 다르다. changed 는 상태를 실제로
+// 적었는가다(idleOnly 의 이미 닫힌 카드만 거짓으로 성공한다).
+func (s *Service) setState(ctx context.Context, sessionID string, st model.SessionState, why string, idleOnly bool) (changed bool, err error) {
 	if strings.TrimSpace(sessionID) == "" {
-		return &RefusedError{What: "session state", Reason: "session_id 가 비었다"}
+		return false, &RefusedError{What: "session state", Reason: "session_id 가 비었다"}
 	}
 	if err := store.ValidateSessionState(st, why); err != nil {
-		return &RefusedError{What: "session state", Reason: err.Error()}
+		return false, &RefusedError{What: "session state", Reason: err.Error()}
 	}
 	if s.stateGap != nil {
 		s.stateGap() // 시험의 끼움 자리 - 인가 뒤, 쓰기 잠금 앞
 	}
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
+	err = s.st.Tx(ctx, func(t *store.Tx) error {
+		changed = false // Tx 가 다시 돌 수 있다 - 마지막으로 돈 몸의 값만 남긴다
 		sess, err := t.GetSession(sessionID)
 		if err != nil {
 			return err
@@ -875,20 +880,22 @@ func (s *Service) setState(ctx context.Context, sessionID string, st model.Sessi
 		if err := t.SetSessionState(sessionID, st, why); err != nil {
 			return err
 		}
+		changed = true
 		return nil
 	})
 	if err != nil && idleOnly && holdsRefusal(err) {
 		// 무언가 든 카드를 /clear 가 열어 두는 것은 설계상 정상이다(레인을 든 채 /clear 할 때마다) - 실패 이벤트로 원장에 쌓지 않는다.
 		s.log.InfoContext(ctx, "든 것이 있어 카드를 열어 둔다",
 			"session_id", clip(sessionID, 64), "error", err.Error())
-		return err
+		return false, err
 	}
 	if err != nil {
 		s.logFail(ctx, "session.state", "", sessionID, err, failAbout{Mode: string(st)})
 		s.log.ErrorContext(ctx, "세션 상태 변경 실패",
 			"session_id", clip(sessionID, 64), "state", string(st), "error", err.Error())
+		return false, err
 	}
-	return err
+	return changed, nil
 }
 
 // holdsRefusal 은 err 가 「카드가 무언가 들어 닫지 않는다」 거절(선점 - session_holds_claims, 레인 · 줄 행 - session_holds_work)인가다.

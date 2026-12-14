@@ -78,7 +78,8 @@ type Server struct {
 	// openedMachine 은 그 카드의 machine_id 다 - **서버가 확정한 값**(OpenSession 응답의 Session.MachineID, 캐시면 그 응답을 담은 값)이다.
 	// 기기 토큰으로 연 카드면 서버가 요청의 machine_id(s.id.MachineID - 로컬 machine-id 파일)를 토큰의 기기 id 로 바꿔 적는다(service
 	// OpenSession · machineOf) - 로그인 때 그 둘이 갈린 기기에서 s.id.MachineID 로 재면 캐시 대조는 늘 「다른 기계」, 쌍둥이 · 앞 대화
-	// 카드 판정(openedIdentity)은 늘 0건이다. 그래서 기계 축은 이 값 하나로 잰다.
+	// 카드 판정(openedIdentity)은 늘 0건이다. 그래서 기계 축은 이 값 하나로 잰다. 카드를 열기 전의 값은 서버가 적을 값이다(New - 토큰
+	// 파일의 기기 id, 없으면 machine-id) - 비는 때가 없다.
 	openedMachine string
 	// prior 는 이 프로세스가 앞서 열었다가 대화를 따라 떠난 카드들이다(오래된 것 먼저, priorCardsMax 까지). 보드는 이것을 표류 쌍둥이에서
 	// 빼 「이 창의 앞 대화 카드」로 따로 말한다 - /clear 뒤 선점을 든 채 남은 앞 카드는 정상 상태다.
@@ -134,6 +135,7 @@ type builder struct {
 	projectSet bool
 	worktree   string
 	machineID  string
+	deviceID   string
 	getenv     func(string) (string, bool)
 	cwd        string
 	cwdErr     error
@@ -300,6 +302,14 @@ func New(be Backend, log *slog.Logger, opts ...Option) *Server {
 		s.log.InfoContext(context.Background(), "MCP 서버 정체 관측",
 			"project", id.ProjectID, "worktree", clip(id.Worktree, 200),
 			"cc_session", clip(id.CCSessionID, 64))
+	}
+
+	// 기계 축의 처음 값은 서버가 이 기기의 카드에 적을 값이다: 기기 토큰이면 그 토큰의 기기 id(WithDeviceID), 아니면 요청의 machine_id
+	// 그대로(공용 토큰 · 무인증 - 서버가 요청 값을 적는다). 카드를 한 번도 안 연 프로세스의 캐시 대조도 이 값으로 잰다 - 「재지 않음」
+	// 갈래가 없다. 카드를 열면 서버 응답의 값으로 바뀐다(ensureSession).
+	s.openedMachine = b.deviceID
+	if s.openedMachine == "" {
+		s.openedMachine = id.MachineID
 	}
 
 	s.conversation, s.convMiss = b.conv, b.convMiss
@@ -675,8 +685,8 @@ func (s *Server) ensureSession(ctx context.Context) (callIdent, error) {
 	// 이 호출의 실제 열화 결과는 도구 응답 본문이 배너로 나른다.
 	// ★ 캐시는 **이 호출의 좌표(대화 · 워크트리 · 기계) 그대로의 카드**만 쓴다(cachedCardMismatch) - 캐시 자리는 cc 하나로 열쇠를 지어
 	// 훅(페이로드의 워크트리)과 이 프로세스가 같은 자리를 쓰므로, cc 만 맞대면 같은 대화가 다른 워크트리에서 연 카드를 받는다. 기계 축은
-	// 서버가 확정한 값(openedMachine)이다 - 아직 아무 카드도 안 열었으면 잴 기준이 없어 재지 않는다(캐시는 이 기기 상태 폴더의 것이고, 그
-	// 카드로 쌓인 아웃박스는 서버가 되보낼 때 카드 인가를 다시 잰다).
+	// 서버가 확정한 값(openedMachine)이다 - 아직 아무 카드도 안 열었으면 서버가 적을 값(토큰 파일의 기기 id · machine-id)이다. 홈을
+	// 동기화한 다른 기기가 같은 대화를 재개해 남긴 캐시 카드를 첫 호출이 받아 그 기기 id 를 이 창의 축으로 삼지 않게.
 	if deg, ok := AsDegraded(err); ok && DegradedUsable(deg.Mode) && res.Session.ID != "" {
 		if why := cachedCardMismatch(res.Session, cc, s.id.Worktree, s.openedMachine); why != "" {
 			err = fmt.Errorf("캐시된 카드 %s 를 쓰지 않는다 - %s", clip(res.Session.ID, 64), why)
@@ -689,17 +699,18 @@ func (s *Server) ensureSession(ctx context.Context) (callIdent, error) {
 	if err != nil {
 		// 실패한 호출도 「대화를 못 따라간다」 후보는 들고 간다 - 그 호출의 오류 응답에 실린다(withCallLines).
 		if prev != "" {
-			return callIdent{FollowNote: note}, &convSwitchError{from: prevCC, to: cc, cause: err}
+			return callIdent{FollowNote: note, Machine: s.openedMachine}, &convSwitchError{from: prevCC, to: cc, cause: err}
 		}
-		return callIdent{FollowNote: note}, err
+		return callIdent{FollowNote: note, Machine: s.openedMachine}, err
 	}
+	// 그 칸을 안 싣는 응답(옛 서버 · 시험 백엔드)이면 지금 축 그대로다 - 옛 서버는 요청의 machine_id 를 그대로 적는다.
 	machine := strings.TrimSpace(res.Session.MachineID)
 	if machine == "" {
-		machine = s.id.MachineID // 그 칸을 안 싣는 응답(옛 서버 · 시험 백엔드) - 서버는 요청의 machine_id 를 그대로 적는다
+		machine = s.openedMachine
 	}
 	s.sessionID, s.openedCC, s.openedMachine = res.Session.ID, cc, machine
 	if prev != "" && prev != res.Session.ID {
-		s.prior = rememberPrior(s.prior, prev, res.Session.ID, s.now())
+		s.prior = rememberPrior(s.prior, prev, res.Session.ID, leftAt(res, s.now()))
 	}
 	s.log.InfoContext(ctx, "세션 귀속",
 		"session_id", res.Session.ID, "project", res.Project.ID,
@@ -759,6 +770,20 @@ func cachedCardMismatch(sess model.Session, cc, worktree, machine string) string
 		return "다른 기계(" + clip(sess.MachineID, 64) + ")의 카드다"
 	}
 	return ""
+}
+
+// leftAt 은 앞 카드를 떠난 시각이다 - **서버 시각**으로 잰다: 새 대화의 카드를 연 응답의 그 카드 연 시각(Session.OpenedAt). 앞 카드의 마지막
+// 신호(보드 응답 - 서버 시각)와 같은 시계라, 서버와 클라이언트가 다른 기계여도 시계 차이가 SplitPrior 의 여유(priorResumeSlack)를 먹지
+// 않는다 - 여유는 비동기 훅만 흡수한다. /clear 의 SessionStart 훅이 새 카드를 먼저 열었으면 그 시각이 곧 /clear 순간이다(MCP 의 첫 호출
+// 시각보다 앞이다). 그 칸이 빈 응답(옛 서버 · 시험 백엔드)이면 이 프로세스의 시계 now 다. 순수 함수다.
+//
+// ★ 새 대화의 카드가 오래전에 열려 있던 것(닫히지 않은 옛 대화를 `--resume` 했다)이면 이 시각은 이르다 - 그러면 앞 카드가 그 뒤 받은 신호로
+// 쌍둥이(⚠)로 간다. 쌍둥이 줄은 두 갈래를 다 말하니 안전한 쪽이다(회수를 권하지 않는다).
+func leftAt(res service.SessionResult, now time.Time) time.Time {
+	if !res.Session.OpenedAt.IsZero() {
+		return res.Session.OpenedAt
+	}
+	return now
 }
 
 // rememberPrior 는 앞 카드 목록에 prev 를 떠난 시각 left 와 함께 더한다(cur · 이미 있는 것은 빼고, 상한을 넘으면 오래된 것부터 잊는다).
@@ -856,7 +881,7 @@ func (s *Server) toolBoard(ctx context.Context, call callIdent, raw json.RawMess
 	// 확실히 안다. 남는 쌍둥이만 ⚠ 배너다.
 	self := s.openedIdentity(call)
 	prior, twins := SplitPrior(DriftedTwins(self, liveIdentitiesOf(view.Sessions)), call.Prior)
-	for _, d := range []string{RenderPriorCards(prior), RenderDrift(twins, self.SessionID, self.CCSessionID)} {
+	for _, d := range []string{RenderPriorCards(prior, s.target(a.Project)), RenderDrift(twins, self.SessionID, self.CCSessionID)} {
 		if d == "" {
 			continue
 		}
@@ -900,20 +925,16 @@ func (s *Server) toolBoard(ctx context.Context, call callIdent, raw json.RawMess
 // ★ s.sessionID · s.openedCC 를 다시 읽지 않는다. 그 사이 다른 호출이 대화를 따라 카드를 옮겼으면 "응답이 self 로 표시한 카드"와 "표류
 // 판정이 자기라고 본 카드"가 갈린다.
 //
-// ★ 아직 카드를 안 열었으면(canAttribute 가 거짓) env 의 cc 로 떨어진다 — 그 경우 s.id 축이 대개 반쪽이라 DriftedTwins 가 어차피 nil 이다.
+// ★ 세션을 안 연 호출(canAttribute 가 거짓)은 기계 축이 비어 DriftedTwins 가 nil 이다 - 기준이 될 카드가 없으니 쌍둥이를 재지 않는다.
 func (s *Server) openedIdentity(call callIdent) LiveIdentity {
 	cc := call.CC
 	if cc == "" {
 		cc = s.id.CCSessionID
 	}
-	// 기계 축은 그 카드의 서버 확정 machine_id 다(call.Machine - Server.openedMachine 의 ★). 보드의 카드 좌표(liveIdentitiesOf)도 서버가 적은
-	// 값이라 같은 축끼리 맞댄다. 카드를 안 열었으면 로컬 값으로 떨어진다.
-	machine := call.Machine
-	if machine == "" {
-		machine = s.id.MachineID
-	}
+	// 기계 축은 그 카드의 서버 확정 machine_id 다(call.Machine - Server.openedMachine 의 ★, ensureSession 이 모든 갈래에서 채운다). 보드의
+	// 카드 좌표(liveIdentitiesOf)도 서버가 적은 값이라 같은 축끼리 맞댄다.
 	return LiveIdentity{
-		SessionID: call.Session, MachineID: machine,
+		SessionID: call.Session, MachineID: call.Machine,
 		Worktree: s.id.Worktree, CCSessionID: cc,
 	}
 }
@@ -1522,6 +1543,13 @@ func WithProject(id, path string) Option {
 // 프로젝트 축이 먼저 같은 사고를 겪고 주입으로 고쳤는데 머신 축만 그 교정에서 빠져 있었다.
 func WithMachine(id string) Option {
 	return func(b *builder) { b.machineID = strings.TrimSpace(id) }
+}
+
+// WithDeviceID 는 이 기기가 실은 기기 토큰의 기기 id 다(`fd login` 이 받아 토큰 파일에 적은 값 - 공용 토큰 · 무인증이면 빈 글). 서버는
+// 기기 토큰으로 연 카드의 machine_id 를 요청 값이 아니라 이 값으로 적는다(service OpenSession · machineOf) - 그래서 카드를 아직 안 연
+// 프로세스의 기계 축(캐시 대조 · 쌍둥이)이 이 값에서 시작한다. 빈 값은 주입이 아니다(machine-id 로 떨어진다).
+func WithDeviceID(id string) Option {
+	return func(b *builder) { b.deviceID = strings.TrimSpace(id) }
 }
 
 // WithWorktree 는 세션의 워크트리 절대경로를 **주입**한다. 위 둘과 같은 자리, 같은 이유다.

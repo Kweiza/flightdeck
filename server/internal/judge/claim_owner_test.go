@@ -113,21 +113,37 @@ func TestPassHolderUsesTheClaimOwnerPredicate(t *testing.T) {
 	}
 }
 
-// ★ 같은 카드 거절의 처방과 보드의 앞 대화 카드 줄은 한 글이다(PriorConversationClaimAdvice) - /clear 뒤 대화는 새 카드라 「지금 대화에서
-// 다시」는 길이 아니고, 맞는 길은 사유를 단 회수다. 명령 줄에 못 끼우는 항목 id 는 자리표시로 바꾼다.
-func TestSameCardGuidanceSharesThePriorConversationAdvice(t *testing.T) {
-	for item, want := range map[string]string{
-		"x":    "fd claim release --item x --reason",
-		"a b":  "fd claim release --item 'a b' --reason",
-		"x\ny": "fd claim release --item <항목> --reason",
-		"":     "fd claim release --item <항목> --reason",
+// ★ 같은 카드 거절의 처방은 회수가 아니다 - 그 거절을 받는 쪽은 주인이 아니고(rekey 뒤 늦게 온 앞 대화의 요청 · 같은 계정의 다른 기기 토큰),
+// 그 선점은 그 카드를 연 계정 · 기기의 지금 대화의 것이다. 처방은 그 대화 · 그 토큰으로 다시이고, 회수 명령은 싣지 않는다(실으면 그 선점을
+// 푼다). 회수 안내(PriorConversationClaimAdvice)는 보드의 앞 대화 카드 줄 전용이고 같은 카드 처방과 겹치지 않는다.
+func TestSameCardGuidanceIsNotAReclaim(t *testing.T) {
+	g := SameCardNotOwnerGuidance
+	if strings.Contains(g, "fd claim release") || strings.Contains(g, "--reason") || !strings.Contains(g, "`fd login`") ||
+		!strings.Contains(g, "지금 대화") || strings.Contains(g, "\n") {
+		t.Errorf("같은 카드 처방이 회수 명령을 싣거나 그 카드를 연 계정 · 기기의 지금 대화 · 그 토큰으로 보내지 않는다: %q", g)
+	}
+	if strings.Contains(g, PriorConversationClaimAdvice("p", "")) {
+		t.Errorf("같은 카드 처방이 앞 대화 카드 줄의 회수 글을 싣는다: %q", g)
+	}
+}
+
+// ★ 앞 대화 카드 줄의 회수 명령은 원래 프로젝트를 싣는다(`fd claim release` 는 생략하면 cwd · FD_PROJECT 로 간다). 파서가 그 글자 그대로 못
+// 읽는 프로젝트면 명령 줄을 내지 않는다(PickArg). 명령 줄에 못 끼우는 항목 id 는 자리표시로 바꾼다.
+func TestPriorConversationAdviceCarriesTheProject(t *testing.T) {
+	for _, c := range []struct{ project, item, want string }{
+		{"p", "x", "fd claim release --item x --project p --reason"},
+		{"p q", "a b", "fd claim release --item 'a b' --project 'p q' --reason"},
+		{"p", "x\ny", "fd claim release --item <항목> --project p --reason"},
+		{"p", "", "fd claim release --item <항목> --project p --reason"},
 	} {
-		adv := PriorConversationClaimAdvice(item)
-		if !strings.Contains(adv, want) || strings.Contains(adv, "\n") {
-			t.Errorf("항목 %q 의 앞 대화 처방 %q - %q 를 담고 한 줄이어야 한다", item, adv, want)
+		adv := PriorConversationClaimAdvice(c.project, c.item)
+		if !strings.Contains(adv, c.want) || strings.Contains(adv, "\n") {
+			t.Errorf("(%q, %q) 의 앞 대화 처방 %q - %q 를 담고 한 줄이어야 한다", c.project, c.item, adv, c.want)
 		}
-		if g := SameCardNotOwnerGuidance(item); !strings.Contains(g, adv) || !strings.Contains(g, "`fd login`") || strings.Contains(g, "지금 대화") {
-			t.Errorf("항목 %q 의 같은 카드 처방이 두 갈래(토큰 · 앞 대화 회수)를 한 글로 말하지 않거나 「지금 대화에서 다시」를 낸다: %q", item, g)
+	}
+	for _, project := range []string{"", "-p", " p", "p\nq"} {
+		if adv := PriorConversationClaimAdvice(project, "x"); strings.Contains(adv, "--item") || strings.Contains(adv, "\n") {
+			t.Errorf("파서가 못 읽는 프로젝트 %q 에 명령 줄이 섰다: %q", project, adv)
 		}
 	}
 }

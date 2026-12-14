@@ -124,7 +124,7 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd admin recover <login> [--db <원장>]  서버 컨테이너 안에서 원장을 직접 열어 그 관리자의 새 로그인 코드를 낸다
 
   --project <이름>                        워크스페이스 멤버 레포에 건다(status·next·pick·add·
-                                          finish·land·label·lane wait). 루트 레포의
+                                          finish·land·label·lane wait·claim release). 루트 레포의
                                           .flightdeck.yaml 의 workspace 명부에 있는 이름만 받고
                                           그 밖은 거절한다 — 명부는 **커밋돼야** 읽힌다
 

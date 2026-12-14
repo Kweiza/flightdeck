@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -118,5 +120,45 @@ func TestClaimReleaseRefusesWithoutReasonOrItem(t *testing.T) {
 	// 모르는 하위 명령은 조용히 무시하지 않는다.
 	if code, out := h.run("", "claim", "grab"); code == 0 {
 		t.Fatalf("모르는 claim 하위 명령이 0 으로 끝났다:\n%s", out)
+	}
+}
+
+// ★ 보드의 앞 대화 카드 줄이 내는 회수 명령(judge.PriorConversationClaimAdvice)은 원래 프로젝트를 싣고, 셸로 나눠 실제 파서
+// (parseClaimReleaseArgs)에 넣으면 같은 항목 · 프로젝트로 돌아온다 - 공백 · 작은따옴표 · 한글까지. 그 명령을 이 셸의 프로젝트(FD_PROJECT)가
+// 다른 자리에서 그대로 치면 원래 프로젝트의 선점을 회수한다(--project 가 이긴다).
+func TestPriorConversationReleaseCommandRoundTripsWithItsProject(t *testing.T) {
+	cmdOf := func(project, item string) []string {
+		t.Helper()
+		adv := judge.PriorConversationClaimAdvice(project, item)
+		_, cmd, ok := strings.Cut(adv, ": ")
+		if !ok || !strings.HasPrefix(cmd, "fd claim release ") {
+			t.Fatalf("(%q, %q) 의 안내에 칠 명령이 없다: %q", project, item, adv)
+		}
+		return shellWords(t, cmd)
+	}
+	for _, c := range []struct{ project, item string }{{"p q", "it's"}, {"한글", "a=b"}, {"p", "x-1"}} {
+		w := cmdOf(c.project, c.item)
+		if len(w) < 2 || w[0] != "claim" || w[1] != "release" {
+			t.Fatalf("머리가 다르다: %q", w)
+		}
+		ca, rc := parseClaimReleaseArgs(w[2:], io.Discard)
+		if rc != 0 || ca.item != c.item || ca.project != c.project || ca.reason != "…" {
+			t.Fatalf("파서 왕복(%q, %q) = %+v rc=%d", c.project, c.item, ca, rc)
+		}
+	}
+
+	h := newHarness(t)
+	sess := deadClaim(t, h, "cr-prior")
+	e := map[string]string{}
+	for k, v := range h.env {
+		e[k] = v
+	}
+	delete(e, "CLAUDE_CODE_SESSION_ID")
+	e["FD_PROJECT"] = "elsewhere" // 이 셸의 프로젝트는 다르다 - 명령이 실은 --project 가 이겨야 한다
+	if code, out := h.runEnv(e, "", cmdOf(h.project, "cr-prior")...); code != 0 {
+		t.Fatalf("안내 명령 rc=%d:\n%s", code, out)
+	}
+	if got, _ := h.st.ClaimedItems(context.Background(), sess.ID); len(got) != 0 {
+		t.Fatalf("안내 명령이 원래 프로젝트의 선점을 안 풀었다: %v", got)
 	}
 }

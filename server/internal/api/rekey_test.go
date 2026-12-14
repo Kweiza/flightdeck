@@ -145,3 +145,22 @@ func TestCloseIdleOfACardHoldingALaneIs409AndNotReplayed(t *testing.T) {
 		t.Fatalf("빈 카드가 %q 다 - 닫혀야 한다", got.State)
 	}
 }
+
+// ★ 이미 닫힌 카드의 비었을 때만 닫기는 원장에 아무것도 안 쓰고(service.CloseIdle 의 changed 거짓), SSE 상태 알림도 다시 내지 않는다 - 같은
+// /clear 의 SessionEnd 가 두 번 와도 다른 세션의 화면은 한 번만 깨운다. 응답은 그대로 200 과 그 카드다.
+func TestCloseIdleOfAClosedCardPublishesNothing(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-idle-twice")
+	sub := e.srv.hub.Subscribe(testProject, StreamOwner{})
+	defer e.srv.hub.Unsubscribe(sub)
+
+	e.okBody(t, e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/close-idle", map[string]any{"why": "/clear"}, withKey("ci-twice-1")), "첫 닫기")
+	if ev := nextEvent(t, sub); ev.Kind != "session.state" || ev.SessionID != sess {
+		t.Fatalf("첫 닫기의 알림 = %+v", ev)
+	}
+	body := e.okBody(t, e.write(http.MethodPost, "/api/v1/sessions/"+sess+"/close-idle", map[string]any{"why": "/clear"}, withKey("ci-twice-2")), "둘째 닫기")
+	noEvent(t, sub, "이미 닫힌 카드의 둘째 닫기")
+	if got, _ := body["session"].(map[string]any); got == nil || got["ID"] != sess {
+		t.Fatalf("둘째 닫기의 응답에 그 카드가 없다: %v", body)
+	}
+}

@@ -1386,7 +1386,7 @@ func judgeLaneWait(view service.LaneView, myRow int64, mySession string, now tim
 // (세션이 항목을 집는 것은 pick/MCP 의 일이라 여기 없다 — 이 명령군은 **사람의**
 // 표면이다. pick 이 steal_reason 을 거절하는 것과 한 쌍의 설계다.)
 func (a *App) runClaim(ctx context.Context, args []string, out io.Writer) int {
-	const help = "fd claim release --item <id> --reason \"...\"  — 죽은 세션의 선점 하나를 사람이 회수한다"
+	const help = "fd claim release --item <id> [--project <p>] --reason \"...\"  — 죽은 세션의 선점 하나를 사람이 회수한다"
 	// 선두가 플래그면 하위 명령을 빼먹은 것이다(runLane 과 같은 갈래) — 그대로 두면
 	// `fd claim --item x` 가 "모르는 하위 명령: --item" 이라는 엉뚱한 말을 한다.
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
@@ -1403,7 +1403,36 @@ func (a *App) runClaim(ctx context.Context, args []string, out io.Writer) int {
 	}
 }
 
-// runClaimRelease 는 `fd claim release --item <id> --reason "..."` 다.
+// claimReleaseArgs 는 `fd claim release` 의 인자다.
+type claimReleaseArgs struct {
+	item, project, reason, actor string
+}
+
+// parseClaimReleaseArgs 는 `fd claim release` 의 인자를 읽는다(rc 가 0 이 아니면 그 값으로 끝낸다). 칠 명령을 내는 자리
+// (judge.PriorConversationClaimAdvice)의 파서 왕복 시험이 이 하나를 잰다.
+//
+// 여기서 보는 것은 **플래그를 줬는가**뿐이다. 값이 성립하는지(사유가 비었나 · 그 선점이 살아 있나)는 서버가 판정한다 — 사본을 여기
+// 두면 두 벌이 표류한다.
+func parseClaimReleaseArgs(args []string, out io.Writer) (claimReleaseArgs, int) {
+	fs := newFlagSet("claim release")
+	item := fs.String("item", "", "회수할 항목 id(보드의 세션 카드·창 밖 선점 줄이 낸다)")
+	project := fs.String("project", "", "워크스페이스 멤버 프로젝트의 항목을 회수한다(비면 이 세션의 것)")
+	reason := fs.String("reason", "", "왜 회수하나 — 필수. 판단으로 원장에 남는다")
+	actor := fs.String("actor", "", "누가 회수하나(비면 이 셸의 좌표로 채운다)")
+	if err := fs.Parse(args); err != nil {
+		return claimReleaseArgs{}, 2
+	}
+	set := flagsSet(fs)
+	if !set["item"] || !set["reason"] {
+		fmt.Fprintln(out, "회수 대상과 사유를 줘라: fd claim release --item <id> [--project <p>] --reason \"...\"")
+		fmt.Fprintln(out, "잡힌 항목은 보드가 낸다. 사유 없는 회수는 나중에 되짚을 수 없다.")
+		return claimReleaseArgs{}, 2
+	}
+	return claimReleaseArgs{item: *item, project: *project, reason: *reason, actor: *actor}, 0
+}
+
+// runClaimRelease 는 `fd claim release --item <id> [--project <p>] --reason "..."` 다. --project 는 다른 동사와 같다(비면 이 세션 ·
+// cwd · FD_PROJECT 의 프로젝트 - TargetProject).
 //
 // ★ **죽은 선점의 유일한 CLI 탈출구다.** claim 에는 자동 만료가 없고(schema.sql —
 // 생존 오판 실측 2회로 의식적으로 기각), 세션 정체가 (machine, worktree, cc_session_id) 라
@@ -1413,20 +1442,9 @@ func (a *App) runClaim(ctx context.Context, args []string, out io.Writer) int {
 // ★ **세션을 요구하지 않는다**(레인 회수와 같은 판정) — 회수하는 사람은 대개
 // 그 세션이 아니고, 그 세션은 이미 죽었다.
 func (a *App) runClaimRelease(ctx context.Context, args []string, out io.Writer) int {
-	fs := newFlagSet("claim release")
-	item := fs.String("item", "", "회수할 항목 id(보드의 세션 카드·창 밖 선점 줄이 낸다)")
-	reason := fs.String("reason", "", "왜 회수하나 — 필수. 판단으로 원장에 남는다")
-	actor := fs.String("actor", "", "누가 회수하나(비면 이 셸의 좌표로 채운다)")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	set := flagsSet(fs)
-	// 여기서 보는 것은 **플래그를 줬는가**뿐이다. 값이 성립하는지(사유가 비었나 ·
-	// 그 선점이 살아 있나)는 서버가 판정한다 — 사본을 여기 두면 두 벌이 표류한다.
-	if !set["item"] || !set["reason"] {
-		fmt.Fprintln(out, "회수 대상과 사유를 줘라: fd claim release --item <id> --reason \"...\"")
-		fmt.Fprintln(out, "잡힌 항목은 보드가 낸다. 사유 없는 회수는 나중에 되짚을 수 없다.")
-		return 2
+	ca, rc := parseClaimReleaseArgs(args, out)
+	if rc != 0 {
+		return rc
 	}
 
 	a.cli.Flush(ctx)
@@ -1434,10 +1452,10 @@ func (a *App) runClaimRelease(ctx context.Context, args []string, out io.Writer)
 	if strings.TrimSpace(user) == "" {
 		user, _ = a.env("LOGNAME")
 	}
-	res, err := a.cli.Write(ctx, CmdClaimRelease, claimReleasePath(*item), claimReleaseReq{
-		Project: a.proj.ID,
-		Actor:   laneActor(*actor, a.ccSessionID(""), user, a.host),
-		Reason:  *reason,
+	res, err := a.cli.Write(ctx, CmdClaimRelease, claimReleasePath(ca.item), claimReleaseReq{
+		Project: a.TargetProject(ca.project),
+		Actor:   laneActor(ca.actor, a.ccSessionID(""), user, a.host),
+		Reason:  ca.reason,
 	})
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("회수하지 못했다", err, nil))

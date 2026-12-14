@@ -82,9 +82,11 @@ conversation id on another device or another person's machine is someone else, a
 unauthenticated stay per card as before (a card opened under an account is handled only with that account's device token, even for its own
 claim). An older `fd` or MCP that does not send the conversation can neither finish nor drop another card's claim - from the current
 conversation of the account and device that opened that card, run the same action for the same project on that card or after updating `fd`.
-A late request that carries the pre-`/clear` conversation (`session_cc`) cannot handle even its own card's claim - the conversation after
-`/clear` is a new card, so the earlier conversation's claim is not the current conversation's. To continue it, reclaim it with a reason
-(`fd claim release --item <item> --reason "…"` - the board's "this window's earlier-conversation card" line gives the same way). A request that carries no conversation cannot be placed in one, so it is judged by card as before -
+A late request that carries the pre-`/clear` conversation (`session_cc`) cannot handle even its own card's claim - that claim belongs to the
+current conversation of the account and device that opened the card. Call again from that conversation with that token and drop the late
+request (it is not a reclaim). The conversation after `/clear` is a new card, so claims held by the earlier conversation stay on the earlier
+card - the board's "this window's earlier-conversation card" line names them, and to continue one, reclaim it with a reason
+(`fd claim release --item <item> --project <project> --reason "…"`). A request that carries no conversation cannot be placed in one, so it is judged by card as before -
 the same card with the device token of the account and device that opened it (for a card opened without an account, the card id) handles it.
 The response of a `finish` (since 0.110.0) or leave (since 0.111.0) that handles another card's claim names that
 card (with its worktree's last path element) when the server and `fd` · MCP are both at that version or later. If either side is older, the

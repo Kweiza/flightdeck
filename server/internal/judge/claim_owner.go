@@ -156,31 +156,41 @@ func HolderCardLine(card, worktree string, verb CloseVerb) string {
 // 전 대화(Past)의 것이거나, 계정이 연 카드인데 주체가 그 계정 · 기기의 다시 잰 기기 토큰이 아니다). pick 재개 · finish · leave 가 같은 글을 낸다.
 const SameCardNotOwner = "이 카드의 선점이지만 이 요청은 그 주인이 아니다 — /clear 전 대화의 늦은 요청이거나, 그 카드를 연 계정 · 기기의 토큰이 아니다"
 
-// PriorConversationClaimAdvice 는 앞 대화(/clear · 재개 전)의 선점을 지금 대화에서 이어 하려는 사람에게 주는 길이다: 사유를 단 회수. item 이
-// 비거나 명령 줄에 못 끼우면(shellq.Plain) 자리표시(<항목>)를 싣는다 - 붙여 넣어도 거기서 멈춘다. 보드의 「이 창의 앞 대화 카드」 줄(mcpsrv.RenderPriorCards)과 같은 카드
-// 거절의 처방(SameCardNotOwnerGuidance)이 이 한 글을 쓴다.
+// SameCardNotOwnerGuidance 는 SameCardNotOwner 거절의 처방이다: 그 카드의 선점이니 회수가 아니라, 그 카드를 연 계정 · 기기의 **지금**
+// 대화에서 그 계정 · 기기의 토큰으로 다시 부른다. 이 글을 받는 쪽은 그 주인이 아니다(Owner 가 같은 카드에서 ClaimOther) - 갈래는 둘이다.
+//   - 요청이 밝힌 cc 가 그 행의 지금 cc 와 다르다(WriterOf 의 Past): 행의 cc 는 아무것도 안 든 카드의 rekey(옛 판 훅)로만 바뀌므로, 그
+//     선점은 rekey **뒤에** 그 행의 지금 대화가 집은 것이다. 늦은 요청을 보낸 쪽이 앞 대화다 - 그 요청은 버린다. 회수를 권하면 지금 대화의
+//     살아 있는 선점을 푼다.
+//   - 계정이 연 카드인데 주체가 그 계정 · 그 기기의 기기 토큰이 아니다(OwnerAuth.owns): 같은 계정의 **다른 기기**도 여기다. 회수를
+//     권하면(CanReclaim 은 같은 계정이면 받는다) 다른 기기가 첫 기기에서 살아 있는 선점을 푸는 길이 처방에 실린다.
+//
+// 서버는 두 갈래를 가를 수 있다(Past 는 WriterOf 가 같은 Tx 에서 낸 값, 토큰은 owns 의 결과). 그래도 글을 하나로 두는 것은 두 갈래의 맞는
+// 길이 같아서다 - 주인은 그 카드를 연 계정 · 기기의 지금 대화이고, 그 대화가 아닌 요청은 버리거나 그 대화 · 그 토큰으로 옮긴다. 그래서 칠
+// 회수 명령을 싣지 않는다 - 앞 대화 카드의 회수 안내(PriorConversationClaimAdvice)는 보드 줄 전용이다.
+const SameCardNotOwnerGuidance = "이 카드의 선점이다 — 주인은 그 카드를 연 계정 · 기기의 지금 대화다(/clear 를 지나 이 카드를 이어받은 대화면 그 대화). " +
+	"그 대화에서, 그 계정 · 기기의 토큰(`fd login`)으로 다시 불러라. /clear 전 대화가 보낸 늦은 요청이면 그 요청은 버린다 - 회수할 일이 아니다."
+
+// PriorConversationClaimAdvice 는 보드의 「이 창의 앞 대화 카드」 줄(mcpsrv.RenderPriorCards)의 길이다: 앞 대화(/clear · 재개 전)의 선점을
+// 지금 대화에서 이어 하려면 사유를 달아 회수한다. 그 줄을 읽는 쪽은 새 대화이고, 그 카드는 같은 계정 · 같은 기기에서 대화를 따라 떠나 온
+// 카드라 이 길이 맞다. 같은 카드 거절의 처방(SameCardNotOwnerGuidance)은 이 글을 쓰지 않는다 - 그 거절을 받는 쪽은 앞 대화다.
+//
+// 칠 명령은 원래 프로젝트를 싣는다(--project - 보드 줄의 선점은 그 보드 프로젝트의 것이고, `fd claim release` 는 생략하면 cwd ·
+// FD_PROJECT 의 프로젝트로 간다). 프로젝트가 파서가 그 글자 그대로 못 읽는 꼴(PickArg 가 아님)이면 명령 줄을 내지 않는다. item 이 비거나
+// 명령 줄에 못 끼우면(shellq.Plain) 자리표시(<항목>)를 싣는다 - 셸이 그 자리를 리다이렉트로 읽어 거기서 멈춘다. 순수 함수다.
 //
 // ★ /clear · 재개 뒤의 대화는 언제나 새 카드이고 선점의 주인은 그것을 집은 대화다 - 앞 대화의 선점은 지금 대화의 것도, 그 형제의 것도
-// 아니다. 그래서 「지금 대화에서 다시 불러라」는 길이 아니다(새 카드에서 부르면 남의 선점으로 거절된다).
+// 아니다. 그래서 「지금 대화에서 다시 불러라」는 이 줄의 길이 아니다(새 카드에서 부르면 남의 선점으로 거절된다).
 // ★ 넘겨받기 전용 경로(pick --take)가 들어오면 이 한 자리에 그 길을 더한다 - 그 전까지 맞는 길은 회수뿐이다.
-func PriorConversationClaimAdvice(item string) string {
+func PriorConversationClaimAdvice(project, item string) string {
+	const head = "앞 대화의 선점은 이 대화의 것이 아니다 - 이어서 하려면 사유를 달아 회수한다"
+	if !PickArg(project) {
+		return head + "(그 항목의 프로젝트를 --project 로 지목해 fd claim release)"
+	}
 	arg := "<항목>"
 	if item != "" && shellq.Plain(item) {
 		arg = shellq.Word(item)
 	}
-	return "앞 대화의 선점은 이 대화의 것이 아니다 - 이어서 하려면 사유를 달아 회수한다: fd claim release --item " + arg + " --reason \"…\""
-}
-
-// SameCardNotOwnerGuidance 는 SameCardNotOwner 거절의 처방이다. 두 갈래를 그대로 말한다(서버는 둘을 가르지 못한다):
-//   - 다른 계정 · 기기의 토큰이면 그 카드를 연 계정 · 기기의 토큰(`fd login`)으로 다시 부른다.
-//   - /clear 전 대화의 늦은 요청이면 - /clear 뒤의 대화는 새 카드라 이 선점은 지금 대화의 것이 아니다. 이어 하려면 앞 대화 카드 줄과 같은
-//     길(PriorConversationClaimAdvice - 사유를 단 회수)이다.
-//
-// 옛 판(빈 카드를 새 cc 로 옮기던 훅)에서는 세션 행이 /clear 를 지나 같은 id 로 이어졌고 처방도 「지금 대화에서 다시」였다. 지금은 선점을
-// 든 카드의 rekey 를 서버가 거절하므로(rekey_holds_work) 그 길이 성립하지 않는다.
-func SameCardNotOwnerGuidance(item string) string {
-	return "그 카드를 연 계정 · 기기의 토큰이 아니면 그 토큰(`fd login`)으로 다시 불러라. /clear 전 대화의 늦은 요청이면 /clear 뒤의 대화는 " +
-		"새 카드다 - " + PriorConversationClaimAdvice(item) + "."
+	return head + ": fd claim release --item " + arg + " --project " + shellq.Word(project) + " --reason \"…\""
 }
 
 // siblingAdvice 는 형제 선점(같은 대화의 다른 카드가 쥔 선점)의 권고 「그 카드에서 이어 하거나, 이 카드에서 <닫기> 로 닫는다」다 - 형제 사유

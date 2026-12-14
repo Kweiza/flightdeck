@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -418,9 +419,9 @@ func TestBoardNamesThePriorCardWithoutAWarning(t *testing.T) {
 	if !strings.Contains(body, "이 창의 앞 대화(/clear · 재개 전) 카드: "+cardA+" - 선점 1건(q1)") {
 		t.Errorf("앞 대화 카드를 따로 말하지 않는다:\n%s", body)
 	}
-	// 앞 대화 선점의 길은 같은 카드 거절의 처방과 한 글이다(judge.PriorConversationClaimAdvice).
-	if !strings.Contains(body, judge.PriorConversationClaimAdvice("")) {
-		t.Errorf("앞 대화 카드 줄이 같은 카드 처방과 같은 글(사유를 단 회수)을 싣지 않는다:\n%s", body)
+	// 앞 대화 선점의 길은 사유를 단 회수이고, 칠 명령은 그 보드의 프로젝트를 싣는다(judge.PriorConversationClaimAdvice - 이 줄 전용).
+	if !strings.Contains(body, judge.PriorConversationClaimAdvice(s.id.ProjectID, "")) || !strings.Contains(body, "--project "+s.id.ProjectID) {
+		t.Errorf("앞 대화 카드 줄이 그 프로젝트를 실은 회수 글을 싣지 않는다:\n%s", body)
 	}
 	if strings.Contains(body, "cc_session_id 가 갈린") || strings.Contains(body, "fd close --session "+cardA) {
 		t.Errorf("앞 대화 카드를 ⚠ 쌍둥이로 고발하거나 거절될 닫기를 권한다:\n%s", body)
@@ -609,5 +610,120 @@ func TestSplitPriorReturnsAResumedCardToTheTwins(t *testing.T) {
 	}
 	if mine, _ := SplitPrior([]CoordinateTwin{{SessionID: "other", CCSessionID: "cc-x"}}, prior); len(mine) != 0 {
 		t.Errorf("prior 에 없는 카드가 앞 대화 카드다")
+	}
+}
+
+// ★ 카드를 한 번도 안 연 프로세스의 캐시 대조도 기계 축을 잰다 - 처음 값은 서버가 이 기기의 카드에 적을 값(기기 토큰의 기기 id, 없으면
+// machine-id)이다. 홈을 동기화한 다른 기기가 같은 대화 · 같은 경로로 남긴 캐시 카드를 첫 호출이 받으면 그 기기 id 가 이 창의 축이 된다.
+func TestFirstCallCacheChecksTheMachineAxis(t *testing.T) {
+	for _, c := range []struct {
+		name, device, cached string
+		use                  bool
+	}{
+		{"기기 토큰 · 이 기기의 캐시", "device-1", "device-1", true},
+		{"기기 토큰 · 다른 기기의 캐시", "device-1", "device-2", false},
+		{"기기 토큰 · machine-id 로 적힌 캐시", "device-1", "", false},
+		{"공용 토큰 · machine-id 의 캐시", "", "", true},
+		{"공용 토큰 · 다른 기기의 캐시", "", "device-2", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			conv := &convProbe{cc: "cc-a", ok: true}
+			s, rb, _, _ := newFollowServer(t, conv, WithDeviceID(c.device))
+			cached := c.cached
+			if cached == "" {
+				cached = s.id.MachineID
+			}
+			rb.mu.Lock()
+			rb.failCC, rb.failErr = "cc-a", &Degraded{What: "session open", Mode: DegradedCache, Reason: "캐시"}
+			rb.failRes = &service.SessionResult{Session: model.Session{ID: "cached-a", CCSessionID: "cc-a", Worktree: s.id.Worktree, MachineID: cached}}
+			rb.mu.Unlock()
+			// 쓴 것은 신호로 잰다(보드 읽기는 원장에 프로젝트가 없어 거절될 수 있다 - 캐시 갈래 판정과 무관하다).
+			body, _ := callTool(t, s, "board", map[string]any{})
+			_, beats, _ := rb.take()
+			if used := strings.Join(beats, ",") == "cached-a"; used != c.use {
+				t.Errorf("첫 호출이 기계 %q 의 캐시 카드를 썼다 %v (기대 %v) 신호 %v:\n%s", cached, used, c.use, beats, body)
+			}
+		})
+	}
+}
+
+// ★ 앞 카드를 떠난 시각은 서버 시각이다(leftAt - 새 카드를 연 응답의 OpenedAt). 이 프로세스의 시계가 서버보다 한참 늦어도(다른 기계) 앞 카드의
+// 마지막 신호(서버 시각)가 떠난 시각을 넘은 것으로 읽혀 ⚠ 쌍둥이로 가지 않는다.
+func TestPriorCardLeftAtIsTheServersClock(t *testing.T) {
+	conv := &convProbe{cc: "cc-a", ok: true}
+	s, _, svc, repo := newFollowServer(t, conv, WithClock(func() time.Time { return time.Now().Add(-time.Hour) }))
+	addItems(t, svc, s, repo, "k1")
+	if body, isErr := callTool(t, s, "pick", map[string]any{"item_id": "k1"}); isErr {
+		t.Fatalf("pick 실패:\n%s", body)
+	}
+	cardA := cardOfCC(t, svc, s, "cc-a")
+	conv.set("cc-b", true)
+	body, _ := callTool(t, s, "board", map[string]any{})
+	if !strings.Contains(body, "이 창의 앞 대화(/clear · 재개 전) 카드: "+cardA) || strings.Contains(body, "cc_session_id 가 갈린") {
+		t.Errorf("시계가 늦은 MCP 에서 앞 대화 카드가 쌍둥이로 갔다:\n%s", body)
+	}
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	now := at.Add(time.Hour)
+	if got := leftAt(service.SessionResult{Session: model.Session{OpenedAt: at}}, now); !got.Equal(at) {
+		t.Errorf("떠난 시각 = %v, want 응답의 OpenedAt %v", got, at)
+	}
+	if got := leftAt(service.SessionResult{}, now); !got.Equal(now) {
+		t.Errorf("OpenedAt 없는 응답의 떠난 시각 = %v, want 이 프로세스의 시계 %v", got, now)
+	}
+}
+
+// ★ 카드를 옮긴 첫 호출의 줄은 그 호출이 어느 갈래로 끝나든 실린다(withCallLines) - 인자 관문 거절 · 디스패치 오류 응답도. 실은 뒤의 호출에는
+// 없다.
+func TestMovedLineRidesRefusalsAndErrors(t *testing.T) {
+	conv := &convProbe{cc: "cc-a", ok: true}
+	s, _, svc, _ := newFollowServer(t, conv)
+	if body, isErr := callTool(t, s, "board", map[string]any{}); isErr {
+		t.Fatalf("board 실패:\n%s", body)
+	}
+	cardA := cardOfCC(t, svc, s, "cc-a")
+
+	conv.set("cc-b", true) // /clear 뒤 첫 호출이 인자 삼킴 관문에서 거절된다
+	res := s.callTool(context.Background(), "note", []byte(`{"kind":"ask","body":"본문.</body>\n<parameter name=\"item_id\">x"}`))
+	cardB := cardOfCC(t, svc, s, "cc-b")
+	if txt := resText(res); !res.IsError || !strings.Contains(txt, "아무것도 쓰지 않았다") || !strings.Contains(txt, convMovedLine(cardA, cardB)) {
+		t.Fatalf("관문 거절(오류 %v)에 옮김 줄이 없다:\n%s", res.IsError, txt)
+	}
+
+	conv.set("cc-c", true) // 다음 /clear 뒤 첫 호출은 디스패치에서 오류로 끝난다(없는 항목)
+	res = s.callTool(context.Background(), "pick", []byte(`{"item_id":"no-such-item"}`))
+	cardC := cardOfCC(t, svc, s, "cc-c")
+	if txt := resText(res); !res.IsError || !strings.Contains(txt, convMovedLine(cardB, cardC)) {
+		t.Fatalf("오류 응답(오류 %v)에 옮김 줄이 없다:\n%s", res.IsError, txt)
+	}
+	if res := s.callTool(context.Background(), "board", []byte(`{}`)); strings.Contains(resText(res), "MCP 도 새 대화의 카드") {
+		t.Errorf("이미 실은 옮김 줄을 다음 호출이 또 싣는다:\n%s", resText(res))
+	}
+}
+
+// ★ 대화 따라가기의 새 줄(카드 옮김 · 따라가기 없음 · 앞 대화 카드와 그 회수 안내)과 같은 카드 처방은 FD_LANG=en 에서 한글 없이 옮겨진다.
+func TestFollowLinesHaveEnglish(t *testing.T) {
+	en := lang.English
+	twin := func(claims ...string) CoordinateTwin {
+		return CoordinateTwin{SessionID: "01CARD", CCSessionID: "cc-old", Claims: claims}
+	}
+	for name, ko := range map[string]string{
+		"카드 옮김":        convMovedLine("01OLD", "01NEW"),
+		"따라가기 없음":      followOffLine("no beacon for this window"),
+		"앞 대화 카드 · 선점": RenderPriorCards([]CoordinateTwin{twin("a", "b")}, "proj"),
+		"앞 대화 카드 · 외":  RenderPriorCards([]CoordinateTwin{twin("a", "b", "c", "d")}, "proj"),
+		"앞 대화 카드 · 없음": RenderPriorCards([]CoordinateTwin{twin()}, "proj"),
+		"앞 대화 카드 · 더": RenderPriorCards(func() []CoordinateTwin {
+			out := make([]CoordinateTwin, driftTwinLimit+1)
+			for i := range out {
+				out[i] = twin()
+			}
+			return out
+		}(), "proj"),
+		"회수 안내 · 프로젝트 못 끼움": judge.PriorConversationClaimAdvice("-p", ""),
+		"같은 카드 처방":          judge.SameCardNotOwnerGuidance,
+	} {
+		if got := en.Text(ko); lang.HasHangul(got) {
+			t.Errorf("%s 의 영어에 한글이 남았다:\n%s", name, got)
+		}
 	}
 }

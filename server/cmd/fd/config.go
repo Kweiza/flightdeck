@@ -1031,6 +1031,9 @@ func ResolveEndpointFor(get func(string) (string, bool), home, commonDir string)
 	case found:
 		ep.Token, ep.TokenServer = tf.Token, name
 		ep.TokenSource = tf.Source + " (" + origin + " 에서 받은 것)"
+		if isDeviceToken(tf.Token) {
+			ep.DeviceID = tf.DeviceID
+		}
 	case tWhy != "":
 		ep.TokenSource = "없음 - " + tWhy
 	}
@@ -1054,6 +1057,9 @@ type Endpoint struct {
 	Server string
 	// TokenServer 는 실은 저장된 토큰의 서버 항목 이름이다(FD_TOKEN · 무토큰이면 빈 글).
 	TokenServer string
+	// DeviceID 는 실은 저장된 토큰이 기기 토큰일 때 `fd login` 이 그 토큰과 함께 받은 기기 id 다(그 밖 · 옛 토큰 파일이면 빈 글). 서버는
+	// 기기 토큰으로 연 카드의 machine_id 를 이 값으로 적는다 - MCP 가 카드를 열기 전 기계 축의 처음 값이다(mcpsrv.WithDeviceID).
+	DeviceID string
 	// Refuse 는 이 실행의 요청을 아무 서버에도 보내지 않는 사유다(저장소 묶기가 깨졌다 - SelectServer). 비면 보낸다. 클라이언트는 이
 	// 사유로 모든 요청을 망에 내기 전에 거절한다(newClientFor 의 refusingTransport).
 	Refuse string
