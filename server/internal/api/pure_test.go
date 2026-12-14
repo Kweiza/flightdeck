@@ -176,6 +176,40 @@ func TestClassifyError(t *testing.T) {
 	}
 }
 
+// claim_held 의 처방은 쥔 쪽과의 관계마다 하나다: 남은 그 세션 · 회수(사람), 같은 대화의 다른 카드는 그 카드에서 이어 하기 · 이 카드에서
+// 닫기, 이 카드인데 주인 아님은 지금 대화 · 그 토큰, 대화를 안 밝힌 형제 finish 는 그 카드에서 닫거나 대화를 밝히는 클라이언트로 다시(leave 의
+// 같은 거절과 한 글 - judge). 회수로 보내는 것은 남의 선점뿐이다. 제어 문자가 든 id 면 칠 명령 줄을 내지 않는다.
+func TestClassifyClaimHeldGuidanceFollowsTheHoldersRelation(t *testing.T) {
+	at := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		err      *store.ClaimHeldError
+		want     string
+		recovery bool
+	}{
+		"남":            {&store.ClaimHeldError{ItemID: "x", Holder: "S1", At: at}, "그 세션에 물어라", true},
+		"같은 대화의 다른 카드": {&store.ClaimHeldError{ItemID: "x", Holder: "S1", At: at, Sibling: true}, "`fd finish x` · `fd pick x --leave", false},
+		"이 카드 · 주인 아님": {&store.ClaimHeldError{ItemID: "x", Holder: "S1", At: at, SameCard: true}, judge.SameCardNotOwnerGuidance, false},
+		"대화를 안 밝힌 형제":  {&store.ClaimHeldError{ItemID: "x", Holder: "S1", At: at, Undisclosed: true}, judge.UndisclosedSiblingGuidance("x"), false},
+		"대화를 안 밝힌 형제 · 제어 문자 id": {&store.ClaimHeldError{ItemID: "x\ny", Holder: "S1", At: at, Undisclosed: true},
+			"그 카드(워크트리)에서 닫거나, 대화를 밝히는 클라이언트", false},
+	} {
+		got := ClassifyError(c.err)
+		if got.Code != "claim_held" || !strings.Contains(got.Guidance, c.want) {
+			t.Errorf("%s: code=%q guidance=%q (기대 %q 포함)", name, got.Code, got.Guidance, c.want)
+		}
+		if recovery := strings.Contains(got.Guidance, "회수는 사람만"); recovery != c.recovery {
+			t.Errorf("%s: 회수로 보냄 = %v (기대 %v): %q", name, recovery, c.recovery, got.Guidance)
+		}
+		if strings.Contains(got.Guidance, "\n") || strings.Contains(got.Guidance, "fd claim release --item") {
+			t.Errorf("%s: 처방에 칠 수 없는 명령 · 회수 명령이 섰다: %q", name, got.Guidance)
+		}
+	}
+	if g := judge.UndisclosedSiblingGuidance("x"); !strings.Contains(g, "`fd finish x` · `fd pick x --leave \"사유\"`") ||
+		!strings.Contains(g, "회수(fd claim release)는 이 선점에 쓰는 것이 아니다") {
+		t.Fatalf("대화를 안 밝힌 형제 처방: %q", g)
+	}
+}
+
 // ★ 이 시험이 이 파일의 핵심이다: **모르는 오류의 문구는 입력과 무관해야 한다.**
 // err.Error() 를 한 글자라도 옮기면 여기서 걸린다.
 func TestClassifyErrorNeverEchoesUnknownCause(t *testing.T) {

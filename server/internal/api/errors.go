@@ -412,7 +412,10 @@ func ClassifyError(err error) Classified {
 					"` · `fd pick " + id + " --leave \"사유\"` 로 닫는다(pick 재개는 카드마다다)."
 			}
 		case held.SameCard:
-			guidance = "이 카드의 선점이다 — 지금 대화(/clear 뒤)에서, 그 카드를 연 계정 · 기기의 토큰(`fd login`)으로 다시 불러라."
+			guidance = judge.SameCardNotOwnerGuidance
+		case held.Undisclosed:
+			// 대화를 안 밝힌 형제 finish(같은 계정 · 같은 기기 · 같은 원장 cc 일 때만 선다) - leave 의 같은 거절과 한 처방이다.
+			guidance = judge.UndisclosedSiblingGuidance(held.ItemID)
 		}
 		return Classified{
 			Status: http.StatusConflict,

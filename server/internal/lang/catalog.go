@@ -166,6 +166,8 @@ var catalog = [][2]string{
 	// finish 가 닫은 형제 카드의 선점(RenderFinish) - 워크트리가 있는 꼴을 먼저 바꾼다(워크트리 없는 꼴의 {w} 는 「(워크트리 …)」의 빈칸을 못 넘는다).
 	{"★ 같은 대화의 다른 카드 {w}(워크트리 {}) 가 쥔 선점을 이 카드에서 닫았다.", "★ This card closed a claim held by {1} (worktree {2}), another card of the same conversation."},
 	{"★ 같은 대화의 다른 카드 {w} 가 쥔 선점을 이 카드에서 닫았다.", "★ This card closed a claim held by {1}, another card of the same conversation."},
+	{"★ 같은 대화의 다른 카드 {w}(워크트리 {}) 가 쥔 선점을 이 카드에서 놓았다.", "★ This card released a claim held by {1} (worktree {2}), another card of the same conversation."},
+	{"★ 같은 대화의 다른 카드 {w} 가 쥔 선점을 이 카드에서 놓았다.", "★ This card released a claim held by {1}, another card of the same conversation."},
 	// 그 카드에 남은 것 - 레인 · 줄 행 둘 다인 꼴을 먼저 바꾼다(레인만인 꼴의 {} 가 「· 랜딩 줄 행」까지 삼키지 않게).
 	{"  그 카드에 레인 {} · 랜딩 줄 행이 남았다 — 자원 · 줄은 카드 단위라 이 finish 가 놓지 않는다. 그 카드에서 `fd land --leave \"사유\"` 로 놓아라.", "  That card still holds lane {1} and a landing queue row — resources and queue rows are per card, so this finish does not release them. Release them on that card with `fd land --leave \"reason\"`."},
 	{"  그 카드에 레인 {} 이 남았다 — 자원 · 줄은 카드 단위라 이 finish 가 놓지 않는다. 그 카드에서 `fd land --leave \"사유\"` 로 놓아라.", "  That card still holds lane {1} — resources and queue rows are per card, so this finish does not release them. Release them on that card with `fd land --leave \"reason\"`."},

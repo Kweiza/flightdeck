@@ -144,9 +144,26 @@ func TestSiblingCardLeavesButDoesNotResumeTheConversationsClaim(t *testing.T) {
 		strings.Contains(refused.Guidance, "--item") {
 		t.Errorf("대화를 안 밝힌 형제 leave 의 거절 · 안내: %v / %+v", err, refused)
 	}
-	if _, err := f.leave(f.devA2, f.a4, "", "x"); !errors.As(err, &refused) || !strings.Contains(refused.Reason, "내 선점이 아니다") ||
-		!strings.Contains(refused.Guidance, "fd claim release --item") {
-		t.Errorf("다른 기기 카드의 cc 없는 leave 가 예전 거절이 아니다: %v / %+v", err, refused)
+	// 대화를 안 밝힌 형제 finish 도 같은 거절 · 같은 처방이다(judge 의 한 글 - API 가 claim_held 에 싣는다). 다른 기기 · 다른 계정의
+	// 카드는 같은 cc 글이라도 「이 대화의 것」이라 말하지 않는다 - 예전 거절(남 · 회수) 그대로다.
+	if _, err := f.s.Finish(f.devA, FinishInput{Project: "p", SessionID: f.a2, ItemID: "x", Outcome: model.ItemDone, Title: "t", Body: "b"}); !errors.As(err, &held) ||
+		!held.Undisclosed || held.Sibling || held.SameCard || held.Holder != f.a1 ||
+		held.Reason != judge.UndisclosedSiblingReason("x", f.a1, store.WorktreeTail(f.repo)) {
+		t.Errorf("대화를 안 밝힌 형제 finish 의 거절: %v / %+v", err, held)
+	}
+	for name, c := range map[string]struct {
+		ctx     context.Context
+		session string
+	}{"같은 계정의 다른 기기": {f.devA2, f.a4}, "다른 계정 · 다른 기기": {f.devB, f.b1}} {
+		if _, err := f.leave(c.ctx, c.session, "", "x"); !errors.As(err, &refused) || !strings.Contains(refused.Reason, "내 선점이 아니다") ||
+			!strings.Contains(refused.Guidance, "fd claim release --item") || strings.Contains(refused.Reason+refused.Guidance, "같은 대화") ||
+			strings.Contains(refused.Reason+refused.Guidance, "이 카드의 선점") {
+			t.Errorf("%s: cc 없는 leave 가 예전 거절이 아니다: %v / %+v", name, err, refused)
+		}
+		if _, err := f.s.Finish(c.ctx, FinishInput{Project: "p", SessionID: c.session, ItemID: "x", Outcome: model.ItemDone, Title: "t", Body: "b"}); !errors.As(err, &held) ||
+			held.Undisclosed || held.Sibling || held.SameCard || strings.Contains(held.Reason, "같은 대화") {
+			t.Errorf("%s: cc 없는 finish 가 남의 선점 거절이 아니다: %v / %+v", name, err, held)
+		}
 	}
 	if _, err := f.leave(f.devA, f.a2, "cc-x", ""); !refusedWith(err, "쥔 선점이 없다") {
 		t.Fatalf("형제 선점만 있는 카드의 일괄 놓기가 거절이 아니다: %v", err)
@@ -156,8 +173,14 @@ func TestSiblingCardLeavesButDoesNotResumeTheConversationsClaim(t *testing.T) {
 	}
 
 	before := time.Now()
-	if out, err := f.leave(f.devA, f.a2, "cc-x", "x"); err != nil || len(out.Items) != 1 {
+	// 형제의 leave 는 쥔 카드(워크트리 끝 이름)를 응답과 판단에 싣는다 - 조용한 성공이 없다.
+	out, err := f.leave(f.devA, f.a2, "cc-x", "x")
+	if err != nil || len(out.Items) != 1 || out.HolderCard != f.a1 || out.HolderWorktree != store.WorktreeTail(f.repo) {
 		t.Fatalf("형제 카드의 leave: %+v %v", out, err)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM judgment WHERE id = $1 AND body LIKE '%' || $2 || '%'`, out.JudgmentID,
+		"같은 대화의 다른 카드 "+f.a1+"(워크트리 "+store.WorktreeTail(f.repo)+") 가 쥔 선점을 이 카드에서 놓았다"); n != 1 {
+		t.Fatalf("형제 leave 의 판단에 쥔 카드가 없다: %d", n)
 	}
 	// 현재 선점과 이력 재구성이 둘 다 닫힌다: 이력 접기가 형제의 놓기를 「다른 카드의 늦은 반납」으로 버리면 a1 이 아직 쥔 것으로 남는다.
 	if h := f.holder(t, "x"); h != "" {
@@ -225,7 +248,7 @@ func TestBulkLeaveTakesOnlyTheActingCardsClaimsInsideTheLock(t *testing.T) {
 	}
 
 	// 일괄 놓기는 이 카드 것(x)만이다 - 형제가 쥔 y 는 그대로다.
-	if out, err := f.leave(f.devA, f.a1, "cc-x", ""); err != nil || strings.Join(out.Items, ",") != "x" {
+	if out, err := f.leave(f.devA, f.a1, "cc-x", ""); err != nil || strings.Join(out.Items, ",") != "x" || out.HolderCard != "" || out.HolderWorktree != "" {
 		t.Fatalf("a1 의 일괄 놓기: %+v %v", out, err)
 	}
 	if h := f.holder(t, "y"); h != f.a2 {
@@ -276,9 +299,18 @@ func TestStaleConversationOnTheSameCardIsNotTheOwner(t *testing.T) {
 		Outcome: model.ItemDone, Title: "t", Body: "b"}); !errors.As(err, &held) || !held.SameCard {
 		t.Fatalf("/clear 전 대화의 finish 가 같은 카드 거절이 아니다: %v", err)
 	}
-	if _, err := f.leave(f.devA, f.a1, "cc-old", "x"); !refusedWith(err, "내 선점이 아니다") {
-		t.Fatalf("/clear 전 대화의 leave 가 거절이 아니다: %v", err)
+	// leave 도 pick · finish 와 같은 사유 · 처방이다(judge.SameCardNotOwner*): 회수가 아니라 지금 대화 · 그 토큰으로 다시.
+	assertSameCardLeave := func(name string, c context.Context, cc string) {
+		t.Helper()
+		var refused *RefusedError
+		if _, err := f.leave(c, f.a1, cc, "x"); !errors.As(err, &refused) || refused.Reason != "x 는 "+judge.SameCardNotOwner ||
+			refused.Guidance != judge.SameCardNotOwnerGuidance {
+			t.Fatalf("%s 의 같은 카드 leave 가 같은 카드 거절이 아니다: %v / %+v", name, err, refused)
+		}
 	}
+	assertSameCardLeave("/clear 전 대화", f.devA, "cc-old")
+	// 계정이 연 카드에 그 계정 · 기기가 아닌 주체(공용 토큰)가 카드 id 만 대고 놓으려 해도 같은 거절이다 - 회수로 보내지 않는다.
+	assertSameCardLeave("공용 토큰", auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}), "cc-x")
 	if h := f.holder(t, "x"); h != f.a1 {
 		t.Fatalf("거절 뒤 선점이 %q 다", h)
 	}
@@ -286,6 +318,9 @@ func TestStaleConversationOnTheSameCardIsNotTheOwner(t *testing.T) {
 		if res, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.a1, SessionCC: cc, ItemID: "x"}); err != nil || res.Mode != PickResumed {
 			t.Fatalf("cc %q 의 같은 카드 재개: %+v %v", cc, res.Mode, err)
 		}
+	}
+	if out, err := f.leave(f.devA, f.a1, "cc-x", "x"); err != nil || out.HolderCard != "" || out.HolderWorktree != "" {
+		t.Fatalf("지금 대화의 같은 카드 leave: %+v %v", out, err)
 	}
 }
 

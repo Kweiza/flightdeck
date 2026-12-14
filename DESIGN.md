@@ -2102,8 +2102,13 @@ fd 는 한 서버에 여러 사람이 각자의 기기 · 각자의 로컬 git �
 추천의 탈락 사유도 그 선점을 `claimed-by-sibling` 으로 남의 것(`claimed`)과 가른다. 재개는 작업 맥락(워크트리 · 레인 · 줄)을 그 카드에 잇는
 것이라 다른 카드로 옮기지 않는다. 요청 cc 가 없는 `Store.ReleaseClaim` 은 같은 카드만이다.
 
-대화를 안 밝힌 요청의 형제 leave 는 거절 그대로이되, 밝혔다면 형제였을 때(`judge.OwnerWriter.SiblingIfDisclosed` - 표시 전용) 안내가 회수가
-아니라 「그 카드에서 놓거나 대화를 밝히는 클라이언트로 다시」다. 묶음 구성원이 이 카드 자신의 선점에서 주인이 아니어서 빠지면 탈락 코드는
+닫기(finish · leave)가 주인이 아니라 거절될 때 처방은 판정 갈래마다 하나이고, 사유 · 처방 글은 `judge` 의 한 자리에서 쓴다(finish 는
+claim_held 의 guidance, leave 는 refused 의 guidance 로 같은 글이 나간다). 대화를 안 밝힌 요청이 밝혔다면 형제였을 때
+(`judge.OwnerWriter.SiblingIfDisclosed` - 표시 전용, 같은 계정 · 같은 기기 · 같은 원장 cc 일 때만 참)는 거절 그대로이되 안내가 회수가 아니라
+「그 카드에서 닫거나 대화를 밝히는 클라이언트로 다시」(`UndisclosedSiblingGuidance`, `ClaimHeldError.Undisclosed`)다. 같은 카드인데 주인이
+아닐 때(/clear 전 대화의 늦은 요청 · 계정 카드에 그 계정 · 기기가 아닌 토큰)는 pick 재개와 같은 「지금 대화(/clear 뒤)에서, 그 카드를 연
+계정 · 기기의 토큰으로 다시」(`SameCardNotOwner*`)다 - 세션 행은 /clear 를 지나도 같은 id 로 이어지고 cc 만 새 대화로 바뀌므로(`judge.WriterOf`)
+그 선점의 주인은 지금 대화다. 그 밖(다른 계정 · 다른 기기 · 남의 대화)은 예전대로 회수(사람)로 보낸다. 묶음 구성원이 이 카드 자신의 선점에서 주인이 아니어서 빠지면 탈락 코드는
 `claimed-by-self`(적격 판정이 이 카드의 선점에 내는 코드)다 - 남의 것(`claimed`)으로 접으면 읽는 쪽이 회수로 간다.
 
 카드 단위로 남는 것: 자원(레인 등)과 랜딩 줄 행, 항목 없는 일괄 leave 의 대상(같은 Tx 에서 (project, 행위 카드)로 고른다 - 잠금 밖에서 미리
@@ -2111,7 +2116,7 @@ fd 는 한 서버에 여러 사람이 각자의 기기 · 각자의 로컬 git �
 쓴다). 형제의 finish 는 다른 형제의 레인 · 줄 행을 건드리지 않는다 - 응답이 쥔 카드(`holder_card` · 워크트리 끝 이름 `holder_worktree`)와
 거기 남은 레인(`holder_lanes`) · 줄 행(`holder_queued`)을 알리고, 자원은 쥔 카드가 놓는다. 렌더는 남은 것이 없어도 「같은 대화의 다른 카드
 X(워크트리 Y)가 쥔 선점을 이 카드에서 닫았다」를 늘 낸다 - 한 조정 대화가 띄운 병렬 작업자끼리도 형제라, 항목 id 를 잘못 넣은 finish 가 조용히
-성공하지 않게. finish 응답의 `conversation_held` 는 같은 대화의 다른 카드가 아직 쥔 선점이다(nil 은 못 읽음) - 렌더는 이 카드 몫과 둘 다 빈
+성공하지 않게. 형제의 leave 도 같은 까닭으로 응답(`holder_card` · `holder_worktree`) · 판단 본문 · 렌더가 「… 이 카드에서 놓았다」를 낸다. finish 응답의 `conversation_held` 는 같은 대화의 다른 카드가 아직 쥔 선점이다(nil 은 못 읽음) - 렌더는 이 카드 몫과 둘 다 빈
 목록일 때만 「남은 선점이 없다」고 말한다.
 
 이력: 선점의 회차는 (쥔 카드, 취득 시각)이다(`store.ClaimRound`). `item.claim` 은 `claimed_at` 을, `claim.leave` 는 항목마다 놓은 선점의

@@ -2513,7 +2513,7 @@ func RenderFinish(r service.FinishResult) string {
 	// 잘못 넣어 다른 작업자가 쥔 선점을 끝내도 응답이 조용하면 그 작업자는 제 finish 가 「이미 끝난 항목」으로 막힐 때 처음 안다. 남은 것의
 	// 글은 셋 중 하나로 고정한다 - 레인 이름만 끼우는 자리라 영어 표(lang 의 catalog)가 줄 전체를 한 규칙으로 옮긴다.
 	if r.HolderCard != "" {
-		fmt.Fprintf(&b, "★ 같은 대화의 다른 카드 %s%s 가 쥔 선점을 이 카드에서 닫았다.\n", ShortID(r.HolderCard), judge.WorktreeNote(r.HolderWorktree))
+		b.WriteString(holderCardLine(r.HolderCard, r.HolderWorktree, "닫았다"))
 		var left string
 		switch lanes := strings.Join(r.HolderLanes, ", "); {
 		case lanes != "" && r.HolderQueued:

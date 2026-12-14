@@ -250,3 +250,27 @@ func TestFinishSaysNoClaimsLeftOnlyWhenTheConversationHasNone(t *testing.T) {
 		}
 	}
 }
+
+// 형제의 leave(HolderCard)도 finish 와 같은 꼴로 쥔 카드를 늘 말한다 - 항목 id 를 잘못 넣은 병렬 작업자의 leave 가 조용히 성공하지 않게.
+// 제 선점의 leave 에는 그 줄이 없고, 새 줄은 영어 표가 줄 전체를 옮긴다(워크트리 있음 · 없음 두 꼴).
+func TestSiblingLeaveNamesTheHolderCard(t *testing.T) {
+	out := RenderLeave(service.ClaimLeaveResult{Items: []string{"x"}, HolderCard: "01ZYXWVUTSRQ", HolderWorktree: "wt-x"})
+	if !strings.Contains(out, "★ 같은 대화의 다른 카드 01ZYXWVU…(워크트리 wt-x) 가 쥔 선점을 이 카드에서 놓았다.") {
+		t.Fatalf("형제의 leave 가 쥔 카드를 안 말했다:\n%s", out)
+	}
+	if own := RenderLeave(service.ClaimLeaveResult{Items: []string{"x"}}); strings.Contains(own, "다른 카드") {
+		t.Fatalf("제 선점의 leave 에 형제 줄이 섰다:\n%s", own)
+	}
+	for _, r := range []service.ClaimLeaveResult{
+		{Items: []string{"x"}, HolderCard: "01ZYXWVUTSRQ", HolderWorktree: "wt x"},
+		{Items: []string{"x"}, HolderCard: "01ZYXWVUTSRQ"},
+	} {
+		for _, ln := range strings.Split(RenderLeave(r), "\n") {
+			if strings.Contains(ln, "01ZYXWVU") {
+				if en := lang.English.Text(ln); lang.HasHangul(en) || !strings.Contains(en, "released a claim held by") {
+					t.Errorf("영어 표가 못 옮긴 줄: %q", en)
+				}
+			}
+		}
+	}
+}

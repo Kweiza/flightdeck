@@ -80,8 +80,10 @@ worktree card is refused as "held by another card of this conversation", so cont
 one account on one device (the device token from `fd login`) and only between cards the ledger records under the same conversation. The same
 conversation id on another device or another person's machine is someone else, and devices on the shared token (`FD_TOKEN`) or
 unauthenticated stay per card as before (a card opened under an account is handled only with that account's device token, even for its own
-claim). An older `fd` or MCP that does not send the conversation cannot drop another card's claim - drop it on that card or update `fd`. A
-`finish` that closes another card's claim always names that card (with its worktree's last path element). The landing lane and queue row
+claim). An older `fd` or MCP that does not send the conversation can neither finish nor drop another card's claim - close it on that card or
+update `fd`. A late request sent by the conversation before `/clear` cannot handle even its own card's claim - call again from the current
+conversation (neither case is a reclaim). A `finish` or leave that handles another card's claim always names that card (with its worktree's
+last path element). The landing lane and queue row
 belong to the card that queued, so another card's `finish` does not release them, and the response says what is left on that card. The session-start banner and `fd open` show "claims held by another card of this conversation" on a line of their
 own (claims in other projects on another line), and the board marks those cards with `+`. A `--cc-session` that differs from this window's
 session environment is refused.

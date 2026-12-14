@@ -18,10 +18,6 @@ import (
 // 선점 판정 — 순수 함수
 // ─────────────────────────────────────────────────────────────────────────────
 
-// sameCardNotOwner 는 선점이 요청 카드 자신의 것인데 그 요청이 주인이 아닌 거절의 사유다(ClaimVerdict · ClaimHeldError 의 SameCard - pick
-// 재개 · finish 가 같은 글을 낸다).
-const sameCardNotOwner = "이 카드의 선점이지만 이 요청은 그 주인이 아니다 — /clear 전 대화의 늦은 요청이거나, 그 카드를 연 계정 · 기기의 토큰이 아니다"
-
 // ClaimVerdict 는 선점 요청의 판정이다.
 //
 // 불리언이 아니라 **사유**를 담는다. 사유가 없으면 "이미 남이 잡았다"와 "항목이 이미 끝났다"와
@@ -80,7 +76,7 @@ func JudgeClaim(itemFound bool, itemState model.ItemState, holder, requester str
 			"그 카드에서 이어 하거나, 이 카드에서 finish · leave 로 닫는다", holder, judge.WorktreeNote(own.HolderWorktree))}
 
 	case holder != "" && holder == requester:
-		return ClaimVerdict{SameCard: true, Reason: sameCardNotOwner}
+		return ClaimVerdict{SameCard: true, Reason: judge.SameCardNotOwner}
 
 	case holder != "":
 		return ClaimVerdict{Reason: fmt.Sprintf("세션 %s 가 이미 선점하고 있다", holder)}
@@ -107,6 +103,9 @@ type ClaimHeldError struct {
 	// Sibling · SameCard 는 ClaimVerdict 의 같은 칸이다 - API 가 처방 문구를 가른다(남에게 묻기 · 그 카드에서 이어 하기 · 지금 대화로 다시).
 	Sibling  bool
 	SameCard bool
+	// Undisclosed 는 대화를 안 밝힌 요청의 finish 가 같은 대화의 형제 카드 선점에서 거절된 것이다(ClaimOwnership.Undisclosed - 표시 전용).
+	// API 가 회수 대신 「그 카드에서 · 대화를 밝히는 클라이언트로 다시」(judge.UndisclosedSiblingGuidance)를 낸다.
+	Undisclosed bool
 }
 
 func (e *ClaimHeldError) Error() string {
@@ -1550,7 +1549,12 @@ func (t *Tx) FinishItemAs(ref model.ItemRef, outcome model.ItemState, closeReaso
 	switch {
 	case err == nil && cur.ReleasedAt == nil && !own.Owns() && cur.SessionID == sessionID:
 		return nil, &ClaimHeldError{Project: project, ItemID: itemID, Holder: cur.SessionID, At: cur.At, SameCard: true,
-			Reason: sameCardNotOwner}
+			Reason: judge.SameCardNotOwner}
+	case err == nil && cur.ReleasedAt == nil && !own.Owns() && own.Undisclosed:
+		// 같은 대화의 형제 카드가 쥔 선점인데 요청이 대화를 안 밝혔다(옛 클라이언트 · cc 를 못 읽은 fd) - 판정은 그대로 거절이지만 처방은
+		// 회수가 아니다(leave 의 같은 경우와 한 글 - judge.UndisclosedSiblingReason · API 의 judge.UndisclosedSiblingGuidance).
+		return nil, &ClaimHeldError{Project: project, ItemID: itemID, Holder: cur.SessionID, At: cur.At, Undisclosed: true,
+			Reason: judge.UndisclosedSiblingReason(itemID, cur.SessionID, own.HolderWorktree)}
 	case err == nil && cur.ReleasedAt == nil && !own.Owns():
 		return nil, &ClaimHeldError{
 			Project: project, ItemID: itemID, Holder: cur.SessionID, At: cur.At,
