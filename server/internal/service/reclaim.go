@@ -199,9 +199,9 @@ func (s *Service) Reclaim(ctx context.Context, in ReclaimInput) (TxOutcome[Claim
 			}
 			w := reclaimWrite{Project: project, Item: itemID, Holder: holder, Reason: reason, Who: who, Claimed: claimed}
 			// 계측(2주 뒤 넘겨받기 자격을 다시 정할 재료): 그 순간 쥔 대화의 끝 관측 · 그 창에 넘겨받을 수 있는 다음 방문이 있었나. 판정에는
-			// 안 쓴다(회수는 이미 인가됐다).
+			// 안 쓴다(회수는 이미 인가됐다). 못 읽으면 unread 로 적고 회수는 그대로 간다(holderEndOf).
 			if holder != "" {
-				obs, err := holderEndOf(t, holder, now)
+				obs, err := s.holderEndOf(ctx, t, holder)
 				if err != nil {
 					return err
 				}

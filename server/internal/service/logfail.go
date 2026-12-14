@@ -34,8 +34,9 @@ type failAbout struct {
 	// 거절의 사유 코드다(judge.Take* - 그 밖의 실패는 빈 글).
 	Take bool
 	Why  string
-	// HolderEnd 는 넘겨받기가 쥔 쪽 판정에서 거절됐을 때 그 순간 쥔 대화의 끝 관측이다(nil 이면 쥔 쪽을 보기 전의 거절 - 키를 안 만든다).
-	HolderEnd *holderEndObs
+	// HolderEnd 는 넘겨받기가 이 주체의 계정 · 기기 카드에 쥔 쪽 판정에서 거절됐을 때 그 순간 쥔 대화의 끝 관측이다(nil 이면 쥔 쪽을 보기
+	// 전의 거절이거나 남의 계정 · 기기 카드 - 키를 안 만든다).
+	HolderEnd *takeEndMeasure
 }
 
 // aboutPayload 는 좌표를 payload 에 올린다. **빈 축은 키 자체를 안 만든다.**
@@ -57,9 +58,12 @@ func aboutPayload(base map[string]any, about failAbout) map[string]any {
 		base["why"] = clip(why, 32)
 	}
 	if e := about.HolderEnd; e != nil {
-		base["holder_end"] = e.End
-		if e.ElsewhereOpen > 0 {
-			base["holder_elsewhere_open"], base["holder_elsewhere_ended"] = e.ElsewhereOpen, e.ElsewhereEnded
+		e.Obs.endPayload(base)
+		if e.Obs.ElsewhereOpen > 0 {
+			base["holder_elsewhere_open"], base["holder_elsewhere_session_end"] = e.Obs.ElsewhereOpen, e.Obs.ElsewhereSessionEnd
+		}
+		if e.IfEndClosed != "" {
+			base["take_if_end_closed"] = e.IfEndClosed
 		}
 	}
 	return base

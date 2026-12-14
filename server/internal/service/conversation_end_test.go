@@ -131,7 +131,7 @@ func TestTakeRefusalCountsTheHolderEnd(t *testing.T) {
 	f.win = store.LaunchWindow{Window: takeWinID, Cred: hw.WindowCred}
 	f.r = f.launchIn(t, f.devA, takeWinID, "cc-r", hw.WindowCred).Session.ID
 
-	fail := func(t *testing.T, ended string) {
+	fail := func(t *testing.T, ended, ifClosed string, want int) {
 		t.Helper()
 		_, err := f.take(f.devA, f.r, "cc-r", "t", f.win)
 		if why := refusedWhy(err); why != judge.TakeHolderOpenElsewhere {
@@ -139,13 +139,18 @@ func TestTakeRefusalCountsTheHolderEnd(t *testing.T) {
 		}
 		if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'item.claim.fail' AND payload::jsonb->>'take' = 'true'
 			AND payload::jsonb->>'why' = 'holder_open_elsewhere' AND payload::jsonb->>'holder_end' = 'window_left'
-			AND payload::jsonb->>'holder_elsewhere_open' = '1' AND payload::jsonb->>'holder_elsewhere_ended' = $1`, ended); n != 1 {
-			t.Fatalf("끝 관측을 실은 실패 계측(다른 곳 끝 %s) %d", ended, n)
+			AND (payload::jsonb->>'holder_end_age_s')::bigint >= 0
+			AND payload::jsonb->>'holder_elsewhere_open' = '1' AND payload::jsonb->>'holder_elsewhere_session_end' = $1
+			AND payload::jsonb->>'take_if_end_closed' = $2`, ended, ifClosed); n != want {
+			t.Fatalf("끝 관측을 실은 실패 계측(다른 곳 종료 훅 끝 %s · 반사실 %s) %d", ended, ifClosed, n)
 		}
 	}
-	fail(t, "1")
+	fail(t, "1", judge.EndClosedYes, 1)
+	// 다른 곳 방문의 끝이 프로세스 사라짐뿐이면 반사실에 안 든다(버린 정책은 「session_end 가 닫는다」다).
+	rawExec(t, f.st, `UPDATE conversation_end SET how = 'process_gone', reason = NULL`)
+	fail(t, "0", judge.EndClosedNo, 1)
 	rawExec(t, f.st, `DELETE FROM conversation_end`)
-	fail(t, "0")
+	fail(t, "0", judge.EndClosedNo, 2)
 	// 쥔 쪽을 보기 전의 거절(요청 쪽)은 끝 관측 칸이 없다.
 	if _, err := f.takeAt(f.devA, f.r, "cc-r", "t", f.win, 1); refusedWhy(err) != judge.TakeStaleVisit {
 		t.Fatalf("늦은 방문 = %v", err)
@@ -156,6 +161,92 @@ func TestTakeRefusalCountsTheHolderEnd(t *testing.T) {
 	}
 }
 
+// 남의 계정 · 기기 카드가 쥔 선점의 넘겨받기 거절(other_device)에는 끝 관측을 싣지 않는다 - 그 기기 대화의 방문 · 끝을 요청자의 사건에 남기지
+// 않는다. 같은 계정의 다른 기기도 남의 기기다. 이 기기 카드의 쥔 쪽 거절은 싣는다(위 거름이 모든 거절을 막은 게 아니다).
+func TestTakeRefusalOnAnotherDeviceCarriesNoHolderEnd(t *testing.T) {
+	f := newTakeFix(t)
+	addItem(t, f.s, "p", "o", nil, nil)
+	if _, err := f.s.Pick(f.devA2, PickInput{Project: "p", SessionID: f.a4, ItemID: "o"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.take(f.devA, f.r, "cc-r", "o", f.win); refusedWhy(err) != judge.TakeOtherDevice {
+		t.Fatalf("다른 기기의 선점 = %v", err)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'item.claim.fail' AND payload::jsonb->>'why' = 'other_device'`); n != 1 {
+		t.Fatalf("other_device 실패 계측 %d", n)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'item.claim.fail' AND payload::jsonb->>'why' = 'other_device'
+		AND (payload::jsonb ? 'holder_end' OR payload::jsonb ? 'holder_elsewhere_open' OR payload::jsonb ? 'take_if_end_closed')`); n != 0 {
+		t.Fatalf("다른 기기 카드의 거절에 끝 관측 %d", n)
+	}
+	// 이 기기 카드의 쥔 쪽 거절(쥔 대화가 그 창의 지금 방문 - 넘겨받기 전 상태로 되돌린다)은 싣는다.
+	g := takeFix{ownerSvc: newOwnerSvc(t)}
+	addItem(t, g.s, "p", "t", nil, nil)
+	g.h = g.launch(t, g.devA, "cc-h", "").Session.ID
+	if _, err := g.s.Pick(g.devA, PickInput{Project: "p", SessionID: g.h, SessionCC: "cc-h", ItemID: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	hw := g.launchIn(t, g.devA, endWinA, "cc-r", "")
+	if _, err := g.s.Take(g.devA, TakeInput{Project: "p", SessionID: hw.Session.ID, SessionCC: "cc-r", ItemID: "t",
+		Window: store.LaunchWindow{Window: endWinA, Cred: hw.WindowCred}, Visit: hw.Visit}); refusedWhy(err) == "" {
+		t.Fatalf("다른 창의 쥔 대화 = %v", err)
+	}
+	if n := countRows(t, g.st, `SELECT count(*) FROM event WHERE kind = 'item.claim.fail' AND payload::jsonb->>'take' = 'true'
+		AND payload::jsonb ? 'holder_end' AND NOT payload::jsonb ? 'take_if_end_closed'`); n != 1 {
+		t.Fatalf("이 기기 카드의 쥔 쪽 거절(holder_open_elsewhere 아님 - 반사실 칸 없음)에 끝 관측 %d", n)
+	}
+}
+
+// 계측 읽기가 실패해도(여기서는 끝 표지 표를 숨겨 그 질의가 드라이버 오류를 낸다 - PG 는 저장점 없이 이어 가면 트랜잭션 전체를 버린다) 사람
+// 회수는 커밋되고(선점 반납 · 판단 하나 · 시도 사건에 unread), 넘겨받기 거절은 409 와 원래 사유(why) 그대로다(실패 계측에 unread · 반사실
+// unknown).
+func TestEndMeasureReadFailureKeepsReclaimAndRefusal(t *testing.T) {
+	hide := func(t *testing.T, f takeFix) {
+		t.Helper()
+		rawExec(t, f.st, `ALTER TABLE conversation_end RENAME TO conversation_end_hidden`)
+	}
+	t.Run("사람 회수", func(t *testing.T) {
+		f := newTakeFix(t)
+		hide(t, f)
+		before := f.ledgerOf(t, "t")
+		res, err := f.s.ReclaimClaim(f.devA, "p", "t", "사람", "보드를 보고 회수한다")
+		if err != nil || res.Holder != f.h {
+			t.Fatalf("계측 실패가 회수를 막았다: %+v %v", res, err)
+		}
+		if got := f.ledgerOf(t, "t"); got.holder != "" || got.judgments != before.judgments+1 {
+			t.Fatalf("회수 자국 %+v(앞 %+v)", got, before)
+		}
+		if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'claim.reclaim' AND payload::jsonb->>'via' IS NULL
+			AND payload::jsonb->>'holder_end' = 'unread' AND payload::jsonb->>'holder_window_successor' = 'unknown'
+			AND NOT payload::jsonb ? 'holder_end_age_s' AND payload::jsonb->>'tx' = 'committed'`); n != 1 {
+			t.Fatalf("unread 회수 사건 %d", n)
+		}
+	})
+	t.Run("넘겨받기 거절", func(t *testing.T) {
+		f := takeFix{ownerSvc: newOwnerSvc(t)}
+		addItem(t, f.s, "p", "t", nil, nil)
+		ha := f.launchIn(t, f.devA, endWinA, "cc-h", "")
+		f.h = ha.Session.ID
+		if _, err := f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.h, SessionCC: "cc-h", ItemID: "t"}); err != nil {
+			t.Fatal(err)
+		}
+		hw := f.launchIn(t, f.devA, takeWinID, "cc-h", "")
+		f.win = store.LaunchWindow{Window: takeWinID, Cred: hw.WindowCred}
+		f.r = f.launchIn(t, f.devA, takeWinID, "cc-r", hw.WindowCred).Session.ID
+		hide(t, f)
+		_, err := f.take(f.devA, f.r, "cc-r", "t", f.win)
+		var refused *TakeRefusedError
+		if !errors.As(err, &refused) || refused.Why != judge.TakeHolderOpenElsewhere || refused.Code() != CodeTakeRefused {
+			t.Fatalf("계측 실패가 거절을 바꿨다: %v", err)
+		}
+		if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'item.claim.fail' AND payload::jsonb->>'take' = 'true'
+			AND payload::jsonb->>'why' = 'holder_open_elsewhere' AND payload::jsonb->>'holder_end' = 'unread'
+			AND payload::jsonb->>'take_if_end_closed' = 'unknown'`); n != 1 {
+			t.Fatalf("unread 거절 계측 %d", n)
+		}
+	})
+}
+
 // 사람 회수의 시도 사건이 그 순간 쥔 대화의 끝 관측(holder_end)과 그 창에 넘겨받을 수 있는 다음 방문이 있었나(holder_window_successor)를 싣는다:
 // 같은 창에 다음 방문이 들어온 H 는 yes · 창 떠남, 그 창의 지금 방문인 H 는 no · none, 창 기록이 없는 대화는 unknown · none.
 func TestReclaimCountsTheHolderEnd(t *testing.T) {
@@ -164,8 +255,7 @@ func TestReclaimCountsTheHolderEnd(t *testing.T) {
 		if _, err := f.s.ReclaimClaim(f.devA, "p", item, "사람", "보드를 보고 회수한다"); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.st.DB().QueryRow(`SELECT payload::jsonb->>'holder_window_successor', COALESCE(payload::jsonb->'holder_end'->>'how',
-			payload::jsonb->>'holder_end') FROM event WHERE kind = 'claim.reclaim' AND payload::jsonb->>'item' = $1 AND payload::jsonb->>'holder' = $2
+		if err := f.st.DB().QueryRow(`SELECT payload::jsonb->>'holder_window_successor', payload::jsonb->>'holder_end' FROM event WHERE kind = 'claim.reclaim' AND payload::jsonb->>'item' = $1 AND payload::jsonb->>'holder' = $2
 			AND payload::jsonb->>'via' IS NULL`, item, holder).Scan(&successor, &end); err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +266,7 @@ func TestReclaimCountsTheHolderEnd(t *testing.T) {
 		if s, e := reclaim(t, f, "t", f.h); s != judge.SuccessorYes || e != judge.EndWindowLeft {
 			t.Fatalf("= %s %s", s, e)
 		}
-		if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'claim.reclaim' AND (payload::jsonb->'holder_end'->>'age_s')::bigint >= 0`); n != 1 {
+		if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'claim.reclaim' AND (payload::jsonb->>'holder_end_age_s')::bigint >= 0`); n != 1 {
 			t.Fatalf("끝 관측의 나이 %d", n)
 		}
 	})

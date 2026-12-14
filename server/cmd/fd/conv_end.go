@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/service"
@@ -22,6 +23,10 @@ import (
 
 // conversationEndedPath 는 끝 보고의 경로다.
 const conversationEndedPath = "/api/v1/conversations/ended"
+
+// convEndBudget 은 끝 보고 한 번의 하위 기한이다. SessionEnd 훅의 기한(hooks.json timeout 5초)을 표시 · 계측 전용 호출이 다 먹지 않게 짧게 둔다 -
+// 못 닿으면 그대로 끝이다(아웃박스에 안 넣는다).
+const convEndBudget = 1500 * time.Millisecond
 
 // convEndReq 는 끝 보고 본문이다(api 의 conversationEndedRequest 와 같은 칸).
 type convEndReq struct {
@@ -54,6 +59,8 @@ func (a *App) reportConversationEnd(ctx context.Context, k window.Key, cc, how, 
 		return false
 	}
 	req := convEndReq{SessionCC: cc, Window: win, WindowCred: f.Cred, Visit: f.visitOf(cc), How: how, Reason: endReason(reason)}
+	ctx, cancel := context.WithTimeout(ctx, convEndBudget)
+	defer cancel()
 	_, _, err := a.cli.do(ctx, http.MethodPost, conversationEndedPath, req, FreshKey(a.cli.Session))
 	var ae *APIError
 	switch {

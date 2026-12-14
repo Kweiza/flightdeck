@@ -72,3 +72,72 @@ func TestEndReasonOK(t *testing.T) {
 		t.Fatal("보고할 수 있는 갈래가 틀렸다")
 	}
 }
+
+// 반사실 판정: holder_open_elsewhere 로 거절된 재료에서 종료 훅 표지가 있는 다른 곳 방문을 닫힌 것으로 치면 선다 - 단 표지 없는 방문이 하나라도
+// 남거나 뒤 줄(holder_current · holder_signaled)이 거절하면 서지 않는다. 판정 재료는 바뀌지 않는다(값 복사).
+func TestTakeIfEndClosed(t *testing.T) {
+	const w = "w00000000000000aa"
+	base := func() TakeFacts {
+		return TakeFacts{RequesterOwned: true, Window: WindowProven, WindowID: w, RequesterCC: "cc-r", RequestVisit: 10,
+			Current: &Visit{Seq: 10, Window: w, CC: "cc-r"}, RequesterLatest: &Visit{Seq: 10, Window: w, CC: "cc-r"},
+			HolderOwned: true, HolderCC: "cc-h", HolderLatest: &Visit{Seq: 5, Window: w, CC: "cc-h", LeftSeq: 10}, HolderOpenElsewhere: true}
+	}
+	for _, c := range []struct {
+		name          string
+		edit          func(*TakeFacts)
+		open, sessEnd int
+		want          string
+	}{
+		{"다른 곳 방문이 모두 종료 훅 표지", func(*TakeFacts) {}, 2, 2, EndClosedYes},
+		{"표지 없는 방문이 남음", func(*TakeFacts) {}, 2, 1, EndClosedNo},
+		{"표지 없음", func(*TakeFacts) {}, 1, 0, EndClosedNo},
+		{"C5 쥔 대화가 R 보다 늦게 떠남", func(f *TakeFacts) { f.HolderLatest.LeftSeq = 11 }, 1, 1, EndClosedNo},
+		{"C6 떠난 뒤 신호", func(f *TakeFacts) { f.HolderLatest.LastSignalSeq = 10 }, 1, 1, EndClosedNo},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := base()
+			c.edit(&f)
+			if got := TakeIfEndClosed(f, c.open, c.sessEnd); got != c.want {
+				t.Fatalf("= %s, want %s", got, c.want)
+			}
+			if !f.HolderOpenElsewhere {
+				t.Fatal("반사실이 판정 재료를 바꿨다")
+			}
+		})
+	}
+}
+
+// 표지 없는 끝 계측 사건의 받기: 같은 열쇠는 한 줄, 상한 아래는 적고, 상한에 막 닿으면 넘침 표지 한 줄, 그 너머는 버린다. 열쇠는 갈래 · 방문 ·
+// 창 · 대화가 다 같아야 같다.
+func TestEndMeasureAdmit(t *testing.T) {
+	k := EndMeasureKey{How: EndSessionEnd, Visit: 3, Window: "w", CC: "cc"}
+	if w, o := EndMeasureAdmit(nil, k); !w || o {
+		t.Fatalf("빈 앞 = %v %v", w, o)
+	}
+	if w, _ := EndMeasureAdmit([]EndMeasureKey{k}, k); w {
+		t.Fatal("같은 열쇠를 다시 적었다")
+	}
+	for name, other := range map[string]EndMeasureKey{
+		"갈래": {How: EndProcessGone, Visit: 3, Window: "w", CC: "cc"}, "방문": {How: EndSessionEnd, Visit: 4, Window: "w", CC: "cc"},
+		"창": {How: EndSessionEnd, Visit: 3, Window: "v", CC: "cc"}, "대화": {How: EndSessionEnd, Visit: 3, Window: "w", CC: "cd"},
+	} {
+		if w, o := EndMeasureAdmit([]EndMeasureKey{other}, k); !w || o {
+			t.Fatalf("%s 가 다른 열쇠를 같은 것으로 셌다", name)
+		}
+	}
+	prior := make([]EndMeasureKey, EndMeasureCap-1)
+	for i := range prior {
+		prior[i] = EndMeasureKey{How: EndSessionEnd, Visit: int64(100 + i)}
+	}
+	if w, o := EndMeasureAdmit(prior, k); !w || o {
+		t.Fatalf("상한 아래 = %v %v", w, o)
+	}
+	prior = append(prior, EndMeasureKey{How: EndSessionEnd, Visit: 99})
+	if w, o := EndMeasureAdmit(prior, k); !w || !o {
+		t.Fatalf("상한에 닿음 = %v %v", w, o)
+	}
+	prior = append(prior, EndMeasureKey{OverCap: true})
+	if w, _ := EndMeasureAdmit(prior, k); w {
+		t.Fatal("넘침 뒤에 적었다")
+	}
+}

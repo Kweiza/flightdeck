@@ -317,6 +317,17 @@ func SavepointValue[T any](t *Tx, fn func(*Tx) (T, error)) (T, error) {
 	return v, nil
 }
 
+// AsideValue 는 쓰기 Tx 의 곁 읽기 fn(계측 · 표시 - 업무 판정의 재료가 아닌 읽기)을 저장점에 가둬 돌린다. 결말은 ContainRead 와 같은 규칙
+// (asideOutcome)이다: 그 읽기만의 실패(드라이버 오류 · 문장 시한 · 값 해석 포함)면 axisErr 이고 트랜잭션은 살아 업무를 그대로 잇는다. 저장점을
+// 정리하지 못했거나(*SavepointError) ctx 가 끝났으면 err 다 - 흡수하면 뒤 문장이 다른 까닭으로 실패한다. 둘 다 아니면 v 가 값이다.
+//
+// ★ 업무 판정의 재료를 이것으로 읽지 않는다. 판정 재료의 읽기 실패는 그 쓰기의 실패다(SavepointValue + Unabsorbable 의 자리).
+func AsideValue[T any](t *Tx, axis string, fn func(*Tx) (T, error)) (v T, axisErr, err error) {
+	v, ferr := SavepointValue(t, fn)
+	axisErr, err = asideOutcome(t.ctx, axis, ferr)
+	return v, axisErr, err
+}
+
 // undoSavepoint 는 저장점까지 되돌리고 푼다. ROLLBACK TO 는 저장점을 남기므로, 안 풀면 같은 트랜잭션 안에 쌓인다. 저장점 안의
 // 문장이 남긴 원장 칸 관문의 바꿔 넣기(mark 뒤의 것)도 버린다 - 원장에서 사라진 쓰기다.
 func (c *txConn) undoSavepoint(ctx context.Context, name string, mark int, cause error) error {

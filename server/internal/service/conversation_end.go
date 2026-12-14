@@ -107,45 +107,64 @@ func (s *Service) ConversationEnded(ctx context.Context, in ConversationEndInput
 }
 
 // holderEndObs 는 쥔 대화의 끝 관측 계측이다(판정 재료가 아니다). End 는 그 대화의 최신 방문의 끝 갈래(judge.ConversationEnded - 없으면
-// "none"), AgeS 는 그 관측의 나이(초 - 시각을 모르면 -1), Successor 는 그 창에 넘겨받을 수 있는 다음 방문이 있었나(judge.WindowSuccessor),
-// ElsewhereOpen · ElsewhereEnded 는 최신 방문 말고 열린 방문의 수와 그 가운데 끝 표지가 있는 수다.
+// "none", 계측 읽기가 실패했으면 "unread"), AgeS 는 그 관측의 나이(초 - 시각을 모르면 -1), Successor 는 그 창에 넘겨받을 수 있는 다음 방문이
+// 있었나(judge.WindowSuccessor - 못 읽었으면 unknown), ElsewhereOpen · ElsewhereSessionEnd 는 최신 방문 말고 열린 방문의 수와 그 가운데 종료
+// 훅의 끝 표지가 있는 수다(반사실 판정 judge.TakeIfEndClosed 의 재료). Unread 는 계측 읽기가 실패했다는 것이다.
 type holderEndObs struct {
-	End                           string
-	AgeS                          int64
-	Successor                     string
-	ElsewhereOpen, ElsewhereEnded int
+	End                                string
+	AgeS                               int64
+	Successor                          string
+	ElsewhereOpen, ElsewhereSessionEnd int
+	Unread                             bool
 }
 
-// holderEndNone 은 끝이 관측되지 않은 쥔 대화의 End 다.
-const holderEndNone = "none"
+// 끝 관측의 End 값 가운데 끝 갈래가 아닌 둘이다: 끝이 관측되지 않음 · 계측 읽기 실패.
+const (
+	holderEndNone   = "none"
+	holderEndUnread = "unread"
+)
 
-// holderEndOf 는 카드 holder 의 대화의 끝 관측을 이 Tx 에서 읽는다(store.Tx.HolderEndFacts → judge 의 순수 함수 둘). now 는 나이의 기준이다.
-func holderEndOf(t *store.Tx, holder string, now time.Time) (holderEndObs, error) {
-	f, err := t.HolderEndFacts(holder)
+// holderEndUnreadObs 는 계측 읽기가 실패한 관측이다(「없음」으로 접지 않는다 - 원장에 unread 로 남는다).
+var holderEndUnreadObs = holderEndObs{End: holderEndUnread, AgeS: -1, Successor: judge.SuccessorUnknown, Unread: true}
+
+// holderEndOf 는 카드 holder 의 대화의 끝 관측을 이 Tx 에서 읽는다(store.Tx.HolderEndFacts → judge 의 순수 함수 둘). 나이의 기준은 이 쓰기 잠금
+// 안의 지금(s.now)이다 - 잠금을 기다리는 사이 적힌 끝이 음수 나이가 되지 않게.
+//
+// 계측은 업무를 바꾸지 않는다(D2). 읽기는 저장점에 가둔다(store.AsideValue): 그 읽기만 실패하면(드라이버 오류 · 문장 시한 · 버그) 관측은
+// unread 이고 부른 쪽(사람 회수 · 넘겨받기 거절)은 그대로 간다 - 계측이 회수라는 탈출구를 500 으로 막지 않게. 저장점 정리 실패 · ctx 끝은
+// 트랜잭션 전체의 오류라 err 로 올린다.
+func (s *Service) holderEndOf(ctx context.Context, t *store.Tx, holder string) (holderEndObs, error) {
+	f, axisErr, err := store.AsideValue(t, "끝 관측", func(sp *store.Tx) (store.HolderEndFacts, error) { return sp.HolderEndFacts(holder) })
 	if err != nil {
 		return holderEndObs{}, err
 	}
+	if axisErr != nil {
+		s.log.WarnContext(ctx, "끝 계측을 못 읽었다 - unread 로 적고 업무는 그대로 간다", "holder", clip(holder, 64), "error", axisErr.Error())
+		return holderEndUnreadObs, nil
+	}
 	obs := holderEndObs{End: holderEndNone, AgeS: -1, Successor: judge.WindowSuccessor(f.Successor),
-		ElsewhereOpen: f.ElsewhereOpen, ElsewhereEnded: f.ElsewhereEnded}
+		ElsewhereOpen: f.ElsewhereOpen, ElsewhereSessionEnd: f.ElsewhereSessionEnd}
 	if e, ok := judge.ConversationEnded(f.Latest, f.LeftAt, f.Marks); ok {
 		obs.End = e.How
 		if !e.At.IsZero() {
-			obs.AgeS = max(0, int64(now.Sub(e.At)/time.Second))
+			obs.AgeS = max(0, int64(s.now().Sub(e.At)/time.Second))
 		}
 	}
 	return obs, nil
 }
 
-// reclaimPayload 는 사람 회수 시도 사건(claim.reclaim)의 계측 칸이다: holder_end(끝 관측이 있으면 {how, age_s}, 없으면 "none") ·
-// holder_window_successor(yes · no · unknown).
-func (o holderEndObs) reclaimPayload() map[string]any {
-	m := map[string]any{"holder_window_successor": o.Successor, "holder_end": holderEndNone}
-	if o.End != holderEndNone {
-		end := map[string]any{"how": o.End}
-		if o.AgeS >= 0 {
-			end["age_s"] = o.AgeS
-		}
-		m["holder_end"] = end
+// endPayload 는 두 계측 사건(claim.reclaim · item.claim.fail{take})이 같이 싣는 끝 관측 칸이다: holder_end(평평한 문자열 하나 - 끝 갈래 · none ·
+// unread)와 holder_end_age_s(나이를 알 때만 키가 있다).
+func (o holderEndObs) endPayload(m map[string]any) {
+	m["holder_end"] = o.End
+	if o.AgeS >= 0 {
+		m["holder_end_age_s"] = o.AgeS
 	}
+}
+
+// reclaimPayload 는 사람 회수 시도 사건(claim.reclaim)의 계측 칸이다: endPayload 와 holder_window_successor(yes · no · unknown).
+func (o holderEndObs) reclaimPayload() map[string]any {
+	m := map[string]any{"holder_window_successor": o.Successor}
+	o.endPayload(m)
 	return m
 }

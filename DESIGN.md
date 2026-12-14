@@ -589,10 +589,17 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   같은 대화가 다시 열린 뒤 도착한 앞 방문의 끝은 표시하지 않고 사건 `conversation.ended{stale}` 로만 센다 - 늦은 끝이 살아 있는 다음 방문을 끝으로
   보이지 못한다. 끝 표지는 방문을 닫지 않고 선점을 풀지 않으며 넘겨받을 자격도 만들지 않는다(`store.Tx.TakeFacts` 는 끝을 모른다 - 끝이 보여도
   다른 창에 열린 방문의 넘겨받기는 `holder_open_elsewhere` 거절 그대로다). 끝 관측(`judge.ConversationEnded` - 쥔 대화의 최신 방문의 표지 · 창
-  떠남 가운데 먼저 적힌 것)은 계측에 싣는다: 사람 회수의 시도 사건 `claim.reclaim` 에 `holder_end`({how, age_s} · none)와 `holder_window_successor`
-  (그 창의 지금 방문이 넘겨받기 판정을 지났을 것인가 - yes · no, 창 기록이 없으면 unknown, `judge.WindowSuccessor`), 넘겨받기가 쥔 쪽 판정에서
-  거절된 실패 계측 `item.claim.fail{take}` 에 `holder_end` 와 다른 곳에 열린 방문 수 · 그 가운데 끝 표지가 있는 수(`holder_elsewhere_open` ·
-  `holder_elsewhere_ended` - 끝 보고가 방문을 닫았다면 섰을 넘겨받기의 몫)다.
+  떠남 가운데 먼저 적힌 것)은 계측에 싣는다: 두 사건 모두 `holder_end`(평평한 문자열 하나 - 끝 갈래 · none · unread)와 나이를 알 때만
+  `holder_end_age_s` 다. 사람 회수의 시도 사건 `claim.reclaim` 에는 `holder_window_successor`(그 창의 지금 방문이 넘겨받기 판정을 지났을 것인가 -
+  yes · no, 창 기록이 없거나 못 읽었으면 unknown, `judge.WindowSuccessor`)를 더하고, 넘겨받기가 **이 주체의 계정 · 기기 카드**에 쥔 쪽 판정에서
+  거절된 실패 계측 `item.claim.fail{take}` 에는 다른 곳에 열린 방문 수 · 그 가운데 종료 훅의 끝 표지가 있는 수(`holder_elsewhere_open` ·
+  `holder_elsewhere_session_end`)와, `holder_open_elsewhere` 거절이면 반사실 판정 `take_if_end_closed`(yes · no · unknown -
+  `judge.TakeIfEndClosed`: 그 표지가 있는 방문을 닫힌 것으로 친 재료로 같은 `TakeVerdict` 를 다시 돌린다. 판정 재료는 바꾸지 않는다)를 더한다.
+  남의 계정 · 기기 카드의 거절(`other_device`)에는 끝 관측을 읽지도 싣지도 않는다. 계측 읽기는 저장점에 가둔 곁 읽기라(`store.AsideValue`)
+  실패하면 `unread` 로 적고 회수 · 거절(409 와 그 사유)은 그대로 간다 - 계측이 회수라는 탈출구를 막지 않는다. 표지 없는 끝 사건(stale ·
+  no_visit)은 기기마다 한 시간 안에 같은 열쇠(갈래 · 방문 · 창 · 대화)면 한 줄이고, 60 줄을 넘으면 넘침 표지(`over_cap`) 한 줄 뒤 버린다
+  (`judge.EndMeasureAdmit`). 종료 훅은 끝 보고를 /clear 카드 닫기 **뒤에** 짧은 하위 기한(1.5초)으로 보낸다 - 표시 · 계측 전용 호출이 기존
+  업무의 훅 기한을 먹지 않게.
   **처리 자격 관문**(2026-12-11, 2단계 - `judge.AskerGate`): 열린 물은 차례 카드의 처리는 물은 대화의 몫이다. 관문이 걸리는 쓰기는 넷이다 -
   새 선점(재개는 아니다), finish(done · dropped), 차례를 건드리는 꼬리표 쓰기(`judge.TouchesAskedTurn` - 사람 상태를 바꾸거나 차례를
   끝내거나 다시 묻기), 세션을 실은 손 확인(지금 열린 차례에 묶인 미확인 답 - 위 「처리 확인의 차례」). 한 쓰기 Tx 안에서 ① 지금 주체 ·

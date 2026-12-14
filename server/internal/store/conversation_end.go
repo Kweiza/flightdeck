@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -48,11 +49,19 @@ const (
 	// conversationHeldQuery 는 기계의 대화 하나의 카드들이 쥔 살아 있는 선점 수다(끝날 때 선점을 든 방문의 계측).
 	conversationHeldQuery = `SELECT count(*) FROM session s JOIN claim c ON c.session_id = s.id AND c.released_at IS NULL
 		WHERE s.machine_id = ? AND s.cc_session_id = ?`
-	// elsewhereEndedQuery 는 대화의 최신 방문(순번 ?) 말고 열린 방문의 수와, 그 가운데 끝 표지가 있는 수다(넘겨받기 holder_open_elsewhere
-	// 거절의 계측 - 끝 보고가 방문을 닫았다면 섰을 넘겨받기).
+	// elsewhereEndedQuery 는 대화의 최신 방문(순번 ?) 말고 열린 방문의 수와, 그 가운데 종료 훅의 끝 표지(session_end)가 있는 수다(넘겨받기
+	// holder_open_elsewhere 거절의 반사실 계측 judge.TakeIfEndClosed - D2 가 버린 「session_end 가 방문을 닫는다」의 몫. process_gone 은 세지
+	// 않는다 - 그 정책과 섞이지 않게).
 	elsewhereEndedQuery = `SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM conversation_end e
-		WHERE e.machine_id = v.machine_id AND e.entered_seq = v.entered_seq))
+		WHERE e.machine_id = v.machine_id AND e.entered_seq = v.entered_seq AND e.how = '` + judge.EndSessionEnd + `'))
 		FROM conversation_visit v WHERE v.machine_id = ? AND v.cc_session_id = ? AND v.entered_seq <> ? AND v.left_seq IS NULL`
+	// visitLeftAtQuery 는 닫힌 방문의 떠남 시각이다(끝 관측의 나이).
+	visitLeftAtQuery = `SELECT left_at FROM conversation_visit WHERE machine_id = ? AND entered_seq = ?`
+	// endMeasureRecentQuery 는 기계(?)가 시각 ? 뒤에 남긴 표지 없는 끝 계측 사건(stale · no_visit · 넘침 표지)이다(judge.EndMeasureAdmit 의
+	// 재료 - event_by_kind 의 (kind, at) 범위를 탄다). 상한 + 넘침 표지보다 많이 읽을 까닭이 없다.
+	endMeasureRecentQuery = `SELECT payload FROM event WHERE kind = 'conversation.ended' AND at >= ? AND payload::json->>'machine' = ?
+		AND (payload::json->>'stale' = 'true' OR payload::json->>'no_visit' = 'true' OR payload::json->>'over_cap' = 'true')
+		ORDER BY at LIMIT ?`
 )
 
 // ReportEnd 는 이 Tx 주체(다시 잰 기기 토큰)의 기기에서 온 끝 보고 r 을 적는다:
@@ -87,7 +96,7 @@ func (t *Tx) ReportEnd(r EndReport, at time.Time) (EndResult, error) {
 	}
 	if r.Visit <= 0 {
 		event["no_visit"] = true
-		return EndResult{NoVisit: true}, t.insertCommittedEvent("conversation.ended", event)
+		return EndResult{NoVisit: true}, t.logEndMeasure(machine, r, event)
 	}
 	v, err := visitRow(t, visitByKeyQuery, "끝 보고의 방문", machine, r.Visit)
 	if err != nil {
@@ -102,7 +111,7 @@ func (t *Tx) ReportEnd(r EndReport, at time.Time) (EndResult, error) {
 	}
 	if latest == nil || latest.Seq != v.Seq {
 		event["stale"] = true
-		return EndResult{Stale: true}, t.insertCommittedEvent("conversation.ended", event)
+		return EndResult{Stale: true}, t.logEndMeasure(machine, r, event)
 	}
 	n, err := t.clockNext()
 	if err != nil {
@@ -125,6 +134,44 @@ func (t *Tx) ReportEnd(r EndReport, at time.Time) (EndResult, error) {
 	return EndResult{Marked: true}, t.insertCommittedEvent("conversation.ended", event)
 }
 
+// logEndMeasure 는 표지 없는 끝 계측 사건(stale · no_visit) event 를 같은 Tx 에 적는다 - 기계 machine 이 judge.EndMeasureWindow 안에 같은 열쇠
+// (갈래 · 방문 · 창 · 대화)를 이미 남겼으면 안 적고(재시도는 한 줄), 상한(judge.EndMeasureCap)에 막 닿으면 넘침 표지 한 줄로 바꿔 적고, 그 너머는
+// 버린다(judge.EndMeasureAdmit). 창 · 대화는 열쇠라 사건에 싣는다. 시각 기준은 사건이 찍히는 시계(insertCommittedEvent 의 지금)다.
+func (t *Tx) logEndMeasure(machine string, r EndReport, event map[string]any) error {
+	key := judge.EndMeasureKey{How: r.How, Visit: max(r.Visit, 0), Window: r.Window.Window, CC: r.CC}
+	var prior []judge.EndMeasureKey
+	since := fmtTime(time.Now().Add(-judge.EndMeasureWindow))
+	err := eachRow(t.ctx, t.tx, endMeasureRecentQuery, []any{since, machine, judge.EndMeasureCap + 1}, "끝 계측 사건", func(rs *rowSet) error {
+		var raw string
+		if err := rs.Scan(&raw); err != nil {
+			return err
+		}
+		var p struct {
+			How     string `json:"how"`
+			Visit   int64  `json:"visit"`
+			Window  string `json:"window"`
+			CC      string `json:"cc"`
+			OverCap bool   `json:"over_cap"`
+		}
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			return fmt.Errorf("끝 계측 사건을 못 풀었다: %w", err)
+		}
+		prior = append(prior, judge.EndMeasureKey{How: p.How, Visit: max(p.Visit, 0), Window: p.Window, CC: p.CC, OverCap: p.OverCap})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	switch write, overCap := judge.EndMeasureAdmit(prior, key); {
+	case !write:
+		return nil
+	case overCap:
+		return t.insertCommittedEvent("conversation.ended", map[string]any{"machine": machine, "over_cap": true})
+	}
+	event["window"], event["cc"] = r.Window.Window, r.CC
+	return t.insertCommittedEvent("conversation.ended", event)
+}
+
 // HolderEndFacts 는 카드 holder 의 대화(그 카드 행의 기계 · 지금 cc)의 끝 관측과 창 후계 재료다 - 계측 전용(사람 회수의 claim.reclaim payload ·
 // 넘겨받기 거절의 item.claim.fail). 판정 재료가 아니다(넘겨받기 · 회수는 이것을 안 읽는다).
 type HolderEndFacts struct {
@@ -135,8 +182,8 @@ type HolderEndFacts struct {
 	// Successor 는 Latest 의 창의 지금 열린 방문을 요청 쪽으로 세운 넘겨받기 재료다(judge.WindowSuccessor). nil 이면 모름(최신 방문이 없거나
 	// 창을 증명 못 한 띄움이다).
 	Successor *judge.TakeFacts
-	// ElsewhereOpen 은 최신 방문 말고 열린 방문의 수, ElsewhereEnded 는 그 가운데 끝 표지가 있는 수다.
-	ElsewhereOpen, ElsewhereEnded int
+	// ElsewhereOpen 은 최신 방문 말고 열린 방문의 수, ElsewhereSessionEnd 는 그 가운데 종료 훅의 끝 표지(session_end)가 있는 수다.
+	ElsewhereOpen, ElsewhereSessionEnd int
 }
 
 // HolderEndFacts 는 카드 holder 의 HolderEndFacts 를 이 Tx 에서 읽는다. 기계는 카드 행의 것이다(사람 회수의 주체는 기기가 아닐 수 있다 - 카드
@@ -157,15 +204,14 @@ func (t *Tx) HolderEndFacts(holder string) (HolderEndFacts, error) {
 	}
 	if !hv.Open() {
 		var left sql.NullString
-		if err := t.tx.QueryRowContext(t.ctx, `SELECT left_at FROM conversation_visit WHERE machine_id = ? AND entered_seq = ?`,
-			machine, hv.Seq).Scan(&left); err != nil {
+		if err := t.tx.QueryRowContext(t.ctx, visitLeftAtQuery, machine, hv.Seq).Scan(&left); err != nil {
 			return out, fmt.Errorf("방문 떠남 시각 읽기 실패: %w", err)
 		}
 		if left.Valid {
 			out.LeftAt, _ = parseTime(left.String)
 		}
 	}
-	if err := t.tx.QueryRowContext(t.ctx, elsewhereEndedQuery, machine, cc, hv.Seq).Scan(&out.ElsewhereOpen, &out.ElsewhereEnded); err != nil {
+	if err := t.tx.QueryRowContext(t.ctx, elsewhereEndedQuery, machine, cc, hv.Seq).Scan(&out.ElsewhereOpen, &out.ElsewhereSessionEnd); err != nil {
 		return out, fmt.Errorf("다른 곳에 열린 방문의 끝 읽기 실패: %w", err)
 	}
 	if hv.Window == "" {

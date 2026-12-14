@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 )
@@ -211,5 +212,67 @@ func TestEndReasonFitsTheLedger(t *testing.T) {
 		if got := endReason(raw); got != want {
 			t.Fatalf("endReason(%q) = %q, want %q", raw, got, want)
 		}
+	}
+}
+
+// /clear 의 종료 훅은 떠난 빈 카드를 닫은 **뒤에** 끝 보고를 보내고, 끝 보고는 짧은 하위 기한(convEndBudget)을 갖는다 - 서버가 끝 보고에서
+// 멈춰도 카드 닫기는 이미 나갔고 훅은 기한 안에 끝난다(표시 · 계측 전용 호출이 기존 업무의 훅 기한을 먹지 않는다).
+func TestSessionEndClosesTheCardBeforeAStuckEndReport(t *testing.T) {
+	h, env, k := newTakeRig(t)
+	launch(t, h, env, "cc-first", "startup")
+	target, _ := url.Parse(h.srv.URL)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	var closed, endHits, endAfterClose atomic.Int64
+	stuck := make(chan struct{})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == conversationEndedPath:
+			endHits.Add(1)
+			if closed.Load() > 0 {
+				endAfterClose.Add(1)
+			}
+			select { // 서버가 끝 보고에서 멈춘다(클라이언트가 끊거나 시험이 끝날 때까지)
+			case <-r.Context().Done():
+			case <-stuck:
+			}
+			return
+		case strings.HasSuffix(r.URL.Path, "/close-idle"):
+			proxy.ServeHTTP(w, r)
+			closed.Add(1)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	t.Cleanup(func() { close(stuck) }) // 앞 줄보다 먼저 돈다(뒤에 단 정리가 먼저) - 멈춘 처리기를 풀어야 서버가 닫힌다
+	path := filepath.Join(h.state, wcredDirName, k.FileName())
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f wcredFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	f.Scope = credScope(front.URL)
+	raw, _ = json.Marshal(f)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := as(env, "cc-first", "")
+	e["FD_URL"] = front.URL
+
+	start := time.Now()
+	sessionEnd(t, h, e, "cc-first", "clear")
+	took := time.Since(start)
+	if closed.Load() != 1 || endHits.Load() != 1 || endAfterClose.Load() != 1 {
+		t.Fatalf("닫기 %d · 끝 보고 %d · 닫은 뒤 끝 보고 %d", closed.Load(), endHits.Load(), endAfterClose.Load())
+	}
+	if took > convEndBudget+2*time.Second {
+		t.Fatalf("멈춘 끝 보고가 훅을 %s 붙들었다(하위 기한 %s)", took, convEndBudget)
+	}
+	var state string
+	if err := h.st.DB().QueryRow(`SELECT state FROM session WHERE cc_session_id = 'cc-first'`).Scan(&state); err != nil || state != "done" {
+		t.Fatalf("떠난 빈 카드 = %q %v", state, err)
 	}
 }

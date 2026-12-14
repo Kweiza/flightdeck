@@ -869,8 +869,11 @@ func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
 	defer turn.close()
 	a.registerReceiver(ctx, turn, regEventEnd, "", nil)
 	// 이 창의 방문이 끝났다는 관측을 서버에 알린다(사유 무관 - 표시 · 계측 전용, conv_end.go). 대화는 페이로드의 session_id 뿐이다(환경
-	// 변수는 /clear 를 넘어 처음 대화로 남을 수 있다 - beaconCC).
-	a.reportConversationEnd(ctx, a.harnessWindow(), beaconCC(p), judge.EndSessionEnd, p.Reason)
+	// 변수는 /clear 를 넘어 처음 대화로 남을 수 있다 - beaconCC). ★ 맨 뒤에 보낸다(defer): 끝 보고는 서버의 전역 쓰기 잠금 Tx 라, 앞에 서면
+	// 서버가 바쁠 때 그 대기가 훅 기한을 먹고 아래 기존 업무(/clear 로 떠난 빈 카드 닫기)가 빠진다. 보고 자체도 짧은 하위 기한을 갖는다
+	// (convEndBudget).
+	win, endCC := a.harnessWindow(), beaconCC(p)
+	defer a.reportConversationEnd(ctx, win, endCC, judge.EndSessionEnd, p.Reason)
 	if p.Reason != "clear" {
 		a.log.Debug("session-end: clear 가 아니라 카드는 안 닫는다", "reason", clip(p.Reason, 40))
 		return

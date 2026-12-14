@@ -234,3 +234,63 @@ func TestHolderEndFacts(t *testing.T) {
 		t.Fatal("다시 열린 H 에 끝이 관측됐다(앞 방문의 끝을 셌다)")
 	}
 }
+
+// 표지 없는 끝 계측 사건(stale · no_visit)은 같은 열쇠(갈래 · 방문 · 창 · 대화)면 한 줄이다(응답을 잃은 재시도 · 훅 재실행). 열쇠가 다르면 따로
+// 센다. 기기 하나가 한 시간 안에 상한(judge.EndMeasureCap)을 넘기면 넘침 표지 한 줄 뒤 버린다 - 다른 기기는 따로 센다.
+func TestEndMeasureEventsAreDedupedAndCapped(t *testing.T) {
+	f := newWinFixture(t)
+	e, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
+	w := LaunchWindow{Window: winA, Cred: e.Cred}
+	noVisit := func(cc string) {
+		t.Helper()
+		if got, err := f.report(f.devA, EndReport{CC: cc, Window: w, How: judge.EndSessionEnd}); err != nil || !got.NoVisit {
+			t.Fatalf("방문 없는 보고(%s) = %+v %v", cc, got, err)
+		}
+	}
+	noVisit("cc-h")
+	noVisit("cc-h")
+	if n := f.endEvents(t, ` AND payload::jsonb->>'no_visit' = 'true' AND payload::jsonb->>'cc' = 'cc-h' AND payload::jsonb->>'window' = '`+winA+`'`); n != 1 {
+		t.Fatalf("같은 열쇠의 no_visit %d 줄", n)
+	}
+	// 늦은 앞 방문(stale)도 같은 열쇠면 한 줄이다.
+	f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winB}, winT0.Add(time.Hour))
+	late := EndReport{CC: "cc-h", Window: w, Visit: e.Visit, How: judge.EndSessionEnd}
+	for range 2 {
+		if got, err := f.report(f.devA, late); err != nil || !got.Stale {
+			t.Fatalf("늦은 앞 방문 = %+v %v", got, err)
+		}
+	}
+	if n := f.endEvents(t, ` AND payload::jsonb->>'stale' = 'true'`); n != 1 {
+		t.Fatalf("같은 열쇠의 stale %d 줄", n)
+	}
+	late.How = judge.EndProcessGone
+	if _, err := f.report(f.devA, late); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.endEvents(t, ` AND payload::jsonb->>'stale' = 'true'`); n != 2 {
+		t.Fatalf("다른 갈래의 stale 이 접혔다(%d 줄)", n)
+	}
+	// 상한: 지금 3 줄(no_visit 1 · stale 2). 상한까지 채우고, 넘친 첫 보고는 넘침 표지, 그 뒤는 버린다.
+	for i := 3; i < judge.EndMeasureCap; i++ {
+		noVisit(fmt.Sprintf("cc-fill-%d", i))
+	}
+	if n := f.endEvents(t, ` AND payload::jsonb->>'machine' = 'm-a' AND payload::jsonb->>'over_cap' IS NULL`); n != judge.EndMeasureCap {
+		t.Fatalf("상한까지 %d 줄", n)
+	}
+	noVisit("cc-over-1")
+	noVisit("cc-over-2")
+	if n := f.endEvents(t, ` AND payload::jsonb->>'over_cap' = 'true' AND payload::jsonb->>'machine' = 'm-a'`); n != 1 {
+		t.Fatalf("넘침 표지 %d 줄", n)
+	}
+	if n := f.endEvents(t, ` AND payload::jsonb->>'machine' = 'm-a'`); n != judge.EndMeasureCap+1 {
+		t.Fatalf("넘친 뒤 사건 %d 줄", n)
+	}
+	// 다른 기기는 제 몫을 따로 센다.
+	eb, _ := f.launch(t, f.devB, "m-b", "cc-b", LaunchWindow{Window: winC}, winT0)
+	if got, err := f.report(f.devB, EndReport{CC: "cc-b", Window: LaunchWindow{Window: winC, Cred: eb.Cred}, How: judge.EndSessionEnd}); err != nil || !got.NoVisit {
+		t.Fatalf("다른 기기 = %+v %v", got, err)
+	}
+	if n := f.endEvents(t, ` AND payload::jsonb->>'machine' = 'm-b' AND payload::jsonb->>'no_visit' = 'true'`); n != 1 {
+		t.Fatalf("다른 기기의 no_visit %d 줄", n)
+	}
+}

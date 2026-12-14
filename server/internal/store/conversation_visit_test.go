@@ -449,6 +449,8 @@ func TestWindowQueriesUseIndexes(t *testing.T) {
 		{"끝난 대화의 선점", conversationHeldQuery, `('m-a', 'cc-1')`, "session", "session_by_conversation"},
 		{"끝난 대화의 카드 선점", conversationHeldQuery, `('m-a', 'cc-1')`, "claim", "claim_live_by_session"},
 		{"다른 곳에 열린 방문의 끝", elsewhereEndedQuery, `('m-a', 'cc-1', 1)`, "conversation_visit", "conversation_visit_by_cc"},
+		{"방문 떠남 시각", visitLeftAtQuery, `('m-a', 1)`, "conversation_visit", "conversation_visit_pkey"},
+		{"기기의 최근 끝 계측 사건", endMeasureRecentQuery, `('2026-01-01T00:00:00.000000Z', 'm-a', 61)`, "event", "event_by_kind"},
 		{"정리할 창의 대화", windowConversationsQuery, `('m-a', 'w0000000000000001', '2026-01-01T00:00:00.000000Z')`, "conversation_visit",
 			"conversation_visit_by_window"},
 	} {

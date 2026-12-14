@@ -61,9 +61,39 @@ const takeReleaseReason = "take: 같은 창의 다음 방문이 넘겨받았다"
 // TakeRefusedError 는 넘겨받기 거절이다(409). Why 는 judge 의 사유 코드(nothing_to_take 포함)다. 아무것도 쓰기 전이다(Tx 가 되감긴다).
 type TakeRefusedError struct {
 	Why, Project, Item string
-	// end 는 쥔 쪽 판정(judge.TakeVerdict)에서 거절됐을 때 그 순간 쥔 대화의 끝 관측이다(계측 전용 - item.claim.fail 의 holder_end ·
-	// holder_elsewhere_*, 응답에는 안 싣는다). 요청 쪽 · 빈 항목 거절이면 nil 이다(쥔 대화를 보기 전이다).
-	end *holderEndObs
+	// end 는 이 주체의 계정 · 기기 카드가 쥔 선점이 쥔 쪽 판정(judge.TakeVerdict)에서 거절됐을 때 그 순간 쥔 대화의 끝 관측이다(계측 전용 -
+	// item.claim.fail 의 holder_end · holder_elsewhere_* · take_if_end_closed, 응답에는 안 싣는다). 요청 쪽 · 빈 항목 거절과 남의 계정 · 기기
+	// 카드의 거절(other_device)이면 nil 이다 - 쥔 대화를 보기 전이거나, 남의 기기 대화의 끝을 요청자의 사건에 싣지 않는다.
+	end *takeEndMeasure
+}
+
+// takeEndMeasure 는 쥔 쪽 판정에서 거절된 넘겨받기의 계측이다: 쥔 대화의 끝 관측과, holder_open_elsewhere 거절이면 반사실 판정
+// (judge.TakeIfEndClosed - 그 밖 거절이면 빈 글, 계측을 못 읽었으면 unknown).
+type takeEndMeasure struct {
+	Obs         holderEndObs
+	IfEndClosed string
+}
+
+// measureTakeRefusal 은 쥔 쪽 판정에서 거절된(why) 넘겨받기 재료 f 의 계측을 이 Tx 에서 읽는다. 쥔 카드가 이 주체의 계정 · 기기 것이 아니면
+// (other_device) 읽지 않는다(nil) - 남의 기기 대화의 방문 · 끝 · 창을 잠금 안에서 읽어 요청자의 실패 사건에 싣지 않는다. 계측 읽기 실패는
+// unread 로 접는다(holderEndOf - 거절 409 와 why 는 그대로다).
+func (s *Service) measureTakeRefusal(ctx context.Context, t *store.Tx, holder string, f judge.TakeFacts, why string) (*takeEndMeasure, error) {
+	if !f.HolderOwned {
+		return nil, nil
+	}
+	obs, err := s.holderEndOf(ctx, t, holder)
+	if err != nil {
+		return nil, err
+	}
+	m := &takeEndMeasure{Obs: obs}
+	switch {
+	case why != judge.TakeHolderOpenElsewhere:
+	case obs.Unread:
+		m.IfEndClosed = judge.EndClosedUnknown
+	default:
+		m.IfEndClosed = judge.TakeIfEndClosed(f, obs.ElsewhereOpen, obs.ElsewhereSessionEnd)
+	}
+	return m, nil
 }
 
 // Code 는 409 의 코드다(nothing_to_take 는 따로).
@@ -231,11 +261,11 @@ func (s *Service) takeUnderLock(ctx context.Context, t *store.Tx, in TakeInput, 
 	}
 	if ok, why := judge.TakeVerdict(f); !ok {
 		// 거절 계측에 그 순간 쥔 대화의 끝 관측을 싣는다(판정은 이미 끝났다 - 끝은 판정 재료가 아니다).
-		obs, err := holderEndOf(t, holder, now)
+		m, err := s.measureTakeRefusal(ctx, t, holder, f, why)
 		if err != nil {
 			return err
 		}
-		return &TakeRefusedError{Why: why, Project: in.Project, Item: in.ItemID, end: &obs}
+		return &TakeRefusedError{Why: why, Project: in.Project, Item: in.ItemID, end: m}
 	}
 	// D. 회수 인가 - 사람 회수와 같은 함수(대체가 아니라 더한 관문이다).
 	if err := s.authorizeReclaimTx(ctx, t, req.who, holder, "claim take"); err != nil {
