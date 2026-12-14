@@ -36,9 +36,10 @@ func (f winFixture) endEvents(t *testing.T, extra string) int64 {
 	return pgCount(t, f.s, `SELECT count(*) FROM event WHERE kind = 'conversation.ended'`+extra)
 }
 
-// 끝 표지는 그 대화의 최신 방문에만 선다. 같은 (기계, 방문, 갈래)는 한 행이고(재시도가 안전하다), 종료 훅과 프로세스 사라짐은 같은 방문에 두
-// 행이다. 같은 대화가 다른 창에서 다시 열린 뒤 도착한 앞 방문의 끝은 표지가 아니라 stale 계측 사건 하나다. 방문은 닫지 않는다.
-func TestReportEndMarksOnlyTheLatestVisit(t *testing.T) {
+// 끝 표지는 증명된 그 방문에 선다. 같은 (기계, 방문, 갈래)는 한 행이고(재시도가 안전하다), 종료 훅과 프로세스 사라짐은 같은 방문에 두
+// 행이다. 같은 대화가 다른 창에서 다시 열린 뒤 도착한 앞 방문의 끝도 그 앞 방문의 표지이고 사건에 stale 이 붙는다(held 없음) - 최신 방문에는
+// 아무것도 안 붙어 표시(HolderEndSeen - 최신 방문만)는 끝을 안 본다. 방문은 닫지 않는다.
+func TestReportEndMarksTheProvenVisit(t *testing.T) {
 	f := newWinFixture(t)
 	e, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
 	credA := e.Cred
@@ -81,20 +82,45 @@ func TestReportEndMarksOnlyTheLatestVisit(t *testing.T) {
 		t.Fatalf("두 갈래 표지 %d 행", n)
 	}
 
-	// H 가 다른 창에서 다시 열린 뒤 앞 방문의 끝이 늦게 온다: 표지 0 · stale 사건 1.
-	f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winB}, winT0.Add(2*time.Hour))
+	// H 가 다른 창에서 다시 열린 뒤 앞 방문의 끝이 늦게 온다: 그 앞 방문의 표지 1 · stale 사건 1(held 없음), 최신 방문에는 표지 0.
+	eb, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winB}, winT0.Add(2*time.Hour))
 	late := r
 	late.Reason = "late"
 	pgExec(t, f.s, `DELETE FROM conversation_end`)
 	got, err = f.report(f.devA, late)
-	if err != nil || !got.Stale || got.Marked {
+	if err != nil || !got.Stale || !got.Marked {
 		t.Fatalf("늦은 앞 방문 = %+v %v", got, err)
 	}
-	if n := f.endRows(t, "m-a"); n != 0 {
-		t.Fatalf("늦은 앞 방문이 표지 %d 행을 적었다", n)
+	if n := pgCount(t, f.s, `SELECT count(*) FROM conversation_end WHERE machine_id = 'm-a' AND entered_seq = ? AND how = 'session_end'
+		AND reason = 'late'`, e.Visit); n != 1 || f.endRows(t, "m-a") != 1 {
+		t.Fatalf("늦은 앞 방문의 표지 %d 행(전부 %d)", n, f.endRows(t, "m-a"))
 	}
-	if n := f.endEvents(t, ` AND payload::jsonb->>'stale' = 'true' AND (payload::jsonb->>'visit')::bigint = `+fmt.Sprint(e.Visit)); n != 1 {
+	if n := f.endEvents(t, ` AND payload::jsonb->>'stale' = 'true' AND (payload::jsonb->>'visit')::bigint = `+fmt.Sprint(e.Visit)+`
+		AND payload::jsonb->>'held' IS NULL AND payload::jsonb->>'window' = '`+winA+`' AND payload::jsonb->>'cc' = 'cc-h'`); n != 1 {
 		t.Fatalf("stale 사건 %d", n)
+	}
+	if got, err := f.report(f.devA, late); err != nil || !got.Duplicate || !got.Stale || got.Marked {
+		t.Fatalf("늦은 앞 방문 되풀이 = %+v %v", got, err)
+	}
+	if n := f.endEvents(t, ` AND payload::jsonb->>'stale' = 'true'`); n != 1 {
+		t.Fatalf("되풀이 뒤 stale 사건 %d", n)
+	}
+	if after := f.visits(t, "m-a"); len(after) != len(before)+1 {
+		t.Fatalf("늦은 끝이 방문을 바꿨다: %v → %v", before, after)
+	}
+	var seen HolderEndSeen
+	if err := f.s.Tx(f.devA, func(tx *Tx) (err error) {
+		var id string
+		if err := tx.tx.QueryRowContext(tx.ctx, `SELECT id FROM session WHERE machine_id = 'm-a' AND cc_session_id = 'cc-h'`).Scan(&id); err != nil {
+			return err
+		}
+		seen, err = tx.HolderEndSeen(id, func(judge.OwnerCard) bool { return true })
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if seen.Latest == nil || seen.Latest.Seq != eb.Visit || len(seen.Marks) != 0 || seen.View().How != judge.EndNone {
+		t.Fatalf("최신 방문의 끝 관측 = %+v", seen)
 	}
 }
 
@@ -235,8 +261,9 @@ func TestHolderEndFacts(t *testing.T) {
 	}
 }
 
-// 표지 없는 끝 계측 사건(stale · no_visit)은 같은 열쇠(갈래 · 방문 · 창 · 대화)면 한 줄이다(응답을 잃은 재시도 · 훅 재실행). 열쇠가 다르면 따로
-// 센다. 기기 하나가 한 시간 안에 상한(judge.EndMeasureCap)을 넘기면 넘침 표지 한 줄 뒤 버린다 - 다른 기기는 따로 센다.
+// 표지 없는 끝 계측 사건(no_visit)은 같은 열쇠(갈래 · 방문 · 창 · 대화)면 한 줄이다(응답을 잃은 재시도 · 훅 재실행). 열쇠가 다르면 따로
+// 센다. 기기 하나가 한 시간 안에 상한(judge.EndMeasureCap)을 넘기면 넘침 표지 한 줄 뒤 버린다 - 다른 기기는 따로 센다. 표지가 있는 stale 사건은
+// 표지의 열쇠가 되풀이를 거르고 상한에 들지 않는다.
 func TestEndMeasureEventsAreDedupedAndCapped(t *testing.T) {
 	f := newWinFixture(t)
 	e, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
@@ -252,7 +279,7 @@ func TestEndMeasureEventsAreDedupedAndCapped(t *testing.T) {
 	if n := f.endEvents(t, ` AND payload::jsonb->>'no_visit' = 'true' AND payload::jsonb->>'cc' = 'cc-h' AND payload::jsonb->>'window' = '`+winA+`'`); n != 1 {
 		t.Fatalf("같은 열쇠의 no_visit %d 줄", n)
 	}
-	// 늦은 앞 방문(stale)도 같은 열쇠면 한 줄이다.
+	// 늦은 앞 방문(stale)은 표지의 열쇠로 한 줄이다.
 	f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winB}, winT0.Add(time.Hour))
 	late := EndReport{CC: "cc-h", Window: w, Visit: e.Visit, How: judge.EndSessionEnd}
 	for range 2 {
@@ -270,11 +297,11 @@ func TestEndMeasureEventsAreDedupedAndCapped(t *testing.T) {
 	if n := f.endEvents(t, ` AND payload::jsonb->>'stale' = 'true'`); n != 2 {
 		t.Fatalf("다른 갈래의 stale 이 접혔다(%d 줄)", n)
 	}
-	// 상한: 지금 3 줄(no_visit 1 · stale 2). 상한까지 채우고, 넘친 첫 보고는 넘침 표지, 그 뒤는 버린다.
-	for i := 3; i < judge.EndMeasureCap; i++ {
+	// 상한: 지금 no_visit 1 줄(stale 2 줄은 상한 밖). 상한까지 채우고, 넘친 첫 보고는 넘침 표지, 그 뒤는 버린다.
+	for i := 1; i < judge.EndMeasureCap; i++ {
 		noVisit(fmt.Sprintf("cc-fill-%d", i))
 	}
-	if n := f.endEvents(t, ` AND payload::jsonb->>'machine' = 'm-a' AND payload::jsonb->>'over_cap' IS NULL`); n != judge.EndMeasureCap {
+	if n := f.endEvents(t, ` AND payload::jsonb->>'machine' = 'm-a' AND payload::jsonb->>'no_visit' = 'true'`); n != judge.EndMeasureCap {
 		t.Fatalf("상한까지 %d 줄", n)
 	}
 	noVisit("cc-over-1")
@@ -282,8 +309,14 @@ func TestEndMeasureEventsAreDedupedAndCapped(t *testing.T) {
 	if n := f.endEvents(t, ` AND payload::jsonb->>'over_cap' = 'true' AND payload::jsonb->>'machine' = 'm-a'`); n != 1 {
 		t.Fatalf("넘침 표지 %d 줄", n)
 	}
-	if n := f.endEvents(t, ` AND payload::jsonb->>'machine' = 'm-a'`); n != judge.EndMeasureCap+1 {
+	if n := f.endEvents(t, ` AND payload::jsonb->>'machine' = 'm-a' AND payload::jsonb->>'stale' IS NULL`); n != judge.EndMeasureCap+1 {
 		t.Fatalf("넘친 뒤 사건 %d 줄", n)
+	}
+	// 상한에 닿은 뒤에도 늦은 앞 방문의 끝은 표지 · 사건으로 선다(표지가 거르므로 상한이 막을 까닭이 없다).
+	late.Visit, late.How = e.Visit, judge.EndSessionEnd
+	pgExec(t, f.s, `DELETE FROM conversation_end`)
+	if got, err := f.report(f.devA, late); err != nil || !got.Marked || !got.Stale {
+		t.Fatalf("상한 뒤 늦은 앞 방문 = %+v %v", got, err)
 	}
 	// 다른 기기는 제 몫을 따로 센다.
 	eb, _ := f.launch(t, f.devB, "m-b", "cc-b", LaunchWindow{Window: winC}, winT0)

@@ -114,16 +114,14 @@ func ConversationClaimsLine(cs []store.ConversationClaim) string {
 // PredecessorClaimsMax 는 /clear 뒤 배너가 갈래(넘겨받을 수 있음 · 없음)마다 싣는 선점 줄의 상한이다. 넘으면 「외 n건」 한 줄로 보드에 넘긴다.
 const PredecessorClaimsMax = 8
 
-// PredecessorClaimsBannerGuidance 는 /clear 뒤 배너의 「넘겨받을 수 없는 것」 줄의 처방이다. 묻지 않은 배너는 회수 명령을 싣지 않는다
-// (2026-12-14 조정 결정) - 그 거절의 흔한 사유(다른 창에 아직 열림)는 그 창이 살아 일하는 중일 수 있고, 배너는 그 창에서 /clear 할 때마다
-// 새 대화의 문맥에 자동으로 들어간다. 회수 길은 넘겨받기를 시도했을 때의 거절 답(409 의 처방)과 보드에 있다.
-const PredecessorClaimsBannerGuidance = "그 창에서 이어 하거나 그 대화에 묻는다"
-
 // PredecessorClaimsLines 는 /clear 뒤 SessionStart 배너의 「이 창의 앞 대화가 쥔 선점」 줄들이다(service.SessionResult.PredecessorClaims). 세
 // 갈래다: 서버의 넘겨받기 판정(judge.TakeVerdict)과 범위 관문이 이 카드로 선 것은 칠 명령(judge.TakeCommand - 대상 프로젝트를 늘 싣는다),
 // 판정은 서는데 그 프로젝트가 이 카드의 범위 밖인 것(judge.TakeOutOfScope)은 「그 프로젝트 디렉토리에서」 칠 명령, 거절될 것은 넘겨받기 대신
-// 그 사유(judge.TakeRefusal 의 사유)와 PredecessorClaimsBannerGuidance 다 - 회수 명령은 싣지 않는다. 칸이 없으면(옛 서버 · 새 방문이 아닌
-// 띄움 · 못 읽음 - 그때는 Failures 의 predecessor-claims 를 훅이 「못 읽었다」 한 줄로 낸다) 빈 글이다. 순수 함수다.
+// 넘겨받기 거절과 같은 글(judge.TakeRefusalOf)의 사유와 회수 앞 처방(Lead - holder_signaled 의 /mcp 재연결 등 그 사유에만 맞는 길)이다.
+// 회수 명령(Reclaim)은 싣지 않는다(2026-12-14 조정 결정) - 그 거절의 흔한 사유(다른 창에 아직 열림)는 그 창이 살아 일하는 중일 수 있고,
+// 배너는 그 창에서 /clear 할 때마다 새 대화의 문맥에 자동으로 들어간다. 회수 길은 넘겨받기를 시도했을 때의 거절 답(409 의 처방 - 같은 글의
+// Guidance)과 보드에 있다. 칸이 없으면(옛 서버 · 새 방문이 아닌 띄움 · 못 읽음 - 그때는 Failures 의 predecessor-claims 를 훅이 「못
+// 읽었다」 한 줄로 낸다) 빈 글이다. 순수 함수다.
 //
 // ★ 넘겨받지 않으면 그대로 둔다 - 배너는 알리기만 한다(쓰기 0). 넘겨받기는 사람이 아니라 이 대화가 명시적으로 친다.
 func PredecessorClaimsLines(cs []service.PredecessorClaim) string {
@@ -136,8 +134,7 @@ func PredecessorClaimsLines(cs []service.PredecessorClaim) string {
 		case judge.TakeOutOfScope:
 			away = append(away, head+"`"+judge.TakeCommand(c.Project, c.Item)+"`")
 		default:
-			reason, _ := judge.TakeRefusal(c.Refused, c.Project, c.Item)
-			refused = append(refused, head+reason+" - "+PredecessorClaimsBannerGuidance)
+			refused = append(refused, head+predecessorRefusedLine(judge.TakeRefusalOf(c.Refused, c.Project, c.Item)))
 		}
 	}
 	var b []string
@@ -154,6 +151,15 @@ func PredecessorClaimsLines(cs []service.PredecessorClaim) string {
 		b = append(b, capLines(refused)...)
 	}
 	return strings.Join(b, "\n")
+}
+
+// predecessorRefusedLine 은 /clear 뒤 배너의 「넘겨받을 수 없는 것」 한 줄의 꼬리다: 거절 사유와, 회수 앞 처방이 있으면 「 - 」 뒤에 그
+// 처방(회수 명령 없이). 순수 함수다.
+func predecessorRefusedLine(r judge.TakeRefusalText) string {
+	if r.Lead == "" {
+		return r.Reason
+	}
+	return r.Reason + " - " + r.Lead
 }
 
 // capLines 는 줄 목록을 PredecessorClaimsMax 줄로 자르고 남은 수를 한 줄로 단다. 순수 함수다.

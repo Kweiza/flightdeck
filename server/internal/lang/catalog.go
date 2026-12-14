@@ -90,7 +90,6 @@ var catalog = [][2]string{
 		"{1} claim(s) held by this window's earlier conversation are outside this card's project scope - to continue one, take it over from that project's directory:"},
 	{"이 창의 앞 대화(/clear · 재개 전)가 쥔 선점 가운데 넘겨받을 수 없는 것 {n}건:",
 		"{1} claim(s) held by this window's earlier conversation cannot be taken over:"},
-	{" - 그 창에서 이어 하거나 그 대화에 묻는다", " - continue in that window or ask that conversation"},
 	{"이 창의 앞 대화가 쥔 선점: 못 읽었다 — 서버가 이 창의 앞 대화 선점을 못 읽었다(없다는 뜻이 아니다 - `fd board` 에서 본다)",
 		"Earlier conversation's claims in this window: unread - the server could not read them (this does not mean none - see `fd board`)"},
 	{"  외 {n}건 - 보드(`fd board`)에서 본다", "  {1} more - see the board (`fd board`)"},

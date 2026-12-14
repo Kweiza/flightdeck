@@ -282,6 +282,16 @@ func TestClearBannerMeasuresTheScopeGate(t *testing.T) {
 	if _, err := f.take(f.devA, r2.Session.ID, "cc-r2", "t", f.win); err != nil {
 		t.Fatalf("범위 안 넘겨받기 = %v", err)
 	}
+	// 배너가 말한 대로 그 프로젝트 디렉토리에서 친다: 같은 대화가 q 에서 연 카드(띄움이 아닌 열기 - 방문은 그대로)로 친 넘겨받기는 선다.
+	rq, err := f.s.OpenSession(f.devA, OpenSessionInput{Project: "q", ProjectPath: qrepo, MachineID: "claimed", Hostname: "h", Worktree: qrepo,
+		CCSessionID: "cc-r2", Harness: model.HarnessClaude})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.s.Take(f.devA, TakeInput{Project: "q", SessionID: rq.Session.ID, SessionCC: "cc-r2", ItemID: "o", Window: f.win,
+		Visit: f.visitNow(f.win.Window)}); err != nil || res.TakenFrom.Card != hq.Session.ID || holderOf() != rq.Session.ID {
+		t.Fatalf("그 프로젝트 디렉토리에서 친 넘겨받기 = %v · 쥔 카드 %s", err, holderOf())
+	}
 }
 
 // 증명된 다른 창에 쥔 대화가 아직 열려 있으면(W1 에서 H 가 쥠 → H 를 W2 에서 재개 → W2 /clear) 배너는 넘겨받기 대신 holder_open_elsewhere

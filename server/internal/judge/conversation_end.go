@@ -83,9 +83,11 @@ func WindowSuccessor(f *TakeFacts) string {
 	return SuccessorNo
 }
 
-// 표지 없는 끝 계측 사건(conversation.ended 의 stale · no_visit)의 상한이다. 증명된 창이면 기기 하나가 이 사건을 끝없이 쓸 수 있어(자기 기기
-// 자원이지만 전역 쓰기 잠금 안의 쓰기다) EndMeasureWindow 안에 기기마다 EndMeasureCap 줄까지만 받는다. 넘친 첫 보고는 넘침 표지(over_cap)
-// 한 줄을 남기고 그 뒤는 버린다(버린 수를 세지는 않는다 - 넘침이 있었다는 것만 계측한다).
+// 표지 없는 끝 계측 사건(conversation.ended 의 no_visit - 방문 번호가 없어 표지의 기본 열쇠가 되풀이를 거르지 못한다)의 상한이다. 증명된
+// 창이면 기기 하나가 이 사건을 끝없이 쓸 수 있어(자기 기기 자원이지만 전역 쓰기 잠금 안의 쓰기다) 미끄러지는 EndMeasureWindow 안에 기기마다
+// EndMeasureCap 줄까지 받고, 상한에 닿은 보고는 넘침 표지(over_cap) 한 줄로 바꿔 적고, 그 너머는 버린다. 넘침 표지도 상한에 든다 - 창이
+// 미끄러져 오래된 줄이 빠질 때마다 줄 수가 상한으로 돌아가므로, 넘침이 이어지는 동안 새로 적히는 줄은 넘침 표지뿐이다(창 안 줄 수는
+// EndMeasureCap+1 을 넘지 않는다). 버린 수를 세지는 않는다 - 넘침이 있었다는 것만 계측한다.
 const (
 	EndMeasureCap    = 60
 	EndMeasureWindow = time.Hour
@@ -101,7 +103,7 @@ type EndMeasureKey struct {
 }
 
 // EndMeasureAdmit 은 기기 하나가 EndMeasureWindow 안에 남긴 표지 없는 끝 계측 사건 prior(넘침 표지 포함) 뒤에 key 를 어떻게 적나다: 같은 열쇠가
-// 이미 있으면 안 적고(write 거짓 - 재시도는 한 줄), prior 가 상한 아래면 그대로 적고, 상한에 막 닿았으면 넘침 표지 한 줄을(overCap), 그
+// 이미 있으면 안 적고(write 거짓 - 재시도는 한 줄), prior 가 상한 아래면 그대로 적고, 상한에 닿아 있으면 넘침 표지 한 줄을(overCap), 그
 // 너머면 안 적는다. 순수 함수다.
 func EndMeasureAdmit(prior []EndMeasureKey, key EndMeasureKey) (write, overCap bool) {
 	for _, p := range prior {
@@ -129,8 +131,12 @@ const (
 // TakeIfEndClosed 는 holder_open_elsewhere 로 거절된 넘겨받기 재료 f 에서, 다른 곳에 열린 방문(elsewhereOpen 개) 가운데 종료 훅의 끝 표지가 있는
 // 것(elsewhereSessionEnd 개)을 닫힌 것으로 쳤다면 같은 판정(TakeVerdict)이 섰을까다 - D2 가 버린 「session_end 가 방문을 닫는다」의 몫을 잰다.
 // 다른 곳 방문을 닫아도 뒤 줄(holder_current · holder_signaled)이 거절할 수 있으므로 판정 전체를 다시 돌린다. 판정 재료 자체는 바꾸지 않는다
-// (f 는 값 복사다). 순수 함수다.
+// (f 는 값 복사다). 재료가 거절과 어긋나면(판정은 다른 곳에 열렸다는데 센 열린 방문이 없거나, 표지 있는 수가 열린 수를 넘음) 모름이다 -
+// 어긋난 재료로 판정을 다시 돌려 yes 로 접지 않는다. 순수 함수다.
 func TakeIfEndClosed(f TakeFacts, elsewhereOpen, elsewhereSessionEnd int) string {
+	if !f.HolderOpenElsewhere || elsewhereOpen <= 0 || elsewhereSessionEnd < 0 || elsewhereSessionEnd > elsewhereOpen {
+		return EndClosedUnknown
+	}
 	f.HolderOpenElsewhere = elsewhereOpen > elsewhereSessionEnd
 	if ok, _ := TakeVerdict(f); ok {
 		return EndClosedYes

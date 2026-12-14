@@ -93,14 +93,19 @@ func TestTakeIfEndClosed(t *testing.T) {
 		{"표지 없음", func(*TakeFacts) {}, 1, 0, EndClosedNo},
 		{"C5 쥔 대화가 R 보다 늦게 떠남", func(f *TakeFacts) { f.HolderLatest.LeftSeq = 11 }, 1, 1, EndClosedNo},
 		{"C6 떠난 뒤 신호", func(f *TakeFacts) { f.HolderLatest.LastSignalSeq = 10 }, 1, 1, EndClosedNo},
+		// 어긋난 재료는 모름이다(yes 로 새지 않는다).
+		{"거절은 다른 곳 열림인데 센 열린 방문 0", func(*TakeFacts) {}, 0, 0, EndClosedUnknown},
+		{"표지 수가 열린 수보다 많다", func(*TakeFacts) {}, 1, 2, EndClosedUnknown},
+		{"재료에 다른 곳 열림이 없다", func(f *TakeFacts) { f.HolderOpenElsewhere = false }, 1, 1, EndClosedUnknown},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := base()
 			c.edit(&f)
+			was := f.HolderOpenElsewhere
 			if got := TakeIfEndClosed(f, c.open, c.sessEnd); got != c.want {
 				t.Fatalf("= %s, want %s", got, c.want)
 			}
-			if !f.HolderOpenElsewhere {
+			if f.HolderOpenElsewhere != was {
 				t.Fatal("반사실이 판정 재료를 바꿨다")
 			}
 		})

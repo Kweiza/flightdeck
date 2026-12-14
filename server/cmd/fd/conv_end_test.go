@@ -116,7 +116,7 @@ func TestSessionEndOnAnOldServerIsQuietAndNeverQueued(t *testing.T) {
 		var buf bytes.Buffer
 		cwd, _ := os.Getwd()
 		a := newApp(envOf(e), slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})), cwd, nil)
-		sent := a.reportConversationEnd(context.Background(), k, "cc-first", judge.EndSessionEnd, "exit")
+		sent := a.reportConversationEnd(context.Background(), k, "cc-first", judge.EndSessionEnd, "exit", convEndBudget)
 		if n, err := a.cli.Outbox.List(); err != nil || len(n) != 0 {
 			t.Fatalf("아웃박스 %d 줄(%v)", len(n), err)
 		}
@@ -181,7 +181,7 @@ func TestSessionEndWithoutProofSendsNothing(t *testing.T) {
 	e["FD_URL"] = srv.URL
 	cwd, _ := os.Getwd()
 	send := func(e map[string]string) bool {
-		return newApp(envOf(e), quietLogger(), cwd, nil).reportConversationEnd(context.Background(), k, "cc-first", judge.EndSessionEnd, "")
+		return newApp(envOf(e), quietLogger(), cwd, nil).reportConversationEnd(context.Background(), k, "cc-first", judge.EndSessionEnd, "", convEndBudget)
 	}
 	shared := as(e, "cc-first", "")
 	shared["FD_TOKEN"] = "shared-token-not-a-device-token"
@@ -190,6 +190,10 @@ func TestSessionEndWithoutProofSendsNothing(t *testing.T) {
 	}
 	if !send(e) || hits.Load() != 1 {
 		t.Fatalf("기기 토큰 · 증표가 있는 창이 안 보냈다(%d)", hits.Load())
+	}
+	// 훅의 남은 기한이 없으면 보내지 않는다(훅 기한을 넘겨 잘리는 대신).
+	if newApp(envOf(e), quietLogger(), cwd, nil).reportConversationEnd(context.Background(), k, "cc-first", judge.EndSessionEnd, "", 0) || hits.Load() != 1 {
+		t.Fatalf("남은 기한 0 에 보냈다(%d)", hits.Load())
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
@@ -274,5 +278,39 @@ func TestSessionEndClosesTheCardBeforeAStuckEndReport(t *testing.T) {
 	var state string
 	if err := h.st.DB().QueryRow(`SELECT state FROM session WHERE cc_session_id = 'cc-first'`).Scan(&state); err != nil || state != "done" {
 		t.Fatalf("떠난 빈 카드 = %q %v", state, err)
+	}
+}
+
+// 끝 보고의 기한은 1.5초와 SessionEnd 훅의 남은 몫(기한 - 끝 몫 - 지난 시간) 가운데 짧은 것이다. 남은 몫이 없으면 0(보내지 않는다).
+func TestConvEndBudgetFollowsTheHookDeadline(t *testing.T) {
+	room := sessionEndHookTimeout - sessionEndTail
+	for _, tc := range []struct {
+		elapsed, want time.Duration
+	}{
+		{0, convEndBudget},
+		{room - convEndBudget, convEndBudget},
+		{room - 300*time.Millisecond, 300 * time.Millisecond},
+		{room, 0},
+		{sessionEndHookTimeout, 0},
+	} {
+		if got := convEndBudgetAt(tc.elapsed); got != tc.want {
+			t.Errorf("convEndBudgetAt(%v) = %v, want %v", tc.elapsed, got, tc.want)
+		}
+	}
+}
+
+// 기한 상수는 hooks.json 의 SessionEnd 훅 기한과 같다.
+func TestSessionEndHookTimeoutMatchesHooksJSON(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(pluginRoot(t), "hooks", "hooks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hf hooksFile
+	if err := json.Unmarshal(raw, &hf); err != nil {
+		t.Fatal(err)
+	}
+	groups := hf.Hooks["SessionEnd"]
+	if len(groups) != 1 || len(groups[0].Hooks) != 1 || time.Duration(groups[0].Hooks[0].Timeout)*time.Second != sessionEndHookTimeout {
+		t.Fatalf("SessionEnd 훅 기한이 %v 와 다르다: %+v", sessionEndHookTimeout, groups)
 	}
 }

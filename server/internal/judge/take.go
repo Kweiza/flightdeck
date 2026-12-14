@@ -220,50 +220,78 @@ func ReclaimLine(project, item string) string {
 	return "사람 회수(" + ReclaimOnlyWhenGone + "): `" + ReclaimCommand(project, item) + "`."
 }
 
-// TakeRefusal 은 넘겨받기 거절 사유 why 의 한 줄(무엇이 막았나)과 처방이다. 칠 명령은 project · item 으로 짓는다(사람 회수는
-// holder_open_elsewhere 줄에 바로 싣는다 - 흔한 길 「터미널을 닫고 새 창에서 재개 → /clear」의 처방이 곧 사람 회수다). 순수 함수다.
-func TakeRefusal(why, project, item string) (reason, guidance string) {
+// TakeRefusalText 는 넘겨받기 거절 하나의 글이다. Reason 은 무엇이 막았나(한 줄), Lead 는 사람 회수 앞의 처방(그 사유에만 맞는 길 - 비면
+// 없음), Reclaim 은 사람 회수 한 줄(ReclaimLine - 비면 회수가 처방이 아니다)이다. 넘겨받기 거절(409)은 Guidance(둘 다)를, 묻지 않은 /clear 뒤
+// 배너는 Lead 만 쓴다(회수 명령을 싣지 않는다) - 두 자리가 같은 글에서 나온다.
+type TakeRefusalText struct {
+	Reason, Lead, Reclaim string
+}
+
+// Guidance 는 거절의 처방 전체다: Lead 와 Reclaim 을 「아니면」으로 잇는다(하나만 있으면 그것). 순수 함수다.
+func (r TakeRefusalText) Guidance() string {
+	switch {
+	case r.Lead == "":
+		return r.Reclaim
+	case r.Reclaim == "":
+		return r.Lead
+	}
+	return r.Lead + ". 아니면 " + r.Reclaim
+}
+
+// TakeRefusalOf 는 넘겨받기 거절 사유 why 의 글이다. 칠 명령은 project · item 으로 짓는다(사람 회수는 holder_open_elsewhere 줄에도 싣는다 - 흔한
+// 길 「터미널을 닫고 새 창에서 재개 → /clear」의 처방이 곧 사람 회수다). 순수 함수다.
+func TakeRefusalOf(why, project, item string) TakeRefusalText {
 	reclaim := ReclaimLine(project, item)
 	switch why {
 	case TakeNothing:
-		reason = "넘겨받을 선점이 없다 - 그 항목은 지금 아무도 쥐지 않았다"
-		guidance = "그냥 집어라: "
+		lead := "그냥 집어라: "
 		if cmd, ok := PickCommand(model.ItemRef{Project: project, Item: item}); ok {
-			guidance += "`" + cmd + "`."
+			lead += "`" + cmd + "`."
 		} else {
-			guidance += "`fd pick <항목>`."
+			lead += "`fd pick <항목>`."
 		}
-		return reason, guidance
+		return TakeRefusalText{Reason: "넘겨받을 선점이 없다 - 그 항목은 지금 아무도 쥐지 않았다", Lead: lead}
 	case TakeOtherWindow:
-		return "그 선점은 이 창의 앞 대화가 아니다(다른 창에서 연 대화이거나 다른 창에서 다시 열렸다)", "그 대화에 묻거나 " + reclaim
+		return TakeRefusalText{Reason: "그 선점은 이 창의 앞 대화가 아니다(다른 창에서 연 대화이거나 다른 창에서 다시 열렸다)",
+			Lead: "그 대화에 묻는다", Reclaim: reclaim}
 	case TakeHolderCurrent, TakeHolderRelaunched:
-		return "그 대화가 이 창의 지금 방문보다 뒤에 다시 열렸다 - 넘겨받지 않는다", "그 대화에 묻거나 " + reclaim
+		return TakeRefusalText{Reason: "그 대화가 이 창의 지금 방문보다 뒤에 다시 열렸다 - 넘겨받지 않는다", Lead: "그 대화에 묻는다", Reclaim: reclaim}
 	case TakeHolderSignaled:
-		return "그 대화가 이 창을 떠난 뒤 신호나 대화를 밝힌 쓰기를 냈다(다른 곳에서 살아 있거나, 이 창의 fd MCP 가 대화를 못 따라가는 옛 판이라 " +
-				"옛 대화로 기록했거나, FD_SESSION 이 그 카드를 가리킨 셸이 그 카드로 썼다)",
-			"살아 있으면 그 대화에 묻는다. 옛 MCP 라면 /mcp 로 다시 연결하고, FD_SESSION 셸이라면 그 셸을 닫은 뒤 이 창에서 /clear 로 새 대화를 " +
-				"열면 그 대화는 적격이다(옛 신호 · 쓰기가 새 방문보다 앞선다). 아니면 " + reclaim
+		return TakeRefusalText{Reason: "그 대화가 이 창을 떠난 뒤 신호나 대화를 밝힌 쓰기를 냈다(다른 곳에서 살아 있거나, 이 창의 fd MCP 가 대화를 " +
+			"못 따라가는 옛 판이라 옛 대화로 기록했거나, FD_SESSION 이 그 카드를 가리킨 셸이 그 카드로 썼다)",
+			Lead: "살아 있으면 그 대화에 묻는다. 옛 MCP 라면 /mcp 로 다시 연결하고, FD_SESSION 셸이라면 그 셸을 닫은 뒤 이 창에서 /clear 로 새 " +
+				"대화를 열면 그 대화는 적격이다(옛 신호 · 쓰기가 새 방문보다 앞선다)",
+			Reclaim: reclaim}
 	case TakeStaleVisit:
-		return "이 요청은 이 대화가 이 창을 떠났다 돌아오기 전의 방문에서 만든 늦은 요청이다 - 지금 방문의 자격으로 받지 않는다",
-			"지금 대화에서 다시 불러라(그 대화가 이 창의 지금 대화면 새 요청은 지금 방문 번호를 싣는다). 다시 불러도 거듭 나면 이 창의 증표 " +
-				"파일이 지금 방문을 못 받았다(이 대화의 띄움 응답을 놓쳤다) - 이 대화를 다시 띄워(같은 대화로 재개) 지금 방문을 받은 뒤 부르거나 " + reclaim
+		return TakeRefusalText{Reason: "이 요청은 이 대화가 이 창을 떠났다 돌아오기 전의 방문에서 만든 늦은 요청이다 - 지금 방문의 자격으로 받지 않는다",
+			Lead: "지금 대화에서 다시 불러라(그 대화가 이 창의 지금 대화면 새 요청은 지금 방문 번호를 싣는다). 다시 불러도 거듭 나면 이 창의 증표 " +
+				"파일이 지금 방문을 못 받았다(이 대화의 띄움 응답을 놓쳤다) - 이 대화를 다시 띄워(같은 대화로 재개) 지금 방문을 받은 뒤 부른다",
+			Reclaim: reclaim}
 	case TakeNoWindow, TakeWindowUnproven, TakeNotCurrent:
-		return "이 창을 증명하지 못했다(옛 fd 로 띄운 창 · 증표 파일 없음 · 이 창이 폐기됨 · 이 대화가 다른 곳에서 다시 열림)", reclaim
+		return TakeRefusalText{Reason: "이 창을 증명하지 못했다(옛 fd 로 띄운 창 · 증표 파일 없음 · 이 창이 폐기됨 · 이 대화가 다른 곳에서 다시 열림)",
+			Reclaim: reclaim}
 	case TakeHolderOpenElsewhere:
-		return "그 대화가 다른 창(또는 창을 증명 못 한 띄움)에서 아직 지금 대화로 열려 있다 - 그 창이 끝났어도 다음 대화를 받기 전까지는 원장이 모른다",
-			"그 창에서 /clear 하거나 그 대화에 묻거나 " + reclaim
+		return TakeRefusalText{Reason: "그 대화가 다른 창(또는 창을 증명 못 한 띄움)에서 아직 지금 대화로 열려 있다 - 그 창이 끝났어도 다음 대화를 받기 " +
+			"전까지는 원장이 모른다", Lead: "그 창에서 /clear 하거나 그 대화에 묻는다", Reclaim: reclaim}
 	case TakeHolderUnseen:
-		return "그 대화의 창 기록이 없다(옛 fd 로 연 대화 · 서버 판 내림 왕복 · 오래돼 지워짐)", reclaim
+		return TakeRefusalText{Reason: "그 대화의 창 기록이 없다(옛 fd 로 연 대화 · 서버 판 내림 왕복 · 오래돼 지워짐)", Reclaim: reclaim}
 	case TakeUndisclosed:
-		return "요청이 대화(session_cc)를 밝히지 않았다 - 넘겨받기는 대화를 밝힌 요청만 받는다", "대화를 밝히는 클라이언트(fd · 플러그인을 올린 것)로 다시 불러라."
+		return TakeRefusalText{Reason: "요청이 대화(session_cc)를 밝히지 않았다 - 넘겨받기는 대화를 밝힌 요청만 받는다",
+			Lead: "대화를 밝히는 클라이언트(fd · 플러그인을 올린 것)로 다시 불러라."}
 	case TakePast:
-		return SameCardNotOwner, SameCardNotOwnerGuidance
+		return TakeRefusalText{Reason: SameCardNotOwner, Lead: SameCardNotOwnerGuidance}
 	case TakeNotDevice:
-		return "넘겨받기는 계정에 묶인 기기 토큰으로만 한다", "fd login 으로 기기 토큰을 받은 기기에서 다시 불러라."
+		return TakeRefusalText{Reason: "넘겨받기는 계정에 묶인 기기 토큰으로만 한다", Lead: "fd login 으로 기기 토큰을 받은 기기에서 다시 불러라."}
 	case TakeOtherDevice:
-		return "쥔 선점이 이 토큰의 계정 · 기기 것이 아니다 - 넘겨받기는 한 계정의 한 기기 안에서만 선다", SessionNotYoursGuidance
+		return TakeRefusalText{Reason: "쥔 선점이 이 토큰의 계정 · 기기 것이 아니다 - 넘겨받기는 한 계정의 한 기기 안에서만 선다", Lead: SessionNotYoursGuidance}
 	}
-	return "넘겨받기 거절(" + why + ")", reclaim
+	return TakeRefusalText{Reason: "넘겨받기 거절(" + why + ")", Reclaim: reclaim}
+}
+
+// TakeRefusal 은 넘겨받기 거절 사유 why 의 한 줄(무엇이 막았나)과 처방 전체다(TakeRefusalOf 의 Reason · Guidance). 순수 함수다.
+func TakeRefusal(why, project, item string) (reason, guidance string) {
+	r := TakeRefusalOf(why, project, item)
+	return r.Reason, r.Guidance()
 }
 
 // TakeNoProof 는 이 창의 증명(증표 · 그 대화의 방문)이 없어 보내지 않은 넘겨받기의 거절 사유와 처방이다(CLI · MCP 가 같은 글). why 는

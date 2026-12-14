@@ -42,7 +42,13 @@ const (
 // hookBudgetAt 은 SessionStart 훅이 elapsed 만큼 돈 뒤 상한 limit 인 하위 일의 기한이다: limit 와 훅의 남은 몫(기한 - 끝 몫 - 지난 시간)
 // 가운데 짧은 것, 남은 몫이 없으면 0(하지 않는다). 순수 함수다.
 func hookBudgetAt(limit, elapsed time.Duration) time.Duration {
-	return max(0, min(limit, sessionStartHookTimeout-sessionStartTail-elapsed))
+	return budgetLeft(limit, sessionStartHookTimeout-sessionStartTail, elapsed)
+}
+
+// budgetLeft 는 쓸 수 있는 몫 room 가운데 elapsed 를 쓴 뒤 상한 limit 인 하위 일의 기한이다: limit 와 남은 몫 가운데 짧은 것, 남은 몫이 없으면
+// 0(하지 않는다). 훅마다의 기한 함수(hookBudgetAt · convEndBudgetAt)가 이것 하나를 쓴다. 순수 함수다.
+func budgetLeft(limit, room, elapsed time.Duration) time.Duration {
+	return max(0, min(limit, room-elapsed))
 }
 
 // pastAsksBudgetAt 은 훅이 elapsed 만큼 돈 뒤의 역조회 기한이다(hookBudgetAt - 상한 pastAsksBudget).

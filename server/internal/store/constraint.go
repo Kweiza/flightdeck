@@ -243,6 +243,19 @@ func driverCodeOf(err error) driverCode {
 	return driverCode{}
 }
 
+// ReadFaultClass 는 곁 읽기(계측) 실패 err 의 짧은 분류다 - 원장 사건에 원인을 남기되 드라이버 본문(접속 문자열 조각이 들 수 있다 -
+// pgFault 의 ★)은 싣지 않는다: 서버가 돌려준 SQLSTATE 면 그 다섯 글자, 버려진 트랜잭션의 커밋이면 25P02, store 경계에서 옮긴 접속 · 네트워크
+// 오류면 "conn", 그 밖(값 해석 · 결과 읽기 · 우리 쪽 결함)이면 "other". 순수 함수다.
+func ReadFaultClass(err error) string {
+	if c := driverCodeOf(err); c.state != "" {
+		return c.state
+	}
+	if ce := (*connError)(nil); errors.As(err, &ce) {
+		return "conn"
+	}
+	return "other"
+}
+
 // JudgeError 는 오류 하나를 판정한다. 드라이버 오류가 없으면 「제약 위반이 아니다」다.
 func JudgeError(err error) ConstraintVerdict { return driverCodeOf(err).judge() }
 

@@ -33,8 +33,8 @@ type EndReport struct {
 }
 
 // EndResult 는 끝 보고를 적은 결과다. Marked 는 끝 표지를 새로 적었다, Duplicate 는 같은 (기계, 방문, 갈래) 표지가 이미 있었다, Stale 은 그
-// 방문이 그 대화의 최신 방문이 아니라(같은 대화가 다시 열린 뒤 도착한 앞 방문의 보고) 표지 없이 계측만 남겼다, NoVisit 은 방문 번호 없이 와
-// 계측만 남겼다.
+// 방문이 그 대화의 최신 방문이 아니다(같은 대화가 다시 열린 뒤 도착한 앞 방문의 보고 - 표지는 그 앞 방문에 붙고 사건에 stale 이 붙는다.
+// Marked · Duplicate 와 함께 온다), NoVisit 은 방문 번호 없이 와 계측만 남겼다.
 type EndResult struct {
 	Marked, Duplicate, Stale, NoVisit bool
 }
@@ -51,16 +51,18 @@ const (
 		WHERE s.machine_id = ? AND s.cc_session_id = ?`
 	// elsewhereEndedQuery 는 대화의 최신 방문(순번 ?) 말고 열린 방문의 수와, 그 가운데 종료 훅의 끝 표지(session_end)가 있는 수다(넘겨받기
 	// holder_open_elsewhere 거절의 반사실 계측 judge.TakeIfEndClosed - D2 가 버린 「session_end 가 방문을 닫는다」의 몫. process_gone 은 세지
-	// 않는다 - 그 정책과 섞이지 않게).
+	// 않는다 - 그 정책과 섞이지 않게). 최신 방문이 아닌 방문의 표지는 그 방문이 최신일 때 온 보고이거나 최신이 아니게 된 뒤 늦게 온 보고
+	// (ReportEnd 의 stale)다 - 뒤의 것까지 세야 「다른 창에서 재개한 뒤 앞 창을 닫음」 길의 반사실이 선다.
 	elsewhereEndedQuery = `SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM conversation_end e
 		WHERE e.machine_id = v.machine_id AND e.entered_seq = v.entered_seq AND e.how = '` + judge.EndSessionEnd + `'))
 		FROM conversation_visit v WHERE v.machine_id = ? AND v.cc_session_id = ? AND v.entered_seq <> ? AND v.left_seq IS NULL`
 	// visitLeftAtQuery 는 닫힌 방문의 떠남 시각이다(끝 관측의 나이).
 	visitLeftAtQuery = `SELECT left_at FROM conversation_visit WHERE machine_id = ? AND entered_seq = ?`
-	// endMeasureRecentQuery 는 기계(?)가 시각 ? 뒤에 남긴 표지 없는 끝 계측 사건(stale · no_visit · 넘침 표지)이다(judge.EndMeasureAdmit 의
-	// 재료 - event_by_kind 의 (kind, at) 범위를 탄다). 상한 + 넘침 표지보다 많이 읽을 까닭이 없다.
+	// endMeasureRecentQuery 는 기계(?)가 시각 ? 뒤에 남긴 표지 없는 끝 계측 사건(no_visit · 넘침 표지)이다(judge.EndMeasureAdmit 의 재료 -
+	// event_by_kind 의 (kind, at) 범위를 탄다). 상한 + 넘침 표지보다 많이 읽을 까닭이 없다. 표지가 있는 사건(stale 포함)은 표지의 기본
+	// 열쇠가 되풀이를 거르므로 여기 안 든다.
 	endMeasureRecentQuery = `SELECT payload FROM event WHERE kind = 'conversation.ended' AND at >= ? AND payload::json->>'machine' = ?
-		AND (payload::json->>'stale' = 'true' OR payload::json->>'no_visit' = 'true' OR payload::json->>'over_cap' = 'true')
+		AND (payload::json->>'no_visit' = 'true' OR payload::json->>'over_cap' = 'true')
 		ORDER BY at LIMIT ?`
 )
 
@@ -69,9 +71,10 @@ const (
 //   - 주체가 기기 토큰이 아니거나 창을 증명하지 못하면(행 없음 · 폐기 · 증표 틀림) ErrConversationUnknown - 쓰기 0.
 //   - 방문 번호가 없으면 표지 없이 계측 사건 하나(conversation.ended{no_visit}).
 //   - 그 방문이 없거나 그 창 · 그 대화의 것이 아니면 ErrConversationUnknown - 쓰기 0.
-//   - 그 방문이 그 대화의 최신 방문이 아니면 표지 없이 계측 사건 하나(conversation.ended{stale}) - 늦게 온 앞 방문의 끝이 살아 있는 다음 방문을
-//     끝으로 보이지 못한다.
 //   - 그 밖은 끝 표지(기계, 방문, 갈래) 한 행을 ON CONFLICT DO NOTHING 으로 적고, 새로 적었을 때만 같은 Tx 사건 conversation.ended 하나.
+//   - 그 방문이 그 대화의 최신 방문이 아니어도(같은 대화가 다시 열린 뒤 늦게 온 앞 방문의 끝) 표지는 증명된 **그 방문**에 적는다 - 사건에
+//     stale 이 붙고 held 는 안 싣는다(그 대화는 다음 방문에서 살아 있다). 표시(judge.ConversationEnded)는 최신 방문의 표지만 읽으므로 늦은
+//     끝이 살아 있는 다음 방문을 끝으로 보이지 못한다. 반사실 계측(elsewhereEndedQuery)은 그 표지를 센다.
 //
 // 사건은 모두 업무 Tx 안 INSERT 라(insertCommittedEvent) 표지와 함께 커밋되거나 함께 사라진다. 방문을 닫지 않는다.
 func (t *Tx) ReportEnd(r EndReport, at time.Time) (EndResult, error) {
@@ -109,10 +112,7 @@ func (t *Tx) ReportEnd(r EndReport, at time.Time) (EndResult, error) {
 	if err != nil {
 		return EndResult{}, err
 	}
-	if latest == nil || latest.Seq != v.Seq {
-		event["stale"] = true
-		return EndResult{Stale: true}, t.logEndMeasure(machine, r, event)
-	}
+	stale := latest == nil || latest.Seq != v.Seq
 	n, err := t.clockNext()
 	if err != nil {
 		return EndResult{}, err
@@ -124,7 +124,11 @@ func (t *Tx) ReportEnd(r EndReport, at time.Time) (EndResult, error) {
 	if k, err := res.RowsAffected(); err != nil {
 		return EndResult{}, fmt.Errorf("끝 표지 기록 결과 읽기 실패: %w", err)
 	} else if k == 0 {
-		return EndResult{Duplicate: true}, nil
+		return EndResult{Duplicate: true, Stale: stale}, nil
+	}
+	if stale {
+		event["stale"], event["window"], event["cc"] = true, r.Window.Window, r.CC
+		return EndResult{Marked: true, Stale: true}, t.insertCommittedEvent("conversation.ended", event)
 	}
 	var held int
 	if err := t.tx.QueryRowContext(t.ctx, conversationHeldQuery, machine, r.CC).Scan(&held); err != nil {
@@ -134,9 +138,10 @@ func (t *Tx) ReportEnd(r EndReport, at time.Time) (EndResult, error) {
 	return EndResult{Marked: true}, t.insertCommittedEvent("conversation.ended", event)
 }
 
-// logEndMeasure 는 표지 없는 끝 계측 사건(stale · no_visit) event 를 같은 Tx 에 적는다 - 기계 machine 이 judge.EndMeasureWindow 안에 같은 열쇠
-// (갈래 · 방문 · 창 · 대화)를 이미 남겼으면 안 적고(재시도는 한 줄), 상한(judge.EndMeasureCap)에 막 닿으면 넘침 표지 한 줄로 바꿔 적고, 그 너머는
-// 버린다(judge.EndMeasureAdmit). 창 · 대화는 열쇠라 사건에 싣는다. 시각 기준은 사건이 찍히는 시계(insertCommittedEvent 의 지금)다.
+// logEndMeasure 는 표지 없는 끝 계측 사건(no_visit) event 를 같은 Tx 에 적는다 - 기계 machine 이 judge.EndMeasureWindow 안에 같은 열쇠
+// (갈래 · 방문 · 창 · 대화)를 이미 남겼으면 안 적고(재시도는 한 줄), 상한(judge.EndMeasureCap)에 닿았으면 넘침 표지 한 줄로 바꿔 적고, 그 너머는
+// 버린다(judge.EndMeasureAdmit - 넘침 표지도 상한에 든다). 창 · 대화는 열쇠라 사건에 싣는다. 시각 기준은 사건이 찍히는 시계(insertCommittedEvent
+// 의 지금)다.
 func (t *Tx) logEndMeasure(machine string, r EndReport, event map[string]any) error {
 	key := judge.EndMeasureKey{How: r.How, Visit: max(r.Visit, 0), Window: r.Window.Window, CC: r.CC}
 	var prior []judge.EndMeasureKey

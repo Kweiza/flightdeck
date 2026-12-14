@@ -149,6 +149,39 @@ func TestHolderEndShowsOnlyTheLatestVisit(t *testing.T) {
 	}
 }
 
+// 같은 대화가 다른 창에서 다시 열린 뒤에 늦게 온 앞 방문의 끝(stale)은 그 앞 방문에 표지로 붙지만, 보드 · 진행 화면 · claim_held 는 최신
+// 방문(열림 - 끝 없음)만 본다 - 옛 방문의 표지로 「끝났다」가 뜨지 않는다.
+func TestHolderEndIgnoresALateEndOfAnEarlierVisit(t *testing.T) {
+	f := newEndViewFix(t)
+	before := f.visitNow(endWinZ)
+	if again := f.launchIn(t, f.devA, endWinZ2, "cc-z", ""); again.Session.ID != f.z {
+		t.Fatalf("다시 연 대화가 다른 카드다: %s != %s", again.Session.ID, f.z)
+	}
+	if res, err := f.s.ConversationEnded(f.devA, endOf("cc-z", f.zWin.Window, f.zWin.Cred, before)); err != nil || !res.Marked || !res.Stale {
+		t.Fatalf("앞 방문의 늦은 끝 = %+v %v", res, err)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM conversation_end WHERE entered_seq = $1`, before); n != 1 {
+		t.Fatalf("앞 방문의 표지 %d 행", n)
+	}
+	if e := f.boardEnds(t, f.devA)[f.z]; e.How != judge.EndNone {
+		t.Fatalf("보드 = %+v, want none", e)
+	}
+	pv, err := f.s.Progress(f.webA, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range pv.Claims {
+		if c.Holder == f.z && (c.HolderEnd == nil || c.HolderEnd.How != judge.EndNone) {
+			t.Fatalf("진행 화면 = %+v", c.HolderEnd)
+		}
+	}
+	_, err = f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "z"})
+	var held *store.ClaimHeldError
+	if !errors.As(err, &held) || held.End == nil || held.End.How != judge.EndNone || strings.Contains(held.Message(), "끝났다고 보고됐다") {
+		t.Fatalf("claim_held = %v", err)
+	}
+}
+
 // 일반 pick 의 남의 선점 거절(claim_held)은 쥔 대화의 끝 관측 한 줄을 응답 글에 싣는다(범위 안 카드만). 끝 표지가 있어도 거절 · 처방 · 쥔
 // 선점은 같다(I6 - 끝은 자격이 아니다).
 func TestClaimHeldCarriesTheHolderEnd(t *testing.T) {
@@ -237,14 +270,17 @@ func TestHolderEndReadFailureIsNotNone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("끝 관측 실패가 보드를 막았다: %v", err)
 	}
-	failed := func(fs []DerivedFailure) bool {
+	// 실패 줄은 축마다 하나다 - 진행 화면은 보드가 읽은 칸을 쓰고 다시 읽지 않는다(두 번 읽어 두 줄을 내지 않는다).
+	failures := func(fs []DerivedFailure) int {
+		n := 0
 		for _, x := range fs {
 			if x.Axis == axisHolderEnd {
-				return true
+				n++
 			}
 		}
-		return false
+		return n
 	}
+	failed := func(fs []DerivedFailure) bool { return failures(fs) == 1 }
 	if v.HolderEnds != nil || !failed(v.Failures) {
 		t.Fatalf("보드 = %+v, 실패 %+v", v.HolderEnds, v.Failures)
 	}
@@ -258,7 +294,7 @@ func TestHolderEndReadFailureIsNotNone(t *testing.T) {
 		}
 	}
 	if !failed(pv.Failures) {
-		t.Fatalf("진행 화면 실패 %+v", pv.Failures)
+		t.Fatalf("진행 화면 실패(holder-end %d 줄) %+v", failures(pv.Failures), pv.Failures)
 	}
 	_, err = f.s.Pick(f.devA, PickInput{Project: "p", SessionID: f.r, SessionCC: "cc-r", ItemID: "z"})
 	var held *store.ClaimHeldError

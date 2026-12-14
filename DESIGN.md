@@ -574,8 +574,9 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   기계 · 계정 하나와 최신 방문이 아직 이 창인 대화로 먼저 거른다 - 상한은 거른 뒤에 센다). 판정은 넘겨받기 쓰기와 같은 함수다
   (`judge.TakeWriter` · `store.Tx.TakeFacts` · `judge.TakeVerdict`, 그리고 A4 범위 관문 `gateTarget` 을 대상 프로젝트마다 같은 스냅숏에서):
   이 카드로 선 것은 칠 명령(`judge.TakeCommand` - 대상 프로젝트를 늘 싣는다), 판정은 서는데 범위 관문이 거절하는 것(`judge.TakeOutOfScope`)은
-  「그 프로젝트 디렉토리에서」 갈래의 칠 명령, 거절될 것은 그 사유(`judge.TakeRefusal` 의 사유)와 「그 창에서 이어 하거나 그 대화에 묻는다」
-  까지다 - 묻지 않은 배너는 회수 명령을 싣지 않는다(흔한 사유인 다른 창에 아직 열림은 그 창이 살아 일하는 중일 수 있다 - 회수 길은 넘겨받기를
+  「그 프로젝트 디렉토리에서」 갈래의 칠 명령, 거절될 것은 넘겨받기 거절과 같은 글(`judge.TakeRefusalOf`)의 사유와 회수 앞
+  처방(`Lead` - `holder_signaled` 의 `/mcp` 재연결처럼 그 사유에만 맞는 길, 없으면 사유만)까지다. 409 의 처방은 같은 `Lead` 에 회수 줄을
+  「아니면」으로 잇는다(`Guidance`) - 묻지 않은 배너는 회수 명령을 싣지 않는다(흔한 사유인 다른 창에 아직 열림은 그 창이 살아 일하는 중일 수 있다 - 회수 길은 넘겨받기를
   시도한 409 의 처방과 보드). 다른 기기 · 다른 계정의 선점과 다른 곳에서 다시 열린 대화의 선점(`judge.TakeNotPredecessor`)은 말하지 않는다.
   요청 쪽(창 증명 · 지금 방문)이 서지 않으면 칸이 없고, 후보가 상한을 넘거나 못 읽으면 칸 없이 파생 실패 `predecessor-claims` 이며 훅은
   그것을 「못 읽었다」 한 줄로 낸다(「없음」으로 접지 않는다). 옛 서버 · 캐시 응답이면 줄이 없다. 응답을 잃은 훅의 같은 키 재문의는 첫 응답의
@@ -585,21 +586,24 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   그 방문의 끝이다. 종료 훅은 `POST /conversations/ended` 로 창 · 증표 · 그 대화의 방문 순번(이 창의 증표 파일)을 실어 한 번 알린다 - 기기 토큰만,
   아웃박스에 안 넣는다(못 닿으면 그대로 끝). 서버는 그 기기의 창 행을 증표로 증명하고 그 방문이 그 창 · 그 대화의 것일 때만 받는다(아니면 404
   `conversation_unknown` - 없음 · 남의 것을 가르지 않는다, 쓰기 0). 다른 기기는 남의 창 좌표 · 증표 · 방문 번호를 다 실어도 끝으로 적지 못한다
-  (기계는 토큰에서만 온다). 그 방문이 그 대화의 **최신 방문**일 때만 끝 표지 (기계, 방문, 갈래) 한 행을 적고(같은 키는 한 행 - 재시도가 안전하다),
-  같은 대화가 다시 열린 뒤 도착한 앞 방문의 끝은 표시하지 않고 사건 `conversation.ended{stale}` 로만 센다 - 늦은 끝이 살아 있는 다음 방문을 끝으로
-  보이지 못한다. 끝 표지는 방문을 닫지 않고 선점을 풀지 않으며 넘겨받을 자격도 만들지 않는다(`store.Tx.TakeFacts` 는 끝을 모른다 - 끝이 보여도
+  (기계는 토큰에서만 온다). 끝 표지 (기계, 방문, 갈래) 한 행은 증표로 증명된 **그 방문**에 적는다(같은 키는 한 행 - 재시도가
+  안전하다). 같은 대화가 다시 열린 뒤 도착한 앞 방문의 끝도 그 앞 방문의 표지이고 같은 Tx 사건에 `stale` 이 붙는다(선점 수 `held` 는 안
+  싣는다 - 그 대화는 다음 방문에서 산다). 표시는 그 대화의 최신 방문의 표지만 읽으므로 늦은 끝이 살아 있는 다음 방문을 끝으로 보이지 못한다. 끝 표지는 방문을 닫지 않고 선점을 풀지 않으며 넘겨받을 자격도 만들지 않는다(`store.Tx.TakeFacts` 는 끝을 모른다 - 끝이 보여도
   다른 창에 열린 방문의 넘겨받기는 `holder_open_elsewhere` 거절 그대로다). 끝 관측(`judge.ConversationEnded` - 쥔 대화의 최신 방문의 표지 · 창
   떠남 가운데 먼저 적힌 것)은 계측에 싣는다: 두 사건 모두 `holder_end`(평평한 문자열 하나 - 끝 갈래 · none · unread)와 나이를 알 때만
   `holder_end_age_s` 다. 사람 회수의 시도 사건 `claim.reclaim` 에는 `holder_window_successor`(그 창의 지금 방문이 넘겨받기 판정을 지났을 것인가 -
   yes · no, 창 기록이 없거나 못 읽었으면 unknown, `judge.WindowSuccessor`)를 더하고, 넘겨받기가 **이 주체의 계정 · 기기 카드**에 쥔 쪽 판정에서
   거절된 실패 계측 `item.claim.fail{take}` 에는 다른 곳에 열린 방문 수 · 그 가운데 종료 훅의 끝 표지가 있는 수(`holder_elsewhere_open` ·
   `holder_elsewhere_session_end`)와, `holder_open_elsewhere` 거절이면 반사실 판정 `take_if_end_closed`(yes · no · unknown -
-  `judge.TakeIfEndClosed`: 그 표지가 있는 방문을 닫힌 것으로 친 재료로 같은 `TakeVerdict` 를 다시 돌린다. 판정 재료는 바꾸지 않는다)를 더한다.
+  `judge.TakeIfEndClosed`: 그 표지가 있는 방문을 닫힌 것으로 친 재료로 같은 `TakeVerdict` 를 다시 돌린다. 판정 재료는 바꾸지 않는다. 늦게 온 앞 방문의 표지도 세므로 「다른 창에서 재개한 뒤 앞 창을 닫음」
+  길도 잡는다. 거절 재료와 센 수가 어긋나면 unknown)를 더한다.
   남의 계정 · 기기 카드의 거절(`other_device`)에는 끝 관측을 읽지도 싣지도 않는다. 계측 읽기는 저장점에 가둔 곁 읽기라(`store.AsideValue`)
-  실패하면 `unread` 로 적고 회수 · 거절(409 와 그 사유)은 그대로 간다 - 계측이 회수라는 탈출구를 막지 않는다. 표지 없는 끝 사건(stale ·
-  no_visit)은 기기마다 한 시간 안에 같은 열쇠(갈래 · 방문 · 창 · 대화)면 한 줄이고, 60 줄을 넘으면 넘침 표지(`over_cap`) 한 줄 뒤 버린다
-  (`judge.EndMeasureAdmit`). 종료 훅은 끝 보고를 /clear 카드 닫기 **뒤에** 짧은 하위 기한(1.5초)으로 보낸다 - 표시 · 계측 전용 호출이 기존
-  업무의 훅 기한을 먹지 않게.
+  실패하면 `unread` 와 그 짧은 분류 `holder_end_err`(SQLSTATE · conn · other - 드라이버 본문은 안 싣는다)로 적고 회수 · 거절(409 와 그
+  사유)은 그대로 간다 - 계측이 회수라는 탈출구를 막지 않는다. 표지 없는 끝 사건(no_visit - 방문 번호가 없어 표지가 되풀이를 못 거른다)은
+  기기마다 미끄러지는 한 시간 안에 같은 열쇠(갈래 · 방문 · 창 · 대화)면 한 줄이고, 60 줄에 닿으면 넘침 표지(`over_cap`)로 바꿔 적고 그 너머는
+  버린다(`judge.EndMeasureAdmit` - 넘침 표지도 상한에 들어 넘침이 이어지는 동안에는 넘침 표지만 쌓인다). 종료 훅은 끝 보고를 /clear 카드 닫기
+  **뒤에** 짧은 하위 기한(1.5초와 훅의 남은 몫 가운데 짧은 것, 남은 몫이 없으면 안 보낸다)으로 보낸다 - 표시 · 계측 전용 호출이 기존 업무의
+  훅 기한을 먹지 않게.
   끝 관측은 **보이기도 한다**(표시 전용): 보드의 선점 줄(`fd board` 의 카드 머리줄 · 창 밖 선점 줄 - `BoardView.holder_ends`), 일반 pick 의
   남의 선점 거절(`claim_held` 의 응답 글), 넘겨받기 거절(쥔 쪽 판정 - `take_refused` 의 응답 글), 사람 회수 화면(진행 화면 선점 줄의 마지막 신호
   아래 보조 줄 - `holder_end`)이 쥔 대화의 최신 방문의 끝을 한 줄로 낸다: 「쥔 대화는 <시각>에 끝났다고 보고됐다(SessionEnd · 프로세스 사라짐)」 ·
@@ -2588,7 +2592,7 @@ GET    /sessions?id=<카드>             (카드 id 로 지목 — 좌표 해석
 POST   /sessions/{id}/signals       POST   /sessions/{id}/workspaces  ← 클라이언트 0건(아래)
 POST   /sessions/{id}/rekey         (옛 훅 호환 — 아무것도 안 든 카드의 cc 만 옮긴다. 선점 · 레인 · 줄 행을 든 카드는 409 rekey_holds_work)
 POST   /sessions/{id}/close-idle    (훅 전용 — /clear 로 끝난 대화의 카드를 아무것도 안 들었을 때만 닫는다 {why, session_cc}. 셈 · 인가 재검과 닫기가 한 쓰기 잠금. 그 카드를 연 기기만. 카드가 session_cc 아닌 대화로 옮겨졌으면 409 session_conversation_moved. 선점 409 session_holds_claims · 레인 · 줄 행 409 session_holds_work. 옛 서버는 404 라 훅이 PATCH 닫기로 떨어진다)
-POST   /conversations/ended         (훅 · fd agent 전용 — 기기가 본 대화 방문의 끝을 적는다 {session_cc, window, window_cred, visit, how(session_end|process_gone), reason}. 기기 토큰만(그 밖 403 conversation_end_forbidden). 그 기기의 창 · 방문으로 증명 못 하면 404 conversation_unknown. 최신 방문이 아니면 표지 없이 stale 계측. 응답 {marked, duplicate, stale, no_visit}. 표시 · 계측 전용 - 위 「끝은 표시다」)
+POST   /conversations/ended         (훅 · fd agent 전용 — 기기가 본 대화 방문의 끝을 적는다 {session_cc, window, window_cred, visit, how(session_end|process_gone), reason}. 기기 토큰만(그 밖 403 conversation_end_forbidden). 그 기기의 창 · 방문으로 증명 못 하면 404 conversation_unknown. 표지는 그 방문에, 최신 방문이 아니면 사건에 stale. 응답 {marked, duplicate, stale, no_visit}. 표시 · 계측 전용 - 위 「끝은 표시다」)
 GET    /inbox?project[&view=notifications][&for_cc][&queue=hide]  (계정 기기 토큰만: 내 계정의 미확인 알림 · 사람 차례에서 돌아온 카드 · 최근 사람 노트 한 장 - `fd inbox`. view 는 없어도 notifications 와 같은 응답. for_cc(부른 대화의 cc, 원값 하나)를 실으면 그 대화의 몫으로 가르고 scope 를 싣는다. queue=hide 를 함께 실으면 대기열(받을 세션 없음) 몫도 숨기고 scope.queued 로 센다. 위에서 먼저 걸린 것: 알림 표면 인가 403 notification_forbidden(모든 /inbox 요청에 질의 해석보다 먼저) → 깨진 질의 400 bad_query → item · machine · legacy 키가 하나라도 있으면 410 inbox_gone → view 가 notifications 하나가 아니면 400 bad_view → project 가 앞뒤 공백 없는 값 하나가 아니면 400 bad_project → for_cc 두 번 · 빈 값 · 앞뒤 공백 400 bad_query → queue 가 hide 하나가 아니거나 for_cc 없이 실림 400 bad_query → 이 기계에 없는 대화 404 not_found. 옛 받는 곳 적기 · 지우기(/sessions/{id}/inbox 의 PUT · DELETE - 라우트 없음 404 no_route)와 카드별 받는 세션 조회는 0.104 에서 걷었다. 아래 「알림 원장」 · 「처리 자격 관문」)
 GET    /notifications?project&state&limit&before  GET /notifications/{id}  POST /notifications/{id}/ack {session_id?}  (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 내 계정이 받는 알림 목록(state=unacked · all) · 하나 · 손 확인. 남의 알림은 404. 손 확인의 session_id 는 그 세션을 연 기기만(403 session_not_yours, 없는 세션 404). 아래 「알림 원장」)
 GET    /stream                       (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 기기 SSE - 내 계정의 새 알림 힌트. 첫 프레임 ready(v 2), Last-Event-ID 재생, 20초 ping, id 줄 없는 plan 프레임(이 기기의 시도 목록 다시 읽기), 기기 철회 · 토큰 교체 · 계정 끄기 · 역할 바꾸기의 커밋 뒤에 끊긴다. 아래 「기기 스트림」)

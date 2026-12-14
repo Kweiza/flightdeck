@@ -316,3 +316,21 @@ func TestItemRevisionRequiresReason(t *testing.T) {
 		t.Fatal("빈 사유가 통과했다 — 되짚을 수 없는 개정을 남기게 된다")
 	}
 }
+
+// 곁 읽기 실패의 짧은 분류는 SQLSTATE · 버려진 커밋(25P02) · 접속(conn) · 그 밖(other)이고, 감싼 오류 안에서도 찾는다. 드라이버 본문은 싣지 않는다.
+func TestReadFaultClass(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&pgconn.PgError{Code: "42P01", Message: "relation \"secret\" does not exist"}, "42P01"},
+		{fmt.Errorf("끝 관측: %w", &pgconn.PgError{Code: "57014"}), "57014"},
+		{pgx.ErrTxCommitRollback, "25P02"},
+		{fmt.Errorf("읽기: %w", &connError{fault: "user=fd database=x"}), "conn"},
+		{errors.New("값 해석 실패"), "other"},
+	} {
+		if got := ReadFaultClass(c.err); got != c.want {
+			t.Errorf("ReadFaultClass(%v) = %q, want %q", c.err, got, c.want)
+		}
+	}
+}

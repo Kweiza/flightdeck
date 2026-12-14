@@ -339,9 +339,10 @@ func TestRefusalRenderCarriesTheResponseOnlyNote(t *testing.T) {
 }
 
 // /clear 뒤 배너의 앞 대화 선점 줄: 넘겨받기가 이 카드로 선 것은 칠 명령(judge.TakeCommand - 대상 프로젝트를 싣는다)을, 판정은 서는데 이
-// 카드의 프로젝트 범위 밖인 것은 「그 프로젝트 디렉토리에서」 갈래의 칠 명령을, 거절될 것은 넘겨받기 · 회수 명령 없이 그 사유와 「그 창에서 이어
-// 하거나 그 대화에 묻는다」를 낸다(묻지 않은 배너는 회수 명령을 싣지 않는다). 칸이 없으면 줄이 없다. 갈래마다 상한을 넘으면 「외 n건」이다.
-// 머리줄 · 처방은 영어로 옮겨진다.
+// 카드의 프로젝트 범위 밖인 것은 「그 프로젝트 디렉토리에서」 갈래의 칠 명령을, 거절될 것은 넘겨받기 · 회수 명령 없이 넘겨받기 거절(409)과
+// 같은 글의 사유와 회수 앞 처방(judge.TakeRefusalOf 의 Lead - holder_signaled 의 /mcp 재연결 같은 그 사유의 길)을 낸다(묻지 않은 배너는 회수
+// 명령을 싣지 않는다). 회수 앞 처방이 없는 사유는 사유만이다. 칸이 없으면 줄이 없다. 갈래마다 상한을 넘으면 「외 n건」이다. 머리줄은 영어로
+// 옮겨진다.
 func TestPredecessorClaimsLines(t *testing.T) {
 	if got := PredecessorClaimsLines(nil); got != "" {
 		t.Fatalf("칸 없음 = %q", got)
@@ -352,10 +353,10 @@ func TestPredecessorClaimsLines(t *testing.T) {
 	}
 	out := PredecessorClaimsLines([]service.PredecessorClaim{c("p", "a", "a", ""), c("q", "b", "q/b", ""),
 		c("r", "d", "r/d", judge.TakeOutOfScope), c("p", "e", "e", judge.TakeHolderOpenElsewhere),
-		c("r", "f", "r/f", judge.TakeHolderSignaled)})
+		c("r", "f", "r/f", judge.TakeHolderSignaled), c("p", "g", "g", judge.TakeHolderUnseen)})
 	lines := strings.Split(out, "\n")
-	if len(lines) != 8 || !strings.Contains(lines[0], "2건") || !strings.Contains(lines[3], "1건") || !strings.Contains(lines[3], "그 프로젝트 디렉토리에서") ||
-		!strings.Contains(lines[5], "넘겨받을 수 없는 것 2건") {
+	if len(lines) != 9 || !strings.Contains(lines[0], "2건") || !strings.Contains(lines[3], "1건") || !strings.Contains(lines[3], "그 프로젝트 디렉토리에서") ||
+		!strings.Contains(lines[5], "넘겨받을 수 없는 것 3건") {
 		t.Fatalf("줄 꼴:\n%s", out)
 	}
 	for i, it := range []struct {
@@ -367,12 +368,23 @@ func TestPredecessorClaimsLines(t *testing.T) {
 			t.Fatalf("넘겨받기 줄 %d %q - %s 가 없다", i, l, want)
 		}
 	}
-	for i, r := range []struct{ line, why, project, item string }{{lines[6], judge.TakeHolderOpenElsewhere, "p", "e"},
-		{lines[7], judge.TakeHolderSignaled, "r", "f"}} {
-		reason, _ := judge.TakeRefusal(r.why, r.project, r.item)
-		if !strings.HasSuffix(r.line, reason+" - "+PredecessorClaimsBannerGuidance) || strings.Contains(r.line, "--take") ||
+	for i, r := range []struct {
+		line, why, project, item, must string
+	}{{lines[6], judge.TakeHolderOpenElsewhere, "p", "e", "/clear 하거나"}, {lines[7], judge.TakeHolderSignaled, "r", "f", "/mcp 로 다시 연결"},
+		{lines[8], judge.TakeHolderUnseen, "p", "g", ""}} {
+		rt := judge.TakeRefusalOf(r.why, r.project, r.item)
+		want := rt.Reason
+		if r.must != "" {
+			want += " - " + rt.Lead
+			// 409 의 처방(Guidance)은 같은 회수 앞 처방에 회수 줄을 잇는다 - 배너와 거절 답이 같은 글에서 나온다.
+			if g := rt.Guidance(); !strings.Contains(rt.Lead, r.must) || !strings.HasPrefix(g, rt.Lead+". 아니면 ") || !strings.HasSuffix(g, rt.Reclaim) ||
+				!strings.Contains(g, judge.ReclaimCommand(r.project, r.item)) {
+				t.Fatalf("거절 글 %d: Lead %q · Guidance %q", i, rt.Lead, g)
+			}
+		}
+		if !strings.HasSuffix(r.line, want) || strings.Contains(r.line, "--take") ||
 			strings.Contains(r.line, judge.ReclaimCommand(r.project, r.item)) || strings.Contains(r.line, "claim release") || strings.Contains(r.line, "회수") {
-			t.Fatalf("거절 줄 %d %q - 사유와 처방만 싣고 회수 명령은 없어야 한다", i, r.line)
+			t.Fatalf("거절 줄 %d %q - 사유와 회수 앞 처방만 싣고 회수 명령은 없어야 한다(want 꼬리 %q)", i, r.line, want)
 		}
 	}
 	var many []service.PredecessorClaim
@@ -383,7 +395,7 @@ func TestPredecessorClaimsLines(t *testing.T) {
 	if len(ls) != PredecessorClaimsMax+2 || !strings.Contains(ls[len(ls)-1], "외 3건") {
 		t.Fatalf("상한 줄 %q", ls)
 	}
-	for _, l := range []string{lines[0], lines[3], lines[5], ls[len(ls)-1], " - " + PredecessorClaimsBannerGuidance} {
+	for _, l := range []string{lines[0], lines[3], lines[5], ls[len(ls)-1]} {
 		if en := lang.English.Text(l); lang.HasHangul(en) {
 			t.Errorf("영어에 한글이 남았다: %q", en)
 		}

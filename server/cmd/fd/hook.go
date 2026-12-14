@@ -863,6 +863,7 @@ func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.Signal
 // ★ /clear 뒤의 새 대화는 SessionStart 가 새 cc 로 새 카드를 연다 - 여기서 닫는 것은 떠난 대화의 카드다. 같은 cc 로 다시 열면(재개)
 // store 의 "열면 살아난다"(Tx.OpenSession)가 되살린다.
 func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
+	began := a.now()
 	// 받는 곳은 끝 사유와 무관하게 끝 표지로 닫는다 - 그 cc 의 대화가 이 프로세스에서 끝났다(늦은 프롬프트가 되살리지 못하게).
 	a.bindHookCWD(p)
 	turn := a.receiverTurn(p)
@@ -870,10 +871,12 @@ func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
 	a.registerReceiver(ctx, turn, regEventEnd, "", nil)
 	// 이 창의 방문이 끝났다는 관측을 서버에 알린다(사유 무관 - 표시 · 계측 전용, conv_end.go). 대화는 페이로드의 session_id 뿐이다(환경
 	// 변수는 /clear 를 넘어 처음 대화로 남을 수 있다 - beaconCC). ★ 맨 뒤에 보낸다(defer): 끝 보고는 서버의 전역 쓰기 잠금 Tx 라, 앞에 서면
-	// 서버가 바쁠 때 그 대기가 훅 기한을 먹고 아래 기존 업무(/clear 로 떠난 빈 카드 닫기)가 빠진다. 보고 자체도 짧은 하위 기한을 갖는다
-	// (convEndBudget).
+	// 서버가 바쁠 때 그 대기가 훅 기한을 먹고 아래 기존 업무(/clear 로 떠난 빈 카드 닫기)가 빠진다. 보고의 기한은 보낼 때 잰 훅의 남은 몫과
+	// convEndBudget 가운데 짧은 것이다(convEndBudgetAt - 앞 업무가 기한을 다 먹었으면 안 보낸다).
 	win, endCC := a.harnessWindow(), beaconCC(p)
-	defer a.reportConversationEnd(ctx, win, endCC, judge.EndSessionEnd, p.Reason)
+	defer func() {
+		a.reportConversationEnd(ctx, win, endCC, judge.EndSessionEnd, p.Reason, convEndBudgetAt(a.now().Sub(began)))
+	}()
 	if p.Reason != "clear" {
 		a.log.Debug("session-end: clear 가 아니라 카드는 안 닫는다", "reason", clip(p.Reason, 40))
 		return

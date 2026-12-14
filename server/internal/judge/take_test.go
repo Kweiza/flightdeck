@@ -1,6 +1,7 @@
 package judge
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -89,6 +90,46 @@ func TestStaleVisitGuidanceNamesTheWayOutWhenItRepeats(t *testing.T) {
 		if !strings.Contains(g, want) {
 			t.Errorf("stale_visit 처방에 %q 가 없다: %s", want, g)
 		}
+	}
+}
+
+// 거절 글은 사유 · 회수 앞 처방(Lead) · 회수 줄(Reclaim) 셋이고, 처방 전체(Guidance - 409)는 Lead 「. 아니면 」 Reclaim 이다(하나만 있으면
+// 그것). 회수가 처방인 사유는 Reclaim 이 그 항목의 회수 줄이고, 그 사유에만 맞는 길(holder_signaled 의 /mcp 재연결 · FD_SESSION 셸 닫기)은
+// Lead 에 있다 - 배너(Lead 만)와 409(Guidance)가 같은 글에서 나온다. TakeRefusal 은 그 둘(Reason · Guidance)이다.
+func TestTakeRefusalSplitsLeadAndReclaim(t *testing.T) {
+	reclaimed := []string{TakeOtherWindow, TakeHolderCurrent, TakeHolderRelaunched, TakeHolderSignaled, TakeStaleVisit, TakeNoWindow,
+		TakeWindowUnproven, TakeNotCurrent, TakeHolderOpenElsewhere, TakeHolderUnseen, "모르는-사유"}
+	plain := []string{TakeNothing, TakeUndisclosed, TakePast, TakeNotDevice, TakeOtherDevice}
+	for _, why := range append(append([]string{}, reclaimed...), plain...) {
+		r := TakeRefusalOf(why, "p", "t1")
+		reason, g := TakeRefusal(why, "p", "t1")
+		if reason != r.Reason || g != r.Guidance() || r.Reason == "" || g == "" {
+			t.Errorf("%s: TakeRefusal(%q, %q) 와 TakeRefusalOf %+v 가 다르다", why, reason, g, r)
+		}
+		wantReclaim := slices.Contains(reclaimed, why)
+		if (r.Reclaim == ReclaimLine("p", "t1")) != wantReclaim || (!wantReclaim && r.Reclaim != "") {
+			t.Errorf("%s: Reclaim %q", why, r.Reclaim)
+		}
+		if strings.Contains(r.Lead, ReclaimCommand("p", "t1")) {
+			t.Errorf("%s: 회수 앞 처방에 회수 명령이 샜다: %q", why, r.Lead)
+		}
+		switch {
+		case r.Lead != "" && r.Reclaim != "":
+			if g != r.Lead+". 아니면 "+r.Reclaim {
+				t.Errorf("%s: 잇기 %q", why, g)
+			}
+		case r.Lead != "":
+			if g != r.Lead {
+				t.Errorf("%s: Lead 만 %q", why, g)
+			}
+		default:
+			if g != r.Reclaim {
+				t.Errorf("%s: Reclaim 만 %q", why, g)
+			}
+		}
+	}
+	if l := TakeRefusalOf(TakeHolderSignaled, "p", "t1").Lead; !strings.Contains(l, "/mcp 로 다시 연결") || !strings.Contains(l, "그 셸을 닫은 뒤") {
+		t.Errorf("holder_signaled 의 회수 앞 처방이 원래 길을 잃었다: %q", l)
 	}
 }
 

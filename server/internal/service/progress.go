@@ -178,7 +178,7 @@ func (s *Service) Progress(ctx context.Context, project string) (ProgressView, e
 	view.Footless = footless
 	view.People = board.ProgressTree(list, cards, accounts)
 	view.Claims = s.progressClaims(ctx, project, snap, facts)
-	s.attachHolderEnds(ctx, view.Claims, d)
+	attachHolderEnds(view.Claims, bv.HolderEnds)
 	if coord != nil {
 		// 조정 세션 줄의 사실은 진행 묶음과 한 벌이다(창 안이면 그 줄의 파생 · 최근 판단까지) - 따로 지으면 창 안 세션이 여기서만
 		// 「안 읽음(창 밖)」이 된다. 묶음에 없는 세션(창 밖 · 선점 없음)만 칸에서 짓는다.
@@ -423,13 +423,11 @@ func (s *Service) progressClaims(ctx context.Context, project string, snap store
 	return out
 }
 
-// attachHolderEnds 는 선점 줄마다 쥔 대화의 끝 관측을 단다(holderEnds - 보는 주체의 범위 안 카드만, 첫째 축 「마지막 신호」 옆 보조 줄의 재료).
-func (s *Service) attachHolderEnds(ctx context.Context, claims []ProgressClaim, d *derive) {
-	holders := make([]string, 0, len(claims))
-	for _, c := range claims {
-		holders = append(holders, c.Holder)
-	}
-	ends := s.holderEnds(ctx, holders, d)
+// attachHolderEnds 는 선점 줄마다 쥔 대화의 끝 관측을 단다(첫째 축 「마지막 신호」 옆 보조 줄의 재료). 칸은 진행 화면이 이미 부른 보드가 읽은
+// 것(BoardView.HolderEnds - 보는 주체의 범위 안 선점 카드만)이다 - 다시 읽지 않는다. 보드가 못 읽었으면 칸이 없고 그 파생 실패(holder-end)
+// 한 줄은 보드의 실패를 옮겨 받은 진행 화면에 이미 있다(두 번 읽어 두 줄을 내지 않는다). 보드 읽기 뒤에 생긴 선점은 칸이 없다(표시 전용 -
+// 다음 새로 고침에 선다). 순수 함수다.
+func attachHolderEnds(claims []ProgressClaim, ends map[string]judge.EndView) {
 	for i := range claims {
 		if e, ok := ends[claims[i].Holder]; ok {
 			claims[i].HolderEnd = &e
