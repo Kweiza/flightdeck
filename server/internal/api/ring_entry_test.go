@@ -86,9 +86,9 @@ func TestRingEntryHandlers(t *testing.T) {
 			return out
 		}
 		// 상태 쓰기(SetItemState)는 닫는 갈래가 CloseItem → 닫을 차례 → 알림으로 잇지만, 운영 호출부는 선점(ClaimItem 이 claimed 로)
-		// 하나뿐이다 - 이름으로 잇는 그래프에서 그것을 끊고 잰 것이 입구 표와 같아야 한다. 끊어서 빠진 처리기는 ringStaticOnly 와 같아야 하고
+		// 하나뿐이다(넘겨받기도 같은 선점 함수다) - 이름으로 잇는 그래프에서 그것을 끊고 잰 것이 입구 표와 같아야 한다. 끊어서 빠진 처리기는 ringStaticOnly 와 같아야 하고
 		// (늘면 새 길이 그 끊음 뒤에 숨는다), 선점이 알림을 안 쓰는 것은 아래 마무리 갈래의 준비가 잰다.
-		ringStaticOnly := []string{"GET /api/v1/items/next", "POST /api/v1/items/{id}/claim"}
+		ringStaticOnly := []string{"GET /api/v1/items/next", "POST /api/v1/items/{id}/claim", "POST /api/v1/items/{id}/take"}
 		cut, full := reach("SetItemState"), reach()
 		for pat, path := range cut {
 			if _, ok := ringEntrances[pat]; !ok {

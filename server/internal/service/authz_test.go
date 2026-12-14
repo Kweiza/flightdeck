@@ -269,7 +269,7 @@ var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeR
 var sessionWriteRoots = []string{
 	"AckNotification", "AddAsk", "AddItem", "AddWorkspace", "AmendItem", "Beat", "BeatPrompt", "CloseIdle", "CutAfter", "DeliveryReceived", "DropItem", "Finish", "Handoff", "HumanAct", "Land",
 	"LandLeave", "LandReport", "LeaveClaim", "MoveItem", "Note", "OpenSession", "Pick", "PinSubproject", "Prescriptions", "Reclaim", "ReclaimClaim",
-	"RecordSessionMark", "Rekey", "ReleaseLane", "ReleaseLaneRow", "ReviseSubprojects", "SetItemParent", "SetLabels", "SetState",
+	"RecordSessionMark", "Rekey", "ReleaseLane", "ReleaseLaneRow", "ReviseSubprojects", "SetItemParent", "SetLabels", "SetState", "Take",
 }
 
 // guardNotFirst 는 인가가 첫 문장이 아닌 공개 메서드다: 이름 → 왜. 그래도 인가보다 앞선 원장 쓰기는 0 이어야 한다(UnguardedWrite).

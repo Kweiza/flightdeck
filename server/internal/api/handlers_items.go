@@ -265,6 +265,10 @@ type claimRequest struct {
 	// ★ 라우트를 안 늘린 이유: 새 라우트는 "어느 것을 써야 하나"를 새 개념으로 만든다(설계 §1②).
 	// 경로에 선두가 남아 있으므로 멱등 키·오프라인 거절·이벤트 라벨이 그대로 산다.
 	ItemIDs []string `json:"item_ids"`
+	// Window · WindowCred 는 요청 창의 좌표 · 증표다(선택 - 표시 전용). 남의 선점 거절(claim_held)이 이 창의 앞 대화가 쥔 선점이면 처방에
+	// `--take` 한 줄을 덧붙인다(service.markTakeable). 선점 판정에는 안 쓴다 - 옛 서버는 이 칸을 버리고 표시가 없을 뿐이다.
+	Window     string `json:"window,omitempty"`
+	WindowCred string `json:"window_cred,omitempty"`
 }
 
 // handleClaimItem 은 지정한 항목을 선점하거나 **맥락을 다시 낸다**(재개 경로).
@@ -313,6 +317,7 @@ func (s *server) handleClaimItem(w http.ResponseWriter, r *http.Request) {
 	if len(req.ItemIDs) > 0 {
 		in = service.PickInput{Project: req.Project, SessionID: req.SessionID, SessionCC: req.SessionCC, ItemIDs: req.ItemIDs}
 	}
+	in.Window = store.LaunchWindow{Window: req.Window, Cred: req.WindowCred}
 	// 거절 구성원이 있는 묶음의 200 은 서비스가 이 키 · 지문으로 영속 공통 표에 남긴다(service.sealPartialClaim) - 미들웨어는 이 라우트를
 	// 메모리 표에만 남기므로(JudgePersistIdempotency), 재기동 뒤 같은 키는 그 기록을 영속 조회로 찾아 재생한다.
 	key, fp := idemTxCallOf(r.Context())
@@ -322,9 +327,51 @@ func (s *server) handleClaimItem(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.publish(r, "item."+string(res.Mode), req.Project, req.SessionID, map[string]any{
-		"item": clip(r.PathValue("id"), 100), "overlaps": len(res.Overlaps),
-	})
+	s.publishPick(r, req.Project, req.SessionID, res, false)
+	s.writeJSON(w, r, http.StatusOK, res)
+}
+
+// publishPick 은 선점 한 번(claim · take)의 발행 자리 하나다 - 두 경로가 같은 꼴(item.<mode>, 항목 · 겹침 수)을 내고, 넘겨받기만 take 를
+// 더 싣는다.
+func (s *server) publishPick(r *http.Request, project, sessionID string, res service.PickResult, take bool) {
+	payload := map[string]any{"item": clip(r.PathValue("id"), 100), "overlaps": len(res.Overlaps)}
+	if take {
+		payload["take"] = true
+	}
+	s.publish(r, "item."+string(res.Mode), project, sessionID, payload)
+}
+
+// takeRequest 는 POST /api/v1/items/{id}/take 의 본문이다: 요청 카드 · 그 대화와 이 창의 좌표 · 증표. 항목은 경로의 하나뿐이다(묶음 ·
+// 반납 · 회수 사유 칸이 없다 - 넘겨받기는 항목 하나를 지목해서만).
+type takeRequest struct {
+	Project    string `json:"project"`
+	SessionID  string `json:"session_id"`
+	SessionCC  string `json:"session_cc"`
+	Window     string `json:"window"`
+	WindowCred string `json:"window_cred"`
+}
+
+// handleTakeItem 은 같은 창의 앞 대화가 쥔 선점 하나를 넘겨받는다(service.Take). 응답은 지정 pick 과 같은 꼴에 taken_from 을 싣는다.
+func (s *server) handleTakeItem(w http.ResponseWriter, r *http.Request) {
+	var req takeRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	infoFrom(r.Context()).setSession(req.SessionID)
+	if !s.checkSessionCC(w, r, req.SessionID, req.SessionCC) {
+		return
+	}
+	res, err := s.svc.Take(r.Context(), service.TakeInput{Project: req.Project, SessionID: req.SessionID, SessionCC: req.SessionCC,
+		ItemID: r.PathValue("id"), Window: store.LaunchWindow{Window: req.Window, Cred: req.WindowCred}})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	project := req.Project
+	if res.Item != nil {
+		project = res.Item.Project
+	}
+	s.publishPick(r, project, req.SessionID, res, true)
 	s.writeJSON(w, r, http.StatusOK, res)
 }
 

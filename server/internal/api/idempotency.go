@@ -234,6 +234,11 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 			Reason: "자기 반납도 판단을 남기지만 중복이 원리적으로 안 생긴다 — 두 번째 호출은 " +
 				"쥔 것이 없거나 살아 있는 선점이 없어서 거절된다. 메모리 표로 충분하다"}
 
+	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items" && seg[4] == "take":
+		return PersistVerdict{
+			Reason: "넘겨받기도 판단을 남기지만 중복이 원리적으로 안 생긴다 — 두 번째 호출은 선점이 이미 요청 카드의 것이라 " +
+				"재개(쓰기 0)로 나온다. 메모리 표로 충분하다"}
+
 	case post && len(seg) == 6 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items" &&
 		seg[4] == "claim" && seg[5] == "release":
 		return PersistVerdict{
@@ -350,6 +355,8 @@ func KeepIdemResponse(rule replayRule, status int, code string) bool {
 		return false
 	case status == http.StatusConflict && slices.Contains(service.HandoffCurrentCodes, code):
 		return false // 넘겨받은 물은 세션 · 세대의 409 는 지금 상태를 싣는다 - 되넘기면 같은 요청이 선다(다시 태우기는 인계한다)
+	case status == http.StatusConflict && slices.Contains(service.TakeRefusalCodes, code):
+		return false // 넘겨받기 거절은 창 · 방문 · 선점 상태에 기댄다 - 상태가 바뀌면 같은 키의 같은 요청이 선다(재생하면 옛 거절이 나간다)
 	}
 	return true
 }

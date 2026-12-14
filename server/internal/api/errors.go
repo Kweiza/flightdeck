@@ -403,6 +403,13 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 넘겨받기 거절(service.Take - 409 take_refused · nothing_to_take). 아무것도 안 쓴 거절이고(Tx 되감김) 상태가 바뀌면 같은 요청이 선다 -
+	// 멱등 표에 안 남긴다(service.TakeRefusalCodes). current 는 사유 코드다.
+	var take *service.TakeRefusedError
+	if errors.As(err, &take) {
+		return Classified{Status: http.StatusConflict, Code: take.Code(), Message: take.Message(), Guidance: take.Guidance(), Current: take.Current()}
+	}
+
 	// 선점을 든 카드를 닫으려 했다(service.SetState). 아무것도 쓰기 전의 거절이다.
 	var holds *store.SessionHoldsClaimsError
 	if errors.As(err, &holds) {

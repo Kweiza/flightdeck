@@ -1018,7 +1018,7 @@ func (t *Tx) Beat(sessionID string, kind model.SignalKind, at time.Time) error {
 			return err
 		}
 		// 같은 신호가 그 대화의 방문에도 비친다 - 창을 떠난 뒤 낸 신호면 순번을 남긴다(넘겨받기의 holder_signaled 재료, 증분 046).
-		return t.noteSignalAfterLeave(sessionID)
+		return t.noteSignalAfterLeave(sessionID, at)
 	}
 	return nil
 }

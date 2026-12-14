@@ -70,6 +70,7 @@ func sessionWriteCases() []sessionWriteCase {
 		{"POST /api/v1/sessions/{id}/prescriptions", http.MethodPost, onSess("/prescriptions"), plain(map[string]any{})},
 		{"POST /api/v1/items", http.MethodPost, fixed("/api/v1/items"), withSess(map[string]any{"id": "x-1", "title": "t", "body": "b"})},
 		{"POST /api/v1/items/{id}/claim", http.MethodPost, fixed(item + "/claim"), withSess(nil)},
+		{"POST /api/v1/items/{id}/take", http.MethodPost, fixed(item + "/take"), withSess(map[string]any{"session_cc": "cc-stolen"})},
 		{"POST /api/v1/claims/leave", http.MethodPost, fixed("/api/v1/claims/leave"), withSess(map[string]any{"item_id": ownItem, "reason": "남이 놓았다"})},
 		{"POST /api/v1/items/{id}/move", http.MethodPost, fixed(item + "/move"), withSess(map[string]any{"to": "elsewhere"})},
 		{"POST /api/v1/items/{id}/after/cut", http.MethodPost, fixed(item + "/after/cut"), withSess(map[string]any{"dep": map[string]any{"item": "dep-1"}})},

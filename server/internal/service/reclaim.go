@@ -241,6 +241,17 @@ type reclaimWrite struct {
 	Who                           auth.Principal
 	Claimed                       string
 	Now                           time.Time
+	// Take 는 넘겨받기(pick --take)의 근거다 - nil 이면 사람의 회수다. 판단 제목 · 본문이 이것으로 갈린다(reclaimBody).
+	Take *takeEvidence
+}
+
+// takeEvidence 는 넘겨받기 판단 본문의 근거다: 넘겨받은 카드, 쥔 대화의 최신 방문 · 넘겨받은 창의 지금 방문 순번, 쥔 대화의 그 창 떠남 ·
+// 마지막 떠난 뒤 신호 시각(원장 표기, 비면 없음 - 표시 전용).
+type takeEvidence struct {
+	Requester      string
+	VisitH, VisitR int64
+	LeftAt         string
+	SignalAt       string
 }
 
 // reserveReclaim 은 회수 시도를 예약한다 - 롤백돼도 남는다(성공만 세면 "회수가 안 되는데 아무도 모른다"가 다음 조사에서 안 보인다).
@@ -258,15 +269,35 @@ func reclaimTx(t *store.Tx, w reclaimWrite) (model.Judgment, error) {
 	if err := t.ForceReleaseClaim(w.Project, w.Item, w.Reason); err != nil {
 		return model.Judgment{}, err
 	}
-	body := fmt.Sprintf("사람이 선점을 회수했다.\n항목: %s\n점유자: %s\n선점 시각: %s (나이 %s)\n%s\n사유: %s\n%s\n"+
-		"★ 회수는 자동 만료가 아니다 — 사람이 위 관측을 보고 판정한 것이다.",
-		w.Item, w.Holder, w.Since.Format(time.RFC3339), w.Now.Sub(w.Since).Round(time.Second),
-		w.Signal, OneLine(w.Reason), ActorLine(w.Who, w.Claimed))
+	title, body := reclaimBody(w)
 	return t.AddJudgment(model.Judgment{
 		Project: w.Project, Kind: model.JudgmentDecision, At: w.Now,
-		Title: "선점 회수: " + w.Item, Body: body,
+		Title: title, Body: body,
 		Links: []model.JudgmentLink{{TargetKind: "item", TargetID: w.Item}},
 	})
+}
+
+// reclaimBody 는 선점 회수 판단의 제목 · 본문이다 - 사람의 회수와 넘겨받기(w.Take)를 이 한 자리에서 가른다. 판단은 공유 기록이라 워크트리
+// 이름을 싣지 않는다(카드 id 만). 순수 함수다.
+func reclaimBody(w reclaimWrite) (title, body string) {
+	since := fmt.Sprintf("%s (나이 %s)", w.Since.Format(time.RFC3339), w.Now.Sub(w.Since).Round(time.Second))
+	if tk := w.Take; tk != nil {
+		left, sig := tk.LeftAt, tk.SignalAt
+		if left == "" {
+			left = "없음"
+		}
+		if sig == "" {
+			sig = "없음"
+		}
+		return "선점 인수(take): " + w.Item, fmt.Sprintf("선점 인수(take): 같은 창의 다음 방문이 넘겨받았다.\n항목: %s\n넘겨준 카드: %s\n넘겨받은 카드: %s\n"+
+			"선점 시각: %s\n쥔 대화 방문 %d · 넘겨받은 방문 %d · 쥔 대화 떠남 %s · 마지막 떠난 뒤 신호 %s\n%s\n"+
+			"★ 사람의 회수가 아니다 — 같은 계정 · 같은 기기에서 창 증표로 증명한 같은 창의 다음 대화가, 그 창을 떠난 뒤 다시 열리지도 신호를 내지도 "+
+			"않은 앞 대화의 선점을 명시적으로 넘겨받았다.",
+			w.Item, w.Holder, tk.Requester, since, tk.VisitH, tk.VisitR, left, sig, ActorLine(w.Who, w.Claimed))
+	}
+	return "선점 회수: " + w.Item, fmt.Sprintf("사람이 선점을 회수했다.\n항목: %s\n점유자: %s\n선점 시각: %s\n%s\n사유: %s\n%s\n"+
+		"★ 회수는 자동 만료가 아니다 — 사람이 위 관측을 보고 판정한 것이다.",
+		w.Item, w.Holder, since, w.Signal, OneLine(w.Reason), ActorLine(w.Who, w.Claimed))
 }
 
 // LeaveInput 은 자기 선점 반납의 입력이다. Backend 이음매가 이 꼴을 요구한다

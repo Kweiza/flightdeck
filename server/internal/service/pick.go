@@ -52,6 +52,9 @@ type PickInput struct {
 	// Idem 은 HTTP 선점의 멱등 몫이다(api 가 미들웨어에서 받은 키 · 지문). 거절 구성원이 있는 묶음의 200(부분 성공)만 이것으로 영속 공통
 	// 표에 첫 응답 바이트를 남긴다(sealPartialClaim) - 전부 성공 · 단독은 미들웨어의 메모리 표 그대로다. 키가 비면(서버 안 호출) 안 남긴다.
 	Idem TxIdem
+	// Window 는 요청이 실은 창 좌표 · 증표다(선택 - 넘겨받기를 아는 클라이언트만 싣는다). 일반 pick 은 이것으로 아무것도 판정하지 않는다:
+	// 남의 선점 거절(claim_held)이 이 창의 앞 대화가 쥔 선점이면 처방에 `--take` 한 줄을 덧붙일 뿐이다(markTakeable - 표시 전용).
+	Window store.LaunchWindow
 }
 
 // PickResult 는 pick 한 번의 결과다.
@@ -79,11 +82,14 @@ type PickResult struct {
 	// 선점 응답 자신에 싣는다: 두 요청 사이에 배포되면 다른 서버를 잰다.
 	OpenChildrenJudged bool `json:"pick_open_children"`
 
-	Mode     PickMode        `json:"mode"`
-	Reason   string          `json:"reason"` // 왜 이것인가 · 왜 못 골랐나. **항상 채운다**
-	Item     *model.Item     `json:"item,omitempty"`
-	Claim    *model.Claim    `json:"claim,omitempty"`
-	Overlaps []judge.Overlap `json:"overlaps,omitempty"` // 탈락 사유가 아니다. 거르지 않고 알린다
+	Mode PickMode `json:"mode"`
+	// TakenFrom 은 넘겨받기(Take)가 이 선점을 넘겨받은 앞 카드다(그 밖의 pick 은 0값 - 칸 없음). 이 응답에만 싣는다(워크트리 이름 포함).
+	// 읽은 축이 아니라 넘겨받기의 결과라 포인터 축(nil = 「안 읽었다」)이 아니다.
+	TakenFrom TakenFrom       `json:"taken_from,omitzero"`
+	Reason    string          `json:"reason"` // 왜 이것인가 · 왜 못 골랐나. **항상 채운다**
+	Item      *model.Item     `json:"item,omitempty"`
+	Claim     *model.Claim    `json:"claim,omitempty"`
+	Overlaps  []judge.Overlap `json:"overlaps,omitempty"` // 탈락 사유가 아니다. 거르지 않고 알린다
 	// Rejected 는 **추천**(pickRecommend) 경로가 낸 탈락 사유 전부다 — 후보 중
 	// 적격에 못 든 것들이 여기 온다.
 	//
@@ -489,157 +495,15 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 		s.pickGap(pickGapBeforeTx) // 시험의 끼움 자리 - 앞의 잠금 밖 읽기(항목 있음) 뒤, 쓰기 잠금 앞
 	}
 
-	// 새 선점. 판정은 store.JudgeClaim 이 하고 여기서 흉내 내지 않는다 —
-	// 흉내 내면 조회와 삽입 사이에 남이 잡는 창이 생긴다.
-	var claim model.Claim
-	var resumed *model.Claim
-	// locked 는 쓰기 잠금 안에서 다시 읽은 항목이다(새 선점이면 선점 뒤 상태까지 같은 잠금 안에서 다시 읽은 것). overlaps 는 그 경로로 잰
-	// 겹침이다(살아 있는 세션 목록은 잠금 밖 관측 그대로 - 순수 함수라 잠금 안에서 I/O 가 없다).
-	var locked model.Item
-	var overlaps []judge.Overlap
-	// queue 는 pick 대기열의 넘기기 재료다(관문 판정이 대기열일 때만 - pickQueue). ClaimItem 뒤 같은 잠금 안에서 HandAsker 로 쓴다.
-	var queue *store.HandoffWrite
-	// 포함 축이 버린 경로. Tx 안에서 세션의 워크트리를 읽어야 나오므로 여기 담아
-	// Tx 뒤의 경고 로그가 읽는다(Beat 와 같은 모양).
-	var outside []string
+	var got claimLocked
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		v, cur, fresh, err := claimVerdictUnderLock(t, proj.ID, pre.ID, store.ClaimWriter{Session: in.SessionID, CC: in.SessionCC, At: now})
 		if err != nil {
 			return err
 		}
-		locked = fresh
-		overlaps = judge.OverlapsWithLive(fresh.Paths, live, in.SessionID, selfCC, []model.Item{fresh})
-		if v.Resume {
-			resumed = &cur
-			return s.ackResumedTurn(ctx, t, proj.ID, fresh, in.SessionID, in.SessionCC)
-		}
-		// ★ 포함 축 — 항목의 Paths 는 상류(AddItem·AddFollowup)의 좌표계 관문만 지나왔다.
-		// 그 관문이 쓰는 judge.JudgePathCoordinate 는 자기 주석에 "포함 축은 여기 없다"고
-		// 적어 놨고, POSIX 절대경로는 흠이 없어 통과한다. 그래서 `fd add --path
-		// /tmp/남의레포/x.go` 가 선점하는 순간 claimed 발자국이 됐다.
-		//
-		// 4530e3c 는 문이 셋이라고 적었지만(Beat · api.NormalizeFootprints ·
-		// legacy.PlanImport) **넷이다.** 이 자리가 그 네 번째이고, 넷 중 Beat 와 함께
-		// 유일하게 살아 있는 문이다 — 나머지 둘은 호출자가 없거나 일회성 CLI 다.
-		//
-		// 규율은 Beat 와 같다: 거절하지 않고 버리되 원장에 남긴다. 여기서 거절하면
-		// 경로 하나가 선점 전체를 멈추고, 그러면 큐가 항목 하나에 막힌다.
-		sess, err := t.GetSession(in.SessionID)
-		if err != nil {
-			return err
-		}
-		// ★ 닫힌 카드는 선점을 쥐지 않는다. 이 트랜잭션(쓰기 잠금) 안에서 다시 읽은 상태로 잰다 - 위의 파생(카드 · 겹침)은 잠금 밖이라
-		//   그 사이 닫기(SetState done)가 먼저 커밋될 수 있다. 닫힌 카드는 ListLive 에서 빠지므로 그 위에 선점이 생기면 항목은 아무도 못
-		//   집는데 누가 잡았는지도 안 보인다 - SetState 가 선점 든 카드 닫기를 같은 잠금 안에서 거절하는 것(SessionHoldsClaimsError)의
-		//   반대 방향이다. 거절은 아무것도 안 쓴다(시도 이벤트보다 앞이다). 처방은 카드를 다시 여는 것이다(훅 · fd 명령이 열면 살아난다).
-		if sess.State.Closed() {
-			return &store.ClaimRefusedError{Project: proj.ID, ItemID: fresh.ID,
-				Reason: fmt.Sprintf("세션 %s 는 닫힌 카드다 - 닫힌 카드는 선점을 쥐지 않는다(카드를 다시 연 뒤 집어라)", clip(in.SessionID, 64))}
-		}
-		// ★ 실제 새 선점(점유자 없는 claimed 의 복구 선점 포함)에만 열린 자식 판정을 건다 - 추천 축과 같은 함수(judge.OpenChildrenRejection)
-		//   에 이 잠금 안에서 다시 읽은 항목 · 열린 자식을 넣는다. 거절은 시도 이벤트 예약 앞이라 쓰기 0 이다(item.claim.fail 만 남는다).
-		//   종료 · 남의 선점(!v.OK)은 아래 ClaimItem 이 같은 판정으로 그 사유를 낸다.
-		if v.OK {
-			if s.pickGap != nil {
-				s.pickGap(pickGapInTx) // 시험의 끼움 자리 - 쓰기 잠금을 쥔 채, 열린 자식을 다시 읽기 직전
-			}
-			// ★ 물은 차례 관문 - 열린 물은 차례 카드의 새 선점(재개 아님)만 잰다. 시도 이벤트 예약 · 선점 쓰기 앞이고, 이 잠금 안에서 주체 ·
-			//   세션을 다시 잰 **뒤**다(requireWriterAs - 철회된 주체는 물은 대화의 current 대신 401 · 403 을 받는다, asker_gate.go).
-			//   판정이 대기열(받을 세션 없음 · 물은 대화 조용)이면 이 pick 의 받을 대화를 여기서(ClaimItem 앞) 정한다 - 못 정하면 409
-			//   asker_unfit 이고 선점 · 답 확인 · 시도 이벤트가 없다(handoff.go 의 pickQueue).
-			if !fresh.State.Closed() && judge.AskedTurnOpen(fresh.Labels) {
-				if _, err := s.requireWriterAs(ctx, t, writeProbe{sessionID: in.SessionID}, "pick"); err != nil {
-					return err
-				}
-				gateIn, gateV, err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID, in.SessionCC, judge.GateWant{})
-				if err != nil {
-					return err
-				}
-				if queue, err = s.pickQueue(ctx, t, proj.ID, fresh.ID, in.SessionID, gateIn, gateV); err != nil {
-					return err
-				}
-			}
-			if err := s.refuseOpenChildren(ctx, t, fresh, in.SessionID); err != nil {
-				return err
-			}
-		} else if err := s.handedOffBeforeHeld(ctx, t, proj.ID, fresh, in); err != nil {
-			return err
-		}
-		// 발자국은 잠금 안에서 다시 읽은 경로(fresh)로 남긴다 - 잠금 전 읽기 뒤에 개정된 경로를 옛 값으로 남기면 실제 겹침을 놓친다.
-		inside := make([]string, 0, len(fresh.Paths))
-		outside = outside[:0]
-		for _, p := range fresh.Paths {
-			rel, within := RelPathWithin(sess.Worktree, p)
-			if rel == "" {
-				continue
-			}
-			if !within {
-				outside = append(outside, p)
-				continue
-			}
-			// ★ 절대경로만 rel 로 갈아 끼운다. 상대경로는 **원본 그대로** 둔다.
-			//
-			// 이것이 Beat 와 이 문의 진짜 차이다. RelPathWithin 은 filepath.Clean 을
-			// 거치므로 "pipeline/" 의 후행 슬래시가 사라지는데, item.Paths 에서 그
-			// 슬래시는 **디렉토리 표기**이고 겹침 축이 그것을 읽는다
-			// (judge.PathsOverlap — TestPickReportsOverlapWithoutFilteringIt 이
-			// pair[0]=="pipeline/" 를 못박고 있다). Beat 가 받는 것은 훅이 준 파일
-			// 절대경로라 정규화가 무해하지만, 여기 오는 것은 **사람이 선언한 경로**다.
-			//
-			// 포함 판정은 그대로 쓴다 — 상대경로는 RelPathWithin 계약상 언제나 within
-			// 이므로(상대화할 것이 없으면 "안"이다) 이 분기가 판정을 우회하지 않는다.
-			if !filepath.IsAbs(p) {
-				rel = p
-			}
-			inside = append(inside, rel)
-		}
-
-		// 시도를 먼저 예약한다 — 롤백돼도 남는다(거절당한 선점도 원장의 자산이다).
-		//
-		// ★ "paths" 는 **선언된 전부**다. 이 칸의 의미를 "실제로 Touch 한 수"로 바꾸지
-		// 않는다 — session.beat 의 count 가 두 번 의미를 바꿔 원장 질의가 세 정의를
-		// 걸치게 된 전례가 바로 옆에 있다(session.go 의 그 주석). 대신 outside 를
-		// 더해서 paths - outside 로 Touch 수를 복원하게 둔다.
-		claimEv := map[string]any{
-			"item": fresh.ID, "paths": len(fresh.Paths), "overlaps": len(overlaps),
-			"outside": len(outside), "dropped_paths": clipDroppedPaths(outside),
-		}
-		t.LogEvent("item.claim", proj.ID, in.SessionID, claimEv)
-		c, err := t.ClaimItemAs(proj.ID, fresh.ID, in.SessionID, in.SessionCC, now)
-		if err != nil {
-			return err
-		}
-		// 이 선점의 회차(취득 시각)를 시도 기록에 싣는다 - 선점 이력 접기가 늦게 들어온 앞 회차의 놓기 · 끝내기로 이 구간을 닫지 않게
-		// (store.ClaimRoundAtKey). 예약한 payload 는 흘릴 때 직렬화한다 - 여기서 더한 값이 실린다.
-		claimEv[store.ClaimRoundAtKey] = store.RoundOf(c).At
-		claim = c
-		// 대기열이면 이 pick 한 대화(무인 작업자면 띄운 조정 대화)가 그 차례의 새 물은 세션이다 - 선점과 같은 Tx 다(한쪽만 남지 않는다).
-		if queue != nil {
-			if _, err := t.HandAsker(*queue); err != nil {
-				return err
-			}
-		}
-		// 항목이 선언한 경로를 이 세션의 발자국으로 남긴다(origin=claimed).
-		// 착수 직후 구간은 브랜치 diff 가 정의상 비어 있어 이 축이 그 구간을 덮는다.
-		for _, p := range inside {
-			if err := t.Touch(in.SessionID, p, model.OriginClaimed, c.At); err != nil {
-				return err
-			}
-		}
-		// 선점 뒤 상태(ClaimItem 이 claimed 로 바꾼다)를 같은 잠금 안에서 다시 읽어 응답에 싣는다 - 커밋 뒤 따로 읽으면 그 사이 남의
-		// 쓰기가 섞이고, 못 읽으면 선점 **직전** 값을 내야 한다. 여기서 못 읽으면 선점째 되감긴다(쓰기 0).
-		after, err := t.GetItem(proj.ID, fresh.ID)
-		if err != nil {
-			return err
-		}
-		locked = after
-		return nil
+		return s.claimUnderLock(ctx, t, proj, in, live, selfCC, now, lockedVerdict{v: v, cur: cur, fresh: fresh}, &got)
 	})
-	if len(outside) > 0 {
-		s.log.WarnContext(ctx, "항목이 선언한 경로 일부가 카드의 워크트리 밖이다 — 발자국으로 안 남긴다",
-			"project", proj.ID, "session_id", clip(in.SessionID, 64), "item", clip(pre.ID, 64),
-			"dropped", len(outside), "first_path", clip(outside[0], 200))
-	}
+	s.warnOutside(ctx, proj.ID, in.SessionID, pre.ID, got.outside)
 	if err != nil {
 		s.logFail(ctx, "item.claim", proj.ID, in.SessionID, err, failAbout{Item: pre.ID})
 		s.log.ErrorContext(ctx, "선점 실패",
@@ -647,7 +511,185 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 			"error", err.Error())
 		return PickResult{}, err
 	}
+	return s.pickExplicitTail(ctx, proj, in, got, inCall, d, now), nil
+}
 
+// claimLocked 는 쓰기 잠금 안의 선점 한 번(claimUnderLock)이 지은 것이다. locked 는 그 잠금 안에서 다시 읽은 항목(새 선점이면 선점 뒤
+// 상태), overlaps 는 그 경로로 잰 겹침(살아 있는 세션 목록은 잠금 밖 관측 그대로 - 순수 함수라 잠금 안에서 I/O 가 없다), resumed 는 재개면
+// 그 선점, claim 은 새 선점, outside 는 포함 축이 버린 경로다(Tx 안에서 세션의 워크트리를 읽어야 나오므로 여기 담아 Tx 뒤의 경고 로그가
+// 읽는다 - 거절로 되감겨도 남는다).
+type claimLocked struct {
+	locked   model.Item
+	overlaps []judge.Overlap
+	resumed  *model.Claim
+	claim    model.Claim
+	outside  []string
+}
+
+// lockedVerdict 는 같은 쓰기 잠금 안에서 잰 선점 판정과 그 재료다(claimVerdictUnderLock 의 답).
+type lockedVerdict struct {
+	v     store.ClaimVerdict
+	cur   model.Claim
+	fresh model.Item
+}
+
+// warnOutside 는 항목이 선언한 경로 가운데 카드의 워크트리 밖이라 발자국으로 안 남긴 것을 경고 로그로 남긴다.
+func (s *Service) warnOutside(ctx context.Context, project, sessionID, item string, outside []string) {
+	if len(outside) > 0 {
+		s.log.WarnContext(ctx, "항목이 선언한 경로 일부가 카드의 워크트리 밖이다 — 발자국으로 안 남긴다",
+			"project", project, "session_id", clip(sessionID, 64), "item", clip(item, 64),
+			"dropped", len(outside), "first_path", clip(outside[0], 200))
+	}
+}
+
+// claimUnderLock 은 쓰기 잠금 안의 선점 한 번이다: lv(같은 잠금 안의 판정)가 재개면 재개 기록만, 아니면 새 선점 갈래 전부(닫힌 카드 ·
+// 물은 차례 관문 · 대기열 · 열린 자식 · 시도 예약 · ClaimItemAs · 발자국 · 선점 뒤 다시 읽기)다. 지정 pick(pickExplicit)과 넘겨받기(Take -
+// 반납 뒤 같은 Tx)가 이 하나를 부른다 - 넘겨받은 선점이 일반 선점의 관문을 건너뛰지 않게. 거절은 오류이고 부른 Tx 가 되감긴다.
+//
+// 판정은 store.JudgeClaim 이 하고 여기서 흉내 내지 않는다 — 흉내 내면 조회와 삽입 사이에 남이 잡는 창이 생긴다.
+func (s *Service) claimUnderLock(ctx context.Context, t *store.Tx, proj model.Project, in PickInput, live []judge.LiveSession, selfCC string,
+	now time.Time, lv lockedVerdict, got *claimLocked) error {
+	v, cur, fresh := lv.v, lv.cur, lv.fresh
+	// queue 는 pick 대기열의 넘기기 재료다(관문 판정이 대기열일 때만 - pickQueue). ClaimItem 뒤 같은 잠금 안에서 HandAsker 로 쓴다.
+	var queue *store.HandoffWrite
+	got.locked = fresh
+	got.overlaps = judge.OverlapsWithLive(fresh.Paths, live, in.SessionID, selfCC, []model.Item{fresh})
+	if v.Resume {
+		got.resumed = &cur
+		return s.ackResumedTurn(ctx, t, proj.ID, fresh, in.SessionID, in.SessionCC)
+	}
+	// ★ 포함 축 — 항목의 Paths 는 상류(AddItem·AddFollowup)의 좌표계 관문만 지나왔다.
+	// 그 관문이 쓰는 judge.JudgePathCoordinate 는 자기 주석에 "포함 축은 여기 없다"고
+	// 적어 놨고, POSIX 절대경로는 흠이 없어 통과한다. 그래서 `fd add --path
+	// /tmp/남의레포/x.go` 가 선점하는 순간 claimed 발자국이 됐다.
+	//
+	// 4530e3c 는 문이 셋이라고 적었지만(Beat · api.NormalizeFootprints ·
+	// legacy.PlanImport) **넷이다.** 이 자리가 그 네 번째이고, 넷 중 Beat 와 함께
+	// 유일하게 살아 있는 문이다 — 나머지 둘은 호출자가 없거나 일회성 CLI 다.
+	//
+	// 규율은 Beat 와 같다: 거절하지 않고 버리되 원장에 남긴다. 여기서 거절하면
+	// 경로 하나가 선점 전체를 멈추고, 그러면 큐가 항목 하나에 막힌다.
+	sess, err := t.GetSession(in.SessionID)
+	if err != nil {
+		return err
+	}
+	// ★ 닫힌 카드는 선점을 쥐지 않는다. 이 트랜잭션(쓰기 잠금) 안에서 다시 읽은 상태로 잰다 - 위의 파생(카드 · 겹침)은 잠금 밖이라
+	//   그 사이 닫기(SetState done)가 먼저 커밋될 수 있다. 닫힌 카드는 ListLive 에서 빠지므로 그 위에 선점이 생기면 항목은 아무도 못
+	//   집는데 누가 잡았는지도 안 보인다 - SetState 가 선점 든 카드 닫기를 같은 잠금 안에서 거절하는 것(SessionHoldsClaimsError)의
+	//   반대 방향이다. 거절은 아무것도 안 쓴다(시도 이벤트보다 앞이다). 처방은 카드를 다시 여는 것이다(훅 · fd 명령이 열면 살아난다).
+	if sess.State.Closed() {
+		return &store.ClaimRefusedError{Project: proj.ID, ItemID: fresh.ID,
+			Reason: fmt.Sprintf("세션 %s 는 닫힌 카드다 - 닫힌 카드는 선점을 쥐지 않는다(카드를 다시 연 뒤 집어라)", clip(in.SessionID, 64))}
+	}
+	// ★ 실제 새 선점(점유자 없는 claimed 의 복구 선점 포함)에만 열린 자식 판정을 건다 - 추천 축과 같은 함수(judge.OpenChildrenRejection)
+	//   에 이 잠금 안에서 다시 읽은 항목 · 열린 자식을 넣는다. 거절은 시도 이벤트 예약 앞이라 쓰기 0 이다(item.claim.fail 만 남는다).
+	//   종료 · 남의 선점(!v.OK)은 아래 ClaimItem 이 같은 판정으로 그 사유를 낸다.
+	if v.OK {
+		if s.pickGap != nil {
+			s.pickGap(pickGapInTx) // 시험의 끼움 자리 - 쓰기 잠금을 쥔 채, 열린 자식을 다시 읽기 직전
+		}
+		// ★ 물은 차례 관문 - 열린 물은 차례 카드의 새 선점(재개 아님)만 잰다. 시도 이벤트 예약 · 선점 쓰기 앞이고, 이 잠금 안에서 주체 ·
+		//   세션을 다시 잰 **뒤**다(requireWriterAs - 철회된 주체는 물은 대화의 current 대신 401 · 403 을 받는다, asker_gate.go).
+		//   판정이 대기열(받을 세션 없음 · 물은 대화 조용)이면 이 pick 의 받을 대화를 여기서(ClaimItem 앞) 정한다 - 못 정하면 409
+		//   asker_unfit 이고 선점 · 답 확인 · 시도 이벤트가 없다(handoff.go 의 pickQueue).
+		if !fresh.State.Closed() && judge.AskedTurnOpen(fresh.Labels) {
+			if _, err := s.requireWriterAs(ctx, t, writeProbe{sessionID: in.SessionID}, "pick"); err != nil {
+				return err
+			}
+			gateIn, gateV, err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID, in.SessionCC, judge.GateWant{})
+			if err != nil {
+				return err
+			}
+			if queue, err = s.pickQueue(ctx, t, proj.ID, fresh.ID, in.SessionID, gateIn, gateV); err != nil {
+				return err
+			}
+		}
+		if err := s.refuseOpenChildren(ctx, t, fresh, in.SessionID); err != nil {
+			return err
+		}
+	} else if err := s.handedOffBeforeHeld(ctx, t, proj.ID, fresh, in); err != nil {
+		return err
+	}
+	// 발자국은 잠금 안에서 다시 읽은 경로(fresh)로 남긴다 - 잠금 전 읽기 뒤에 개정된 경로를 옛 값으로 남기면 실제 겹침을 놓친다.
+	inside := make([]string, 0, len(fresh.Paths))
+	got.outside = got.outside[:0]
+	for _, p := range fresh.Paths {
+		rel, within := RelPathWithin(sess.Worktree, p)
+		if rel == "" {
+			continue
+		}
+		if !within {
+			got.outside = append(got.outside, p)
+			continue
+		}
+		// ★ 절대경로만 rel 로 갈아 끼운다. 상대경로는 **원본 그대로** 둔다.
+		//
+		// 이것이 Beat 와 이 문의 진짜 차이다. RelPathWithin 은 filepath.Clean 을
+		// 거치므로 "pipeline/" 의 후행 슬래시가 사라지는데, item.Paths 에서 그
+		// 슬래시는 **디렉토리 표기**이고 겹침 축이 그것을 읽는다
+		// (judge.PathsOverlap — TestPickReportsOverlapWithoutFilteringIt 이
+		// pair[0]=="pipeline/" 를 못박고 있다). Beat 가 받는 것은 훅이 준 파일
+		// 절대경로라 정규화가 무해하지만, 여기 오는 것은 **사람이 선언한 경로**다.
+		//
+		// 포함 판정은 그대로 쓴다 — 상대경로는 RelPathWithin 계약상 언제나 within
+		// 이므로(상대화할 것이 없으면 "안"이다) 이 분기가 판정을 우회하지 않는다.
+		if !filepath.IsAbs(p) {
+			rel = p
+		}
+		inside = append(inside, rel)
+	}
+
+	// 시도를 먼저 예약한다 — 롤백돼도 남는다(거절당한 선점도 원장의 자산이다).
+	//
+	// ★ "paths" 는 **선언된 전부**다. 이 칸의 의미를 "실제로 Touch 한 수"로 바꾸지
+	// 않는다 — session.beat 의 count 가 두 번 의미를 바꿔 원장 질의가 세 정의를
+	// 걸치게 된 전례가 바로 옆에 있다(session.go 의 그 주석). 대신 outside 를
+	// 더해서 paths - outside 로 Touch 수를 복원하게 둔다.
+	claimEv := map[string]any{
+		"item": fresh.ID, "paths": len(fresh.Paths), "overlaps": len(got.overlaps),
+		"outside": len(got.outside), "dropped_paths": clipDroppedPaths(got.outside),
+	}
+	t.LogEvent("item.claim", proj.ID, in.SessionID, claimEv)
+	c, err := t.ClaimItemAs(proj.ID, fresh.ID, in.SessionID, in.SessionCC, now)
+	if err != nil {
+		// 남의 선점(도메인 오류 - 문장 실패가 아니다)일 때만 넘겨받기 한 줄을 잰다. 그 밖의 오류는 그대로 되감는다.
+		var held *store.ClaimHeldError
+		if errors.As(err, &held) {
+			return s.markTakeable(ctx, t, in, held)
+		}
+		return err
+	}
+	// 이 선점의 회차(취득 시각)를 시도 기록에 싣는다 - 선점 이력 접기가 늦게 들어온 앞 회차의 놓기 · 끝내기로 이 구간을 닫지 않게
+	// (store.ClaimRoundAtKey). 예약한 payload 는 흘릴 때 직렬화한다 - 여기서 더한 값이 실린다.
+	claimEv[store.ClaimRoundAtKey] = store.RoundOf(c).At
+	got.claim = c
+	// 대기열이면 이 pick 한 대화(무인 작업자면 띄운 조정 대화)가 그 차례의 새 물은 세션이다 - 선점과 같은 Tx 다(한쪽만 남지 않는다).
+	if queue != nil {
+		if _, err := t.HandAsker(*queue); err != nil {
+			return err
+		}
+	}
+	// 항목이 선언한 경로를 이 세션의 발자국으로 남긴다(origin=claimed).
+	// 착수 직후 구간은 브랜치 diff 가 정의상 비어 있어 이 축이 그 구간을 덮는다.
+	for _, p := range inside {
+		if err := t.Touch(in.SessionID, p, model.OriginClaimed, c.At); err != nil {
+			return err
+		}
+	}
+	// 선점 뒤 상태(ClaimItem 이 claimed 로 바꾼다)를 같은 잠금 안에서 다시 읽어 응답에 싣는다 - 커밋 뒤 따로 읽으면 그 사이 남의
+	// 쓰기가 섞이고, 못 읽으면 선점 **직전** 값을 내야 한다. 여기서 못 읽으면 선점째 되감긴다(쓰기 0).
+	after, err := t.GetItem(proj.ID, fresh.ID)
+	if err != nil {
+		return err
+	}
+	got.locked = after
+	return nil
+}
+
+// pickExplicitTail 은 지정 pick 의 커밋 뒤 응답이다(재개 · 새 선점 같다). 오류를 내지 않는다 - 아래 표식의 규율.
+func (s *Service) pickExplicitTail(ctx context.Context, proj model.Project, in PickInput, got claimLocked, inCall []string, d *derive,
+	now time.Time) PickResult {
+	locked, overlaps, resumed, claim := got.locked, got.overlaps, got.resumed, got.claim
 	// ─────────────────────────────────────────────────────────────────────────
 	// ★★ 여기부터는 **커밋 뒤**다. 이 아래에서 `return PickResult{}, err` 를 하면 안 된다.
 	//
@@ -732,7 +774,7 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 		s.st.LogEvent(ctx, "item.resume", proj.ID, in.SessionID, map[string]any{"item": item.ID})
 		res.Derived = d.result(now)
 		s.log.InfoContext(ctx, "선점 재개", "project", proj.ID, "session_id", in.SessionID, "item", item.ID)
-		return res, nil
+		return res
 	}
 	res.Mode, res.Claim = PickClaimed, &claim
 	res.Reason = fmt.Sprintf("항목 %s 를 선점했다", item.ID)
@@ -740,7 +782,7 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 	res.Derived = d.result(now)
 	s.log.InfoContext(ctx, "선점",
 		"project", proj.ID, "session_id", in.SessionID, "item", item.ID, "overlaps", len(res.Overlaps))
-	return res, nil
+	return res
 }
 
 // pickGap 의 자리 이름이다(시험의 끼움 자리 - Service.pickGap).

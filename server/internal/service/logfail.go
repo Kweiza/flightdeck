@@ -30,6 +30,10 @@ import (
 type failAbout struct {
 	Item string // 이 시도가 겨눈 항목 id
 	Mode string // 이 시도가 하려던 것(done|dropped|handoff|paused …)
+	// Take 는 이 시도가 넘겨받기(POST …/take)였나다 - item.claim.fail 을 일반 선점과 가른다(2주 계측의 사유별 거절 수). Why 는 넘겨받기
+	// 거절의 사유 코드다(judge.Take* - 그 밖의 실패는 빈 글).
+	Take bool
+	Why  string
 }
 
 // aboutPayload 는 좌표를 payload 에 올린다. **빈 축은 키 자체를 안 만든다.**
@@ -43,6 +47,12 @@ func aboutPayload(base map[string]any, about failAbout) map[string]any {
 	}
 	if mode := strings.TrimSpace(about.Mode); mode != "" {
 		base["mode"] = clip(mode, 32)
+	}
+	if about.Take {
+		base["take"] = true
+	}
+	if why := strings.TrimSpace(about.Why); why != "" {
+		base["why"] = clip(why, 32)
 	}
 	return base
 }
@@ -89,6 +99,9 @@ const (
 	// CauseAskerUnfit 은 받을 세션이 없거나 조용한 차례의 답을 pick 으로 맡으려다 받을 대화를 정하지 못해 끊긴 것이다(AskerUnfitError). 고칠
 	// 자리는 조정 대화에서 집거나 사람이 보드에서 넘기는 것이다.
 	CauseAskerUnfit FailCause = "asker-unfit"
+	// CauseTakeRefused 는 넘겨받기가 자격 판정에 끊긴 것이다(TakeRefusedError - 사유는 payload 의 why). 고칠 자리는 사유마다 다르다
+	// (judge.TakeRefusal) - 대개 사람 회수다.
+	CauseTakeRefused FailCause = "take-refused"
 )
 
 // followupWriteError 는 **후속 등록 단계에서** 난 실패다. 나르는 것은 오류가 아니라 단계다.
@@ -134,9 +147,12 @@ func failCause(err error) FailCause {
 	var closed *store.ItemClosedError
 	var askerOnly *AskerOnlyError
 	var unfit *AskerUnfitError
+	var take *TakeRefusedError
 	switch {
 	case err == nil:
 		return ""
+	case errors.As(err, &take):
+		return CauseTakeRefused
 	case errors.As(err, &children):
 		return CauseOpenChildren
 	case errors.As(err, &askerOnly):

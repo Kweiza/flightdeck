@@ -29,7 +29,8 @@ type gateSite struct {
 
 // gateSites 는 관문을 지나야 하는 함수다(함수 이름 → 순서 약속). after 의 「t.<쓰기>」 는 그 함수의 관문 쓰기다.
 var gateSites = map[string]gateSite{
-	"pickExplicit":    {before: []string{"claimVerdictUnderLock", "requireWriterAs"}, after: []string{"LogEvent", "ClaimItemAs"}},
+	// 지정 pick · 넘겨받기의 잠금 안 새 선점 갈래 하나다(선점 판정 claimVerdictUnderLock 은 두 부르는 쪽이 이 함수 앞에서 잰다).
+	"claimUnderLock":  {before: []string{"requireWriterAs"}, after: []string{"LogEvent", "ClaimItemAs"}},
 	"Finish":          {before: []string{"requireWriterAs"}, after: []string{"LogEvent", "FinishItemAs"}},
 	"SetLabels":       {before: []string{"requireWriter"}, after: []string{"SetLabels"}},
 	"AckNotification": {before: []string{"RequireActor", "NotificationTargetOf"}, after: []string{"AckNotification"}},
@@ -273,7 +274,7 @@ func TestAskerGateGuardsEveryGatedWrite(t *testing.T) {
 		}
 	}
 	sort.Strings(writers)
-	if want := []string{"AckNotification", "DropItem", "Finish", "SetLabels", "closeAnsweredAsk", "humanActLabels", "pickExplicit"}; !slices.Equal(writers, want) {
+	if want := []string{"AckNotification", "DropItem", "Finish", "SetLabels", "claimUnderLock", "closeAnsweredAsk", "humanActLabels"}; !slices.Equal(writers, want) {
 		t.Fatalf("관문 쓰기를 부르는 함수 %q, 소스에서 찾은 것이 %q 여야 한다(새 쓰기 길이면 관문 자리 · 관문 밖 표에 더하라)", writers, want)
 	}
 }

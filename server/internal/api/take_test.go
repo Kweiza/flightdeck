@@ -1,0 +1,100 @@
+package api
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// 계약 시험 - POST /api/v1/items/{id}/take 가 넘겨받기를 나른다. 로직의 정본은 service.Take 다. 여기서 보는 것은 표면 계약이다: 성공 응답의
+// taken_from, 거절 409 의 코드 · current.why, 같은 멱등 키의 성공 재생, 그리고 거절(take_refused · nothing_to_take)은 멱등 표에 남지 않아
+// 상태가 바뀐 뒤 같은 키가 새로 판정된다는 것.
+func TestTakeEndpointCarriesTheTakeAndDoesNotReplayRefusals(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	owner := e.bootstrapOn("admin").AccountID
+	dev := bearer(e.device("m-take", owner))
+	const win = "w00000000000000dd"
+	open := func(cc, cred string) (string, string) {
+		t.Helper()
+		w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
+			"project": testProject, "project_path": e.repo, "machine_id": "m-take", "hostname": "h", "worktree": e.repo,
+			"cc_session_id": cc, "attended": true, "window": win, "window_cred": cred,
+		}, dev)
+		if w.Code != http.StatusCreated && w.Code != http.StatusOK {
+			t.Fatalf("세션 열기 %d %s", w.Code, w.Body.String())
+		}
+		b := decodeBody(t, w)
+		got, _ := b["window_cred"].(string)
+		return b["session"].(map[string]any)["ID"].(string), got
+	}
+	h, cred := open("cc-h", "")
+	if cred == "" {
+		t.Fatal("첫 띄움이 창 증표를 안 냈다")
+	}
+	for _, id := range []string{"tk", "free"} {
+		if w := e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": id, "title": id, "body": "b"}, dev); w.Code != http.StatusCreated {
+			t.Fatalf("항목 %s: %d %s", id, w.Code, w.Body.String())
+		}
+	}
+	if w := e.write(http.MethodPost, "/api/v1/items/tk/claim", map[string]any{"project": testProject, "session_id": h, "session_cc": "cc-h"}, dev); w.Code != http.StatusOK {
+		t.Fatalf("H 선점 %d %s", w.Code, w.Body.String())
+	}
+	r, _ := open("cc-r", cred)
+	body := map[string]any{"project": testProject, "session_id": r, "session_cc": "cc-r", "window": win, "window_cred": cred}
+
+	// 일반 claim 이 창을 실으면 남의 선점 409 에 --take 한 줄이 붙는다.
+	held := e.write(http.MethodPost, "/api/v1/items/tk/claim", body, dev)
+	if held.Code != http.StatusConflict {
+		t.Fatalf("일반 claim = %d %s", held.Code, held.Body.String())
+	}
+	if g, _ := errorOf(t, held)["guidance"].(string); !strings.Contains(g, "--take") {
+		t.Fatalf("claim_held 처방에 --take 가 없다: %s", g)
+	}
+
+	// 넘겨받을 것이 없으면 nothing_to_take - 같은 키로 상태가 바뀐 뒤 다시 보내면 새로 판정한다(거절은 재생하지 않는다).
+	key := withKey("take:free")
+	first := e.do(http.MethodPost, "/api/v1/items/free/take", body, key, dev)
+	if first.Code != http.StatusConflict || errorOf(t, first)["code"] != "nothing_to_take" {
+		t.Fatalf("빈 항목 = %d %s", first.Code, first.Body.String())
+	}
+	if w := e.write(http.MethodPost, "/api/v1/items/free/claim", map[string]any{"project": testProject, "session_id": h, "session_cc": "cc-h"}, dev); w.Code != http.StatusOK {
+		t.Fatalf("H 의 free 선점 %d %s", w.Code, w.Body.String())
+	}
+	second := e.do(http.MethodPost, "/api/v1/items/free/take", body, key, dev)
+	if second.Code != http.StatusOK {
+		t.Fatalf("상태가 바뀐 뒤 같은 키 = %d %s - 거절을 재생했다", second.Code, second.Body.String())
+	}
+
+	// 성공은 taken_from 을 싣고, 같은 키의 다시 보냄은 같은 응답의 재생이다(성공 사건이 하나 그대로).
+	okKey := withKey("take:tk")
+	got := e.do(http.MethodPost, "/api/v1/items/tk/take", body, okKey, dev)
+	if got.Code != http.StatusOK {
+		t.Fatalf("넘겨받기 = %d %s", got.Code, got.Body.String())
+	}
+	from, _ := decodeBody(t, got)["taken_from"].(map[string]any)
+	if from["card"] != h {
+		t.Fatalf("taken_from = %v", from)
+	}
+	replay := e.do(http.MethodPost, "/api/v1/items/tk/take", body, okKey, dev)
+	if replay.Code != http.StatusOK || replay.Body.String() != got.Body.String() {
+		t.Fatalf("같은 키 재생 = %d %s", replay.Code, replay.Body.String())
+	}
+	if n := e.rawCell("SELECT count(*) FROM event WHERE kind = 'claim.reclaim' AND payload::jsonb->>'via' = 'take' AND payload::jsonb->>'item' = 'tk'"); n != "1" {
+		t.Fatalf("성공 사건 %s 행", n)
+	}
+
+	// 거절은 409 take_refused 와 current.why 다(대화를 안 밝힌 요청).
+	bad := map[string]any{"project": testProject, "session_id": r, "window": win, "window_cred": cred}
+	ref := e.write(http.MethodPost, "/api/v1/items/tk/take", bad, dev)
+	if ref.Code != http.StatusConflict || errorOf(t, ref)["code"] != "take_refused" {
+		t.Fatalf("거절 = %d %s", ref.Code, ref.Body.String())
+	}
+	if cur, _ := errorOf(t, ref)["current"].(map[string]any); cur["why"] != "undisclosed" {
+		t.Fatalf("current = %v", cur)
+	}
+	// 꼴이 틀린 창은 400 이다.
+	if w := e.write(http.MethodPost, "/api/v1/items/tk/take", map[string]any{"project": testProject, "session_id": r, "session_cc": "cc-r",
+		"window": "W-bad"}, dev); w.Code != http.StatusBadRequest {
+		t.Fatalf("창 꼴 = %d %s", w.Code, w.Body.String())
+	}
+}

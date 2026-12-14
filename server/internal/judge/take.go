@@ -1,6 +1,10 @@
 package judge
 
-import "regexp"
+import (
+	"regexp"
+
+	"github.com/kweiza/flightdeck/internal/model"
+)
 
 // 넘겨받기(pick --take)의 자격 판정이다 - 같은 창의 다음 방문이 앞 방문 대화의 선점을 넘겨받아도 되는가. 재료(TakeFacts)는 store 가 쓰기 잠금
 // 안에서 읽고(Tx.TakeFacts), 판정은 이 파일의 순수 함수 하나(TakeVerdict)다. 쓰기 · 배너 · 거절 한 줄이 모두 이것을 부른다.
@@ -146,4 +150,67 @@ func TakeVerdict(f TakeFacts) (ok bool, why string) {
 		return false, TakeHolderSignaled
 	}
 	return true, ""
+}
+
+// 요청 쪽 앞 관문의 사유 코드다(쓰기 경로의 A1 · A3 - TakeVerdict 재료 앞). nothing_to_take 는 넘겨받을 선점이 없는 거절이다(409 의 코드 자체).
+const (
+	TakeNotDevice   = "not_device"
+	TakeUndisclosed = "undisclosed"
+	TakePast        = "past"
+	TakeNothing     = "nothing_to_take"
+)
+
+// TakeWriter 는 요청 쪽 앞 관문 A1 · A3 이다: 주체가 기기 토큰이고(not_device), 요청이 대화를 밝혔고(undisclosed), 그 대화가 요청 카드의
+// 원장 대화다(past - /clear 전 대화의 늦은 요청). 빈 글이면 통과다. 순수 함수다. 넘겨받기 쓰기 경로와 일반 pick 409 의 넘겨받기 한 줄이 이
+// 하나를 지난 뒤 TakeVerdict 를 부른다.
+func TakeWriter(device bool, w GateWriter) string {
+	switch {
+	case !device:
+		return TakeNotDevice
+	case w.Conv == nil || w.Unproven:
+		return TakeUndisclosed
+	case w.Past:
+		return TakePast
+	}
+	return ""
+}
+
+// TakeRefusal 은 넘겨받기 거절 사유 why 의 한 줄(무엇이 막았나)과 처방이다. 칠 명령은 project · item 으로 짓는다(사람 회수는
+// holder_open_elsewhere 줄에 바로 싣는다 - 흔한 길 「터미널을 닫고 새 창에서 재개 → /clear」의 처방이 곧 사람 회수다). 순수 함수다.
+func TakeRefusal(why, project, item string) (reason, guidance string) {
+	reclaim := "사람 회수: `" + ReclaimCommand(project, item) + "`(" + ReclaimOnlyWhenGone + ")."
+	switch why {
+	case TakeNothing:
+		reason = "넘겨받을 선점이 없다 - 그 항목은 지금 아무도 쥐지 않았다"
+		guidance = "그냥 집어라: "
+		if cmd, ok := PickCommand(model.ItemRef{Project: project, Item: item}); ok {
+			guidance += "`" + cmd + "`."
+		} else {
+			guidance += "`fd pick <항목>`."
+		}
+		return reason, guidance
+	case TakeOtherWindow:
+		return "그 선점은 이 창의 앞 대화가 아니다(다른 창에서 연 대화이거나 다른 창에서 다시 열렸다)", "그 대화에 묻거나 " + reclaim
+	case TakeHolderCurrent, TakeHolderRelaunched:
+		return "그 대화가 이 창의 지금 방문보다 뒤에 다시 열렸다 - 넘겨받지 않는다", "그 대화에 묻거나 " + reclaim
+	case TakeHolderSignaled:
+		return "그 대화가 이 창을 떠난 뒤 신호를 냈다(다른 곳에서 살아 있거나, 이 창의 fd MCP 가 옛 판이라 옛 대화로 기록했다)",
+			"옛 MCP 라면 /mcp 로 다시 연결한 뒤 /clear 로 새 대화를 열면 그 대화는 적격이다(옛 신호가 새 방문보다 앞선다). 아니면 " + reclaim
+	case TakeNoWindow, TakeWindowUnproven, TakeNotCurrent:
+		return "이 창을 증명하지 못했다(옛 fd 로 띄운 창 · 증표 파일 없음 · 이 창이 폐기됨 · 이 대화가 다른 곳에서 다시 열림)", reclaim
+	case TakeHolderOpenElsewhere:
+		return "그 대화가 다른 창(또는 창을 증명 못 한 띄움)에서 아직 지금 대화로 열려 있다 - 그 창이 끝났어도 다음 대화를 받기 전까지는 원장이 모른다",
+			"그 창에서 /clear 하거나 그 대화에 묻거나 " + reclaim
+	case TakeHolderUnseen:
+		return "그 대화의 창 기록이 없다(옛 fd 로 연 대화 · 서버 판 내림 왕복 · 오래돼 지워짐)", reclaim
+	case TakeUndisclosed:
+		return "요청이 대화(session_cc)를 밝히지 않았다 - 넘겨받기는 대화를 밝힌 요청만 받는다", "대화를 밝히는 클라이언트(fd · 플러그인을 올린 것)로 다시 불러라."
+	case TakePast:
+		return SameCardNotOwner, SameCardNotOwnerGuidance
+	case TakeNotDevice:
+		return "넘겨받기는 계정에 묶인 기기 토큰으로만 한다", "fd login 으로 기기 토큰을 받은 기기에서 다시 불러라."
+	case TakeOtherDevice:
+		return "요청 카드나 쥔 선점이 이 토큰의 계정 · 기기 것이 아니다 - 넘겨받기는 한 계정의 한 기기 안에서만 선다", SessionNotYoursGuidance
+	}
+	return "넘겨받기 거절(" + why + ")", reclaim
 }

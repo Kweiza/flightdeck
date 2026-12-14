@@ -12,7 +12,7 @@ import (
 )
 
 // 넘기기의 호출 그래프 감사: 받을 대화를 바꾸는 원장 쓰기(store 의 Tx.HandAsker)는 두 입구만 부른다 - 보드 넘기기(writeHandoff)와
-// pick 대기열(pickExplicit). 넘기기가 쥠을 풀 때는 회수와 같은 함수(reserveReclaim · reclaimTx)를 지나고, 선점을 닫는 원시
+// pick 대기열(claimUnderLock - 지정 pick · 넘겨받기의 새 선점 갈래). 넘기기가 쥠을 풀 때는 회수와 같은 함수(reserveReclaim · reclaimTx)를 지나고, 선점을 닫는 원시
 // (ForceReleaseClaim)를 바로 부르지 않는다 - 새 입구가 HandAsker 를 부르면 판정(judge.HandoffStep · HandoffFit) 없이 받을 대화가
 // 바뀌고, 원시를 바로 부르면 회수 인가 · 알림 · 기록이 빠진다.
 func TestHandAskerHasTwoEntrances(t *testing.T) {
@@ -26,8 +26,8 @@ func TestHandAskerHasTwoEntrances(t *testing.T) {
 	sort.Strings(hand)
 	// humanAnswerTx 는 채팅 답의 대기열 인수(take_queue)다 - pick 대기열과 같은 판정(queueJudge)이 그 대화 자신을 받을 대화로 세울 때만
 	// authorizeChatAnswer 가 넘기기 재료를 내고, 답과 같은 Tx 에서 쓴다.
-	if !slices.Equal(hand, []string{"humanAnswerTx", "pickExplicit", "writeHandoff"}) {
-		t.Fatalf("HandAsker 를 부르는 함수가 %v 다(기대 [humanAnswerTx pickExplicit writeHandoff])", hand)
+	if !slices.Equal(hand, []string{"claimUnderLock", "humanAnswerTx", "writeHandoff"}) {
+		t.Fatalf("HandAsker 를 부르는 함수가 %v 다(기대 [claimUnderLock humanAnswerTx writeHandoff])", hand)
 	}
 	w := calls["writeHandoff"]
 	if !w["reserveReclaim"] || !w["reclaimTx"] {

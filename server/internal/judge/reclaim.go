@@ -3,6 +3,8 @@ package judge
 import (
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/model"
+
 	"github.com/kweiza/flightdeck/internal/shellq"
 )
 
@@ -62,3 +64,14 @@ const ReclaimOnlyWhenGone = "회수는 그 카드가 끝났거나 창 밖으로 
 var SessionNotYoursGuidance = "이 카드는 다른 기기가 연 카드다 - 세션 몫의 쓰기는 그 카드를 연 기기에서 이어 한다(같은 계정의 다른 기기여도 그 기기에서). " +
 	ReclaimOnlyWhenGone + ": 선점은 `" + ReclaimCommand("", "") + "`, 줄 행은 `fd lane release --row <행> --reason " + ReasonPlaceholder + "`. " +
 	"끝난 남의 카드를 닫으려면 같은 계정의 기기나 관리자로 `fd close --session <카드 id> --why <사유>`."
+
+// TakeAdvice 는 일반 pick 의 claim_held 409 에 덧붙이는 넘겨받기 한 줄이다: 요청이 창 증표를 실었고 넘겨받기 판정(TakeWriter ·
+// TakeVerdict)이 설 때만 부른다(표시 전용 - 판정은 넘겨받기 경로가 잠금 안에서 다시 한다). 칠 명령은 원래 프로젝트를 싣고, 끼울 값이 파서가
+// 그대로 못 읽는 꼴이면 빈 글이다(줄을 내지 않는다). 순수 함수다.
+func TakeAdvice(project, item string) string {
+	cmd, ok := PickCommand(model.ItemRef{Project: project, Item: item}, "--take")
+	if !ok {
+		return ""
+	}
+	return "이 창의 앞 대화가 쥔 선점이다 - 이어 맡으려면 `" + cmd + "`."
+}

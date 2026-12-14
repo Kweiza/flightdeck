@@ -112,6 +112,9 @@ type ClaimHeldError struct {
 	// HolderWorktree 는 Sibling · Undisclosed 거절의 쥔 카드 워크트리 끝 이름이다(표시 전용). **그 요청의 응답에만** 싣는다 - API 가
 	// 메시지에 덧붙인다(judge.HeldWorktreeNote). Error()(실패 이벤트 item.*.fail 이 싣는 글)와 Reason 에는 넣지 않는다(judge.WorktreeNote 의 ★).
 	HolderWorktree string
+	// Takeable 은 이 거절을 받은 pick 이 창 증표를 실었고 넘겨받기 판정이 서는가다(표시 전용 - 처방에 `fd pick <id> --take` 한 줄을
+	// 덧붙인다, judge.TakeAdvice). 판정은 넘겨받기 경로(POST …/take)가 잠금 안에서 다시 한다.
+	Takeable bool
 }
 
 func (e *ClaimHeldError) Error() string {
@@ -144,7 +147,13 @@ func (e *ClaimHeldError) Guidance() string {
 		// 대화를 안 밝힌 형제 finish(같은 계정 · 같은 기기 · 같은 원장 cc 일 때만 선다) - leave 의 같은 거절과 한 처방이다(동작만 finish).
 		return judge.UndisclosedSiblingGuidance(judge.CloseFinish, e.Project, e.ItemID)
 	}
-	return "그 세션에 물어라 — 회수는 사람만 할 수 있고 사유가 필수다."
+	g := "그 세션에 물어라 — 회수는 사람만 할 수 있고 사유가 필수다."
+	if e.Takeable {
+		if line := judge.TakeAdvice(e.Project, e.ItemID); line != "" {
+			g += " " + line
+		}
+	}
+	return g
 }
 
 // CodeSessionHoldsClaims 는 선점을 든 카드를 닫으려 한 거절 코드다(409, SessionHoldsClaimsError).

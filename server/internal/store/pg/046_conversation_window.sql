@@ -56,8 +56,11 @@ CREATE TABLE conversation_visit (
   last_signal_seq bigint CHECK (last_signal_seq IS NULL OR (left_seq IS NOT NULL AND last_signal_seq > left_seq)),
   entered_at      text NOT NULL CHECK (entered_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'),
   left_at         text CHECK (left_at IS NULL OR left_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'),
+  -- 떠난 뒤 신호의 시각(표시 · 계측 전용 - 넘겨받기 판단 본문과 거짓 막힘 계측이 읽는다). 판정은 last_signal_seq 만 본다.
+  last_signal_at  text CHECK (last_signal_at IS NULL OR last_signal_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'),
   CHECK (window_id IS NOT NULL OR left_seq IS NULL),
   CHECK ((left_seq IS NULL) = (left_at IS NULL)),
+  CHECK ((last_signal_seq IS NULL) = (last_signal_at IS NULL)),
   PRIMARY KEY (machine_id, entered_seq),
   FOREIGN KEY (machine_id, window_id) REFERENCES conversation_window(machine_id, window_id) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE
 );

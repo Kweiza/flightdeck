@@ -481,6 +481,9 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/v1/items/{id}/amend/card", s.handleAmendItemCard)
 	mux.HandleFunc("POST /api/v1/items/{id}/claim", s.handleClaimItem)
 	mux.HandleFunc("POST /api/v1/items/{id}/claim/release", s.handleReclaimClaim)
+	// 넘겨받기(같은 창의 다음 대화가 앞 대화의 선점 하나를) - 전용 경로라 옛 서버에서는 404 = 실행 안 됨(claim 경로에 칸을 두면 옛 서버가
+	// 칸을 버리고 빈 항목을 선점한다).
+	mux.HandleFunc("POST /api/v1/items/{id}/take", s.handleTakeItem)
 	// 반납은 항목 id 가 **선택**이라 경로에 안 싣는다 — 세션이 쥔 전부가 대상일 수 있다.
 	// 회수와 경로를 가른 것도 의도다: 두 축은 방벽이 서로 반대라 한 손잡이에 얹으면 뜻이 흐려진다.
 	mux.HandleFunc("POST /api/v1/claims/leave", s.handleLeaveClaim)

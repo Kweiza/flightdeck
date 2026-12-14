@@ -513,6 +513,21 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   방문. 지우는 단위는 그 대화의 그 순번 이하 방문 전부다(앞쪽 방문만 지워 더 앞의 방문이 최신으로 되살아나는 길이 없다). 끝 표지(`conversation_end`)는 표시 · 계측 전용이다. 네 표는 생존 표다(내림은 비우고 내린다 - 다시 올리면 모든 대화가 「창 기록
   없음」이라 넘겨받기는 거절 쪽이고 다음 띄움이 다시 채운다). 같은 증분이 세션 카드의 살아 있는 선점 셈이 탈 색인 `claim_live_by_session` 을
   더한다 - 새 표와 기존 표의 행을 거절하지 않는 색인만 더한 꼴은 `pg.NewTablesWithIndexes` 갈래다.
+  **넘겨받기 쓰기**(`POST /api/v1/items/{id}/take`, `service.Take`): 전용 경로라 그 경로가 없는 옛 서버에서는 404 로 끝나 실행되지 않는다.
+  세션 인가(`actOnSession` - 남의 기기 카드는 다른 세션 쓰기와 같은 403, 원장 변화 0)가 먼저고, 한 쓰기 잠금 Tx 에서 순서대로 잰다 -
+  주체(기기 토큰이 아니면 `not_device`, 재료보다 먼저) · 요청 카드(없으면 404) · 대화(밝히지 않으면
+  `undisclosed`, /clear 전 대화면 `past`) · 프로젝트 범위 · 창 증명 · 지금 방문(`judge.TakeRequester`) → 쥔 선점(빈 항목은 `nothing_to_take`,
+  제 카드면 재개, 같은 대화의 형제면 형제 거절 - 지정 pick 과 같은 갈래) → `judge.TakeVerdict` → 회수 인가(`CanReclaim` - 사람 회수와 같은
+  함수) → 반납 · 판단(사람 회수와 같은 함수, 본문에 두 방문 순번 · 떠남 · 떠난 뒤 신호 시각) · 성공 사건 `claim.reclaim{via:take}`(업무 Tx 안의
+  INSERT, 프로젝트를 늘 싣는다) → 다시 판정한 새 선점을 일반 지정 pick 과 같은 함수로(닫힌 카드 · 물은 차례 · 열린 자식 관문). 요청 쪽을
+  쥔 선점보다 먼저 재므로 빈 항목도 주체 · 범위 · 창 검사를 지난 뒤에야 `nothing_to_take` 다. 어디서 거절되든 Tx 를 되감고 예약 사건을 버려
+  선점 · 판단 · 성공 사건 · `item.claim` 이 모두 0 이고, 거절은 Tx 밖 `item.claim.fail{take:true, why}` 하나로만 센다(사유별 수가 계측
+  재료다 - 없는 카드 · 항목의 404, 사라진 자격증명의 401, 꼴이 틀린 400 은 시도가 아니라 세지 않는다). 거절 409(`take_refused` ·
+  `nothing_to_take`)는 상태에 기댄 답이라 멱등 표에 남기지 않는다 - 상태가 바뀐 뒤 같은 키가 새로 판정된다. `holder_open_elsewhere` 거절은
+  사람 회수 명령을 그 줄에 싣는다. 일반 claim 이 창 좌표를 실어 남의 선점에 막히면 같은 관문 · 같은 판정이 설 때만 409 처방에 `--take` 한
+  줄을 붙인다(표시 전용 - 재료를 못 읽으면 줄 없이 원래 거절). 넘겨받은 카드의 레인 · 랜딩 줄 행은 카드 단위라 옮기지 않고, 응답의
+  `taken_from` 이 같은 Tx 에서 읽은 남은 레인 · 줄 행을 알린다. 떠난 뒤 신호는 순번과 함께 시각(`last_signal_at`, 표시 전용 - 둘은 함께
+  있거나 함께 없다)을 남긴다.
   **처리 자격 관문**(2026-12-11, 2단계 - `judge.AskerGate`): 열린 물은 차례 카드의 처리는 물은 대화의 몫이다. 관문이 걸리는 쓰기는 넷이다 -
   새 선점(재개는 아니다), finish(done · dropped), 차례를 건드리는 꼬리표 쓰기(`judge.TouchesAskedTurn` - 사람 상태를 바꾸거나 차례를
   끝내거나 다시 묻기), 세션을 실은 손 확인(지금 열린 차례에 묶인 미확인 답 - 위 「처리 확인의 차례」). 한 쓰기 Tx 안에서 ① 지금 주체 ·
@@ -2505,6 +2520,7 @@ GET    /items/{id}?project&session_id  (항목 하나를 **읽는다** — 지�
 GET    /items?project&state&limit  (닫힌 항목을 최근에 닫힌 순으로 **읽는다** — state 는 closed·done·dropped, 열린 항목은 dashboard.json 의 open_items 가 정본이라 안 받는다)
 POST   /items/{id}/claim            POST   /items/{id}/finish
 POST   /items/{id}/claim/release    (사람의 선점 회수 — 서버 보드의 /ui/reclaim · CLI 와 같은 함수)
+POST   /items/{id}/take             (같은 창의 다음 대화가 앞 대화의 선점 하나를 넘겨받는다 {project, session_id, session_cc, window, window_cred} - 성공은 지정 pick 꼴에 taken_from, 거절 409 take_refused(current.why) · nothing_to_take 는 멱등 재생하지 않는다. 옛 서버는 404 라 실행되지 않는다. 위 「창 증표와 방문」의 넘겨받기 쓰기)
 POST   /claims/leave                (세션이 **자기** 선점을 놓는다 — `pick(leave:…)`. 항목 id 가 선택이라 경로에 없다)
 POST   /items/{id}/after/cut        (선행 하나를 끊는다 — `after-dropped-dep`·`after-bad-ref` 의 유일한 탈출구)
 POST   /items/{id}/move             (고칠 수 있는 축은 프로젝트 하나뿐 — 본문·제목은 이 동사가 아니라 아래 amend 가 고친다)

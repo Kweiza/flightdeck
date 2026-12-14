@@ -258,8 +258,8 @@ var pickMemberAxisWaivers = map[string]string{
 // wantPickResultBranches 는 오늘 소스에서 발견되어야 하는 PickResult 갈래다.
 var wantPickResultBranches = []string{
 	"pickBundle/위임",
-	"pickExplicit/PickClaimed",
-	"pickExplicit/PickResumed",
+	"pickExplicitTail/PickClaimed",
+	"pickExplicitTail/PickResumed",
 	"pickRecommend/PickNone",
 	"pickRecommend/PickRecommended",
 }
@@ -317,7 +317,8 @@ func TestPickPointerAxesAreFilledOnEveryBranch(t *testing.T) {
 	for _, n := range pickAxisProducerNames(regions) {
 		r := regions[n]
 		for i, ln := range r.lines {
-			if strings.TrimSpace(ln) != "return res, nil" {
+			// 커밋 뒤 꼬리(pickExplicitTail - 오류를 내지 않는다)는 res 하나를 낸다.
+			if e := strings.TrimSpace(ln); e != "return res, nil" && e != "return res" {
 				continue
 			}
 			dom := pickAxisDominating(r.lines, i)
@@ -334,7 +335,7 @@ func TestPickPointerAxesAreFilledOnEveryBranch(t *testing.T) {
 				}
 				// 위임 — 이 갈래의 res 는 다른 생산자가 통째로 채워 온 값이다.
 				if m := delegateRe.FindStringSubmatch(dl); m != nil {
-					for _, cl := range regions[m[1]].lines {
+					for _, cl := range pickAxisDelegateLines(regions, m[1]) {
 						for _, a := range axes {
 							if pickAxisAssigns(cl, "res", a) {
 								filled[a] = true
@@ -416,6 +417,28 @@ func TestBundleMemberPointerAxesAreFilledOnEveryBranch(t *testing.T) {
 
 	pickAxisAssertBranchSet(t, "BundleMember", branches, wantBundleMemberBranches)
 	pickAxisReport(t, "BundleMember", branches, axes, pickMemberAxisWaivers)
+}
+
+// pickAxisDelegateLines 는 위임받은 생산자의 줄에, 그 생산자가 꼬리를 맡긴 생산자(return s.pickX(…))의 줄을 이어 낸다 - 지정 pick 은
+// 잠금 안 몸 뒤 커밋 뒤 꼬리(pickExplicitTail)가 res 를 채운다.
+func pickAxisDelegateLines(regions map[string]pickAxisRegion, name string) []string {
+	tailRe := regexp.MustCompile(`return s\.(pick[A-Z]\w*)\(`)
+	seen := map[string]bool{}
+	var out []string
+	for queue := []string{name}; len(queue) > 0; queue = queue[1:] {
+		n := queue[0]
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		for _, ln := range regions[n].lines {
+			out = append(out, ln)
+			if m := tailRe.FindStringSubmatch(ln); m != nil {
+				queue = append(queue, m[1])
+			}
+		}
+	}
+	return out
 }
 
 func pickAxisProducerNames(regions map[string]pickAxisRegion) []string {

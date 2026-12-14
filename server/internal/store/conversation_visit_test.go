@@ -863,12 +863,16 @@ func TestClockFloorHoldsAfterRestore(t *testing.T) {
 	f := newWinFixture(t)
 	first, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA}, winT0)
 	pgExec(t, f.s, `UPDATE conversation_clock SET n = 5 WHERE id = 1`) // 옛 백업의 카운터
-	floor := time.Now().UnixMicro()
+	// 바닥은 원장 시계로 잰다(clockNext 와 같은 시계) - 시험 프로세스의 시계와 PG 컨테이너의 시계는 어긋날 수 있다.
+	ledgerMicros := func() int64 {
+		return pgCount(t, f.s, `SELECT floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint`)
+	}
+	floor := ledgerMicros()
 	e, _ := f.launch(t, f.devA, "m-a", "cc-r", LaunchWindow{Window: winA, Cred: first.Cred}, winT0)
 	if e.Visit <= first.Visit || e.Visit < floor {
 		t.Fatalf("되돌린 카운터 뒤 순번 = %d - 앞 방문 %d · 바닥 %d 보다 커야 한다", e.Visit, first.Visit, floor)
 	}
-	ahead := time.Now().Add(24 * time.Hour).UnixMicro()
+	ahead := ledgerMicros() + (24 * time.Hour).Microseconds()
 	pgExec(t, f.s, `UPDATE conversation_clock SET n = ? WHERE id = 1`, ahead)
 	e2, _ := f.launch(t, f.devA, "m-a", "cc-h", LaunchWindow{Window: winA, Cred: first.Cred}, winT0)
 	if e2.Visit != ahead+1 {

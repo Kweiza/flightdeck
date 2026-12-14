@@ -247,7 +247,9 @@ func visitRow(t *Tx, q, what string, args ...any) (*judge.Visit, error) {
 // ★ 늦은 비동기 훅 · /clear 를 넘어 살아 있는 옛 MCP 가 옛 대화로 낸 신호가 여기 잡힌다. 신호 요청이 다음 방문의 띄움보다 먼저 시작해도
 //
 //	뒤에 커밋되면 순번이 뒤다(커밋 순서) - 시각 비교는 없다.
-func (t *Tx) noteSignalAfterLeave(sessionID string) error {
+//
+// ★ 시각(last_signal_at)은 그 신호가 실은 시각이고 표시 · 계측 전용이다(넘겨받기 판단 본문 · 거짓 막힘 계측). 판정은 순번만 본다.
+func (t *Tx) noteSignalAfterLeave(sessionID string, at time.Time) error {
 	conv, ok, err := t.sessionConversation(sessionID)
 	if err != nil || !ok || conv.Machine == "" || conv.CC == "" {
 		return err
@@ -260,8 +262,8 @@ func (t *Tx) noteSignalAfterLeave(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_visit SET last_signal_seq = ? WHERE machine_id = ? AND entered_seq = ?`,
-		n, conv.Machine, hv.Seq); err != nil {
+	if _, err := t.tx.ExecContext(t.ctx, `UPDATE conversation_visit SET last_signal_seq = ?, last_signal_at = ? WHERE machine_id = ? AND entered_seq = ?`,
+		n, fmtTime(atStamp(at)), conv.Machine, hv.Seq); err != nil {
 		return fmt.Errorf("떠난 뒤 신호 기록 실패: %w", err)
 	}
 	return nil
