@@ -1637,6 +1637,9 @@ has full power again.
   to an address with the same host and port but another base path does not offer the stored device token as proof.
 - **Requests without a token too.** They carry work data (judgment bodies, the project in the path, login codes), so to an address without
   consent only a credential-free `GET /healthz` goes out.
+- **Consent carries only an account device token.** The transition-stage shared token (the `FD_TOKEN` environment variable, the `token`
+  field of `config.json`) is refused before sending even to a consented address - it cannot be revoked per person or device. If refused,
+  clear `FD_TOKEN` and get a device token with `fd login`.
 - **A server address holds only the scheme, host, port and base path.** With user info (`user:pass@` - Go sends it as Basic auth), a query
   (`?`) or a fragment (`#`), `fd setup --url` and `fd login` neither save nor sign in, and with such an address in the configuration or
   `FD_URL`, every request is refused before sending.

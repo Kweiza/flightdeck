@@ -321,7 +321,7 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 		return 1
 	}
 	// 주소 꼴(체계 · 호스트)부터 거절한다. 평문 http 원격의 판정은 아래 평문 동의 관문이 한다.
-	if why := CredentialTransportRefusal(target, true, true, ""); why != "" {
+	if why := CredentialTransportRefusal(target, true, "", true, ""); why != "" {
 		fmt.Fprintf(out, "로그인하지 않았다: %s\n", why)
 		return 1
 	}

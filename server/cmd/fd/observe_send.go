@@ -96,7 +96,7 @@ func (s obsSender) Put(ctx context.Context, prepare func() ([]byte, bool)) obser
 		read = s.c.liveConsent
 	}
 	consent := read()
-	if why := CredentialTransportRefusal(s.c.URL, true, s.c.AllowInsecureHTTP, consent); why != "" {
+	if why := CredentialTransportRefusal(s.c.URL, true, s.c.Token, s.c.AllowInsecureHTTP, consent); why != "" {
 		return observe.Reply{Err: &TransportRefusal{Reason: why}, Unreached: true}
 	}
 	body, ok := prepare()

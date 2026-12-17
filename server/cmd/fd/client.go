@@ -414,7 +414,7 @@ func (c *Client) sendWith(ctx context.Context, hc *http.Client, method, path str
 	// 없는 요청은 무자격증명 GET /healthz 하나다(fd doctor 의 첫 조회 - 서버 상태 · 전송 모드만 읽는다). 그 밖은 토큰이 없어도 작업
 	// 데이터(경로의 프로젝트 · 항목, 본문의 판단 · 로그인 비밀, 응답의 원장)를 싣는다.
 	carries := !(c.Token == "" && method == http.MethodGet && path == healthzPath)
-	if why := CredentialTransportRefusal(c.URL, carries, c.AllowInsecureHTTP, consent()); why != "" {
+	if why := CredentialTransportRefusal(c.URL, carries, c.Token, c.AllowInsecureHTTP, consent()); why != "" {
 		return nil, &TransportRefusal{Reason: why}
 	}
 	if c.Token != "" {
