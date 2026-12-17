@@ -48,28 +48,35 @@ type landPushResult struct {
 	Tip       string // fetch 뒤 원격 추적 끝(push 앞)
 	Remote    string // push 뒤 ls-remote 가 본 원격 끝(못 읽었으면 빈 글)
 	Confirmed bool   // Remote == Head
-	Detail    string // 거절 까닭(push 의 오류 끝)
+	Detail    string // 거절 까닭(push 의 git 오류 원문 - 로컬 단말에만 찍는다, 서버 보고에는 landRejectDetail 의 고정 사유만)
+	ExitCode  int    // push 의 git 종료 코드(못 읽었으면 -1)
 	MainTree  string // 주 트리 ff 의 결말 한 줄
 }
 
 // landPush 는 dir 의 워크트리에서 git 절차를 돈다. 오류는 push **앞에서** 멈춘 것이다(fetch · rev-parse 실패) - 원격은 그대로다.
 func landPush(ctx context.Context, dir, remote, branch string) (landPushResult, error) {
 	var r landPushResult
-	if !judge.ObsRefName(branch) || !judge.ObsRefName(remote) {
-		return r, fmt.Errorf("원격 %q · 브랜치 %q 가 ref 이름이 아니다", clip(remote, 64), clip(branch, 120))
+	// 원격 · 브랜치는 서버 응답에서 올 수 있다 - git 위치 인자로 넣기 전에 렌더와 같은 판정(judge.LandRefRefusal)으로 재고(앞 `-` 의
+	// 선택지 · URL · 셸 글자를 막는다), git 이 받는 자리에는 --end-of-options 를 넣는다.
+	if judge.LandRefRefusal(remote) != "" || judge.LandRefRefusal(branch) != "" {
+		return r, fmt.Errorf("원격 %q · 브랜치 %q 가 받을 수 있는 이름이 아니다", clip(remote, 64), clip(branch, 120))
 	}
 	top, err := gitOutCtx(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
+		return r, err
+	}
+	// 원격은 이 저장소에 이미 있는 이름일 때만 쓴다 - 서버가 준 이름으로 모르는 곳에 push 하지 않는다.
+	if err := localRemote(ctx, top, remote); err != nil {
 		return r, err
 	}
 	if r.Head, err = gitOutCtx(ctx, top, "rev-parse", "--verify", "HEAD^{commit}"); err != nil {
 		return r, err
 	}
 	tracking := "refs/remotes/" + remote + "/" + branch
-	if _, err = gitOutCtx(ctx, top, "fetch", "--quiet", remote, "+refs/heads/"+branch+":"+tracking); err != nil {
+	if _, err = gitOutCtx(ctx, top, "fetch", "--quiet", "--end-of-options", remote, "+refs/heads/"+branch+":"+tracking); err != nil {
 		return r, err
 	}
-	if r.Tip, err = gitOutCtx(ctx, top, "rev-parse", "--verify", tracking+"^{commit}"); err != nil {
+	if r.Tip, err = gitOutCtx(ctx, top, "rev-parse", "--verify", "--end-of-options", tracking+"^{commit}"); err != nil {
 		return r, err
 	}
 	if r.Tip == r.Head {
@@ -84,10 +91,10 @@ func landPush(ctx context.Context, dir, remote, branch string) (landPushResult, 
 		}
 		return r, err
 	}
-	_, perr := gitOutCtx(ctx, top, "push", "--quiet", remote, "HEAD:refs/heads/"+branch)
+	_, perr := gitOutCtx(ctx, top, "push", "--quiet", "--end-of-options", remote, "HEAD:refs/heads/"+branch)
 	// 원격 확인은 push 의 답과 따로 잰다 - push 가 오류를 냈어도(연결이 끝에서 끊김) 원격이 받았을 수 있고, 그때 fail 로 보고하면
 	// 랜딩된 브랜치를 다시 줄 세운다.
-	if out, lerr := gitOutCtx(ctx, top, "ls-remote", remote, "refs/heads/"+branch); lerr == nil {
+	if out, lerr := gitOutCtx(ctx, top, "ls-remote", "--end-of-options", remote, "refs/heads/"+branch); lerr == nil {
 		if f := strings.Fields(out); len(f) > 0 {
 			r.Remote = f[0]
 		}
@@ -97,7 +104,11 @@ func landPush(ctx context.Context, dir, remote, branch string) (landPushResult, 
 	case r.Confirmed:
 		r.Outcome = pushPushed
 	case perr != nil:
-		r.Outcome, r.Detail = pushRejected, perr.Error()
+		r.Outcome, r.Detail, r.ExitCode = pushRejected, perr.Error(), -1
+		var ee *exec.ExitError
+		if errors.As(perr, &ee) {
+			r.ExitCode = ee.ExitCode()
+		}
 		return r, nil
 	default:
 		// push 는 성공이라 했는데 ls-remote 가 다른 값(또는 못 읽음)이다 - 그 사이 남이 올렸거나 원격을 못 읽었다. 받은 것은 git 이
@@ -171,9 +182,10 @@ func (a *App) runLandPush(ctx context.Context, project, sess string, out io.Writ
 		fmt.Fprintf(out, "push 하지 않았다 — %s 가 이미 HEAD(%s)다. 이미 올렸으면 fd land --ok 로 보고해라.\n", tip, shortSHA(res.Head))
 		return 1
 	case pushRejected:
+		// git 오류 원문(원격 주소의 사용자 정보 · 토큰이 섞일 수 있다)은 이 단말에만 찍고, 서버 원장에는 고정 사유만 보낸다.
 		fmt.Fprintf(out, "원격이 push 를 거절했다 — %s\n", clip(res.Detail, 300))
 		_, sent = a.landWrite(ctx, CmdLandReport, landReq{Project: project, SessionID: sess, Mode: api.LandModeReport,
-			Kind: string(model.LandingLeftFail), Detail: clip("원격 랜딩 push 거절("+tip+" 가 ff 아님): "+res.Detail, 400)}, out)
+			Kind: string(model.LandingLeftFail), Detail: landRejectDetail(tip, res.ExitCode)}, out)
 		if sent {
 			fmt.Fprintf(out, "다시 줄 서라: fd land → 차례에 git fetch · git rebase %s · 검증 → fd land --push\n", tip)
 		}
@@ -202,6 +214,26 @@ func landPushTarget(p *service.LandProcedure) (remote, branch string, err error)
 		return "", "", errors.New(service.LandRemote + "/HEAD 를 못 읽어 기본 브랜치를 모른다(git remote set-head " + service.LandRemote + " --auto)")
 	}
 	return service.LandRemote, strings.TrimPrefix(head, service.LandRemote+"/"), nil
+}
+
+// localRemote 는 name 이 저장소 top 의 `git remote` 목록에 있는가다(없으면 오류).
+func localRemote(ctx context.Context, top, name string) error {
+	out, err := gitOutCtx(ctx, top, "remote")
+	if err != nil {
+		return err
+	}
+	for _, r := range strings.Split(out, "\n") {
+		if strings.TrimSpace(r) == name {
+			return nil
+		}
+	}
+	return fmt.Errorf("원격 %q 가 이 저장소의 git remote 에 없다 - 이 저장소에 있는 원격으로만 push 한다", clip(name, 64))
+}
+
+// landRejectDetail 은 push 거절의 fail 보고에 싣는 고정 사유다(줄 행 left_detail). 순수 함수다. git 오류 원문은 싣지 않는다 - 원격 주소의
+// 사용자 정보 · 토큰이 섞일 수 있어 서버 원장에 남기지 않는다. tip 은 judge.LandRefRefusal 를 지난 이름이다.
+func landRejectDetail(tip string, exitCode int) string {
+	return fmt.Sprintf("원격 랜딩 push 거절(%s) - ff 아님 또는 원격 거절(git 종료 코드 %d)", tip, exitCode)
 }
 
 // landPushLine 은 push 결말 한 줄이다. 순수 함수다.

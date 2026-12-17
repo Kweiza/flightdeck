@@ -106,7 +106,7 @@ func TestLandPushNothingWhenRemoteAlreadyHead(t *testing.T) {
 func (r pushRig) rejectPushes(t *testing.T) {
 	t.Helper()
 	hook := filepath.Join(r.bare, "hooks", "pre-receive")
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho 'not a fast-forward' >&2\nexit 1\n"), 0o755); err != nil {
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho 'not a fast-forward https://kim:leak-token-123@git.example.invalid/o/r' >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -126,8 +126,34 @@ func TestLandPushRejectedWhenRemoteRefuses(t *testing.T) {
 
 func TestLandPushRefusesBadRefNames(t *testing.T) {
 	r := newPushRig(t)
-	if _, err := landPush(context.Background(), r.wt, "origin", "main; rm -rf /"); err == nil {
-		t.Fatal("ref 이름이 아닌 브랜치를 받았다")
+	before := r.remoteTip(t)
+	for _, c := range []struct{ remote, branch string }{
+		{"origin", "main; rm -rf /"}, {"origin", "main;rm${IFS}x"}, {"origin", "--force"}, {"--upload-pack=touch /tmp/x", "main"},
+		{"https://h.invalid/o/r", "main"}, {"origin", "a..b"},
+	} {
+		if _, err := landPush(context.Background(), r.wt, c.remote, c.branch); err == nil {
+			t.Errorf("원격 %q · 브랜치 %q 를 받았다", c.remote, c.branch)
+		}
+	}
+	if r.remoteTip(t) != before {
+		t.Fatal("거절해야 할 이름으로 원격이 움직였다")
+	}
+}
+
+// 서버가 준 원격 이름이라도 이 저장소의 git remote 에 없으면 쓰지 않는다 - 모르는 곳에 push 하지 않는다.
+func TestLandPushRefusesRemoteNotInRepo(t *testing.T) {
+	r := newPushRig(t)
+	for _, name := range []string{"upstream", "origin2", "orig"} {
+		_, err := landPush(context.Background(), r.wt, name, "main")
+		if err == nil || !strings.Contains(err.Error(), "git remote 에 없다") {
+			t.Errorf("모르는 원격 %q 의 오류 %v - git remote 에 없다는 거절이어야 한다", name, err)
+		}
+	}
+}
+
+func TestLandRejectDetailCarriesNoGitText(t *testing.T) {
+	if got := landRejectDetail("origin/main", 1); got != "원격 랜딩 push 거절(origin/main) - ff 아님 또는 원격 거절(git 종료 코드 1)" {
+		t.Fatalf("고정 사유 %q", got)
 	}
 }
 
@@ -173,9 +199,14 @@ func TestFdLandPushRejectedReportsFail(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("거절됐는데 0 으로 끝났다:\n%s", out)
 	}
-	mustContain(t, "push stdout", out, "원격이 push 를 거절했다", "다시 줄 서라")
-	if kind, detail := lastLandingRow(t, h); kind != string(model.LandingLeftFail) || !strings.Contains(detail, "push 거절") {
-		t.Fatalf("줄 행 (%q, %q) - fail 이어야 한다", kind, detail)
+	mustContain(t, "push stdout", out, "원격이 push 를 거절했다", "다시 줄 서라", "leak-token-123")
+	kind, detail := lastLandingRow(t, h)
+	if kind != string(model.LandingLeftFail) || !strings.Contains(detail, "push 거절") || !strings.Contains(detail, "종료 코드") {
+		t.Fatalf("줄 행 (%q, %q) - fail 과 고정 사유 · 종료 코드여야 한다", kind, detail)
+	}
+	// git 오류 원문(원격 주소의 사용자 정보 · 토큰)은 단말에만 찍고 서버 원장에는 안 보낸다.
+	if strings.Contains(detail, "leak-token") || strings.Contains(detail, "fast-forward") {
+		t.Fatalf("줄 행 사유 %q 에 git 오류 원문이 실렸다", detail)
 	}
 }
 

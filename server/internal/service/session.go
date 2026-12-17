@@ -252,6 +252,12 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	if repo == "" && opener.OwnerPath {
 		repo = known.Path
 	}
+	// 등록으로 만든 프로젝트(마운트 경로 빈 글)에 이 열기가 실어 온 경로를 달려면 그 경로가 등록한 저장소여야 한다 - 서버가 그 경로에서
+	// 읽은 루트를 트랜잭션 밖에서 미리 읽고, 안에서 다시 읽은 지문과 맞댄다(judge.MountMatchesFingerprint).
+	var repoRoots []string
+	if opener.OwnerPath && known.ID != "" && known.Path == "" && repo != "" {
+		repoRoots = s.mountRoots(ctx, repo)
+	}
 	if known.ID == "" {
 		known.ID = in.Project
 	}
@@ -294,13 +300,23 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 			proj = p
 			// 등록(POST /api/v1/projects)으로 만든 프로젝트는 서버 마운트 경로가 없다. 마운트 리더가 도는 동안(관측 리더 전) 주인 길의 열기가
 			// 실어 온 경로를 단다 - 그래야 등록을 먼저 한 소유자 저장소의 파생이 지금처럼 돈다. 경로가 이미 있으면 안 바꾼다.
+			// ★ 그 경로에서 서버가 읽은 루트가 등록 지문과 겹칠 때만 단다 - 아니면 그 프로젝트의 마운트가 다른 저장소가 된다.
 			if opener.OwnerPath && proj.Path == "" && repo != "" {
-				adopted, aerr := t.AdoptProjectPath(proj.ID, repo)
-				if aerr != nil {
-					return aerr
+				fp, ferr := t.ProjectFingerprint(proj.ID)
+				if ferr != nil {
+					return ferr
 				}
-				if adopted {
-					proj.Path = repo
+				if judge.MountMatchesFingerprint(fp, repoRoots) {
+					adopted, aerr := t.AdoptProjectPath(proj.ID, repo)
+					if aerr != nil {
+						return aerr
+					}
+					if adopted {
+						proj.Path = repo
+					}
+				} else {
+					s.log.WarnContext(ctx, "열기가 실어 온 경로가 등록 지문과 안 겹쳐 프로젝트 경로로 달지 않았다",
+						"project", clip(proj.ID, 64), "path", clip(repo, 200))
 				}
 			}
 		case errors.Is(err, store.ErrNotFound):

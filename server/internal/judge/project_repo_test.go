@@ -91,22 +91,34 @@ func TestJudgeProjectRegistration(t *testing.T) {
 		by, code    string
 		addRoots    int
 		addRemotes  int
+		adopt       *AdoptBasis // nil 이면 맡길 수 있는 주체
 	}{
-		{"지문 없음", false, fp(nil), fp(nil), false, "", RegCodeFingerprintMissing, 0, 0},
-		{"있는 키 · 지문 없음", true, fp([]string{ra}), fp(nil), false, "", RegCodeFingerprintMissing, 0, 0},
-		{"새 키", false, fp(nil), fp([]string{ra}, "h/o/r"), true, RegMatchNew, "", 1, 1},
-		{"옛 프로젝트", true, fp(nil), fp([]string{ra}), true, RegMatchAdopted, "", 1, 0},
-		{"루트 겹침", true, fp([]string{ra, rb}), fp([]string{rb, rc}, "h/o/r"), true, RegMatchRoot, "", 1, 1},
-		{"루트 같음", true, fp([]string{ra}, "h/o/r"), fp([]string{ra}, "h/o/r"), true, RegMatchRoot, "", 0, 0},
+		{"지문 없음", false, fp(nil), fp(nil), false, "", RegCodeFingerprintMissing, 0, 0, nil},
+		{"있는 키 · 지문 없음", true, fp([]string{ra}), fp(nil), false, "", RegCodeFingerprintMissing, 0, 0, nil},
+		{"새 키", false, fp(nil), fp([]string{ra}, "h/o/r"), true, RegMatchNew, "", 1, 1, nil},
+		{"옛 프로젝트", true, fp(nil), fp([]string{ra}), true, RegMatchAdopted, "", 1, 0, nil},
+		// 맡길 수 없는 주체(소유자 밖 계정 기기)는 서버가 마운트에서 읽은 루트와 겹칠 때만 옛 프로젝트를 입양한다.
+		{"옛 프로젝트 · 소유자 밖 · 근거 없음", true, fp(nil), fp([]string{ra}), false, "", RegCodeAdoptForbidden, 0, 0, &AdoptBasis{}},
+		{"옛 프로젝트 · 소유자 밖 · 서버 루트 다름", true, fp(nil), fp([]string{ra}), false, "", RegCodeAdoptForbidden, 0, 0,
+			&AdoptBasis{ServerRoots: []string{rb}}},
+		{"옛 프로젝트 · 소유자 밖 · 원격만", true, fp(nil), fp(nil, "h/o/r"), false, "", RegCodeAdoptForbidden, 0, 0, &AdoptBasis{ServerRoots: []string{rb}}},
+		{"옛 프로젝트 · 소유자 밖 · 서버 루트 겹침", true, fp(nil), fp([]string{ra, rc}), true, RegMatchAdopted, "", 2, 0,
+			&AdoptBasis{ServerRoots: []string{ra}}},
+		{"루트 겹침", true, fp([]string{ra, rb}), fp([]string{rb, rc}, "h/o/r"), true, RegMatchRoot, "", 1, 1, nil},
+		{"루트 같음", true, fp([]string{ra}, "h/o/r"), fp([]string{ra}, "h/o/r"), true, RegMatchRoot, "", 0, 0, nil},
 		// 원격 주소가 같아도 루트가 다르면 다른 저장소다(같은 주소에 다시 만든 저장소).
-		{"루트 다름 · 원격 같음", true, fp([]string{ra}, "h/o/r"), fp([]string{rb}, "h/o/r"), false, "", RegCodeFingerprintMismatch, 0, 0},
-		{"얕은 클론 · 원격 같음", true, fp([]string{ra}, "h/o/r"), fp(nil, "h/o/r"), true, RegMatchRemote, "", 0, 0},
-		{"얕은 클론 · 원격 다름", true, fp([]string{ra}, "h/o/r"), fp(nil, "h/x/r"), false, "", RegCodeFingerprintMismatch, 0, 0},
-		{"원격만 있던 프로젝트 · 루트 받기", true, fp(nil, "h/o/r"), fp([]string{ra}, "h/o/r"), true, RegMatchRemote, "", 1, 0},
-		{"원격만 있던 프로젝트 · 원격 없음", true, fp(nil, "h/o/r"), fp([]string{ra}), false, "", RegCodeFingerprintMismatch, 0, 0},
+		{"루트 다름 · 원격 같음", true, fp([]string{ra}, "h/o/r"), fp([]string{rb}, "h/o/r"), false, "", RegCodeFingerprintMismatch, 0, 0, nil},
+		{"얕은 클론 · 원격 같음", true, fp([]string{ra}, "h/o/r"), fp(nil, "h/o/r"), true, RegMatchRemote, "", 0, 0, nil},
+		{"얕은 클론 · 원격 다름", true, fp([]string{ra}, "h/o/r"), fp(nil, "h/x/r"), false, "", RegCodeFingerprintMismatch, 0, 0, nil},
+		{"원격만 있던 프로젝트 · 루트 받기", true, fp(nil, "h/o/r"), fp([]string{ra}, "h/o/r"), true, RegMatchRemote, "", 1, 0, nil},
+		{"원격만 있던 프로젝트 · 원격 없음", true, fp(nil, "h/o/r"), fp([]string{ra}), false, "", RegCodeFingerprintMismatch, 0, 0, nil},
 	}
 	for _, c := range cases {
-		v := JudgeProjectRegistration(c.exists, c.stored, c.req)
+		adopt := AdoptBasis{Trusted: true}
+		if c.adopt != nil {
+			adopt = *c.adopt
+		}
+		v := JudgeProjectRegistration(c.exists, c.stored, c.req, adopt)
 		if v.OK != c.ok || v.MatchedBy != c.by || v.Code != c.code || len(v.Add.Roots) != c.addRoots || len(v.Add.Remotes) != c.addRemotes ||
 			(!v.OK && v.Reason == "") {
 			t.Errorf("%s: %+v - OK=%v by=%q code=%q 더함 %d·%d 여야 한다", c.name, v, c.ok, c.by, c.code, c.addRoots, c.addRemotes)
@@ -123,6 +135,26 @@ func TestBranchNameRefusal(t *testing.T) {
 	} {
 		if got := BranchNameRefusal(b) == ""; got != ok {
 			t.Errorf("BranchNameRefusal(%q) 받음=%v - %v 여야 한다", b, got, ok)
+		}
+	}
+}
+
+func TestMountMatchesFingerprint(t *testing.T) {
+	ra, rb := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, c := range []struct {
+		name   string
+		stored model.RepoFingerprint
+		mount  []string
+		want   bool
+	}{
+		{"루트 겹침", model.RepoFingerprint{Roots: []string{rb, ra}}, []string{ra}, true},
+		{"루트 다름", model.RepoFingerprint{Roots: []string{ra}}, []string{rb}, false},
+		{"마운트 루트 못 읽음", model.RepoFingerprint{Roots: []string{ra}}, nil, false},
+		{"저장 지문이 원격뿐", model.RepoFingerprint{Remotes: []string{"h/o/r"}}, []string{ra}, false},
+		{"저장 지문 없음", model.RepoFingerprint{}, []string{ra}, false},
+	} {
+		if got := MountMatchesFingerprint(c.stored, c.mount); got != c.want {
+			t.Errorf("%s: %v - %v 여야 한다", c.name, got, c.want)
 		}
 	}
 }

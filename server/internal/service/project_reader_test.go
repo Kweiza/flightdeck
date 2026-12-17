@@ -118,3 +118,34 @@ func TestObservedOnlyNeverBuildsTheMountReader(t *testing.T) {
 		t.Fatalf("observed-only 서버가 마운트 리더를 %d번 지었다 - 0 이어야 한다", *f.mounts)
 	}
 }
+
+// 프로젝트 단위 사실(기본 브랜치 끝 · 워크트리 목록)은 마운트 주인 길 기기의 관측만 고른다: 소유자 밖 계정 기기가 더 새 관측을 올려도
+// 프로젝트 끝을 정하지 못하고 그 기기 워크트리가 프로젝트 목록에 섞이지 않는다. 소유자 밖 기기 관측뿐이면 프로젝트 리더는 없다.
+func TestProjectObsIgnoresOutsideDevices(t *testing.T) {
+	f := newObsFix(t, WithGitReadMode(GitReadObservedOnly))
+	proj := model.Project{ID: "p", Path: f.repo, DefaultBranch: "main"}
+
+	putObservation(t, f.s, f.other, 1, 0, sha(4), shWT("/elsewhere/kim", sha(3), "kim-br"))
+	if g := f.s.projectGit(ctx(), proj, readNow); g != nil {
+		t.Fatalf("소유자 밖 기기 관측뿐인데 프로젝트 리더 %T 가 섰다 - nil 이어야 한다", g)
+	}
+
+	owner := accountDevice(t, f.st, "m1", store.OwnerAccountID, auth.RoleAdmin)
+	putObservation(t, f.s, owner, 1, 0, sha(0), shWT(f.wt, sha(1), "obs-br"))
+	f.clk.step(10 * time.Second)
+	putObservation(t, f.s, f.other, 2, 0, sha(5), shWT("/elsewhere/kim", sha(3), "kim-br"))
+
+	g := f.s.projectGit(ctx(), proj, readNow)
+	if tip, err := g.BranchTip(ctx(), "main"); err != nil || tip != sha(0) {
+		t.Fatalf("프로젝트 기본 브랜치 끝 %q err=%v - 소유자 기기 관측(%s)이어야 한다", tip, err, sha(0))
+	}
+	wts, err := g.Worktrees(ctx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range wts {
+		if strings.Contains(w.Path, "elsewhere") {
+			t.Fatalf("프로젝트 워크트리 목록에 소유자 밖 기기 워크트리 %q 가 섞였다", w.Path)
+		}
+	}
+}

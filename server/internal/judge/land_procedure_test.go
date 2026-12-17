@@ -1,6 +1,9 @@
 package judge
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestLandProcedureRemote(t *testing.T) {
 	seen := LandProcedureFacts{ProjectPath: "/srv/repo", ProjectPresence: PathPresent, Worktree: "/srv/repo/wt", TreePresence: PathPresent}
@@ -23,6 +26,25 @@ func TestLandProcedureRemote(t *testing.T) {
 		remote, why := LandProcedureRemote(f)
 		if remote != tc.remote || (remote && why == "") || (!remote && why != "") {
 			t.Errorf("%s: (%v, %q) - 원격 %v 여야 한다", tc.name, remote, why, tc.remote)
+		}
+		// 워크트리 쪽 까닭은 하나다 - 경로 존재를 가르지 않는다.
+		if tc.remote && strings.Contains(tc.name, "워크트리") && why != LandTreeUnseenWhy {
+			t.Errorf("%s: 까닭 %q - 고정 문구여야 한다", tc.name, why)
+		}
+	}
+}
+
+func TestLandRefRefusal(t *testing.T) {
+	for _, ok := range []string{"main", "trunk", "release/1.2", "origin", "team-a/feat_x", "v1.0+build", "user@feat"} {
+		if why := LandRefRefusal(ok); why != "" {
+			t.Errorf("%q 를 거절했다: %s", ok, why)
+		}
+	}
+	for _, bad := range []string{"", "-main", "--upload-pack=x", "a b", "a..b", "a@{1}", "a:b", "https://h/o/r", "x~1", "a^", "a?", "a*", "a[b",
+		`a\b`, "main;rm${IFS}-rf${IFS}~", "a$(id)", "a`id`", "a|b", "a&b", "a'b", `a"b`, "a(b)", "a>b", "a<b", "a!b", "a#b", "a%b", "a=b", "a,b",
+		"브랜치", "a\tb", "a\nb", "/a", "a/", "a.lock", "a.", ".a", "a//b", "@"} {
+		if LandRefRefusal(bad) == "" {
+			t.Errorf("%q 를 받았다 - 거절해야 한다", bad)
 		}
 	}
 }

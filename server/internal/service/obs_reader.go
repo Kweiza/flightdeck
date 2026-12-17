@@ -498,37 +498,9 @@ func (s *Service) routeMachines(ctx context.Context, proj model.Project, machine
 	}
 	hasMount := s.mountOn(proj.Path)
 	observedOn := s.gitMode != GitReadMount
-	// 기기의 계정을 먼저 읽고, 계정 있는 기기가 있을 때만 소유자를 읽는다 - 계정 없는 옛 머신뿐인 원장(전환 단계)은 소유자 기록을 안 읽는다.
-	accounts := map[string]string{}
-	readable := map[string]bool{}
-	anyAccount := false
-	for _, m := range machines {
-		if _, seen := accounts[m]; seen {
-			continue
-		}
-		acct, err := s.st.MachineOwner(ctx, m)
-		accounts[m] = acct
-		if err != nil {
-			d.fail("machine-owner:"+clip(m, 64), err)
-			continue
-		}
-		readable[m] = true
-		anyAccount = anyAccount || acct != ""
-	}
-	owner, ownerKnown := "", true
-	if anyAccount {
-		var err error
-		if owner, err = s.st.OwnerAccount(ctx); err != nil {
-			ownerKnown = false
-			d.fail("owner-account", err)
-		}
-	}
-	ownerPath := map[string]bool{}
+	ownerPath := s.machineOwnerPaths(ctx, machines, d.fail)
 	var want []string
-	for m, acct := range accounts {
-		// 못 읽은 것은 주인 길이 아니다 - 마운트로 물러나지 않는 쪽으로 넘어진다.
-		op := readable[m] && (acct == "" || ownerKnown) && machineOwnerPath(acct, owner)
-		ownerPath[m] = op
+	for m, op := range ownerPath {
 		if !op || observedOn || !hasMount {
 			want = append(want, m)
 		}
@@ -562,6 +534,43 @@ func (s *Service) routeMachines(ctx context.Context, proj model.Project, machine
 				out.noneWhy[m] = "관측 없음 - 서버가 마운트를 안 읽고(FD_GIT_READER=observed-only) 그 기기의 관측이 아직 없다(그 기기의 미커밋 · 변경 경로는 겹침 판정에 안 들어간다)"
 			}
 		}
+	}
+	return out
+}
+
+// machineOwnerPaths 는 기기들 machines 마다 마운트 주인 길인가다(machineOwnerPath - 기기 행의 계정과 소유자 계정으로 잰다). 못 읽은 것은
+// fail 에 축으로 알리고 주인 길이 아닌 쪽으로 넘어진다(마운트 · 프로젝트 단위 사실로 물러나지 않는다). 카드 파생의 읽는 길(routeMachines)과
+// 프로젝트 단위 관측의 후보(projectObs)가 이 하나로 같은 규칙을 쓴다.
+func (s *Service) machineOwnerPaths(ctx context.Context, machines []string, fail func(axis string, err error)) map[string]bool {
+	// 기기의 계정을 먼저 읽고, 계정 있는 기기가 있을 때만 소유자를 읽는다 - 계정 없는 옛 머신뿐인 원장(전환 단계)은 소유자 기록을 안 읽는다.
+	accounts := map[string]string{}
+	readable := map[string]bool{}
+	anyAccount := false
+	for _, m := range machines {
+		if _, seen := accounts[m]; seen {
+			continue
+		}
+		acct, err := s.st.MachineOwner(ctx, m)
+		accounts[m] = acct
+		if err != nil {
+			fail("machine-owner:"+clip(m, 64), err)
+			continue
+		}
+		readable[m] = true
+		anyAccount = anyAccount || acct != ""
+	}
+	owner, ownerKnown := "", true
+	if anyAccount {
+		var err error
+		if owner, err = s.st.OwnerAccount(ctx); err != nil {
+			ownerKnown = false
+			fail("owner-account", err)
+		}
+	}
+	out := make(map[string]bool, len(accounts))
+	for m, acct := range accounts {
+		// 못 읽은 것은 주인 길이 아니다 - 마운트로 물러나지 않는 쪽으로 넘어진다.
+		out[m] = readable[m] && (acct == "" || ownerKnown) && machineOwnerPath(acct, owner)
 	}
 	return out
 }

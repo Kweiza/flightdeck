@@ -105,16 +105,38 @@ func (s *Service) projectObs(ctx context.Context, proj model.Project) *obsReader
 	if proj.ID == "" {
 		return nil
 	}
-	var data store.ObsShadowData
+	warn := func(what string, err error) {
+		s.log.WarnContext(ctx, "프로젝트 관측을 못 읽었다 - 관측 없음으로 간다", "project", clip(proj.ID, 64), "what", what, "error", err.Error())
+	}
+	var ms []string
 	if err := s.st.ReadTx(ctx, func(q store.Reader) error {
-		ms, err := store.ObsProjectMachines(ctx, q, proj.ID)
-		if err != nil || len(ms) == 0 {
-			return err
-		}
-		data, err = store.ObsShadowView(ctx, q, proj.ID, ms)
+		var err error
+		ms, err = store.ObsProjectMachines(ctx, q, proj.ID)
 		return err
 	}); err != nil {
-		s.log.WarnContext(ctx, "프로젝트 관측을 못 읽었다 - 관측 없음으로 간다", "project", clip(proj.ID, 64), "error", err.Error())
+		warn("observations", err)
+		return nil
+	}
+	// ★ 프로젝트 단위 사실(기본 브랜치 끝 · 나무 사실 · 프로젝트 워크트리 목록)은 마운트 주인 길의 기기(소유자 계정 · 계정 없는 옛 머신) 관측만
+	// 고른다 - 소유자 밖 계정 기기의 관측이 프로젝트 사실을 정하거나 그 기기 워크트리가 프로젝트 목록에 섞이지 않게(카드의 읽는 길과 같은
+	// 규칙, machineOwnerPaths). 소유자 밖 기기의 몫은 제 카드에만 실린다(routeMachines).
+	op := s.machineOwnerPaths(ctx, ms, warn)
+	owned := ms[:0:0]
+	for _, m := range ms {
+		if op[m] {
+			owned = append(owned, m)
+		}
+	}
+	if len(owned) == 0 {
+		return nil
+	}
+	var data store.ObsShadowData
+	if err := s.st.ReadTx(ctx, func(q store.Reader) error {
+		var err error
+		data, err = store.ObsShadowView(ctx, q, proj.ID, owned)
+		return err
+	}); err != nil {
+		warn("observations", err)
 		return nil
 	}
 	row, ok := mergeProjectObs(data.Repos)

@@ -318,10 +318,9 @@ var catalog = [][2]string{
 	{"다 쓰면 result 로 보고하고 반납해라. 줄 서 놓고 그만두려면 leave 를 써라.", "When you are done, report with result to release it. To give up your place in line, use leave."},
 	{"이 셸에서는: fd land --ok · fd land --fail \"<사유>\" · fd land --leave \"<사유>\"", "From this shell: fd land --ok · fd land --fail \"<reason>\" · fd land --leave \"<reason>\""},
 	// land 차례의 원격 랜딩 절차(mcpsrv.writeLandProcedure) - 까닭(judge.LandProcedureRemote)마다 머리 한 줄, 단계 넷, 셸 손잡이.
-	{"원격 랜딩 절차다 - 세션 카드에 워크트리 좌표가 없다.", "Remote landing procedure - the session card has no worktree coordinate."},
 	{"원격 랜딩 절차다 - 서버에 이 저장소의 마운트가 없다.", "Remote landing procedure - the server has no mount of this repository."},
 	{"원격 랜딩 절차다 - 서버가 이 저장소의 마운트를 못 읽었다.", "Remote landing procedure - the server could not read its mount of this repository."},
-	{"원격 랜딩 절차다 - 서버에서 이 세션의 워크트리가 안 보인다(다른 기기).", "Remote landing procedure - the server cannot see this session's worktree (another device)."},
+	{"원격 랜딩 절차다 - 서버가 이 세션의 워크트리를 제 마운트 안에서 보지 못했다(다른 기기 · 마운트 밖 · 없는 경로).", "Remote landing procedure - the server did not see this session's worktree inside its mount (another device, outside the mount, or a missing path)."},
 	{"원격 랜딩 절차다 - 서버가 저장소 마운트를 안 읽는다(FD_GIT_READER=observed-only).", "Remote landing procedure - the server does not read repository mounts (FD_GIT_READER=observed-only)."},
 	{"  1. 이 워크트리에서 git fetch {w} → git rebase {w}(충돌이면 여기서 푼다) → 검증", "  1. In this worktree: git fetch {1} → git rebase {2} (resolve conflicts here) → verify"},
 	{"  2. git push {w} HEAD:{w} - ff 가 아니라 거절되면 result: fail 로 보고하고 다시 줄 선다", "  2. git push {1} HEAD:{2} - if it is rejected as not a fast-forward, report result: fail and queue again"},

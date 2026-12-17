@@ -21,13 +21,14 @@ import (
 // RemoteMaxBytes 는 정규화한 원격 주소의 바이트 상한이다 - 주소 하나가 표의 열쇠 칸이 된다.
 const RemoteMaxBytes = 512
 
-// 등록 판정의 거절 코드다 - api 가 상태로 옮긴다(fingerprint_mismatch 는 409, 나머지는 400).
+// 등록 판정의 거절 코드다 - api 가 상태로 옮긴다(fingerprint_mismatch 는 409, adopt_forbidden 은 403, 나머지는 400).
 const (
 	RegCodeBadKey              = "bad_project_key"
 	RegCodeBadFingerprint      = "bad_fingerprint"
 	RegCodeFingerprintMissing  = "fingerprint_missing"
 	RegCodeFingerprintMismatch = "fingerprint_mismatch"
 	RegCodeBadDefaultBranch    = "bad_default_branch"
+	RegCodeAdoptForbidden      = "adopt_forbidden"
 )
 
 // 등록이 받아진 까닭(RegistrationVerdict.MatchedBy)이다.
@@ -184,16 +185,27 @@ type RegistrationVerdict struct {
 	Reason    string
 }
 
-// JudgeProjectRegistration 은 키가 원장에 있는가(exists), 그 지문(stored)과 요청 지문(req - CanonicalFingerprint 를 지난 것)으로 등록을
-// 판정한다. 순수 함수다.
+// AdoptBasis 는 지문 없는 옛 프로젝트에 첫 지문을 달아도 되는 근거다(JudgeProjectRegistration 의 입양 갈래).
+//   - Trusted: 입양을 맡길 수 있는 주체다 - 마운트 주인 길(소유자 계정의 기기 · 전환 단계 주체 · 서버 안 호출) 또는 관리자. 옛 프로젝트는
+//     그 길의 세션 열기 자동 등록으로 생겼다.
+//   - ServerRoots: 서버가 그 프로젝트의 마운트 경로(project.path)에서 직접 읽은 루트 커밋이다(정렬 · 중복 없음, 못 읽었으면 빈다).
+type AdoptBasis struct {
+	Trusted     bool
+	ServerRoots []string
+}
+
+// JudgeProjectRegistration 은 키가 원장에 있는가(exists), 그 지문(stored)과 요청 지문(req - CanonicalFingerprint 를 지난 것), 입양
+// 근거(adopt)로 등록을 판정한다. 순수 함수다.
 //
 //   - 요청 지문이 비면 거절이다(fingerprint_missing) - 무엇과도 맞댈 수 없는 등록은 남의 키를 그냥 묶는다.
 //   - 없는 키: 만든다(new).
-//   - 지문이 없는 옛 프로젝트: 이 지문을 받는다(adopted) - 세션 열기의 자동 등록으로 생긴 프로젝트에는 맞댈 기록이 없다.
+//   - 지문이 없는 옛 프로젝트: 맡길 수 있는 주체(adopt.Trusted)이거나 요청 루트가 서버가 마운트에서 읽은 루트와 겹치면 이 지문을
+//     받는다(adopted) - 세션 열기의 자동 등록으로 생긴 프로젝트에는 맞댈 기록이 없다. 그 밖은 거절이다(adopt_forbidden) - 아무 기기나
+//     첫 등록으로 남의 옛 키를 다른 저장소의 지문에 묶어 선점하지 못하게.
 //   - 양쪽에 루트가 있으면 루트로만 잰다: 하나라도 겹치면 받고(root, 새 루트 · 원격은 더한다), 하나도 안 겹치면 거절이다
 //     (fingerprint_mismatch - 다른 저장소다). 원격 주소가 같아도 루트가 다르면 거절이다(같은 주소에 다시 만든 저장소).
 //   - 한쪽에 루트가 없으면(얕은 클론) 정규화한 원격 주소로 잰다: 겹치면 받고(remote - 응답이 그 사실을 적는다), 아니면 거절이다.
-func JudgeProjectRegistration(exists bool, stored, req model.RepoFingerprint) RegistrationVerdict {
+func JudgeProjectRegistration(exists bool, stored, req model.RepoFingerprint, adopt AdoptBasis) RegistrationVerdict {
 	if req.Empty() {
 		return RegistrationVerdict{Code: RegCodeFingerprintMissing,
 			Reason: "지문이 없다 - 루트 커밋(git rev-list --max-parents=0 HEAD)이나 망 원격 주소 가운데 하나는 있어야 맞댈 수 있다"}
@@ -202,6 +214,10 @@ func JudgeProjectRegistration(exists bool, stored, req model.RepoFingerprint) Re
 	case !exists:
 		return RegistrationVerdict{OK: true, MatchedBy: RegMatchNew, Add: req}
 	case stored.Empty():
+		if !adopt.Trusted && !overlaps(adopt.ServerRoots, req.Roots) {
+			return RegistrationVerdict{Code: RegCodeAdoptForbidden,
+				Reason: "지문 없는 옛 프로젝트다 - 소유자 · 관리자 기기가 등록하거나, 루트 커밋이 서버가 그 프로젝트 저장소에서 읽은 것과 겹쳐야 지문을 단다"}
+		}
 		return RegistrationVerdict{OK: true, MatchedBy: RegMatchAdopted, Add: req}
 	case len(stored.Roots) > 0 && len(req.Roots) > 0:
 		if !overlaps(stored.Roots, req.Roots) {
@@ -241,4 +257,17 @@ func missingFrom(stored, req model.RepoFingerprint) model.RepoFingerprint {
 		}
 	}
 	return out
+}
+
+// MountMatchesFingerprint 는 서버가 저장소 경로에서 직접 읽은 루트 커밋(mountRoots)이 프로젝트의 저장 지문(stored)의 루트와 겹치는가다.
+// 순수 함수다. 등록으로 만든 프로젝트(마운트 경로 빈 글)에 세션 열기가 실어 온 경로를 달기 전에 잰다(service.OpenSession) - 그 경로가
+// 등록한 저장소가 아니면 서버가 엉뚱한 저장소를 그 프로젝트의 마운트로 읽는다. 저장 지문에 루트가 없으면(얕은 클론의 원격 주소뿐) 루트로
+// 맞댈 수 없어 거짓이다.
+func MountMatchesFingerprint(stored model.RepoFingerprint, mountRoots []string) bool {
+	if len(stored.Roots) == 0 || len(mountRoots) == 0 {
+		return false
+	}
+	roots := slices.Clone(stored.Roots)
+	slices.Sort(roots)
+	return overlaps(roots, mountRoots)
 }

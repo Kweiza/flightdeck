@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -549,10 +550,10 @@ func TestRenderLandTurnProcedure(t *testing.T) {
 	}
 }
 
-// TestRenderLandTurnProcedureEnglish 는 원격 절차의 모든 줄이 영어 표에 있다는 것이다(까닭 다섯 모두).
+// TestRenderLandTurnProcedureEnglish 는 원격 절차의 모든 줄이 영어 표에 있다는 것이다(까닭 넷 모두).
 func TestRenderLandTurnProcedureEnglish(t *testing.T) {
-	for _, why := range []string{"세션 카드에 워크트리 좌표가 없다", "서버에 이 저장소의 마운트가 없다",
-		"서버가 이 저장소의 마운트를 못 읽었다", "서버에서 이 세션의 워크트리가 안 보인다(다른 기기)",
+	for _, why := range []string{judge.LandTreeUnseenWhy, "서버에 이 저장소의 마운트가 없다",
+		"서버가 이 저장소의 마운트를 못 읽었다",
 		"서버가 저장소 마운트를 안 읽는다(FD_GIT_READER=observed-only)"} {
 		got := lang.English.Text(RenderLand(service.LandResult{State: "turn", RowID: 1, Resources: []string{"landing"},
 			Procedure: &service.LandProcedure{Remote: "origin", Branch: "main", Why: why}}, t0))
@@ -561,5 +562,18 @@ func TestRenderLandTurnProcedureEnglish(t *testing.T) {
 				t.Errorf("영어 표에 없는 줄: %q", line)
 			}
 		}
+	}
+}
+
+// TestRenderLandProcedureNeverPrintsUnsafeNames 는 사람이 붙여넣는 절차 명령에 셸이 달리 읽는 원격 · 브랜치 이름을 찍지 않는다는 것이다
+// (judge.LandRefRefusal - 옛 서버 · 고친 서버 응답이라도 렌더가 한 번 더 잰다). 못 지나면 자리표다.
+func TestRenderLandProcedureNeverPrintsUnsafeNames(t *testing.T) {
+	got := RenderLand(service.LandResult{State: "turn", RowID: 1, Resources: []string{"landing"},
+		Procedure: &service.LandProcedure{Remote: "--upload-pack=x", Branch: "main;rm${IFS}-rf${IFS}~", Why: "다른 기기"}}, t0)
+	if strings.Contains(got, "rm${IFS}") || strings.Contains(got, "upload-pack") {
+		t.Fatalf("위험한 이름이 절차에 찍혔다:\n%s", got)
+	}
+	if !strings.Contains(got, "HEAD:<기본 브랜치>") || !strings.Contains(got, "git fetch <원격>") {
+		t.Fatalf("못 지난 이름은 자리표여야 한다:\n%s", got)
 	}
 }

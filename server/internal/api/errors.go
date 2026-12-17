@@ -403,9 +403,13 @@ func ClassifyError(err error) Classified {
 	var regRefused *service.ProjectRegisterError
 	if errors.As(err, &regRefused) {
 		c := Classified{Status: http.StatusBadRequest, Code: regRefused.Code, Message: regRefused.Error()}
-		if regRefused.Code == judge.RegCodeFingerprintMismatch {
+		switch regRefused.Code {
+		case judge.RegCodeFingerprintMismatch:
 			c.Status = http.StatusConflict
 			c.Guidance = "같은 키가 다른 저장소에 묶여 있다 - `fd project register --as <다른 키>` 로 다른 키를 쓴다."
+		case judge.RegCodeAdoptForbidden:
+			c.Status = http.StatusForbidden
+			c.Guidance = "지문 없는 옛 프로젝트는 소유자 · 관리자 기기가 먼저 `fd project register` 한다 - 그 뒤에는 같은 저장소의 기기 누구나 등록이 맞는다."
 		}
 		return c
 	}

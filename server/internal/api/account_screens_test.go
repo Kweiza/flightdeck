@@ -522,7 +522,7 @@ func TestPasswordAttemptLimitsPerRequesterAndTarget(t *testing.T) {
 	}
 }
 
-// TestAttemptShareIsPerNetworkNotPer64 는 바닥난 예산의 몫이 /64 가 아니라 망(IPv6 /48 · IPv4 /24)마다라는 것이다. 막음: 앞선 판은 /64
+// TestAttemptShareIsPerNetworkNotPer64 는 바닥난 예산의 몫이 /64 가 아니라 망(IPv6 /48 · IPv4 주소)마다라는 것이다. 막음: 앞선 판은 /64
 // 마다 몫이라 /56 · /48 회선 하나가 가진 /64 수백 개로 서버 전체의 몫을 채워 모든 로그인을 1분 429 로 만들었고, /64 여섯 개로 한
 // 계정을 막았다. 한 /48 안의 /64 를 아무리 바꿔도 몫은 망 하나 몫이고, 다른 망의 첫 로그인은 통과한다.
 func TestAttemptShareIsPerNetworkNotPer64(t *testing.T) {
@@ -549,15 +549,18 @@ func TestAttemptShareIsPerNetworkNotPer64(t *testing.T) {
 	if c := try("[2001:db8:2::1]:1", "boss"); c != http.StatusUnauthorized {
 		t.Fatalf("한 /48 이 대상을 두드린 뒤 다른 망의 주인 %d - 회선 하나가 남의 계정을 막는다", c)
 	}
-	// IPv4 는 /24 가 망 하나다.
+	// IPv4 는 주소 하나가 망 하나다 - 한 주소가 몫을 다 써도 같은 /24 의 이웃 주소(소유자일 수 있다)의 첫 시도는 지난다.
 	if c := try("192.0.2.1:1", "boss"); c != http.StatusUnauthorized {
 		t.Fatalf("새 IPv4 망의 첫 시도 %d", c)
 	}
-	for _, remote := range []string{"192.0.2.2:1", "192.0.2.3:1"} {
-		try(remote, "boss")
+	for i := 1; i < attemptTargetShareBurst; i++ {
+		try("192.0.2.1:2", "boss")
 	}
-	if c := try("192.0.2.4:1", "boss"); c != http.StatusTooManyRequests {
-		t.Fatalf("같은 /24 의 주소를 바꿔 몫을 넘긴 시도 %d - IPv4 몫이 주소마다다", c)
+	if c := try("192.0.2.1:3", "boss"); c != http.StatusTooManyRequests {
+		t.Fatalf("한 IPv4 주소가 몫을 넘긴 시도 %d - 429 여야 한다", c)
+	}
+	if c := try("192.0.2.4:1", "boss"); c != http.StatusUnauthorized {
+		t.Fatalf("같은 /24 이웃 주소의 첫 시도 %d - IPv4 몫은 주소마다라 401 이어야 한다(이웃이 소유자 몫을 쓰지 않는다)", c)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -50,9 +51,13 @@ func (s *server) handleRegisterProject(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, status, res)
 }
 
-// handleGetProject 는 등록된 프로젝트 하나와 그 지문을 낸다(없으면 404). 읽기만 한다 - 읽을 자격은 게이트가 판정했다(목록과 같다).
+// handleGetProject 는 등록된 프로젝트 하나와 그 지문을 낸다(없거나 볼 수 없으면 404 - 열람 관문 viewable). 읽기만 한다.
 func (s *server) handleGetProject(w http.ResponseWriter, r *http.Request) {
-	res, err := s.svc.ProjectRegistrationOf(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	if !s.viewable(w, r, id) {
+		return
+	}
+	res, err := s.svc.ProjectRegistrationOf(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -68,6 +73,8 @@ func (s *server) handleDeviceWorktrees(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// 워크트리 줄은 프로젝트를 걸친다 - 볼 수 없는 프로젝트의 줄은 뺀다(열람 관문 visibleOnly).
+	list = visibleOnly(r, list, func(row model.SeenWorktree) string { return row.Project })
 	s.writeJSON(w, r, http.StatusOK, map[string]any{"worktrees": list})
 }
 

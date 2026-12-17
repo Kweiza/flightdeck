@@ -3204,13 +3204,16 @@ func RenderLand(r service.LandResult, now time.Time) string {
 }
 
 // writeLandProcedure 는 원격 랜딩 절차(설계 4.11)를 붙인다. 칸이 없으면(지금처럼 · 옛 서버) 아무 말도 안 한다. 원격 · 브랜치 이름은
-// 서버가 ref 이름 검사를 지난 값만 싣지만 단말에 그대로 찍으므로 한 번 더 자른다.
+// 서버가 judge.LandRefRefusal 를 지난 값만 싣지만, 사람이 셸에 붙여넣는 명령에 찍히므로 같은 판정으로 한 번 더 재고 못 지나면 자리표를 둔다.
 func writeLandProcedure(b *strings.Builder, p *service.LandProcedure) {
 	if p == nil {
 		return
 	}
-	remote, branch := clip(p.Remote, 64), clip(p.Branch, 120)
-	if branch == "" {
+	remote, branch := p.Remote, p.Branch
+	if judge.LandRefRefusal(remote) != "" {
+		remote = "<원격>"
+	}
+	if judge.LandRefRefusal(branch) != "" {
 		branch = "<기본 브랜치>"
 	}
 	tip := remote + "/" + branch

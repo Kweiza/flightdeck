@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,25 @@ import (
 )
 
 func rootSHA(c string) string { return strings.Repeat(c, 40) }
+
+// repoRoots 는 디렉토리 dir 을 커밋 하나짜리 git 저장소로 만들고(이미 저장소면 그대로) 그 루트 커밋을 낸다 - 서버가 마운트에서 읽는 것과
+// 같은 물음이다. 시험 환경의 e.repo 는 git 저장소가 아니라 지문 맞대기를 재는 시험만 이것으로 세운다.
+func repoRoots(t *testing.T, dir string) []string {
+	t.Helper()
+	if exec.Command("git", "-C", dir, "rev-parse", "--verify", "HEAD").Run() != nil {
+		for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+			"commit", "-q", "--allow-empty", "-m", "init"}} {
+			if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+	}
+	out, err := exec.Command("git", "-C", dir, "rev-list", "--max-parents=0", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("루트 커밋 읽기 실패: %v", err)
+	}
+	return strings.Fields(string(out))
+}
 
 // fingerprintOf 는 GET /api/v1/projects/{key} 의 지문(roots · remotes)을 읽는다.
 func fingerprintOf(t *testing.T, e *env, key string, opts ...reqOpt) (roots, remotes []string) {
@@ -135,7 +155,7 @@ func TestRegisterAdoptsLegacyProject(t *testing.T) {
 }
 
 // TestAutoRegisterOff 는 깃발을 끈 서버다(FD_AUTO_REGISTER=off): 소유자 기기 · 공용 토큰도 미등록 키는 409 project_unregistered 이고,
-// 등록 뒤 소유자 기기의 열기가 그 열기의 경로를 빈 프로젝트에 단다(마운트 리더가 도는 동안의 주인 길).
+// 등록 뒤 소유자 기기의 열기가 그 열기의 경로를 빈 프로젝트에 단다(마운트 리더가 도는 동안의 주인 길 - 그 경로의 루트가 등록 지문과 겹친다).
 func TestAutoRegisterOff(t *testing.T) {
 	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
 	e.svc = service.New(e.st, slog.New(slog.NewJSONHandler(e.logs, nil)), service.WithAutoRegister(false))
@@ -148,7 +168,7 @@ func TestAutoRegisterOff(t *testing.T) {
 			t.Fatalf("%s 의 미등록 열기가 %d %s 다 - 409 project_unregistered 여야 한다", name, w.Code, w.Body.String())
 		}
 	}
-	if w := e.write(http.MethodPost, "/api/v1/projects", map[string]any{"key": testProject, "fingerprint": []string{rootSHA("a")}}, owner); w.Code != http.StatusCreated {
+	if w := e.write(http.MethodPost, "/api/v1/projects", map[string]any{"key": testProject, "fingerprint": repoRoots(t, e.repo)}, owner); w.Code != http.StatusCreated {
 		t.Fatalf("등록이 %d %s 다", w.Code, w.Body.String())
 	}
 	e.openSessionWith("cc-o", nil, owner)
@@ -201,5 +221,46 @@ func TestWorktreesSeenReadsOnlyThisDevice(t *testing.T) {
 	}
 	if code, _ := seen(bearer(sharedToken), ""); code != http.StatusForbidden {
 		t.Fatalf("읽을 기기 없는 읽기가 %d 다 - 403 이어야 한다", code)
+	}
+}
+
+// TestOpenSessionAttachesOnlyTheRegisteredRepo 는 등록으로 만든 프로젝트(마운트 경로 빈 글)에 주인 길의 열기가 실어 온 경로를 달 때, 서버가
+// 그 경로에서 읽은 루트가 등록 지문과 겹쳐야 한다는 것이다 - 다른 저장소의 경로를 그 프로젝트 마운트로 달지 않는다(열기는 그대로 선다).
+func TestOpenSessionAttachesOnlyTheRegisteredRepo(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	owner := bearer(e.device("m-owner", e.bootstrapOn("admin").AccountID))
+	if real := repoRoots(t, e.repo); slices.Contains(real, rootSHA("a")) {
+		t.Fatal("시험 저장소의 루트가 우연히 등록 지문과 같다")
+	}
+	if w := e.write(http.MethodPost, "/api/v1/projects", map[string]any{"key": testProject, "fingerprint": []string{rootSHA("a")}}, owner); w.Code != http.StatusCreated {
+		t.Fatalf("등록이 %d %s 다", w.Code, w.Body.String())
+	}
+	e.openSessionWith("cc-o", nil, owner)
+	var path string
+	if err := e.st.DB().QueryRow(`SELECT path FROM project WHERE id = '` + testProject + `'`).Scan(&path); err != nil || path != "" {
+		t.Fatalf("등록 지문과 안 겹치는 저장소의 열기가 경로를 %q 로 달았다(%v) - 빈 글이어야 한다", path, err)
+	}
+}
+
+// TestRegisterLegacyAdoptionNeedsOwnerOrServerRoots 는 지문 없는 옛 프로젝트(자동 등록으로 생긴 것)의 입양을 소유자 밖 계정 기기가 아무
+// 지문으로나 하지 못한다는 것이다: 403 adopt_forbidden 이고 원장이 안 바뀐다. 루트가 서버가 그 프로젝트 마운트에서 읽은 것과 겹치면 받는다.
+func TestRegisterLegacyAdoptionNeedsOwnerOrServerRoots(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	e.bootstrapOn("admin")
+	roots := repoRoots(t, e.repo)
+	e.openSessionWith("cc-legacy", nil, bearer(sharedToken)) // 공용 토큰의 자동 등록으로 옛 프로젝트(지문 0, 경로 e.repo)가 생긴다
+	e.member("kim")
+	kim := bearer(e.device("m-kim", "kim"))
+	before := e.ledgerPrint()
+	w := e.write(http.MethodPost, "/api/v1/projects", map[string]any{"key": testProject, "fingerprint": []string{rootSHA("e")}}, kim)
+	if w.Code != http.StatusForbidden || errorOf(t, w)["code"] != "adopt_forbidden" {
+		t.Fatalf("소유자 밖 기기의 옛 프로젝트 입양이 %d %s 다 - 403 adopt_forbidden 이어야 한다", w.Code, w.Body.String())
+	}
+	if ch := changedTables(before, e.ledgerPrint()); len(ch) > 0 {
+		t.Fatalf("거절된 입양이 원장 표 %v 를 바꿨다", ch)
+	}
+	w = e.write(http.MethodPost, "/api/v1/projects", map[string]any{"key": testProject, "fingerprint": roots}, kim)
+	if w.Code != http.StatusOK || decodeBody(t, w)["matched_by"] != "adopted" {
+		t.Fatalf("서버가 읽은 루트와 겹치는 입양이 %d %s 다 - 200 adopted 여야 한다", w.Code, w.Body.String())
 	}
 }

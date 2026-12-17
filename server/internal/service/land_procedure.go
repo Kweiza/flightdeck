@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
@@ -16,7 +18,7 @@ const LandRemote = "origin"
 // 옛 응답과 똑같이 그린다. 옛 서버도 칸이 없다. 옛 클라이언트는 모르는 칸을 버린다.
 type LandProcedure struct {
 	Remote string `json:"remote"`           // push 할 원격(LandRemote)
-	Branch string `json:"branch,omitempty"` // 원격의 기본 브랜치. 비면 서버가 모른다(ref 이름 검사를 못 지난 값) - fd land --push 는 거절한다
+	Branch string `json:"branch,omitempty"` // 원격의 기본 브랜치. 비면 서버가 모른다(judge.LandRefRefusal 를 못 지난 값) - fd land --push 는 거절한다
 	Why    string `json:"why"`              // 왜 원격 절차인가(judge.LandProcedureRemote)
 }
 
@@ -29,16 +31,31 @@ func (s *Service) landProcedure(ctx context.Context, begin time.Time, project, s
 	branch := ""
 	if proj, err := s.st.GetProject(tctx, project); err == nil {
 		f.ProjectPath, f.ProjectPresence = proj.Path, dirPresence(proj.Path)
-		if judge.ObsRefName(proj.DefaultBranch) {
+		// 렌더된 절차는 사람이 셸에 붙여넣는다 - 브랜치 이름 규칙과 셸 안전 글자를 지난 값만 싣고, 아니면 칸을 비운다(judge.LandRefRefusal).
+		if judge.LandRefRefusal(proj.DefaultBranch) == "" {
 			branch = proj.DefaultBranch
 		}
 	}
 	if sess, err := s.st.GetSession(tctx, sessionID); err == nil {
-		f.Worktree, f.TreePresence = sess.Worktree, dirPresence(sess.Worktree)
+		f.Worktree = sess.Worktree
+		// ★ 세션이 스스로 적은 경로는 마운트 주인 길 기기의 것이고 프로젝트 마운트 안일 때만 stat 한다 - 그 밖을 stat 하면 클라이언트가
+		// 서버 파일시스템의 아무 경로 존재나 묻는다. 밖이면 stat 없이 원격 절차다(까닭은 judge.LandTreeUnseenWhy 하나).
+		if !f.MountOff && pathInside(f.ProjectPath, sess.Worktree) && s.machineOwnerPaths(tctx, []string{sess.MachineID}, func(string, error) {})[sess.MachineID] {
+			f.TreePresence = dirPresence(filepath.Clean(sess.Worktree))
+		}
 	}
 	remote, why := judge.LandProcedureRemote(f)
 	if !remote {
 		return nil
 	}
 	return &LandProcedure{Remote: LandRemote, Branch: branch, Why: why}
+}
+
+// pathInside 는 p 가 정리(filepath.Clean)한 뒤 절대 경로이고 root 와 같거나 그 아래인가다. 순수 함수다.
+func pathInside(root, p string) bool {
+	if strings.TrimSpace(root) == "" || strings.TrimSpace(p) == "" || !filepath.IsAbs(root) || !filepath.IsAbs(p) {
+		return false
+	}
+	r, c := filepath.Clean(root), filepath.Clean(p)
+	return c == r || strings.HasPrefix(c, strings.TrimSuffix(r, string(filepath.Separator))+string(filepath.Separator))
 }

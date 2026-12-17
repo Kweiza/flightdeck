@@ -23,7 +23,7 @@ import (
 // ★ 요청자는 클라이언트 주소다(auth.ClientAddr): 연결이 신뢰 프록시(FD_TLS=proxy 의 FD_TRUSTED_PROXY)에서 왔을 때만 그 프록시가
 // 덧붙인 X-Forwarded-For 를 믿는다 - 앞선 판은 연결 주소만 보아 프록시 뒤에서 모든 사용자가 프록시 주소 한 키를 나눠 썼다(한 사람이
 // 한도를 다 쓰면 남의 첫 로그인도 429). 키는 IPv4 주소 하나, IPv6 /64 다(auth.RequesterKey) - 앞선 판은 IPv6 주소 하나를 키로 두어
-// 주소를 바꿔 가며 한도를 피했다. 서버 전체 예산이 바닥났을 때의 몫은 그보다 굵은 망(IPv4 /24 · IPv6 /48 - auth.RequesterNet)마다다
+// 주소를 바꿔 가며 한도를 피했다. 서버 전체 예산이 바닥났을 때의 몫은 그보다 굵은 망(IPv4 주소 · IPv6 /48 - auth.RequesterNet)마다다
 // - /64 마다 몫을 주면 /56 · /48 을 받은 회선 하나가 몫 전체를 채워 남을 다 막는다(requester).
 
 // deviceIssuePerMinute · deviceIssueBurst 는 요청자 하나의 코드 내기 한도다. 사람 하나가 fd login 을 몇 번 다시 하는 데는 넉넉하다.
@@ -40,7 +40,7 @@ const (
 )
 
 // requester 는 자격증명 이전 표면의 요청자다. key 는 요청자마다 한도의 키(auth.RequesterKey - IPv4 주소 · IPv6 /64)이고, net 은
-// 바닥난 예산의 몫을 나누는 축(auth.RequesterNet - IPv4 /24 · IPv6 /48)이다. 둘을 한 주소에서 함께 짓는다 - 한 요청의 두 키가 서로 다른
+// 바닥난 예산의 몫을 나누는 축(auth.RequesterNet - IPv4 주소 · IPv6 /48)이다. 둘을 한 주소에서 함께 짓는다 - 한 요청의 두 키가 서로 다른
 // 주소에서 나오지 않게.
 type requester struct{ key, net string }
 

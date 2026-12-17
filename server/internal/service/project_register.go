@@ -45,7 +45,7 @@ type ProjectRegistration struct {
 }
 
 // ProjectRegisterError 는 등록의 업무 거절이다(아무것도 쓰기 전). Code 는 judge.RegCode* 이고 api 가 상태로 옮긴다(fingerprint_mismatch
-// 는 409, 나머지는 400).
+// 는 409, adopt_forbidden 은 403, 나머지는 400).
 type ProjectRegisterError struct{ Code, Reason string }
 
 func (e *ProjectRegisterError) Error() string { return "project register 거절: " + e.Reason }
@@ -72,9 +72,21 @@ func (s *Service) RegisterProject(ctx context.Context, in RegisterProjectInput) 
 	if why != "" {
 		return RegisterProjectResult{}, &ProjectRegisterError{Code: judge.RegCodeBadFingerprint, Reason: why}
 	}
+	// 지문 없는 옛 프로젝트의 입양 근거(judge.AdoptBasis): 맡길 수 있는 주체(마운트 주인 길 · 관리자)가 아니면 서버가 그 프로젝트 마운트에서
+	// 직접 읽은 루트다. git 은 트랜잭션 밖에서 부른다 - 경로가 빈 글이면(등록으로 만든 프로젝트) 읽을 것이 없고 그 프로젝트는 지문이 있다.
+	opener, err := s.openerVerdict(ctx)
+	if err != nil {
+		return RegisterProjectResult{}, err
+	}
+	adopt := judge.AdoptBasis{Trusted: opener.OwnerPath || p.Admin()}
+	if !adopt.Trusted {
+		if known, err := s.st.GetProject(ctx, in.Key); err == nil {
+			adopt.ServerRoots = s.mountRoots(ctx, known.Path)
+		}
+	}
 
 	var res RegisterProjectResult
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
+	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		now := s.now()
 		proj, err := t.GetProject(in.Key)
 		exists := err == nil
@@ -87,7 +99,7 @@ func (s *Service) RegisterProject(ctx context.Context, in RegisterProjectInput) 
 				return err
 			}
 		}
-		v := judge.JudgeProjectRegistration(exists, stored, req)
+		v := judge.JudgeProjectRegistration(exists, stored, req, adopt)
 		if !v.OK {
 			return &ProjectRegisterError{Code: v.Code, Reason: v.Reason}
 		}
@@ -190,4 +202,33 @@ func (s *Service) DeviceWorktrees(ctx context.Context, legacy string) ([]model.S
 		return nil, &SuggestForbiddenError{Reason: v.Reason}
 	}
 	return s.st.SessionWorktreesOf(ctx, v.Machines, suggestLimit)
+}
+
+// rootCommitReader 는 루트 커밋을 읽는 리더다(*gitreader.Reader). GitReader 에 없는 물음이라 따로 묻는다 - 시험의 가짜 리더처럼 이 물음이
+// 없는 리더면 서버가 읽은 루트가 없는 것이다(맞댈 근거 없음).
+type rootCommitReader interface {
+	RootCommits(ctx context.Context, rev string) ([]string, error)
+}
+
+// mountRoots 는 서버가 저장소 경로 path 에서 직접 읽은 루트 커밋이다(정렬 · 중복 없음). 마운트를 안 읽는 서버(observed-only) · 빈 경로 ·
+// 못 읽음은 빈다 - 부르는 쪽은 「근거 없음」으로 넘어진다(입양 · 경로 달기를 안 한다).
+func (s *Service) mountRoots(ctx context.Context, path string) []string {
+	if !s.mountOn(path) {
+		return nil
+	}
+	rr, ok := s.git(path).(rootCommitReader)
+	if !ok {
+		return nil
+	}
+	var roots []string
+	err := withSlot(s.dc, ctx, readSession, func(err error) error { return err }, func() error {
+		var err error
+		roots, err = rr.RootCommits(ctx, "HEAD")
+		return err
+	})
+	if err != nil {
+		s.log.WarnContext(ctx, "저장소 루트 커밋을 못 읽었다 - 지문 맞대기 근거 없음으로 간다", "path", clip(path, 200), "error", err.Error())
+		return nil
+	}
+	return roots
 }
