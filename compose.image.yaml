@@ -7,6 +7,9 @@
 #   올리지 않는다(.github/workflows/image.yml) - 서버 판은 클라이언트 판과 맞대는 값이라 사람이 고른 판 하나로 고정한다.
 # ★ **짓는 길을 지운다**(build: !reset). 그래서 `up -d --build` 도 짓지 않고, 없는 이미지는 받는다 - README 의 모든 `up` 이 그대로
 #   쓰이고, 고정 이름(flightdeck:local)의 옛 이미지를 집는 일도 없다. 이 덮개를 빼면 compose.yaml 의 소스 빌드 그대로다.
+# ★ 판을 올리는 길은 둘이다. /fd-update 는 선택 파일의 COMPOSE_FILE 줄에 이 덮개가 있으면 FD_IMAGE_TAG 를 새로 설치한 플러그인 판으로
+#   실어 그 판 이미지를 내리기 전에 받고(pull - 못 받으면 옛 서버를 그대로 두고 선다) 선택 파일의 FD_IMAGE_TAG 줄을 그 판으로 고쳐 적은 뒤
+#   띄운다. 손으로는 README 의 덩이를 새 판 체크아웃에서 다시 돌리고 `fdc up -d --build`.
 # ★ 이미지 이름은 compose.yaml 의 로컬 이름에서 `:local` 을 뗀 것이다(flightdeck · flightdeck-pg). 올리는 쪽(image.yml)이 같은
 #   두 이름 · 같은 빌드 자리(server · deploy)로 짓는다 - 시험 TestComposeImageOverlayFollowsTheBase 가 셋을 맞댄다.
 x-server-image: &server-image "${FD_IMAGE_REPO:?공개 이미지 덮개(compose.image.yaml)는 선택 파일에 FD_IMAGE_REPO 와 FD_IMAGE_TAG 를 적어야 한다 - README 「공개 이미지로 띄우기」}/flightdeck:${FD_IMAGE_TAG:?공개 이미지 덮개(compose.image.yaml)는 선택 파일에 FD_IMAGE_REPO 와 FD_IMAGE_TAG 를 적어야 한다 - README 「공개 이미지로 띄우기」}"

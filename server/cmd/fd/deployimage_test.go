@@ -182,3 +182,136 @@ func TestImageDocsNameARealSection(t *testing.T) {
 		}
 	}
 }
+
+// TestUpdateSkillFollowsTheImageOverlay 는 /fd-update(정본 · 번역본)의 사전 점검과 갱신 사슬을 스킬의 글자 그대로 돌려, 선택 파일의
+// COMPOSE_FILE 줄이 공개 이미지 덮개를 켠 서버에서 새 판 자리의 plugin.json 판을 FD_IMAGE_TAG 로 싣는지 잰다: 점검 · 맞대기 렌더 ·
+// 맞대기 · 올리기가 그 판으로 돌고, 내리기 전에 새 자리에서 그 판 이미지를 받고(pull), 선택 파일의 FD_IMAGE_TAG 줄만 그 판으로 바뀐다
+// (다른 줄 · 줄 차례는 그대로, 사본 파일이 남지 않는다). 받기가 서거나 판을 못 읽으면 내리지 않고 선택 파일도 그대로다. 덮개가 없는
+// 소스 빌드 서버에서는 받지 않고 FD_IMAGE_TAG 를 싣지 않으며 선택 파일을 건드리지 않는다.
+//
+// ★ 이 갈래가 없을 때 덮개를 켠 서버에서 갱신하면 새 판 플러그인 옆에 선택 파일의 옛 판 이미지가 그대로 떴다(점검 · 맞대기도 옛 판
+// 바이너리로 돌았다).
+func TestUpdateSkillFollowsTheImageOverlay(t *testing.T) {
+	t.Parallel()
+	const newVer, oldVer = "9.8.7", "1.2.3"
+	imgSel := strings.Replace(updatePGSel, "compose.postgres.yaml\n", "compose.postgres.yaml:"+imageOverlay+"\n", 1) +
+		"FD_IMAGE_TAG=" + oldVer + "\nFD_IMAGE_REPO=ghcr.io/example\n"
+	raised := strings.Replace(imgSel, "FD_IMAGE_TAG="+oldVer+"\n", "", 1) + "FD_IMAGE_TAG=" + newVer + "\n"
+	fill := strings.NewReplacer("<마켓플레이스>", "M", "<새 버전>", "V", "<marketplace>", "M", "<new version>", "V")
+	for _, f := range []string{"SKILL.ko.md", "SKILL.md"} {
+		chain, check := updateChain(t, f), fill.Replace(updateSelfcheck(t, f))
+		for _, shell := range skillShells(t) {
+			procRun(t, f+"/"+shell.name, func(t *testing.T) {
+				r := newProcRig(t, shell, readmeProcs{})
+				dst := filepath.Join(r.home, ".claude", "plugins", "cache", "M", "flightdeck", "V")
+				manifest := filepath.Join(dst, ".claude-plugin", "plugin.json")
+				if err := os.MkdirAll(filepath.Dir(manifest), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				r.write(manifest, "{\n  \"name\": \"flightdeck\",\n  \"version\": \""+newVer+"\",\n  \"author\": {}\n}\n")
+				script := r.sub(chain) + "\necho \"BLOCK_RC=$?\""
+				checkScript := r.sub(check) + "\necho \"BLOCK_RC=$?\""
+				r.env["FDT_FD_DB"] = updatePGDB
+				start := func(sel string) {
+					r.write(r.on(), sel)
+					r.write(filepath.Join(r.state, "running.env"), sel)
+					r.serverUp("oldp", r.old)
+				}
+				etcLeft := func() []string {
+					ents, err := os.ReadDir(r.etc)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var names []string
+					for _, e := range ents {
+						names = append(names, e.Name())
+					}
+					return names
+				}
+
+				// 덮개를 켠 서버: 새 판으로 받고 · 맞대고 · 고쳐 적고 · 올린다.
+				start(imgSel)
+				rc, calls, out := r.exec(r.work, script)
+				if rc != "0" {
+					t.Fatalf("덮개를 켠 서버에서 갱신 사슬이 %s 로 섰다:\n%s", rc, out)
+				}
+				pull, render, down := calledAt(calls, "pull"), calledAt(calls, "config --format json"), calledAt(calls, "down")
+				if !ran(called(calls, "pull"), dst, r.on()) || pull < 0 || pull > render || render > down {
+					t.Errorf("내리기 전에 새 자리에서 새 판 이미지를 받지 않았다(받기 %d · 렌더 %d · 내리기 %d):\n%s", pull, render, down, strings.Join(calls, "\n"))
+				}
+				for _, args := range []string{"pull", "config --format json", deployDiffArgs, "up -d --build"} {
+					if got := r.tagOf(args); got != "TAG="+newVer {
+						t.Errorf("%s 호출이 새 판(%s)이 아니라 %q 로 돌았다", args, newVer, got)
+					}
+				}
+				if got := r.read(r.on()); got != strings.TrimSpace(raised) {
+					t.Errorf("선택 파일이 FD_IMAGE_TAG 줄만 새 판으로 바뀌지 않았다:\n%s\n--- 바랐던 것 ---\n%s", got, raised)
+				}
+				if left := etcLeft(); len(left) != 1 {
+					t.Errorf("선택 파일 자리에 사본이 남았다: %q", left)
+				}
+				r.write(r.on(), imgSel)
+				if rc, _, out := r.exec(r.work, checkScript); rc != "0" || r.tagOf("selfcheck --migrate-first") != "TAG="+newVer {
+					t.Errorf("사전 점검이 새 판 이미지로 안 돌았다(rc=%s): %q\n%s", rc, r.tagOf("selfcheck --migrate-first"), out)
+				}
+
+				// 레지스트리에 그 판이 아직 없다: 내리지 않고, 선택 파일도 옛 판 그대로다.
+				start(imgSel)
+				r.env["FDT_FAIL"] = " pull$"
+				rc, calls, out = r.exec(r.work, script)
+				delete(r.env, "FDT_FAIL")
+				if rc == "0" || called(calls, "down") != "" || called(calls, "up -d --build") != "" || !strings.Contains(out, "FD_IMAGE_TAG="+newVer) {
+					t.Errorf("새 판 이미지를 못 받았는데 사슬이 내리기 전에 서지 않았거나 그 판을 대지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+				}
+				if got := r.read(r.on()); got != strings.TrimSpace(imgSel) {
+					t.Errorf("받기가 섰는데 선택 파일이 바뀌었다:\n%s", got)
+				}
+
+				// 새 판 자리에서 판을 못 읽는다: compose 를 부르지 않고 선다(옛 판 이미지로 점검 · 기동하지 않는다).
+				r.write(manifest, "{}\n")
+				start(imgSel)
+				rc, calls, out = r.exec(r.work, script)
+				if rc == "0" || len(composeCalls(calls)) != 0 || !strings.Contains(out, "plugin.json") {
+					t.Errorf("판을 못 읽었는데 사슬이 compose 를 불렀거나 그 까닭을 대지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+				}
+				if rc, calls, out := r.exec(r.work, checkScript); rc == "0" || len(composeCalls(calls)) != 0 {
+					t.Errorf("판을 못 읽었는데 사전 점검이 compose 를 불렀다(rc=%s):\n%s", rc, out)
+				}
+				if got := r.read(r.on()); got != strings.TrimSpace(imgSel) {
+					t.Errorf("판을 못 읽었는데 선택 파일이 바뀌었다:\n%s", got)
+				}
+
+				// 덮개가 없는 소스 빌드 서버: 받지 않고, FD_IMAGE_TAG 를 싣지 않고, 선택 파일을 건드리지 않는다.
+				start(updatePGSel)
+				rc, calls, out = r.exec(r.work, script)
+				if rc != "0" || called(calls, "pull") != "" || r.tagOf("up -d --build") != "TAG=<unset>" || r.tagOf("config --format json") != "TAG=<unset>" {
+					t.Errorf("덮개 없는 서버의 갱신이 달라졌다(rc=%s, 올리기 %q):\n%s\n%s", rc, r.tagOf("up -d --build"), strings.Join(calls, "\n"), out)
+				}
+				if got := r.read(r.on()); got != strings.TrimSpace(updatePGSel) {
+					t.Errorf("덮개 없는 서버의 선택 파일이 바뀌었다:\n%s", got)
+				}
+				if rc, _, out := r.exec(r.work, checkScript); rc != "0" || r.tagOf("selfcheck --migrate-first") != "TAG=<unset>" {
+					t.Errorf("덮개 없는 서버의 사전 점검이 FD_IMAGE_TAG 를 실었다(rc=%s): %q\n%s", rc, r.tagOf("selfcheck --migrate-first"), out)
+				}
+			})
+		}
+	}
+}
+
+// TestUpdateSkillReadsTheVersionLikeTheReadme 는 /fd-update 가 새 판을 README 「공개 이미지로 띄우기」 덩이와 같은 글자로 plugin.json 에서
+// 읽는지 잰다 - 두 길이 같은 판을 FD_IMAGE_TAG 로 적어야 한다(image.yml 도 그 version 하나로 태그를 단다).
+func TestUpdateSkillReadsTheVersionLikeTheReadme(t *testing.T) {
+	const read = `sed -n 's/^ *"version": *"\([0-9]*\.[0-9]*\.[0-9]*\)".*/\1/p'`
+	for _, f := range []string{"README.ko.md", "README.md"} {
+		if !strings.Contains(readmeBody(t, f), "v=$("+read+" .claude-plugin/plugin.json)") {
+			t.Errorf("%s 의 덮개 덩이가 판을 %s 로 읽지 않는다", f, read)
+		}
+	}
+	for _, f := range []string{"SKILL.ko.md", "SKILL.md"} {
+		for name, text := range map[string]string{"갱신 사슬": updateChain(t, f), "사전 점검": updateSelfcheck(t, f)} {
+			if n := strings.Count(text, "fdimg=$("+read+" ~/.claude/plugins/cache/"); n != 1 {
+				t.Errorf("fd-update/%s 의 %s 에서 새 판 자리의 plugin.json 을 README 와 같은 글자로 읽는 자리가 %d 곳이다 - 한 곳이어야 한다", f, name, n)
+			}
+		}
+	}
+}

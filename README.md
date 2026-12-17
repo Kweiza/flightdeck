@@ -3161,9 +3161,11 @@ already switched on, restart it with `fdc up -d --build`.
 
 - **Upgrading uses the same block.** Run it again in the new version's checkout to change `FD_IMAGE_TAG`, then `fdc up -d --build`. The
   schema upgrade is done by the new image's `migrate`, as with the source build. Upgrade the session-side plugin to the same version.
-- **`/fd-update` is the source-build path.** That skill does not change `FD_IMAGE_TAG` in the settings file, so on a server with the
-  overlay switched on it leaves the old image running next to the new plugin. Upgrade a server started from published images with the
-  block above.
+- **`/fd-update` follows the overlay too.** When the settings file's `COMPOSE_FILE` line has the overlay, that skill carries the newly
+  installed plugin version (`version` in that directory's `.claude-plugin/plugin.json`) as `FD_IMAGE_TAG`, pulls that version's images
+  before taking the server down (`pull` - if the registry does not have that version yet it stops and leaves the old server running),
+  rewrites the settings file's `FD_IMAGE_TAG` line to that version and starts it. It does not change `FD_IMAGE_REPO`. A server without the
+  overlay is built from source as before.
 - If a freshly published package shows as private, the repository owner switches it to public in the package settings on GitHub (both
   images). A private package cannot be pulled without `docker login ghcr.io`.
 

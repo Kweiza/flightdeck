@@ -124,7 +124,7 @@ func loadReadmeProcs(t *testing.T, readme string) readmeProcs {
 // 만들기만 하고 실패한다(db · migrate 에서 섰다). FDT_MOUNTS 가 있으면 서버의 저장소 마운트는 그 줄들이다(기본 /repos/one ·
 // /repos/two). 서버 env(`-f` 조회)는 FD_DB(FDT_FD_DB) · FD_TOKEN(FDT_FD_TOKEN, 기본 token-of-the-running-server) · FD_AUTH(FDT_FD_AUTH
 // 가 있을 때만) · FD_GIT_READER(FDT_FD_GIT_READER 가 있을 때만)다. FDT_TRACK_TOKEN 이 있으면 up 이 받은 FD_TOKEN 을 적어 두고 서버 env 가 그 값을 낸다(띄운 서버의 토큰). 부를 때의
-// FD_TOKEN · FD_AUTH 는 FDT_LOG.auth 에, FD_UID · FD_GID 는 FDT_LOG.uid 에 따로 적는다. FDT_NAMES 는 다른 프로젝트에 남은 컨테이너 이름이다.
+// FD_TOKEN · FD_AUTH 는 FDT_LOG.auth 에, FD_UID · FD_GID 는 FDT_LOG.uid 에, FD_IMAGE_TAG 는 FDT_LOG.tag 에 따로 적는다. FDT_NAMES 는 다른 프로젝트에 남은 컨테이너 이름이다.
 // FDT_NAMES_LATER 는 down 뒤 두 번째 이름 조회부터 나오는 컨테이너 이름이다(내린 뒤 누가 다시 만들었다). FDT_NO_NET 이 있으면 compose 의
 // run · up 이 망(<배포 이름>-net)이 없다며 선다. FDT_STATE/pgrows 가
 // 있으면 Postgres 원장에 행이 있고, FDT_STATE/moved 가 있으면 판 표에 이관 기록이 있다 - 둘 중 하나면 빈 대상을 요구하는 판
@@ -152,6 +152,7 @@ const fakeDocker = `#!/bin/sh
 printf 'PWD=%s ENV=%s REPOS=%s,%s,%s,%s ARGS=%s\n' "$PWD" "${COMPOSE_ENV_FILES-}" "${FD_REPOS-}" "${FD_REPOS2-}" "${FD_REPOS3-}" "${FD_REPOS4-}" "$*" >> "$FDT_LOG"
 printf 'ARGS=%s TOKEN=%s AUTH=%s\n' "$*" "${FD_TOKEN-<unset>}" "${FD_AUTH-<unset>}" >> "$FDT_LOG.auth"
 printf 'ARGS=%s UID=%s GID=%s\n' "$*" "${FD_UID-<unset>}" "${FD_GID-<unset>}" >> "$FDT_LOG.uid"
+printf 'ARGS=%s TAG=%s\n' "$*" "${FD_IMAGE_TAG-<unset>}" >> "$FDT_LOG.tag"
 if [ -n "${FDT_FAIL-}" ] && printf '%s' "$*" | grep -Eq -- "$FDT_FAIL"; then echo "대역 docker: 실패를 낸다($*)" >&2; exit 1; fi
 st=$FDT_STATE
 selv() { [ -n "$1" ] && [ -f "$1" ] && sed -n "s/^$2=//p" "$1" | tail -n 1; }
@@ -519,6 +520,9 @@ func (r *procRig) authOf(args string) string { return r.envOf(".auth", " TOKEN="
 // uidOf 는 마지막 exec 에서 args 를 담은 docker 호출이 받은 FD_UID · FD_GID 다(`UID=<값> GID=<값>`, 없으면 빈 글).
 func (r *procRig) uidOf(args string) string { return r.envOf(".uid", " UID=", args) }
 
+// tagOf 는 마지막 exec 에서 args 를 담은 docker 호출이 받은 FD_IMAGE_TAG 다(`TAG=<값>`, 없으면 빈 글).
+func (r *procRig) tagOf(args string) string { return r.envOf(".tag", " TAG=", args) }
+
 func (r *procRig) envOf(suffix, mark, args string) string {
 	raw, _ := os.ReadFile(r.log + suffix)
 	got := ""
@@ -556,6 +560,7 @@ func (r *procRig) exec(cwd, script string) (rc string, calls []string, out strin
 	_ = os.Remove(r.log)
 	_ = os.Remove(r.log + ".auth")
 	_ = os.Remove(r.log + ".uid")
+	_ = os.Remove(r.log + ".tag")
 	var cmd *exec.Cmd
 	if r.shell.stdin {
 		cmd = exec.Command(r.shell.path, r.shell.args...)
