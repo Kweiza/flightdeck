@@ -6,8 +6,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 그 세션 기기의 관측이 주 트리 미커밋 · 선점 없는 브랜치 처방으로 가는 길(스펙 4.2.5).
@@ -48,9 +51,36 @@ func treeWT(path, branch string, main bool, ahead int, unc ...string) map[string
 	return w
 }
 
+// registerFingerprint 는 프로젝트 p 에 지문(루트 하나)을 단다 - 등록된 프로젝트다.
+func registerFingerprint(t *testing.T, st *store.Store, project string) {
+	t.Helper()
+	if err := st.Tx(context.Background(), func(tx *store.Tx) error {
+		return tx.AddProjectFingerprint(project, model.RepoFingerprint{Roots: []string{shSHA(9)}}, time.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTreeAxesNeedARegisteredProject 는 지문 없는 옛 프로젝트(등록 안 된 저장소)에는 더러운 주 트리 · 앞선 브랜치 관측이 있어도 트리 처방이
+// 0 이라는 것이다 - 처방 글은 등록 저장소의 주 트리를 말하고, 관측은 등록 없이도 올라온다. 지문을 달면 같은 관측으로 뜬다.
+func TestTreeAxesNeedARegisteredProject(t *testing.T) {
+	svc, st := newSvc(t)
+	sess := openSessionForPrescribeTest(t, svc)
+	dev := shadowDevice(t, st, "m1")
+	putTreeObs(t, svc, dev, 1, treeWT("/r", "main", true, 0, "a.go"), treeWT("/r/.wt/stray", "stray", false, 2))
+	if got := treeKeys(mustPrescribe(t, svc, sess)); len(got) != 0 {
+		t.Fatalf("지문 없는 옛 프로젝트에 트리 처방이 떴다: %v", got)
+	}
+	registerFingerprint(t, st, "p")
+	if got := treeKeys(mustPrescribe(t, svc, sess)); !slices.Equal(got, []string{"main-dirty", "stray-branch:stray"}) {
+		t.Fatalf("등록 뒤 트리 처방이 %v 다", got)
+	}
+}
+
 func TestPrescriptionsReadTreeAxesFromTheSessionDevice(t *testing.T) {
 	svc, st := newSvc(t)
 	sess := openSessionForPrescribeTest(t, svc)
+	registerFingerprint(t, st, "p")
 	other := openSession(t, svc, "p", newRepo(t), newRepo(t), "cc-남", "남").Session.ID
 	pickItemForHistoryTest(t, svc, other, "fd-claimed", []string{"x"})
 

@@ -60,11 +60,14 @@ func asList(v any) []any {
 // 원격 주소의 자격증명은 원장에 안 남는다.
 func TestRegisterProjectFingerprint(t *testing.T) {
 	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
-	e.bootstrapOn("admin")
+	admin := bearer(e.device("m-admin", e.bootstrapOn("admin").AccountID))
 	e.member("kim")
 	kim := bearer(e.device("m-kim", "kim"))
-	reg := func(body map[string]any) *httptest.ResponseRecorder {
-		return e.write(http.MethodPost, "/api/v1/projects", body, kim)
+	reg := func(body map[string]any, who ...reqOpt) *httptest.ResponseRecorder {
+		if len(who) == 0 {
+			who = []reqOpt{kim}
+		}
+		return e.write(http.MethodPost, "/api/v1/projects", body, who...)
 	}
 
 	r := reg(map[string]any{"key": "app", "fingerprint": []string{rootSHA("b"), rootSHA("a"), rootSHA("a")},
@@ -87,17 +90,26 @@ func TestRegisterProjectFingerprint(t *testing.T) {
 		t.Fatalf("원장에 원격 주소의 자격증명이 남았다(%d, %v)", leaked, err)
 	}
 
-	// 루트가 하나 겹치면 같은 저장소다 - 새 루트 · 원격은 더한다. 있는 키의 기본 브랜치는 안 바꾼다.
-	r = reg(map[string]any{"key": "app", "fingerprint": []string{rootSHA("a"), rootSHA("c")},
-		"remote_url": "git@git.example.com:team/app.git", "default_branch": "main"})
+	// 루트가 하나 겹치면 같은 저장소다. 있는 키의 기본 브랜치는 안 바꾼다. 소유자 밖 · 관리자 아닌 기기의 일치 확인은 읽기 전용이다 - 받되
+	// 검증 안 된 새 루트(c) · 원격은 공용 지문에 안 더한다.
+	overlap := map[string]any{"key": "app", "fingerprint": []string{rootSHA("a"), rootSHA("c")},
+		"remote_url": "https://git.example.com/team/other", "default_branch": "main"}
+	r = reg(overlap)
 	if r.Code != http.StatusOK {
 		t.Fatalf("겹치는 등록이 %d %s 다 - 200 이어야 한다", r.Code, r.Body.String())
 	}
 	if b := decodeBody(t, r); b["matched_by"] != "root" || b["created"] != false || b["default_branch"] != "trunk" {
 		t.Fatalf("겹치는 등록 응답이 %s 다", r.Body.String())
 	}
-	if roots, _ := fingerprintOf(t, e, "app", kim); len(roots) != 3 {
-		t.Fatalf("겹치는 등록 뒤 루트가 %v 다 - 셋이어야 한다", roots)
+	if roots, remotes := fingerprintOf(t, e, "app", kim); len(roots) != 2 || len(remotes) != 1 {
+		t.Fatalf("소유자 밖 기기의 겹치는 등록 뒤 지문이 %v · %v 다 - 그대로(루트 둘 · 원격 하나)여야 한다", roots, remotes)
+	}
+	// 관리자(소유자 쪽) 기기의 같은 등록은 새 루트 · 원격을 더한다.
+	if r = reg(overlap, admin); r.Code != http.StatusOK {
+		t.Fatalf("관리자의 겹치는 등록이 %d %s 다", r.Code, r.Body.String())
+	}
+	if roots, remotes := fingerprintOf(t, e, "app", kim); len(roots) != 3 || len(remotes) != 2 {
+		t.Fatalf("관리자의 겹치는 등록 뒤 지문이 %v · %v 다 - 루트 셋 · 원격 둘이어야 한다", roots, remotes)
 	}
 
 	// 다른 저장소(루트가 하나도 안 겹친다)는 원격 주소가 같아도 거절이고 원장이 안 바뀐다.
@@ -195,7 +207,15 @@ func TestWorktreesSeenReadsOnlyThisDevice(t *testing.T) {
 	}
 	open("legacy-1", wt("legacy"), "cc-l", bearer(sharedToken))
 	open("ignored", wt("owner"), "cc-o", owner)
-	open("ignored", wt("kim"), "cc-k", kim)
+	// 소유자 밖 기기는 지문 있는 프로젝트에 같은 루트로만 연다 - 소유자가 옛 프로젝트를 먼저 입양한다.
+	if w := e.write(http.MethodPost, "/api/v1/projects", map[string]any{"key": testProject, "fingerprint": []string{rootSHA("a")}}, owner); w.Code != http.StatusOK {
+		t.Fatalf("입양이 %d %s 다", w.Code, w.Body.String())
+	}
+	body := map[string]any{"project": testProject, "machine_id": "ignored", "worktree": wt("kim"), "cc_session_id": "cc-k",
+		"fingerprint": []string{rootSHA("a")}}
+	if w := e.write(http.MethodPost, "/api/v1/sessions", body, kim); w.Code >= 300 {
+		t.Fatalf("소유자 밖 기기의 세션 열기가 %d %s 다", w.Code, w.Body.String())
+	}
 
 	seen := func(who reqOpt, machine string) (int, []string) {
 		t.Helper()
@@ -263,4 +283,72 @@ func TestRegisterLegacyAdoptionNeedsOwnerOrServerRoots(t *testing.T) {
 	if w.Code != http.StatusOK || decodeBody(t, w)["matched_by"] != "adopted" {
 		t.Fatalf("서버가 읽은 루트와 겹치는 입양이 %d %s 다 - 200 adopted 여야 한다", w.Code, w.Body.String())
 	}
+}
+
+// TestOpenSessionMatchesFingerprint 는 세션 열기의 지문 대조다(judge.JudgeSessionRepo): 지문 있는 프로젝트에는 루트가 겹치는 저장소만
+// 들어가고(다르면 409 fingerprint_mismatch), 소유자 밖 기기는 루트를 안 실으면 못 들어가며, 지문 없는 옛 프로젝트는 등록부터다(409
+// project_unregistered). 거절은 원장을 안 바꾼다. 루트를 안 싣는 소유자 쪽 열기(옛 클라이언트)는 지금처럼 연다.
+func TestOpenSessionMatchesFingerprint(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	owner := bearer(e.device("m-owner", e.bootstrapOn("admin").AccountID))
+	e.member("kim")
+	kim := bearer(e.device("m-kim", "kim"))
+	if w := e.write(http.MethodPost, "/api/v1/projects", map[string]any{"key": "app", "fingerprint": []string{rootSHA("a"), rootSHA("b")}}, owner); w.Code != http.StatusCreated {
+		t.Fatalf("등록이 %d %s 다", w.Code, w.Body.String())
+	}
+	e.openSessionWith("cc-legacy", nil, bearer(sharedToken)) // 공용 토큰의 자동 등록으로 지문 없는 옛 프로젝트 testProject 가 생긴다
+	open := func(project, cc string, roots []string, who reqOpt) *httptest.ResponseRecorder {
+		body := map[string]any{"project": project, "machine_id": "ignored", "worktree": e.repo, "cc_session_id": cc}
+		if roots != nil {
+			body["fingerprint"] = roots
+		}
+		return e.write(http.MethodPost, "/api/v1/sessions", body, who)
+	}
+	refused := func(name string, w *httptest.ResponseRecorder, status int, code string, before map[string]string) {
+		t.Helper()
+		if w.Code != status || errorOf(t, w)["code"] != code {
+			t.Fatalf("%s: %d %s - %d %s 여야 한다", name, w.Code, w.Body.String(), status, code)
+		}
+		if ch := changedTables(before, e.ledgerPrint()); len(ch) > 0 {
+			t.Fatalf("%s: 거절된 세션 열기가 원장 표 %v 를 바꿨다", name, ch)
+		}
+	}
+
+	if w := open("app", "cc-k1", []string{rootSHA("b")}, kim); w.Code != http.StatusCreated {
+		t.Fatalf("루트가 겹치는 소유자 밖 기기의 열기가 %d %s 다 - 201 이어야 한다", w.Code, w.Body.String())
+	}
+	before := e.ledgerPrint()
+	refused("다른 저장소 · 소유자 밖", open("app", "cc-k2", []string{rootSHA("c")}, kim), http.StatusConflict, "fingerprint_mismatch", before)
+	refused("루트 없음 · 소유자 밖", open("app", "cc-k3", nil, kim), http.StatusConflict, "fingerprint_mismatch", before)
+	refused("다른 저장소 · 소유자", open("app", "cc-o2", []string{rootSHA("c")}, owner), http.StatusConflict, "fingerprint_mismatch", before)
+	refused("옛 프로젝트 · 소유자 밖", open(testProject, "cc-k4", []string{rootSHA("a")}, kim), http.StatusConflict, "project_unregistered", before)
+	refused("루트 꼴", open("app", "cc-k5", []string{"abc"}, kim), http.StatusBadRequest, "refused", before)
+
+	// 섞인 판: 루트를 안 싣는 소유자 쪽 열기(옛 클라이언트)는 지문 있는 프로젝트도 · 옛 프로젝트도 지금처럼 연다.
+	for _, project := range []string{"app", testProject} {
+		if w := open(project, "cc-o-"+project, nil, owner); w.Code != http.StatusCreated {
+			t.Fatalf("루트 없는 소유자 기기의 %s 열기가 %d %s 다 - 201 이어야 한다", project, w.Code, w.Body.String())
+		}
+	}
+}
+
+// TestOwnerSecondDeviceIsNotTheMountHost 는 같은 소유자 계정이라도 마운트 기기(그 계정의 가장 이른 기기 - store.MountMachine)가 아닌 기기는
+// 서버 마운트의 주인 길이 아니라는 것이다: 그 기기의 project_path 로 미등록 프로젝트를 자동 등록하지 않고(409 project_unregistered - 같은
+// 절대경로가 다른 체크아웃일 수 있다), 마운트 기기는 지금처럼 자동 등록한다. 소유자 쪽이라 옛 프로젝트는 그대로 연다.
+func TestOwnerSecondDeviceIsNotTheMountHost(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	acct := e.bootstrapOn("admin").AccountID
+	host := bearer(e.device("m-host", acct))
+	laptop := bearer(e.device("m-laptop", acct))
+	before := e.ledgerPrint()
+	w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{"project": "fresh", "project_path": e.repo, "machine_id": "x",
+		"worktree": e.repo, "cc_session_id": "cc-laptop"}, laptop)
+	if w.Code != http.StatusConflict || errorOf(t, w)["code"] != "project_unregistered" {
+		t.Fatalf("소유자 계정의 다른 기기의 미등록 열기가 %d %s 다 - 409 project_unregistered 여야 한다", w.Code, w.Body.String())
+	}
+	if ch := changedTables(before, e.ledgerPrint()); len(ch) > 0 {
+		t.Fatalf("거절된 세션 열기가 원장 표 %v 를 바꿨다", ch)
+	}
+	e.openSessionWith("cc-host", nil, host) // 마운트 기기는 자동 등록으로 연다(지금 운영)
+	e.openSessionWith("cc-laptop", map[string]any{"project_path": ""}, laptop)
 }

@@ -20,14 +20,17 @@ import (
 // 검사가 아니라 부재로 강제한다. 우회할 필드가 없으면 검사할 것도 우회할 것도 없다.
 
 type openSessionRequest struct {
-	Project       string `json:"project"`
-	ProjectPath   string `json:"project_path"`
-	DefaultBranch string `json:"default_branch"`
-	MachineID     string `json:"machine_id"`
-	Hostname      string `json:"hostname" nul:"text"`
-	Worktree      string `json:"worktree"`
-	CCSessionID   string `json:"cc_session_id"`
-	Label         string `json:"label" nul:"text"`
+	Project     string `json:"project"`
+	ProjectPath string `json:"project_path"`
+	// Fingerprint 는 기기가 그 저장소에서 읽은 루트 커밋이다 - 등록 요청(POST /api/v1/projects)의 fingerprint 와 같은 이름 · 꼴이다.
+	// 있는 프로젝트의 지문과 맞대고(service.OpenSessionInput.Roots), 옛 클라이언트는 안 싣는다.
+	Fingerprint   []string `json:"fingerprint"`
+	DefaultBranch string   `json:"default_branch"`
+	MachineID     string   `json:"machine_id"`
+	Hostname      string   `json:"hostname" nul:"text"`
+	Worktree      string   `json:"worktree"`
+	CCSessionID   string   `json:"cc_session_id"`
+	Label         string   `json:"label" nul:"text"`
 	// ★ 옛 클라이언트는 이 필드를 안 싣는다 — 그때 빈 문자열이고 「미상」이다.
 	// 없는 것을 claude 로 접지 않는 규율이 여기서도 그대로다.
 	Harness string `json:"harness"`
@@ -102,6 +105,7 @@ func (s *server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
 	res, err := s.svc.OpenSession(r.Context(), service.OpenSessionInput{
 		Project:        req.Project,
 		ProjectPath:    req.ProjectPath,
+		Roots:          req.Fingerprint,
 		DefaultBranch:  req.DefaultBranch,
 		MachineID:      req.MachineID,
 		Hostname:       req.Hostname,

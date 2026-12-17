@@ -40,7 +40,7 @@ func (s *Service) landProcedure(ctx context.Context, begin time.Time, project, s
 		f.Worktree = sess.Worktree
 		// ★ 세션이 스스로 적은 경로는 마운트 주인 길 기기의 것이고 프로젝트 마운트 안일 때만 stat 한다 - 그 밖을 stat 하면 클라이언트가
 		// 서버 파일시스템의 아무 경로 존재나 묻는다. 밖이면 stat 없이 원격 절차다(까닭은 judge.LandTreeUnseenWhy 하나).
-		if !f.MountOff && pathInside(f.ProjectPath, sess.Worktree) && s.machineOwnerPaths(tctx, []string{sess.MachineID}, func(string, error) {})[sess.MachineID] {
+		if !f.MountOff && pathInside(f.ProjectPath, sess.Worktree) && s.machineMountHosts(tctx, []string{sess.MachineID}, func(string, error) {})[sess.MachineID] {
 			f.TreePresence = dirPresence(filepath.Clean(sess.Worktree))
 		}
 	}

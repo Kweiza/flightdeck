@@ -53,27 +53,30 @@ func TestCanActOnSession(t *testing.T) {
 
 func TestJudgeSessionOpener(t *testing.T) {
 	cases := []struct {
-		name      string
-		p         auth.Principal
-		owner     string
-		ok, owned bool
+		name             string
+		p                auth.Principal
+		owner            string
+		ok, owned, mount bool
 	}{
-		{"소유자 계정의 기기", auth.Principal{Kind: auth.KindDevice, AccountID: "owner", MachineID: "m"}, "owner", true, true},
+		{"소유자 계정의 마운트 기기", auth.Principal{Kind: auth.KindDevice, AccountID: "owner", MachineID: "m"}, "owner", true, true, true},
+		// 같은 소유자 계정의 다른 기기는 소유자 쪽이지만 마운트 기기가 아니다 - 같은 절대경로가 다른 체크아웃일 수 있다.
+		{"소유자 계정의 다른 기기", auth.Principal{Kind: auth.KindDevice, AccountID: "owner", MachineID: "m2"}, "owner", true, true, false},
+		{"소유자 계정 · 기기 빈 글", auth.Principal{Kind: auth.KindDevice, AccountID: "owner"}, "owner", true, true, false},
 		// 등록 단계가 소유자 밖 기기의 세션 열기 막기를 풀었다 - 열되 마운트 주인 길이 아니다(경로 읽기 · 자동 등록 없음).
-		{"다른 계정의 기기", auth.Principal{Kind: auth.KindDevice, AccountID: "kim", MachineID: "m"}, "owner", true, false},
-		{"계정이 있는데 소유자를 모른다", auth.Principal{Kind: auth.KindDevice, AccountID: "kim", MachineID: "m"}, "", true, false},
-		{"계정 빈 기기 · 소유자 모름", auth.Principal{Kind: auth.KindDevice, MachineID: "m"}, "", true, false},
-		{"공용 토큰", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, "owner", true, true},
-		{"무인증", auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin}, "", true, true},
-		{"서버 안 호출", auth.Principal{}, "owner", true, true},
+		{"다른 계정의 기기", auth.Principal{Kind: auth.KindDevice, AccountID: "kim", MachineID: "m"}, "owner", true, false, false},
+		{"계정이 있는데 소유자를 모른다", auth.Principal{Kind: auth.KindDevice, AccountID: "kim", MachineID: "m"}, "", true, false, false},
+		{"계정 빈 기기 · 소유자 모름", auth.Principal{Kind: auth.KindDevice, MachineID: "m"}, "", true, false, false},
+		{"공용 토큰", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, "owner", true, true, true},
+		{"무인증", auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin}, "", true, true, true},
+		{"서버 안 호출", auth.Principal{}, "owner", true, true, true},
 		// 세션은 기기가 연다: 소유자의 화면 세션 · 계정이 빈 부트스트랩 · 모르는 갈래는 거절이다.
-		{"소유자의 화면 세션", auth.Principal{Kind: auth.KindWeb, AccountID: "owner", Role: auth.RoleAdmin, WebSession: "h"}, "owner", false, false},
-		{"부트스트랩", auth.Principal{Kind: auth.KindBootstrap}, "owner", false, false},
-		{"모르는 갈래(소유자 계정)", auth.Principal{Kind: "oidc", AccountID: "owner"}, "owner", false, false},
+		{"소유자의 화면 세션", auth.Principal{Kind: auth.KindWeb, AccountID: "owner", Role: auth.RoleAdmin, WebSession: "h"}, "owner", false, false, false},
+		{"부트스트랩", auth.Principal{Kind: auth.KindBootstrap}, "owner", false, false, false},
+		{"모르는 갈래(소유자 계정)", auth.Principal{Kind: "oidc", AccountID: "owner", MachineID: "m"}, "owner", false, false, false},
 	}
 	for _, c := range cases {
-		if v := JudgeSessionOpener(c.p, c.owner); v.OK != c.ok || v.OwnerPath != c.owned || v.Reason == "" {
-			t.Errorf("%s: %+v - OK=%v OwnerPath=%v 여야 한다", c.name, v, c.ok, c.owned)
+		if v := JudgeSessionOpener(c.p, c.owner, "m"); v.OK != c.ok || v.OwnerPath != c.owned || v.MountHost != c.mount || v.Reason == "" {
+			t.Errorf("%s: %+v - OK=%v OwnerPath=%v MountHost=%v 여야 한다", c.name, v, c.ok, c.owned, c.mount)
 		}
 	}
 }

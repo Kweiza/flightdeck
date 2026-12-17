@@ -102,8 +102,14 @@ func TestJudgeProjectRegistration(t *testing.T) {
 		{"옛 프로젝트 · 소유자 밖 · 서버 루트 다름", true, fp(nil), fp([]string{ra}), false, "", RegCodeAdoptForbidden, 0, 0,
 			&AdoptBasis{ServerRoots: []string{rb}}},
 		{"옛 프로젝트 · 소유자 밖 · 원격만", true, fp(nil), fp(nil, "h/o/r"), false, "", RegCodeAdoptForbidden, 0, 0, &AdoptBasis{ServerRoots: []string{rb}}},
-		{"옛 프로젝트 · 소유자 밖 · 서버 루트 겹침", true, fp(nil), fp([]string{ra, rc}), true, RegMatchAdopted, "", 2, 0,
+		// 입양돼도 더하는 것은 서버가 읽은 루트뿐이다 - 요청의 나머지 루트(rc)는 검증 안 된 값이다.
+		{"옛 프로젝트 · 소유자 밖 · 서버 루트 겹침", true, fp(nil), fp([]string{ra, rc}, "h/o/r"), true, RegMatchAdopted, "", 1, 0,
 			&AdoptBasis{ServerRoots: []string{ra}}},
+		// 맡길 수 없는 주체의 일치 확인은 읽기 전용이다: 받되 검증 안 된 새 루트 · 원격은 공용 지문에 안 더한다.
+		{"루트 겹침 · 소유자 밖", true, fp([]string{ra, rb}), fp([]string{rb, rc}, "h/o/r"), true, RegMatchRoot, "", 0, 0, &AdoptBasis{}},
+		{"루트 겹침 · 소유자 밖 · 서버가 읽은 새 루트", true, fp([]string{ra}), fp([]string{ra, rc}, "h/o/r"), true, RegMatchRoot, "", 1, 0,
+			&AdoptBasis{ServerRoots: []string{rc, ra}}},
+		{"원격만 있던 프로젝트 · 소유자 밖 · 루트 안 받음", true, fp(nil, "h/o/r"), fp([]string{ra}, "h/o/r"), true, RegMatchRemote, "", 0, 0, &AdoptBasis{}},
 		{"루트 겹침", true, fp([]string{ra, rb}), fp([]string{rb, rc}, "h/o/r"), true, RegMatchRoot, "", 1, 1, nil},
 		{"루트 같음", true, fp([]string{ra}, "h/o/r"), fp([]string{ra}, "h/o/r"), true, RegMatchRoot, "", 0, 0, nil},
 		// 원격 주소가 같아도 루트가 다르면 다른 저장소다(같은 주소에 다시 만든 저장소).
@@ -122,6 +128,38 @@ func TestJudgeProjectRegistration(t *testing.T) {
 		if v.OK != c.ok || v.MatchedBy != c.by || v.Code != c.code || len(v.Add.Roots) != c.addRoots || len(v.Add.Remotes) != c.addRemotes ||
 			(!v.OK && v.Reason == "") {
 			t.Errorf("%s: %+v - OK=%v by=%q code=%q 더함 %d·%d 여야 한다", c.name, v, c.ok, c.by, c.code, c.addRoots, c.addRemotes)
+		}
+	}
+}
+
+func TestJudgeSessionRepo(t *testing.T) {
+	ra, rb := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	legacy := model.RepoFingerprint{}
+	rooted := model.RepoFingerprint{Roots: []string{rb, ra}, Remotes: []string{"h/o/r"}} // 정렬 안 된 저장 지문도 잰다
+	remoteOnly := model.RepoFingerprint{Remotes: []string{"h/o/r"}}
+	cases := []struct {
+		name   string
+		owner  bool
+		stored model.RepoFingerprint
+		roots  []string
+		want   SessionRepoVerdict
+	}{
+		{"옛 프로젝트 · 소유자 쪽", true, legacy, nil, SessionRepoOpen},
+		{"옛 프로젝트 · 소유자 쪽 · 루트 실음", true, legacy, []string{ra}, SessionRepoOpen},
+		{"옛 프로젝트 · 소유자 밖", false, legacy, []string{ra}, SessionRepoUnregistered},
+		{"루트 겹침 · 소유자 밖", false, rooted, []string{ra}, SessionRepoOpen},
+		{"루트 겹침 · 소유자 쪽", true, rooted, []string{rb}, SessionRepoOpen},
+		{"루트 다름 · 소유자 밖", false, rooted, []string{strings.Repeat("c", 40)}, SessionRepoMismatch},
+		{"루트 다름 · 소유자 쪽", true, rooted, []string{strings.Repeat("c", 40)}, SessionRepoMismatch},
+		// 섞인 판: 루트를 안 싣는 옛 클라이언트는 소유자 쪽이면 지금처럼 열고, 소유자 밖이면 거절이다.
+		{"루트 없음 · 소유자 쪽", true, rooted, nil, SessionRepoOpen},
+		{"루트 없음 · 소유자 밖", false, rooted, nil, SessionRepoMismatch},
+		{"원격만 · 소유자 쪽", true, remoteOnly, []string{ra}, SessionRepoOpen},
+		{"원격만 · 소유자 밖", false, remoteOnly, []string{ra}, SessionRepoMismatch},
+	}
+	for _, c := range cases {
+		if got := JudgeSessionRepo(c.owner, c.stored, c.roots); got != c.want {
+			t.Errorf("%s: %v - %v 여야 한다", c.name, got, c.want)
 		}
 	}
 }

@@ -113,7 +113,7 @@ func TestPathInside(t *testing.T) {
 // 소유자 밖 계정 기기의 세션은 워크트리가 소유자 마운트 안 경로라고 적어도 서버가 stat 하지 않는다 - 원격 절차 · 고정 까닭이다.
 func TestLandProcedureOutsideDeviceNeverProbesTheMount(t *testing.T) {
 	f := newObsFix(t)
-	res, err := f.s.OpenSession(f.other, OpenSessionInput{Project: "p", MachineID: "m2", Worktree: f.repo, CCSessionID: "cc-out", Label: "남"})
+	res, err := f.s.OpenSession(f.other, OpenSessionInput{Project: "p", Roots: f.roots, MachineID: "m2", Worktree: f.repo, CCSessionID: "cc-out", Label: "남"})
 	if err != nil {
 		t.Fatal(err)
 	}

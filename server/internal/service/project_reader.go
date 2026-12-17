@@ -117,10 +117,10 @@ func (s *Service) projectObs(ctx context.Context, proj model.Project) *obsReader
 		warn("observations", err)
 		return nil
 	}
-	// ★ 프로젝트 단위 사실(기본 브랜치 끝 · 나무 사실 · 프로젝트 워크트리 목록)은 마운트 주인 길의 기기(소유자 계정 · 계정 없는 옛 머신) 관측만
+	// ★ 프로젝트 단위 사실(기본 브랜치 끝 · 나무 사실 · 프로젝트 워크트리 목록)은 마운트 주인 길의 기기(소유자 계정의 마운트 기기 · 계정 없는 옛 머신) 관측만
 	// 고른다 - 소유자 밖 계정 기기의 관측이 프로젝트 사실을 정하거나 그 기기 워크트리가 프로젝트 목록에 섞이지 않게(카드의 읽는 길과 같은
-	// 규칙, machineOwnerPaths). 소유자 밖 기기의 몫은 제 카드에만 실린다(routeMachines).
-	op := s.machineOwnerPaths(ctx, ms, warn)
+	// 규칙, machineMountHosts). 소유자 밖 기기의 몫은 제 카드에만 실린다(routeMachines).
+	op := s.machineMountHosts(ctx, ms, warn)
 	owned := ms[:0:0]
 	for _, m := range ms {
 		if op[m] {

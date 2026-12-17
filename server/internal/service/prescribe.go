@@ -658,10 +658,22 @@ func (s *Service) lastJudgmentAt(ctx context.Context, sessionID string, openedAt
 // treeAxes 는 세션 기기(sess.MachineID)가 올린 지금 자격 관측에서 main-dirty · stray-branch 의 재료를 채운다. 서버는 저장소를 안 읽는다.
 // 관측 · 선점을 못 읽으면 그 축만 끈다(처방 전체를 잃지 않는다). 앞선 브랜치는 산 선점과 맞대야 「선점 없음」이 서므로, 선점을 못 읽으면
 // 비운다(빈 선점으로 읽으면 모든 브랜치가 걸린다).
+//
+// ★ 등록된 프로젝트(지문이 있다 - project_repo)에만 건다. 처방 글은 「등록 저장소의 주 트리」라고 말하는데, 관측은 묶기 · 등록 없이도
+// 올라온다 - 지문 없는 옛 프로젝트에 걸면 주 트리에 미커밋 파일이 있는 모든 저장소에서 모든 세션의 Stop 이 되살아나 사람 · 다른 세션이
+// 하던 파일을 옮기거나 지우라는 지시를 받는다. 지문을 못 읽어도 끈다.
 func (s *Service) treeAxes(ctx context.Context, sess model.Session, in *judge.PrescribeInput) {
+	fp, err := s.st.ProjectFingerprint(ctx, sess.Project)
+	if err != nil {
+		s.log.WarnContext(ctx, "처방: 프로젝트 지문을 못 읽어 주 트리 축을 끈다", "project", clip(sess.Project, 64), "error", err.Error())
+		return
+	}
+	if fp.Empty() {
+		return
+	}
 	// 관측 리더와 같은 읽기(store.ObsShadowView - 그 기기 몫 · 지금 자격의 행만)다. 프로젝트의 모든 기기 관측을 읽지 않는다.
 	var ws []judge.ObsWorktree
-	err := s.st.ReadTx(ctx, func(r store.Reader) error {
+	err = s.st.ReadTx(ctx, func(r store.Reader) error {
 		v, err := store.ObsShadowView(ctx, r, sess.Project, []string{sess.MachineID})
 		ws = v.Repos[sess.MachineID].Worktrees
 		return err

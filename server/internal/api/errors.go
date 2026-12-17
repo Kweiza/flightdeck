@@ -389,6 +389,12 @@ func ClassifyError(err error) Classified {
 		return Classified{Status: http.StatusConflict, Code: service.CodeProjectUnregistered, Message: unregistered.Error(),
 			Guidance: "저장소 안에서 `fd project register` 로 이 저장소를 서버에 등록한 뒤 다시 연다."}
 	}
+	// 세션 열기가 실은 저장소(루트 커밋)가 그 키의 프로젝트 지문과 맞지 않는다(judge.JudgeSessionRepo). 등록 거절과 같은 코드다.
+	var repoMismatch *service.SessionRepoMismatchError
+	if errors.As(err, &repoMismatch) {
+		return Classified{Status: http.StatusConflict, Code: judge.RegCodeFingerprintMismatch, Message: repoMismatch.Error(),
+			Guidance: "이 저장소는 그 키에 묶인 저장소가 아니다 - `fd project register --as <다른 키>` 로 다른 키에 등록한다."}
+	}
 	// 프로젝트 등록의 거절 - 주체(403)와 업무(지문이 다른 저장소 409, 꼴 400).
 	var regForbidden *service.RegisterForbiddenError
 	if errors.As(err, &regForbidden) {

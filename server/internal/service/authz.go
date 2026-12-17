@@ -302,34 +302,43 @@ func (e *UnregisteredProjectError) Error() string {
 	return fmt.Sprintf("session open 거절: 프로젝트 %q 가 등록되지 않았다", clip(e.Project, 64))
 }
 
-// OpenerVerdict 는 세션 열기 주체의 판정이다. OK 면 세션을 연다. OwnerPath 는 그 주체가 **서버 마운트의 주인 길**인가다 - 클라이언트가
-// 준 project_path 를 서버 git 이 읽어도 되고, 자동 등록(깃발이 켜졌을 때)을 해도 된다.
+// OpenerVerdict 는 세션 열기 주체의 판정이다. OK 면 세션을 연다.
+//   - OwnerPath 는 그 주체가 **소유자 쪽**인가다(계정 단위) - 지문 없는 옛 프로젝트 · 루트를 안 실은 열기를 지금처럼 열고
+//     (judge.JudgeSessionRepo), 등록에서 지문을 맡긴다(judge.AdoptBasis.Trusted).
+//   - MountHost 는 그 주체가 **서버 마운트를 제공하는 기기**인가다(기기 단위, OwnerPath 의 부분) - 클라이언트가 준 project_path 를 서버
+//     git 이 읽어도 되고, 마운트 사실을 그 세션의 사실로 받고, 자동 등록(깃발이 켜졌을 때)을 해도 된다. 같은 소유자 계정의 다른 기기는
+//     같은 절대경로가 다른 체크아웃일 수 있어 자기 관측만 쓴다(store.MountMachine).
 type OpenerVerdict struct {
 	OK        bool
 	OwnerPath bool
+	MountHost bool
 	Reason    string
 }
 
-// JudgeSessionOpener 는 이 주체가 세션을 열어도 되는가와 마운트 주인 길인가다. 순수 함수다. owner 는 소유자 계정 id 다
-// (store.OwnerAccount - 비면 소유자를 확정한 기록이 없다).
+// JudgeSessionOpener 는 이 주체가 세션을 열어도 되는가와 소유자 쪽 · 마운트 기기인가다. 순수 함수다. owner 는 소유자 계정 id 다
+// (store.OwnerAccount - 비면 소유자를 확정한 기록이 없다). mountMachine 은 소유자 계정의 마운트 기기 id 다(store.MountMachine - 비면 모른다).
 //
 // ★ 등록 단계(U-REG) 전에는 소유자 밖 계정의 기기가 세션을 아예 못 열었다 - 세션 열기가 클라이언트가 준 project_path 로 처음 보는
 // 프로젝트를 등록하고 서버가 소유자 홈 마운트 안의 그 경로를 git 으로 읽었기 때문이다. 이제 그 길(경로 읽기 · 자동 등록)만 주인 길에 남기고
 // 세션 열기 자체는 기기 누구에게나 연다. 소유자 밖 기기는 **등록된** 프로젝트에만 세션을 열고(미등록은 409 project_unregistered), 서버는
 // 그 기기가 실어 온 경로를 읽지 않는다(OpenSession).
 //   - 전환 단계 주체(공용 토큰 · 무인증)와 게이트를 안 지난 서버 안 호출: 열고, 주인 길이다 - 지금 배포가 그 길로 돈다.
-//   - 기기 토큰: 연다. 소유자 계정의 기기일 때만 주인 길이다.
+//   - 기기 토큰: 연다. 소유자 계정의 기기일 때만 소유자 쪽이고, 그 가운데 마운트 기기일 때만 마운트 기기다.
 //   - 그 밖(화면 세션 · 부트스트랩 · 모르는 갈래): 거절 - 세션은 기기가 연다. 계정 id 만 견주면 소유자의 화면 세션(기기가 없어 본문의
 //     기기값으로 세션을 연다)과 계정이 빈 부트스트랩 주체까지 지난다.
-func JudgeSessionOpener(p auth.Principal, owner string) OpenerVerdict {
+func JudgeSessionOpener(p auth.Principal, owner, mountMachine string) OpenerVerdict {
 	switch p.Kind {
 	case auth.KindShared, auth.KindAnonymous:
-		return OpenerVerdict{OK: true, OwnerPath: true, Reason: "전환 단계 주체다(공용 토큰 · 무인증) - 옛 동작"}
+		return OpenerVerdict{OK: true, OwnerPath: true, MountHost: true, Reason: "전환 단계 주체다(공용 토큰 · 무인증) - 옛 동작"}
 	case "":
-		return OpenerVerdict{OK: true, OwnerPath: true, Reason: "게이트를 안 지난 서버 안 호출이다"}
+		return OpenerVerdict{OK: true, OwnerPath: true, MountHost: true, Reason: "게이트를 안 지난 서버 안 호출이다"}
 	case auth.KindDevice:
 		if owner != "" && p.AccountID == owner {
-			return OpenerVerdict{OK: true, OwnerPath: true, Reason: "소유자 계정의 기기다"}
+			if p.MachineID != "" && p.MachineID == mountMachine {
+				return OpenerVerdict{OK: true, OwnerPath: true, MountHost: true, Reason: "소유자 계정의 마운트 기기다"}
+			}
+			return OpenerVerdict{OK: true, OwnerPath: true,
+				Reason: "소유자 계정의 다른 기기다 - 서버 마운트를 이 기기의 경로로 읽지 않고 이 기기의 관측만 쓴다"}
 		}
 		return OpenerVerdict{OK: true, Reason: "소유자 밖 계정의 기기다 - 등록된 프로젝트에만 열고 서버 마운트를 이 기기의 경로로 읽지 않는다"}
 	}
@@ -351,17 +360,31 @@ func (s *Service) sessionOpener(ctx context.Context) error {
 	return nil
 }
 
-// openerVerdict 는 지금 주체의 JudgeSessionOpener 다 - 소유자를 견주는 갈래(기기 토큰)만 원장을 읽는다.
+// openerVerdict 는 지금 주체의 JudgeSessionOpener 다 - 소유자를 견주는 갈래(기기 토큰)만 원장을 읽고, 마운트 기기는 소유자 계정의 기기일
+// 때만 읽는다.
 func (s *Service) openerVerdict(ctx context.Context) (OpenerVerdict, error) {
 	p := principalOf(ctx)
-	owner := ""
+	owner, mount := "", ""
 	if p.Kind == auth.KindDevice {
 		var err error
 		if owner, err = s.st.OwnerAccount(ctx); err != nil {
 			return OpenerVerdict{}, err
 		}
+		if owner != "" && p.AccountID == owner {
+			if mount, err = s.st.MountMachine(ctx, owner); err != nil {
+				return OpenerVerdict{}, err
+			}
+		}
 	}
-	return JudgeSessionOpener(p, owner), nil
+	return JudgeSessionOpener(p, owner, mount), nil
+}
+
+// SessionRepoMismatchError 는 세션 열기가 실은 저장소(루트 커밋)가 그 키의 프로젝트 지문과 맞지 않는 것이다(409 fingerprint_mismatch -
+// judge.JudgeSessionRepo). 쓰기 전의 거절이라 원장 변화가 0 이다.
+type SessionRepoMismatchError struct{ Project string }
+
+func (e *SessionRepoMismatchError) Error() string {
+	return fmt.Sprintf("session open 거절: 이 저장소는 프로젝트 %q 로 등록된 저장소와 루트 커밋이 맞지 않는다", clip(e.Project, 64))
 }
 
 // CanRegisterProject 는 주체 p 가 프로젝트를 등록해도 되는가다(POST /api/v1/projects). 순수 함수다. 만드는 권한은 구성원 누구나다

@@ -105,6 +105,45 @@ func ownerAccount(ctx context.Context, q Reader) (string, error) {
 	return "", nil
 }
 
+// MountMachine 은 소유자 계정 owner 의 마운트 기기다 - 서버 마운트(FD_REPOS)를 제공하는 기기 토큰 기기, 곧 마운트 사실(서버 git 이 읽은
+// 워크트리 · HEAD)을 자기 사실로 받아도 되는 유일한 토큰 기기다. 소유자가 비었거나 그 계정의 산 토큰 기기가 없으면 빈 글이다.
+//
+// 근거는 기기 행의 first_seen(서버가 그 행을 처음 쓴 시각)이다: 소유자 계정의 **토큰이 있고 철회 안 된** 기기 가운데 가장 이른 것(같으면 id
+// 순)이다. 서버 마운트는 서버를 띄운 기기의 저장소이고, 그 기기는 계정 단계 전(공용 토큰 · 무인증)부터 원장에 있던 옛 기기 행을 소유자 로그인
+// 으로 이어받는다(ExchangeDeviceCode 의 옛 기기 이어 붙이기 - first_seen 을 안 바꾼다). 재로그인도 같은 행을 고친다(issued_at 만 바뀐다) -
+// 그래서 발급 시각이 아니라 first_seen 이다. 토큰 없는 옛 기기 행(증분 020 · 047 이 소유자에게 귀속한 계정 단계 전의 행)은 후보가 아니다 -
+// 그 행들은 기기 토큰으로 요청할 수 없고, 마운트 판정에서는 따로 옛 머신으로 다룬다(service.machineMountHost). 같은 계정의 다른 토큰 기기(뒤에
+// 로그인한 노트북 등)는 같은 절대경로가 다른 체크아웃일 수 있어 마운트 사실을 받지 않는다.
+func (s *Store) MountMachine(ctx context.Context, owner string) (string, error) {
+	if owner == "" {
+		return "", nil
+	}
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM machine WHERE account_id = ? AND token_hash IS NOT NULL AND revoked_at IS NULL
+		ORDER BY first_seen, id LIMIT 1`, owner).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("마운트 기기 조회 실패: %w", err)
+	}
+	return id, nil
+}
+
+// MachineAccountToken 은 기기 행의 계정 id 와 토큰을 받은 적이 있는가다(철회돼도 참). 행이 없으면 빈 글 · 거짓이다. 마운트 판정이 토큰 없는
+// 옛 기기 행(계정 단계 전 - 그때의 열기는 서버 마운트 주인 길이었다)과 토큰 기기를 가른다(service.machineMountHosts).
+func (s *Store) MachineAccountToken(ctx context.Context, machineID string) (string, bool, error) {
+	var account, token sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT account_id, token_hash FROM machine WHERE id = ?`, machineID).Scan(&account, &token)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("기기 주인 조회 실패: %w", err)
+	}
+	return account.String, token.Valid && token.String != "", nil
+}
+
 // sessionAccountSQL 은 「세션의 계정」 한 규칙이다: 세션 행의 account_id, 비었으면 그 세션 기기의 계정(별칭 s = session, m = machine 을
 // LEFT JOIN 한 질의에 넣는다). 사람 동작의 인가(SessionAccount)와 서버 보드의 작업 중 계정(readBoardSessions)이 이 조각 하나를 쓴다 -
 // 화면이 그리는 사람과 인가가 재는 사람이 갈리지 않게.

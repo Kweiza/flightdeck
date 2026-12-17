@@ -30,8 +30,11 @@ const eventSessionProjectMismatch = "session.project.mismatch"
 // 여기 있는 것은 전부 서버가 파생할 수 없는 값이다 — 서버는 클라이언트 머신을 못 본다.
 // cc_session_id 는 MCP 서버 환경의 CLAUDE_CODE_SESSION_ID, worktree 는 cwd 다(설계 §13).
 type OpenSessionInput struct {
-	Project       string // 프로젝트 id
-	ProjectPath   string // 서버 머신에서의 저장소 절대경로. 미등록 프로젝트를 등록할 때만 쓴다
+	Project     string // 프로젝트 id
+	ProjectPath string // 서버 머신에서의 저장소 절대경로. 미등록 프로젝트를 등록할 때만 쓴다
+	// Roots 는 기기가 그 저장소에서 읽은 루트 커밋이다(등록 요청의 fingerprint 와 같은 꼴 - 소문자 hex sha 목록). 있는 프로젝트의 지문과
+	// 맞댄다(judge.JudgeSessionRepo). 옛 클라이언트 · 얕은 클론은 안 싣는다(빈 목록).
+	Roots         []string
 	DefaultBranch string // 비면 git 에서 고른다(PickDefaultBranch)
 	MachineID     string // 클라이언트가 생성해 로컬에 보관하는 안정 id
 	Hostname      string
@@ -184,7 +187,7 @@ func PickDefaultBranch(declared string, refs []model.RefState, headBranch string
 //
 // 같은 3중키면 **같은 세션**이다. 그 판정은 store 가 하고 여기서는 흉내 내지 않는다.
 func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (SessionResult, error) {
-	// ★ 주체 판정이 맨 앞이다 - 아래 경로 읽기 · 자동 등록이 그 판정의 주인 길(OwnerPath)에 기댄다(authz.go 의 JudgeSessionOpener).
+	// ★ 주체 판정이 맨 앞이다 - 아래 경로 읽기 · 자동 등록 · 지문 대조가 그 판정의 소유자 쪽(OwnerPath) · 마운트 기기(MountHost)에 기댄다(authz.go 의 JudgeSessionOpener).
 	if err := s.sessionOpener(ctx); err != nil {
 		return SessionResult{}, err
 	}
@@ -234,28 +237,34 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	if v := JudgeOpenSession(in); !v.OK {
 		return res, &RefusedError{What: "session open", Reason: v.Reason}
 	}
+	// 루트 커밋은 등록과 같은 꼴 검사로 접는다(정렬 · 중복 없음). 원격 주소는 세션 열기가 안 싣는다.
+	reqRepo, why := judge.CanonicalFingerprint(in.Roots, "")
+	if why != "" {
+		return res, &RefusedError{What: "session open", Reason: why}
+	}
 	in.LaunchRel = s.launchObservation(ctx, launchAtOpen, in.LaunchRel)
 	now := s.now()
 	d := &derive{}
 
 	// ① git 파생 — 트랜잭션 **밖에서** 먼저 한다. 실패해도 세션 등록은 진행한다.
 	//    조정(누가 살아 있나)이 파생 실패로 죽으면 이 도구의 존재 이유가 사라진다.
-	//    ★ 클라이언트가 실은 project_path 는 마운트 주인 길의 열기만 읽는다. 소유자 밖 기기의 경로를 서버 git 이 읽으면 그 기기가 소유자 홈
-	//      마운트 안의 아무 저장소나 읽힌다 - 그 기기는 원장에 등록된 프로젝트의 경로만 쓴다.
+	//    ★ 클라이언트가 실은 project_path 는 마운트 기기의 열기만 읽는다(opener.MountHost). 소유자 밖 기기의 경로를 서버 git 이 읽으면 그
+	//      기기가 소유자 홈 마운트 안의 아무 저장소나 읽힌다 - 그 기기는 원장에 등록된 프로젝트의 경로만 쓴다. 소유자 계정의 다른 기기는 같은
+	//      절대경로가 다른 체크아웃일 수 있어 역시 읽지 않는다.
 	//    ★ 소유자 밖 기기는 소유자 마운트(p.Path)로도 안 읽는다 - 그 기기의 관측만 읽는다(obs_reader.go 의 sessionReader · JudgeGitRoute).
 	//      마운트로 물러나면 소유자의 워크트리 목록 · HEAD 가 그 기기 세션의 브랜치 · HEAD 로 실린다.
 	repo := ""
-	if opener.OwnerPath {
+	if opener.MountHost {
 		repo = strings.TrimSpace(in.ProjectPath)
 	}
 	known, _ := s.st.GetProject(ctx, in.Project)
-	if repo == "" && opener.OwnerPath {
+	if repo == "" && opener.MountHost {
 		repo = known.Path
 	}
 	// 등록으로 만든 프로젝트(마운트 경로 빈 글)에 이 열기가 실어 온 경로를 달려면 그 경로가 등록한 저장소여야 한다 - 서버가 그 경로에서
 	// 읽은 루트를 트랜잭션 밖에서 미리 읽고, 안에서 다시 읽은 지문과 맞댄다(judge.MountMatchesFingerprint).
 	var repoRoots []string
-	if opener.OwnerPath && known.ID != "" && known.Path == "" && repo != "" {
+	if opener.MountHost && known.ID != "" && known.Path == "" && repo != "" {
 		repoRoots = s.mountRoots(ctx, repo)
 	}
 	if known.ID == "" {
@@ -264,7 +273,7 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	branch, head := "", ""
 	var refs []model.RefState
 	// 훅마다 오는 읽기라 세션 자리에 선다(sessionParallel, gitIn - 관측 리더는 git 을 안 부른다).
-	sessGit := s.sessionReader(ctx, known, in.MachineID, repo, opener.OwnerPath, d)
+	sessGit := s.sessionReader(ctx, known, in.MachineID, repo, opener.MountHost, d)
 	if sessGit != nil {
 		g := sessGit
 		if rs, err := g.Refs(ctx); err != nil {
@@ -298,14 +307,24 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 		switch {
 		case err == nil:
 			proj = p
+			// ★ 있는 키에 들어가기 전에 이 저장소가 그 키의 저장소인지 지문으로 잰다(judge.JudgeSessionRepo) - 같은 basename 의 남의 프로젝트에
+			//   세션 · 선점 · 판단이 쌓이지 않게. 지문은 이 쓰기 잠금 안에서 읽는다. 거절은 쓰기 전이라 예약한 시도 이벤트도 버린다(원장 변화 0).
+			fp, ferr := t.ProjectFingerprint(proj.ID)
+			if ferr != nil {
+				return ferr
+			}
+			switch judge.JudgeSessionRepo(opener.OwnerPath, fp, reqRepo.Roots) {
+			case judge.SessionRepoUnregistered:
+				t.DiscardReserved()
+				return &UnregisteredProjectError{Project: in.Project}
+			case judge.SessionRepoMismatch:
+				t.DiscardReserved()
+				return &SessionRepoMismatchError{Project: in.Project}
+			}
 			// 등록(POST /api/v1/projects)으로 만든 프로젝트는 서버 마운트 경로가 없다. 마운트 리더가 도는 동안(관측 리더 전) 주인 길의 열기가
 			// 실어 온 경로를 단다 - 그래야 등록을 먼저 한 소유자 저장소의 파생이 지금처럼 돈다. 경로가 이미 있으면 안 바꾼다.
 			// ★ 그 경로에서 서버가 읽은 루트가 등록 지문과 겹칠 때만 단다 - 아니면 그 프로젝트의 마운트가 다른 저장소가 된다.
-			if opener.OwnerPath && proj.Path == "" && repo != "" {
-				fp, ferr := t.ProjectFingerprint(proj.ID)
-				if ferr != nil {
-					return ferr
-				}
+			if opener.MountHost && proj.Path == "" && repo != "" {
 				if judge.MountMatchesFingerprint(fp, repoRoots) {
 					adopted, aerr := t.AdoptProjectPath(proj.ID, repo)
 					if aerr != nil {
@@ -399,9 +418,9 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 				in.Project = prior.Project // 아래 OpenSession·Divergent 가 같은 좌표를 쓰게
 				break
 			}
-			// ★ 자동 등록은 마운트 주인 길의 열기만, 깃발이 켜졌을 때만 한다(WithAutoRegister). 그 밖은 등록을 먼저 하라는 409 다 - 쓰기 전의
-			//   거절이라 예약한 시도 이벤트도 버린다(원장 변화 0).
-			if !opener.OwnerPath || s.noAutoRegister {
+			// ★ 자동 등록은 마운트 기기의 열기만, 깃발이 켜졌을 때만 한다(WithAutoRegister) - 그 프로젝트의 마운트 경로가 이 열기의 경로가
+			//   된다. 그 밖은 등록을 먼저 하라는 409 다 - 쓰기 전의 거절이라 예약한 시도 이벤트도 버린다(원장 변화 0).
+			if !opener.MountHost || s.noAutoRegister {
 				t.DiscardReserved()
 				return &UnregisteredProjectError{Project: in.Project}
 			}
@@ -493,10 +512,12 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	})
 	if err != nil {
 		var unregistered *UnregisteredProjectError
-		if errors.As(err, &unregistered) {
-			// 미등록 거절은 원장에 실패 이벤트를 안 남긴다 - 등록 전 기기의 훅은 프롬프트마다 열기를 되풀이하고 이벤트는 지울 수 없다.
+		var mismatch *SessionRepoMismatchError
+		if errors.As(err, &unregistered) || errors.As(err, &mismatch) {
+			// 미등록 · 지문 불일치 거절은 원장에 실패 이벤트를 안 남긴다 - 그 기기의 훅은 프롬프트마다 열기를 되풀이하고 이벤트는 지울 수 없다.
 			// 쓰기 전의 거절이라 원장 변화가 0 이다(시도 이벤트도 트랜잭션 안에서 버렸다).
-			s.log.InfoContext(ctx, "미등록 프로젝트의 세션 열기를 거절했다", "project", clip(in.Project, 64), "owner_path", opener.OwnerPath)
+			s.log.InfoContext(ctx, "등록 · 지문이 맞지 않는 세션 열기를 거절했다", "project", clip(in.Project, 64),
+				"owner_path", opener.OwnerPath, "mismatch", mismatch != nil)
 			return res, err
 		}
 		s.logFail(ctx, "session.open", in.Project, "", err, failAbout{})
@@ -563,7 +584,7 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	// 안 바꾼다)에서 읽는다 - 소유자 밖 열기가 소유자 마운트를 읽지 않게. 소유자 밖 기기의 sessionReader 는 nil 을 안 낸다.
 	// observed-only 서버는 주인 길도 그 기기의 관측 리더다(마운트를 안 읽는다 - 명부를 안 바꾼다).
 	wsGit := sessGit
-	if opener.OwnerPath && s.mountOn(proj.Path) {
+	if opener.MountHost && s.mountOn(proj.Path) {
 		wsGit = s.gitIn(proj.Path, readSession)
 	}
 	_, wsDetail := s.refreshWorkspace(ctx, proj, wsGit, refSHA(refs, proj.DefaultBranch))

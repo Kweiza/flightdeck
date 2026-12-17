@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,8 +46,11 @@ func TestJudgeGitRoute(t *testing.T) {
 			t.Errorf("JudgeGitRoute(깃발 %v, 주인 %v, 마운트 %v, 관측 %v) = %v, 기대 %v", c.on, c.owner, c.mount, c.obs, got, c.want)
 		}
 	}
-	if !machineOwnerPath("", "owner") || !machineOwnerPath("owner", "owner") || machineOwnerPath("a1", "owner") || machineOwnerPath("a1", "") {
-		t.Fatal("machineOwnerPath: 계정 없는 옛 머신 · 소유자 계정만 주인 길이고, 소유자를 모르면 계정 있는 기기는 주인 길이 아니다")
+	if !machineMountHost("m0", "", false, "owner", "") || !machineMountHost("m", "owner", true, "owner", "m") ||
+		!machineMountHost("m-legacy", "owner", false, "owner", "m") || machineMountHost("m2", "owner", true, "owner", "m") ||
+		machineMountHost("m", "owner", true, "owner", "") || machineMountHost("m", "a1", true, "owner", "m") ||
+		machineMountHost("m", "a1", false, "owner", "m") || machineMountHost("m", "a1", true, "", "m") {
+		t.Fatal("machineMountHost: 계정 없는 옛 머신 · 소유자 계정의 토큰 없는 옛 행 · 소유자 계정의 마운트 기기만 주인 길이고, 같은 계정의 다른 토큰 기기 · 다른 계정 · 소유자를 모르는 계정 기기는 주인 길이 아니다")
 	}
 }
 
@@ -239,6 +243,7 @@ type obsFix struct {
 	repo, wt string
 	bootWT   string          // 기기 m2 의 행을 만든 옛 열기의 워크트리(그 세션도 창 안에 있다)
 	other    context.Context // 소유자 밖 계정(member)의 기기 m2
+	roots    []string        // 프로젝트 p 의 지문(저장소의 루트 커밋) - 소유자 밖 기기의 열기가 싣는다(judge.JudgeSessionRepo)
 	mounts   *int
 }
 
@@ -261,7 +266,12 @@ func newObsFix(t *testing.T, opts ...Option) *obsFix {
 		t.Fatal(err)
 	}
 	other := accountDevice(t, st, "m2", "acc-member", auth.RoleMember)
-	return &obsFix{s: s, st: st, clk: clk, repo: repo, wt: wt, bootWT: bootWT, other: other, mounts: &n}
+	// 소유자 밖 기기는 지문 있는 프로젝트에만 연다 - 소유자 길이 옛 프로젝트 p 에 저장소의 루트를 지문으로 단다(입양).
+	roots := strings.Fields(runGit(t, repo, "rev-list", "--max-parents=0", "HEAD"))
+	if _, err := s.RegisterProject(context.Background(), RegisterProjectInput{Key: "p", Roots: roots}); err != nil {
+		t.Fatal(err)
+	}
+	return &obsFix{s: s, st: st, clk: clk, repo: repo, wt: wt, bootWT: bootWT, other: other, roots: roots, mounts: &n}
 }
 
 // card 는 보드에서 세션 id 의 카드다.
@@ -286,7 +296,7 @@ func TestOutsideDeviceNeverReadsTheOwnerMount(t *testing.T) {
 	f := newObsFix(t)
 	before := *f.mounts
 	// 소유자 마운트에 실제로 있는 워크트리 wt(브랜치 feat)를 소유자 밖 기기가 자기 워크트리라고 댄다.
-	res, err := f.s.OpenSession(f.other, OpenSessionInput{Project: "p", ProjectPath: f.repo, MachineID: "m2", Worktree: f.wt,
+	res, err := f.s.OpenSession(f.other, OpenSessionInput{Project: "p", Roots: f.roots, ProjectPath: f.repo, MachineID: "m2", Worktree: f.wt,
 		CCSessionID: "cc-out", Label: "남"})
 	if err != nil {
 		t.Fatal(err)
@@ -324,7 +334,7 @@ func TestOutsideDeviceNeverReadsTheOwnerMount(t *testing.T) {
 	}
 	// 소유자 밖 기기 몫은 깃발이 꺼져 있어도 관측이고, 관측이 낡으면(그 기기가 그 뒤에도 말했다 - 세션 열기) 미확인이다.
 	f.clk.step(10 * time.Minute)
-	if _, err := f.s.OpenSession(f.other, OpenSessionInput{Project: "p", MachineID: "m2", Worktree: f.wt, CCSessionID: "cc-out", Label: "남"}); err != nil {
+	if _, err := f.s.OpenSession(f.other, OpenSessionInput{Project: "p", Roots: f.roots, MachineID: "m2", Worktree: f.wt, CCSessionID: "cc-out", Label: "남"}); err != nil {
 		t.Fatal(err)
 	}
 	c = f.card(t, res.Session.ID)
@@ -362,7 +372,7 @@ func TestOwnerCardsFollowTheFlag(t *testing.T) {
 // pick 의 겹침 꼬리 재료: 관측 리더로 읽은 기기 몫 상태가 Derived.ObsDevices 로 나간다(미확인이면 경로 축 실패도 함께).
 func TestPickCarriesObsDevices(t *testing.T) {
 	f := newObsFix(t)
-	if _, err := f.s.OpenSession(f.other, OpenSessionInput{Project: "p", MachineID: "m2", Worktree: f.wt, CCSessionID: "cc-out", Label: "남"}); err != nil {
+	if _, err := f.s.OpenSession(f.other, OpenSessionInput{Project: "p", Roots: f.roots, MachineID: "m2", Worktree: f.wt, CCSessionID: "cc-out", Label: "남"}); err != nil {
 		t.Fatal(err)
 	}
 	me := openSession(t, f.s, "p", f.repo, f.repo, "cc-me", "나")
@@ -384,5 +394,46 @@ func TestPickCarriesObsDevices(t *testing.T) {
 	}
 	if len(res.Derived.ObsDevices) != 1 || res.Derived.ObsDevices[0].Machine != "m2" || res.Derived.ObsDevices[0].State != judge.DevFresh {
 		t.Fatalf("ObsDevices %+v - 기기 m2 신선 하나여야 한다", res.Derived.ObsDevices)
+	}
+}
+
+// TestMountHostIsTheOwnersEarliestDevice 는 마운트 기기 판정이다(store.MountMachine · machineMountHosts · JudgeSessionOpener): 소유자
+// 계정의 산 토큰 기기 가운데 first_seen 이 가장 이른 기기와 옛 머신(계정 없음 · 소유자에게 귀속된 토큰 없는 행)만 마운트 주인 길이다. 같은 소유자 계정의 뒤 기기는 소유자 쪽이지만
+// 마운트 사실을 안 받고(같은 절대경로가 다른 체크아웃일 수 있다) 자기 관측만 쓴다. 소유자 기기가 하나뿐인 지금 운영은 그 기기가 마운트 기기다.
+func TestMountHostIsTheOwnersEarliestDevice(t *testing.T) {
+	s, st := newSvc(t)
+	at := func(day int) string { return "'2026-11-0" + string(rune('0'+day)) + "T00:00:00.000000Z'" }
+	rawExec(t, st, `INSERT INTO machine(id, hostname, first_seen, last_seen) VALUES
+		('m-laptop', 'l', `+at(3)+`, `+at(3)+`), ('m-host', 'h', `+at(2)+`, `+at(2)+`), ('m-kim', 'k', `+at(1)+`, `+at(1)+`),
+		('m-old', 'o', `+at(1)+`, `+at(1)+`), ('m-legacy', 'g', `+at(1)+`, `+at(1)+`), ('m-revoked', 'r', `+at(1)+`, `+at(1)+`)`)
+	host := accountDevice(t, st, "m-host", store.OwnerAccountID, auth.RoleAdmin)
+	// 소유자에게 귀속된 토큰 없는 옛 행 · 철회된 토큰 기기는 더 일러도 마운트 기기 후보가 아니다(옛 행은 옛 머신으로 주인 길이다).
+	accountDevice(t, st, "m-revoked", store.OwnerAccountID, auth.RoleAdmin)
+	rawExec(t, st, `UPDATE machine SET account_id = '`+store.OwnerAccountID+`' WHERE id = 'm-legacy'`,
+		`UPDATE machine SET revoked_at = `+at(4)+` WHERE id = 'm-revoked'`)
+	if got, err := st.MountMachine(context.Background(), store.OwnerAccountID); err != nil || got != "m-host" {
+		t.Fatalf("소유자 토큰 기기 하나일 때 마운트 기기가 %q(%v) 다 - m-host 여야 한다", got, err)
+	}
+	laptop := accountDevice(t, st, "m-laptop", store.OwnerAccountID, auth.RoleAdmin)
+	accountDevice(t, st, "m-kim", "kim", auth.RoleMember) // 더 이른 기기라도 다른 계정이면 마운트 기기가 아니다
+
+	got := s.machineMountHosts(context.Background(), []string{"m-host", "m-laptop", "m-kim", "m-old", "m-legacy", "m-revoked"},
+		func(axis string, err error) { t.Fatalf("%s: %v", axis, err) })
+	if want := map[string]bool{"m-host": true, "m-laptop": false, "m-kim": false, "m-old": true, "m-legacy": true, "m-revoked": false}; !maps.Equal(got, want) {
+		t.Fatalf("마운트 주인 길이 %v 다 - %v 여야 한다", got, want)
+	}
+	routes := s.routeMachines(context.Background(), model.Project{ID: "p", Path: "/srv/repos/p", DefaultBranch: "main"},
+		[]string{"m-host", "m-laptop"}, &derive{})
+	if routes.of("m-host") != RouteMount || routes.of("m-laptop") == RouteMount {
+		t.Fatalf("읽는 길이 마운트 기기 %v · 다른 기기 %v 다 - 마운트 기기만 마운트여야 한다", routes.of("m-host"), routes.of("m-laptop"))
+	}
+	for name, c := range map[string]struct {
+		ctx          context.Context
+		owner, mount bool
+	}{"마운트 기기": {host, true, true}, "같은 계정의 다른 기기": {laptop, true, false}} {
+		v, err := s.openerVerdict(c.ctx)
+		if err != nil || !v.OK || v.OwnerPath != c.owner || v.MountHost != c.mount {
+			t.Errorf("%s: %+v(%v) - OwnerPath=%v MountHost=%v 여야 한다", name, v, err, c.owner, c.mount)
+		}
 	}
 }

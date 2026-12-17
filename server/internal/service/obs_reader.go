@@ -40,7 +40,7 @@ const (
 )
 
 // JudgeGitRoute 는 기기 하나의 읽는 길이다. 순수 함수다. observedOn 은 관측 리더 깃발, ownerPath 는 그 기기가 마운트 주인 길인가
-// (machineOwnerPath), hasMount 는 프로젝트에 서버 마운트 경로가 있는가, hasObs 는 그 기기의 지금 자격 관측 행이 있는가다.
+// (machineMountHost), hasMount 는 프로젝트에 서버 마운트 경로가 있는가, hasObs 는 그 기기의 지금 자격 관측 행이 있는가다.
 //
 // ★ 소유자 밖 기기는 마운트로 **절대** 안 간다(깃발 · 관측 유무와 무관) - 자동 보안 검토의 지적(소유자 밖 세션이 소유자 마운트로 git
 // 파생을 받는다)을 닫는 갈래가 이 첫 줄이다.
@@ -482,11 +482,15 @@ type gitRoutes struct {
 
 func (g gitRoutes) of(machine string) GitRoute { return g.route[machine] }
 
-// machineOwnerPath 는 기기 machine 이 마운트 주인 길인가다: 계정 없는 옛 머신(전환 단계 주체 · 서버 안 호출이 연 세션)이거나 소유자 계정의
-// 기기. JudgeSessionOpener 의 OwnerPath 와 같은 규칙을 세션 행의 기기로 잰다 - 소유자를 확정한 기록이 없으면 계정 있는 기기는 주인 길이
-// 아니다. 못 읽으면 주인 길이 아니다(마운트로 물러나지 않는 쪽으로 넘어진다).
-func machineOwnerPath(account, owner string) bool {
-	return account == "" || (owner != "" && account == owner)
+// machineMountHost 는 기기 machine 이 마운트 주인 길인가다: 계정 없는 옛 머신, 토큰 없는 소유자 계정의 옛 기기 행(계정 단계 전의 열기 -
+// 증분 020 · 047 이 소유자에게 귀속했다), 또는 소유자 계정의 마운트 기기(store.MountMachine). JudgeSessionOpener 의 MountHost 와 같은 규칙을
+// 세션 행의 기기로 잰다 - 소유자를 확정한 기록이 없으면 계정 있는 기기는 주인 길이 아니고, 소유자 계정이라도 마운트 기기가 아닌 토큰 기기는
+// 자기 관측만 쓴다(같은 절대경로가 다른 체크아웃일 수 있다). 못 읽으면 주인 길이 아니다(마운트로 물러나지 않는 쪽으로 넘어진다).
+func machineMountHost(machine, account string, tokened bool, owner, mountMachine string) bool {
+	if account == "" {
+		return true
+	}
+	return owner != "" && account == owner && (!tokened || (machine != "" && machine == mountMachine))
 }
 
 // routeMachines 는 프로젝트 proj 의 기기들 machines 의 읽는 길을 정하고 관측 리더를 짓는다. 관측은 관측으로 갈 수 있는 기기만 한 읽기 Tx 에서
@@ -498,7 +502,7 @@ func (s *Service) routeMachines(ctx context.Context, proj model.Project, machine
 	}
 	hasMount := s.mountOn(proj.Path)
 	observedOn := s.gitMode != GitReadMount
-	ownerPath := s.machineOwnerPaths(ctx, machines, d.fail)
+	ownerPath := s.machineMountHosts(ctx, machines, d.fail)
 	var want []string
 	for m, op := range ownerPath {
 		if !op || observedOn || !hasMount {
@@ -538,20 +542,22 @@ func (s *Service) routeMachines(ctx context.Context, proj model.Project, machine
 	return out
 }
 
-// machineOwnerPaths 는 기기들 machines 마다 마운트 주인 길인가다(machineOwnerPath - 기기 행의 계정과 소유자 계정으로 잰다). 못 읽은 것은
-// fail 에 축으로 알리고 주인 길이 아닌 쪽으로 넘어진다(마운트 · 프로젝트 단위 사실로 물러나지 않는다). 카드 파생의 읽는 길(routeMachines)과
-// 프로젝트 단위 관측의 후보(projectObs)가 이 하나로 같은 규칙을 쓴다.
-func (s *Service) machineOwnerPaths(ctx context.Context, machines []string, fail func(axis string, err error)) map[string]bool {
-	// 기기의 계정을 먼저 읽고, 계정 있는 기기가 있을 때만 소유자를 읽는다 - 계정 없는 옛 머신뿐인 원장(전환 단계)은 소유자 기록을 안 읽는다.
+// machineMountHosts 는 기기들 machines 마다 마운트 주인 길인가다(machineMountHost - 기기 행의 계정 · 토큰 유무, 소유자 계정, 그 계정의 마운트 기기로
+// 잰다). 못 읽은 것은 fail 에 축으로 알리고 주인 길이 아닌 쪽으로 넘어진다(마운트 · 프로젝트 단위 사실로 물러나지 않는다). 카드 파생의 읽는
+// 길(routeMachines)과 프로젝트 단위 관측의 후보(projectObs)가 이 하나로 같은 규칙을 쓴다.
+func (s *Service) machineMountHosts(ctx context.Context, machines []string, fail func(axis string, err error)) map[string]bool {
+	// 기기의 계정을 먼저 읽고, 계정 있는 기기가 있을 때만 소유자를, 소유자 계정의 토큰 기기가 있을 때만 마운트 기기를 읽는다 - 계정 없는 옛
+	// 머신뿐인 원장(전환 단계)은 소유자 기록을 안 읽는다.
 	accounts := map[string]string{}
+	tokened := map[string]bool{}
 	readable := map[string]bool{}
 	anyAccount := false
 	for _, m := range machines {
 		if _, seen := accounts[m]; seen {
 			continue
 		}
-		acct, err := s.st.MachineOwner(ctx, m)
-		accounts[m] = acct
+		acct, tok, err := s.st.MachineAccountToken(ctx, m)
+		accounts[m], tokened[m] = acct, tok
 		if err != nil {
 			fail("machine-owner:"+clip(m, 64), err)
 			continue
@@ -567,10 +573,23 @@ func (s *Service) machineOwnerPaths(ctx context.Context, machines []string, fail
 			fail("owner-account", err)
 		}
 	}
+	mount, mountKnown := "", true
+	if owner != "" {
+		for m, acct := range accounts {
+			if readable[m] && acct == owner && tokened[m] {
+				var err error
+				if mount, err = s.st.MountMachine(ctx, owner); err != nil {
+					mountKnown = false
+					fail("mount-machine", err)
+				}
+				break
+			}
+		}
+	}
 	out := make(map[string]bool, len(accounts))
 	for m, acct := range accounts {
-		// 못 읽은 것은 주인 길이 아니다 - 마운트로 물러나지 않는 쪽으로 넘어진다.
-		out[m] = readable[m] && (acct == "" || ownerKnown) && machineOwnerPath(acct, owner)
+		// 못 읽은 것은 주인 길이 아니다 - 마운트로 물러나지 않는 쪽으로 넘어진다(마운트 기기를 못 읽으면 소유자 계정의 토큰 기기도 아니다).
+		out[m] = readable[m] && (acct == "" || ownerKnown) && (!tokened[m] || mountKnown) && machineMountHost(m, acct, tokened[m], owner, mount)
 	}
 	return out
 }

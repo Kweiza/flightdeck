@@ -397,7 +397,8 @@ func TestOpenSessionOfUnregisteredProjectIsOwnerPathOnly(t *testing.T) {
 	e.member("kim")
 	kim := bearer(e.device("m-kim", "kim"))
 	before := e.ledgerPrint()
-	open := map[string]any{"project": "kims-repo", "project_path": e.repo, "worktree": e.repo, "cc_session_id": "cc-kim"}
+	open := map[string]any{"project": "kims-repo", "project_path": e.repo, "worktree": e.repo, "cc_session_id": "cc-kim",
+		"fingerprint": []string{strings.Repeat("a", 40)}}
 	w := e.write(http.MethodPost, "/api/v1/sessions", open, kim)
 	if w.Code != http.StatusConflict || errorOf(t, w)["code"] != "project_unregistered" {
 		t.Fatalf("다른 계정 기기의 미등록 프로젝트 열기가 %d %s 다 - 409 project_unregistered 여야 한다", w.Code, w.Body.String())

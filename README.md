@@ -1531,13 +1531,15 @@ board. The recipient, on their own device:
 read -rs L; printf '%s\n' "$L" | fd login --invite -; unset L
 ```
 
-Devices of accounts other than the owner's open sessions only in projects **registered** on the server; an unregistered one gets 409
-`project_unregistered` (registration is `POST /api/v1/projects`; its CLI comes in the next release). Auto-registration on session open is done
-only for owner devices and the shared token, and the server environment `FD_AUTO_REGISTER=off` turns it off (on by default).
+Devices of accounts other than the owner's open sessions only in projects **registered** on the server; an unregistered or fingerprint-less
+legacy one gets 409 `project_unregistered` (registration is `POST /api/v1/projects`; its CLI comes in the next release). A session open matches
+the repository's root commits against the registered fingerprint, and a different repository gets 409 `fingerprint_mismatch`. Auto-registration
+on session open is done only for the owner's mount device (the owner account's first-seen live token device) and the shared token, and the server
+environment `FD_AUTO_REGISTER=off` turns it off (on by default).
 
 Sessions of devices outside the owner's account are not read from the server's repository mount: their branch, changes and uncommitted paths
 come only from **that device's own observations** (`fd agent`) - without one, the card and the `pick` tail say "not observed · overlap
-unconfirmed". Owner devices are read from the mount as before; with the server environment `FD_GIT_READER=observed` they use the observation
+unconfirmed". The same goes for the owner account's other devices. The owner's mount device is read from the mount as before; with the server environment `FD_GIT_READER=observed` they use the observation
 when there is one and the mount otherwise (default `mount`). Sessions read from observations show `observed 12s ago`, `quiet: … as the basis`
 or `unconfirmed: …` on their board row.
 
