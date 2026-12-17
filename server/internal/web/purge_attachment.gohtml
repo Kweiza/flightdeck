@@ -24,9 +24,9 @@
   <h2>지울 바이트</h2>
   <table>
     <tr><th>자리</th><th>있음</th></tr>
-    <tr><td>제자리(내려받기가 닿는다)</td><td>{{if .Placed}}있음{{else}}<span class="dim">없음</span>{{end}}</td></tr>
+    <tr><td>제자리(내려받기가 닿는다)</td><td>{{if .Placed}}남아 있음{{else}}<span class="dim">없음</span>{{end}}</td></tr>
     <tr><td>격리본(orphan/)</td><td>{{.Orphans}}</td></tr>
-    <tr><td>비밀 꼴 보관본(held/)</td><td>{{if .Held}}있음{{else}}<span class="dim">없음</span>{{end}}</td></tr>
+    <tr><td>비밀 꼴 보관본(held/)</td><td>{{if .Held}}남아 있음{{else}}<span class="dim">없음</span>{{end}}</td></tr>
   </table>
   <p class="hint">카드 · 판단 본문의 첨부 줄은 그대로 남는다(본문 · 개정 이력은 고치지 않는다) - 지운 뒤에는 그 줄이 열리지 않는다. 지웠다는 사실은 event 에 남는다.</p>
   <p class="hint">지우면 되돌릴 수 없다. 위 수가 예상과 다르면 지우지 말고 돌아간다.</p>

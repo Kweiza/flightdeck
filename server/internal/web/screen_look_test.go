@@ -80,6 +80,9 @@ func englishScreenViews() []screen.View {
 		{Name: "요청 본문 상한", Value: "1048576 바이트"},
 		{Name: "시도 한도", Value: "요청자마다 분당 10회 · 계정마다 분당 5회"},
 	}
+	attachAdmin := screen.Admin{Base: "./", Key: "k"}
+	attachAdmin.AttachLimits = screen.AdminAttachLimits{Image: "10MiB", Video: "100MiB", File: "1000", Total: "1GiB", Editable: true, Saved: true,
+		Source: "화면에서 정한 값이다(첨부 자리의 LIMITS) - 기동 환경(FD_ATTACH_*)보다 먼저다"}
 	devices := []screen.PendingDevice{{UserCode: "ABCD-EFGH", Name: "laptop", IP: "10.0.0.2", RequestedAt: at0}}
 	_, refusal := store.JudgeProjectRemoval(map[string]int{"item": 3})
 	counts := map[string]int{"item": 0, "session": 2}
@@ -97,6 +100,10 @@ func englishScreenViews() []screen.View {
 		screen.Result{Title: "하지 못했다", Message: "다시 제출해라.", Back: "./"},
 		admin,
 		screen.Admin{Base: "./", Key: "k"},
+		attachAdmin,
+		screen.PurgeAttachment{SHA: "ab", Reason: "stale", Rows: 1, Refs: 2, Items: 1, Judgments: 1, ProjectCount: 2, Projects: []string{"p", ""}, Size: "2.0 MiB", Mime: "image/png",
+			Placed: true, Orphans: 1, Held: true, Changed: "확인한 뒤 그 첨부의 행 · 참조 수가 바뀌었다 - 다시 세어 확인해라", Action: "attachment-purge", Key: "k", Back: "admin"},
+		screen.PurgeAttachment{SHA: "ab", Action: "attachment-purge", Key: "k"},
 		screen.RemoveProject{Project: "p", Reason: "stale", Action: "project-remove", Key: "k", Back: "admin", Deleted: counts, Kept: counts, Cleared: map[string]int{"item_parent_foreign": 1}},
 		screen.RemoveProject{Project: "p", Reason: "stale", Back: "admin", Blocking: map[string]int{"item": 3}, Cleared: map[string]int{"item_parent_foreign": 1}, Refusal: refusal},
 		screen.Landing{Target: "./" + screen.LandingSlot + "/device"},
