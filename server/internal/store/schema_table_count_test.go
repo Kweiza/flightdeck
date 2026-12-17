@@ -124,6 +124,7 @@ var wantTables = []string{
 	"signal",
 	"snapshot",
 	"web_session", // 증분 020 - 웹 로그인 쿠키
+	"worker_run",  // 증분 049 - 작업자 run 표시(조정 대화의 Agent 호출 하나 × 카드의 시작 · 끝, 표시 원장만 쓴다)
 }
 
 // TestDeclaredTablesMatchDesign 은 설계가 못박은 표 목록을 스키마 쪽에서 지킨다.
@@ -135,7 +136,7 @@ var wantTables = []string{
 // 이름 목록을 통째로 못박는다(수만 세지 않는다). 표 하나를 지우고 하나를 더하면
 // 수는 그대로인데 데이터 모델은 달라지고, 그 변경이 리뷰에서 안 보이면 안 된다.
 //
-// PG 사다리의 선언(54)에서 증분이 걷은 표(1 - 038 의 session_inbox)를 뺀 것 = wantTables(53). DESIGN 「데이터 모델」 절의 「테이블 N개」가
+// PG 사다리의 선언(56)에서 증분이 걷은 표(1 - 038 의 session_inbox)를 뺀 것 = wantTables(55). DESIGN 「데이터 모델」 절의 「테이블 N개」가
 // 이 수다.
 func TestDeclaredTablesMatchDesign(t *testing.T) {
 	if got := pgDeclaredTables(t); !slices.Equal(got, wantTables) {

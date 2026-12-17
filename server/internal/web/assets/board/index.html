@@ -1947,6 +1947,14 @@ var FDPure = (function () {
     if (f.close_turn) out.push({ t: "닫을 차례", cls: "turn" });
     return out;
   }
+  // runChips 는 카드의 작업자 run 칩이다(ui/runs.json 의 카드 요약 r - 표시 전용, 업무 판정과 무관하다. 없으면 []). 끝 소식 없는 run 이 있으면
+  // 「작업자 N」, 끝 소식 없이 오래된 run 만 있으면 「작업자 끝 소식 없음」(점선 - 띄우기가 거절됐거나 끝 훅이 못 돈 run)이다.
+  function runChips(r) {
+    if (!r) return [];
+    if (r.open > 0) return [{ t: "작업자 " + r.open, cls: "turn" }];
+    if (r.stale > 0) return [{ t: "작업자 끝 소식 없음", cls: "span" }];
+    return [];
+  }
   // GROUP_MODES 는 열 안 묶기의 보기다(주소 group).
   var GROUP_MODES = { "": true, branch: true, parent: true };
   function groupOf(v) { return GROUP_MODES[v] ? v : ""; }
@@ -3921,7 +3929,7 @@ var FDPure = (function () {
            claimTarget: claimTarget, laneTarget: laneTarget, dropTarget: dropTarget, recoverBody: recoverBody, laneRows: laneRows,
            coordLines: coordLines, coordShared: coordShared, coordSummary: coordSummary, ladderText: ladderText, launchText: launchText, branchKey: branchKey,
            branchOptions: branchOptions, branchNames: branchNames, branchChips: branchChips, childText: childText, parentText: parentText,
-           familyChips: familyChips, groupOf: groupOf, groupInColumn: groupInColumn, parentChoices: parentChoices, parentBody: parentBody,
+           familyChips: familyChips, runChips: runChips, groupOf: groupOf, groupInColumn: groupInColumn, parentChoices: parentChoices, parentBody: parentBody,
            parentDoneText: parentDoneText, familyOpen: familyOpen, branchFilterOff: branchFilterOff, branchState: branchState, coordGroups: coordGroups, coordAt: coordAt,
            keyFor: keyFor, settleSent: settleSent, tileLive: tileLive, dashUiCarry: dashUiCarry, outsideLine: outsideLine, chartWhy: chartWhy,
            DASH_EVENT_GAP: DASH_EVENT_GAP,
@@ -4286,6 +4294,7 @@ var FDPure = (function () {
     var pics = (c.thumbs || []).filter(function (m) { return P.mediaPlan(m).view === "image"; });
     if (pics.length) add(b, el("div", "thumbs", pics.map(function (m) { return picEl(P.attHref(m.sha), P.mediaLabel(m), false); })));
     add(b, structChips(c));
+    add(b, chipsEl(P.runChips(S.runs && S.runs.project === c.project ? S.runs.by[c.id] : null)));
     if (v.chips.length) add(b, el("div", "chips", v.chips.map(function (x) { return chip(x.t, x.cls); })));
     if (S.page === "kanban" && !S.mine && c.mark && !S.phone) {
       // 끌어 옮기기(데스크톱 칸반만 - 폰은 한 열만 보여 놓을 열이 없고 서랍의 「옮기기」를 쓴다, 표의 폰 카드 목록에도 놓을 열이 없다): 데이터는 끌기
@@ -6038,8 +6047,22 @@ var FDPure = (function () {
     if (link) { add(n, " "); add(n, link); }
   }
 
+  // loadRuns 는 작업자 run 표시(ui/runs.json)를 칸반과 따로 읽는다. 표시라 실패 · 표시 없는 서버면 칩 없이 둔다 - 칸반 답 · 알림 · 다시 읽기와
+  // 무관하다. 늦게 온 답(프로젝트를 바꿨다)은 버린다.
+  function loadRuns() {
+    var project = S.project;
+    getJSON("ui/runs.json?project=" + encodeURIComponent(project)).then(function (r) {
+      if (S.project !== project) return;
+      var by = {};
+      if (r.status === 200 && r.body && r.body.cards) r.body.cards.forEach(function (x) { by[x.item] = x; });
+      S.runs = { project: project, by: by };
+      if (S.board && S.page === "kanban" && !S.drag) renderCards();
+    }, function () {});
+  }
+
   function loadBoard() {
     if (!S.project) return Promise.resolve({ status: 200 });
+    loadRuns();
     ++S.seqB;
     var sent = P.boardSent(S);
     // 질의를 바꿨으면(날 수 · 거르기) 새 답이 올 때까지 앞 그림을 흐리게 두고 타일을 막는다(다시 그리면 걷힌다 - 같은 질의의 갱신은 흐리지 않는다)

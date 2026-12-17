@@ -407,8 +407,12 @@ func TestWorkerHooksAreWiredAsDesigned(t *testing.T) {
 	for ev, w := range want {
 		gs := hf.Hooks[ev]
 		at := slices.IndexFunc(gs, func(g hooksGroup) bool { return g.Matcher == w.matcher })
-		if at < 0 || len(gs[at].Hooks) != 1 {
-			t.Fatalf("%s 그룹 꼴이 다르다: %+v", ev, gs)
+		if at < 0 || len(gs[at].Hooks) != 2 {
+			t.Fatalf("%s 그룹 꼴이 다르다(업무 훅 + 표시 훅): %+v", ev, gs)
+		}
+		// 둘째는 작업자 run 표시 훅이다 - async(업무 훅을 기다리게 하지 않는다), 상태 줄 없음
+		if c := gs[at].Hooks[1]; c.Command != workerRunCommand || !c.Async || c.Timeout <= 0 || c.StatusMessage != "" {
+			t.Fatalf("%s 의 표시 훅이 다르다: %+v", ev, c)
 		}
 		hk := gs[at].Hooks[0]
 		if hk.Command != w.cmd || hk.Async || hk.Timeout != w.timeout || hk.StatusMessage == "" {

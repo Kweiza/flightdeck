@@ -77,7 +77,7 @@ func floorOf(steps []Step, top, base int) int {
 // 따라 닿는 판이다(ShapeOf) - SQLite 판이 멈춘 뒤 Postgres 에만 오른 증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 ·
 // 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과 정의 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸,
 // 027 - 항목의 부모 칸, 028 · 029 · 031 · 032 · 033 · 034 · 036 - 이관 밖 새 표, 030 · 035 · 040 - 기존 표의 NULL 칸, 037 - 인덱스, 038 - 옛 보드의
-// 받는 곳 표를 걷는다, 039 · 042 · 044 · 045 - 인덱스, 041 · 043 - 이관 밖 새 표, 046 - 이관 밖 새 표와 기존 표 claim 의 색인, 047 - 행위자 칸 여섯의 명시 잠금 - 빈 대상에서는 아무것도 안 바꾼다)이 그것이다.
+// 받는 곳 표를 걷는다, 039 · 042 · 044 · 045 - 인덱스, 041 · 043 - 이관 밖 새 표, 046 - 이관 밖 새 표와 기존 표 claim 의 색인, 047 - 행위자 칸 여섯의 명시 잠금 - 빈 대상에서는 아무것도 안 바꾼다, 048 · 049 - 이관 밖 새 표)이 그것이다.
 //
 // ★ ImportFloor 와 같은 규칙의 위쪽이다: 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 판의 원장도 옮길 것(Tables)이 같다.
 // 새 표만 더한 증분도 기존 표 · 칸 · 행을 안 바꾸고, 그 표는 SQLite 원본에 없어 옮기지 않는다(PGOnlyTables). 기본값 없는 NULL 칸만
@@ -474,7 +474,7 @@ func PGOnlyAt(v int) []Table {
 }
 
 // pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql · 028_board_view.sql · 029_notification.sql ·
-// 031_doorbell_attempt.sql · 032_attachment.sql · 033_observation.sql · 034_server_secret.sql · 036_conversation_seen.sql · 041_conversation_launch.sql · 043_answer_delivery.sql · 046_conversation_window.sql · 048_project_repo.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
+// 031_doorbell_attempt.sql · 032_attachment.sql · 033_observation.sql · 034_server_secret.sql · 036_conversation_seen.sql · 041_conversation_launch.sql · 043_answer_delivery.sql · 046_conversation_window.sql · 048_project_repo.sql · 049_worker_run.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
 // 거절한다), 시도의 session_id · machine_id 는 FK 없는 기록 칸이지만 세션 · 기기를 이름으로 가리킨다.
 var pgOnly = []Table{
 	{Name: "project_subproject", Since: 24, Cols: []Column{key(txt("project")), key(txt("name")), doc(nn(txt("paths"))),
@@ -540,6 +540,9 @@ var pgOnly = []Table{
 		nn(num("seq")), nn(txt("ended_at"))}},
 	// 048 은 프로젝트 저장소 지문이다 - 열쇠 셋(프로젝트 · 갈래 · 값)은 식별자다(루트 sha · 정규화한 원격 주소).
 	{Name: "project_repo", Since: 48, Cols: []Column{key(txt("project")), key(txt("kind")), key(txt("value")), nn(txt("created_at"))}},
+	// 049 는 작업자 run 표시(조정 대화의 Agent 호출 하나 × 카드)다. 기계 · 계정 · 호출 · 카드 좌표 · 대화 · 작업자 id 는 식별자다.
+	{Name: "worker_run", Since: 49, Cols: []Column{key(num("id")), ref(nn(txt("machine_id"))), ref(nn(txt("account_id"))), ref(nn(txt("tool_use_id"))),
+		ref(nn(txt("project"))), ref(nn(txt("item_id"))), ref(nn(txt("cc_session_id"))), ref(txt("agent_id")), nn(txt("started_at")), txt("ended_at")}},
 }
 
 // Tables 는 옮기는 표 전부다 - 이관 판(SQLite 원본)의 모양이다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고,

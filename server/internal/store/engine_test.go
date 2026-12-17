@@ -640,7 +640,12 @@ func TestTxKindsAreFour(t *testing.T) {
 // 쓰기를 숨기는 길 셋을 다 본다: s.db.Exec*, s.db.Query* 로 INSERT/UPDATE/DELETE, 쓰는 도우미에 s.db 넘기기.
 func TestWritesOutsideTxAreListed(t *testing.T) {
 	src := parseStoreSource(t)
-	allowed := map[site]string{}
+	allowed := map[site]string{
+		// 표시 원장(Display)의 단문이다 - 업무 풀이 아닌 표시 풀로 worker_run 에만 쓴다. 전역 잠금을 일부러 안 잡는다(업무와 자원을
+		// 나눠 쓰지 않는다 - display.go 머리). event 를 안 쓰므로 event.id 순서와 무관하다.
+		{"display.go", "RunStart"}: "작업자 run 시작 · 오래된 run 정리(표시 풀)",
+		{"display.go", "RunEnd"}:   "작업자 run 끝(표시 풀)",
+	}
 
 	// 쓰는 도우미에 s.db 를 넘기는 길. 지금 dbtx 도우미는 다 읽기라 실제 소스에선 0건이 정상이다 -
 	// 그래서 탐지 자체를 합성 소스로 따로 잰다(빈 탐지가 초록으로 숨지 않게).

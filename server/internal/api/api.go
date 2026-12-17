@@ -64,6 +64,11 @@ type Options struct {
 	RatePerMinute int
 	// Burst 는 한도의 순간 허용치다. 0 이면 RatePerMinute.
 	Burst int
+	// Display 는 작업자 run 표시 원장이다(업무 원장과 다른 연결 풀 - store.OpenDisplay). nil 이면 표시 경로가 503 display_unavailable 이고
+	// 업무는 그대로다(display.go).
+	Display DisplayStore
+	// DisplayRatePerMinute 는 표시 경로의 원격 주소당 분당 한도다(업무 한도와 다른 버킷). 0 이면 displayRatePerMinute, 음수면 한도 없음.
+	DisplayRatePerMinute int
 	// MaxBodyBytes 는 요청 본문 상한이다. 0 이면 1MiB.
 	MaxBodyBytes int64
 	// IdempotencyTTL·IdempotencyMax 는 멱등 표의 보존 구간과 최대 항목 수다.
@@ -191,6 +196,8 @@ type server struct {
 	idem *idemStore
 	lim  *limiter
 	now  func() time.Time
+	// disp 는 작업자 run 표시 표면이다(display.go - 업무 한도 · 인증 · 원장 풀과 따로).
+	disp displaySurface
 
 	// deviceIssue · devicePollBudget · devicePoll 은 기기 코드 흐름의 자격증명 이전 한도다(device_limit.go). 일반 한도(lim)와 달리
 	// 늘 켜져 있다.
@@ -366,6 +373,7 @@ func newServer(svc *service.Service, opt Options) *server {
 		idem: newIdemStore(opt.IdempotencyTTL, opt.IdempotencyMax, opt.Clock),
 		lim:  newLimiter(opt.RatePerMinute, opt.Burst, opt.Clock),
 		now:  opt.Clock,
+		disp: newDisplaySurface(opt),
 
 		deviceIssue:       newLimiter(deviceIssuePerMinute, deviceIssueBurst, opt.Clock),
 		deviceIssueGlobal: newLimiter(deviceIssueGlobalPerMinute, deviceIssueGlobalBurst, opt.Clock),
@@ -681,7 +689,7 @@ func (s *server) routes() *http.ServeMux {
 // screenWrite 가 idempotency **바깥**인 이유: 안쪽에 두면 키가 헤더로 올라가기 전에
 // 이미 400 이 나간 뒤다. accessLog 안쪽인 이유: 여기서 내는 403 도 로그에 남아야 한다.
 func (s *server) chain(h http.Handler) http.Handler {
-	return s.withMount(s.withSecretPaths(s.withScreenHeaders(s.withCapabilityMarks(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withMountSlash(s.withRateLimit(s.withAuth(s.withMountRedirect(s.withCookieRescope(s.withAccessLog(s.withScreenPathShape(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withRing(s.withIdempotency(s.withAttachmentRefs(s.withRecover(s.withRelativeLocation(h))))))))))))))))))))))
+	return s.withMount(s.withSecretPaths(s.withScreenHeaders(s.withCapabilityMarks(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withMountSlash(s.withDisplay(s.withRateLimit(s.withAuth(s.withMountRedirect(s.withCookieRescope(s.withAccessLog(s.withScreenPathShape(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withRing(s.withIdempotency(s.withAttachmentRefs(s.withRecover(s.withRelativeLocation(h)))))))))))))))))))))))
 }
 
 // ShutdownGrace 는 드레인이 인플라이트에 주는 시간이다.

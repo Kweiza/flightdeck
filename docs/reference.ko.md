@@ -161,10 +161,10 @@ dropped) · 물은 차례를 건드리는 `label`(사람 상태를 바꾸거나 
 | `UserPromptSubmit` 훅 | `prompt` 신호 + 미확인 알림 |
 | `PostToolUse`(Edit\|Write\|NotebookEdit) 훅 | `tool` 신호 + **미커밋 발자국** — 경로 겹침 축의 유일한 원천 |
 | `PostToolUse`(AskUserQuestion) 훅 | 질문 도구에서 사람이 고른 답을 그 질문의 결정 카드에 적는다 — 고르기는 카드를 닫는다 |
-| `PreToolUse`(Agent) 훅 | 작업자 지시에 `fd:<id>`(또는 `fd:none`)가 없으면 띄우기를 **막고**, 있으면 그 카드에 `status:running` 을 단다 — 막는 훅 둘 중 하나 |
+| `PreToolUse`(Agent) 훅 | 작업자 지시에 `fd:<id>`(또는 `fd:none`)가 없으면 띄우기를 **막고**, 있으면 그 카드에 `status:running` 을 단다 — 막는 훅 둘 중 하나. 같은 자리의 따로 뜬 `async` 명령이 작업자 run 시작을 보드 표시로 보고한다 |
 | `PreToolUse`(AskUserQuestion) 훅 | 질문 도구로 물은 고르는 질문을 질문마다 결정 카드로 연다 — 막지 않는다 |
 | `PreToolUse`(Edit\|Write\|NotebookEdit) 훅 | 고칠 파일이 이 기기에 묶인 저장소의 주 워크트리 안이고 git 이 무시하지 않는 파일이면 편집을 **막고** `pick` 한 워크트리에서 고치라고 알린다. 판정 실패는 허용, `FD_MAIN_TREE_GUARD=off` 로 끈다 |
-| `SubagentStop` 훅 | 작업자 마지막 말의 `FD_FINISH` · `FD_OWNER` · `FD_BLOCKED` 줄로 그 작업자의 카드를 닫거나 꼬리표 · 막힘을 단다 |
+| `SubagentStop` 훅 | 작업자 마지막 말의 `FD_FINISH` · `FD_OWNER` · `FD_BLOCKED` 줄로 그 작업자의 카드를 닫거나 꼬리표 · 막힘을 단다. 같은 자리의 따로 뜬 `async` 명령이 작업자 run 끝을 보드 표시로 보고한다 |
 | `PreCompact` 훅 | 압축 직전 좌표를 초안 판단으로 남긴다 |
 | `Stop` 훅 | 턴이 끝날 때 처방을 물어 `additionalContext` 로 주입한다 |
 | `SessionEnd` 훅 | 그 대화가 이 프로세스를 떠난 것을 이 기기의 받는 곳에 적고(끝 사유와 무관), 끝 사유가 `/clear` 일 때만 떠나는 대화의 세션 카드를 닫는다(선점이 있으면 안 닫는다) |

@@ -736,6 +736,11 @@ human-state label is needed, and the default assignee and the turn record are se
 card that gets a decision through amend is not put in (move it on the board).
 The full card body convention, person actions and session notification rules: [board/README.md](board/README.md).
 
+A card with a running worker launched by the coordinating conversation carries a "Workers N" chip (a run with no end heard for a day shows a
+dashed "Worker end not heard"). The chip is **display only** - a separate plugin hook (`fd hook worker-run`, async) reports run start and end to
+the server's display-only routes, which the server takes on a connection pool and request limit apart from the business ones. If the display is
+off or failing, tags, closes and responses stay the same (design: "작업자 run 은 표시다").
+
 **The local board was retired in 0.104.** The Python board each device ran on its own before (`board/board.py`) and its install
 script (`board/install.sh`) are not in this version. An old bookmark `/index.html?project=<id>&item=<id>` on the server board's
 host · port forwards to the server board's `?project=<id>&item=<id>` (the board address from `fd whoami`; 303 - opened outside the

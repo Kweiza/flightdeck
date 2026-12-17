@@ -93,6 +93,8 @@ func TestProjectRefTablesOrdersSessionAfterItsNonCascadingReferers(t *testing.T)
 var knownProjectRefTables = map[string]string{
 	"project_repo": "프로젝트 저장소 지문(증분 048)은 프로젝트의 설정이라 지우기를 막지 않고 셀 것도 없다 - project(id) 를 " +
 		"ON DELETE CASCADE 로 참조해 RemoveProject 가 프로젝트 행을 지울 때 함께 사라진다.",
+	"worker_run": "작업자 run 표시(증분 049)는 FK 가 없고 업무 Tx(프로젝트 지우기 포함)는 이 표에 문장을 내지 않는다 - 지우기가 표시 원장의 " +
+		"행을 기다리지 않게. 남은 행은 어떤 업무 판정에도 안 쓰이고 표시 원장이 RunKeep 뒤 지운다.",
 	"event": "ProjectRefCounts 가 별도 질의로 여전히 센다(project.go 의 그 자리) — " +
 		"projectRefTables 밖이라고 안 세는 것이 아니다. FK 가 아니라 컬럼이라 이 목록 " +
 		"(삭제 순서)에는 안 두지만, 셈에서는 안 빠진다.",

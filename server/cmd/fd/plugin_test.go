@@ -42,6 +42,24 @@ type hooksGroup struct {
 	Hooks   []hooksHook `json:"hooks"`
 }
 
+// workerRunCommand 는 작업자 run 표시 훅의 명령이다. 업무 작업자 훅(worker-card · worker-close) 그룹의 **둘째 명령**으로만, async 로 붙는다 -
+// 표시가 업무와 다른 프로세스여야 표시의 해석 실패 · 지연이 업무 훅에 닿지 않는다(hook_worker_run.go 머리). 그 밖의 둘째 명령은 없다.
+const workerRunCommand = `"${CLAUDE_PLUGIN_ROOT}/bin/fd" hook worker-run --harness claude`
+
+// workerRunCompanionAt 은 작업자 run 표시 훅이 둘째 명령으로 붙는 (이벤트, matcher) 다.
+var workerRunCompanionAt = map[string]string{"PreToolUse": "Agent", "SubagentStop": ""}
+
+// businessHooks 는 그룹의 업무 명령들이다 - 그 자리의 둘째 명령이 작업자 run 표시 훅(async · 타임아웃 있음)이면 뺀다. 표시 훅이 꼴이
+// 틀리면(동기 · 타임아웃 없음 · 다른 자리) 빼지 않아 「훅 하나」 단정이 빨개진다.
+func businessHooks(ev string, g hooksGroup) []hooksHook {
+	if m, ok := workerRunCompanionAt[ev]; ok && m == g.Matcher && len(g.Hooks) == 2 {
+		if c := g.Hooks[1]; c.Command == workerRunCommand && c.Async && c.Timeout > 0 {
+			return g.Hooks[:1]
+		}
+	}
+	return g.Hooks
+}
+
 type hooksHook struct {
 	Type    string `json:"type"`
 	Command string `json:"command"`
@@ -133,7 +151,7 @@ func TestHooksJSONIsWiredAsDesigned(t *testing.T) {
 			if g.Matcher != w.matcher {
 				t.Fatalf("%s 의 matcher 가 %q 다, %q 를 기대했다", ev, g.Matcher, w.matcher)
 			}
-			if len(g.Hooks) != 1 {
+			if len(businessHooks(ev, g)) != 1 {
 				t.Fatalf("%s 에 훅이 %d개다", ev, len(g.Hooks))
 			}
 			h := g.Hooks[0]
@@ -161,7 +179,9 @@ func TestHooksJSONIsWiredAsDesigned(t *testing.T) {
 	}
 	for ev, groups := range hf.Hooks {
 		for _, g := range groups {
-			hookNameCheck(t, ev, g.Hooks[0].Command, known)
+			for _, h := range g.Hooks {
+				hookNameCheck(t, ev, h.Command, known)
+			}
 		}
 	}
 }
@@ -215,7 +235,7 @@ func TestEveryHookGroupIsOneFdHook(t *testing.T) {
 		}
 		seen := map[string]bool{}
 		for _, g := range groups {
-			if len(g.Hooks) != 1 || !strings.Contains(g.Hooks[0].Command, "${CLAUDE_PLUGIN_ROOT}/bin/fd") || seen[g.Matcher] {
+			if len(businessHooks(ev, g)) != 1 || !strings.Contains(g.Hooks[0].Command, "${CLAUDE_PLUGIN_ROOT}/bin/fd") || seen[g.Matcher] {
 				t.Fatalf("%s 의 그룹(matcher %q)이 fd 훅 하나가 아니거나 matcher 가 겹친다", ev, g.Matcher)
 			}
 			seen[g.Matcher] = true

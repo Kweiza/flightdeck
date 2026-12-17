@@ -315,7 +315,7 @@ GHE push 도 이 구현 어디에도 없고, 그 셋을 어떻게 쪼갤지는 �
 
 ---
 
-## 3. 데이터 모델 — 원장 하나, 테이블 53개, 계층 셋
+## 3. 데이터 모델 — 원장 하나, 테이블 55개, 계층 셋
 
 계층이 곧 쓰기 권한이다.
 
@@ -359,18 +359,18 @@ NOT NULL 로 잠근다(표지가 없거나 transition 이면 아무것도 안 �
 걷어 냈다 - 이관 원본의 모양은 판 22 고정본(`store/storetest/testdata/sqlite-v22`)이 지킨다. 아래는 그 요지와 **각 제약이
 막는 사고**다.
 
-**★ 53 은 세는 축을 밝혀 둔다 — 안 밝히면 다음 사람이 다른 축을 세고 어긋났다고 판단한다.**
+**★ 55 는 세는 축을 밝혀 둔다 — 안 밝히면 다음 사람이 다른 축을 세고 어긋났다고 판단한다.**
 PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 의 4(`account` · `invite` · `web_session` ·
 `device_code`) + 증분 021 의 1(`password_reset`) + 증분 024 의 2(`project_subproject` · `project_subproject_revision`) + 증분 028 의 2
 (`board_view` · `board_view_pref`) + 증분 029 의 2(`notification` · `notification_target`) + 증분 031 의 3(`device_report` · `device_session` ·
 `notification_attempt`) + 증분 032 의 2(`attachment` · `attachment_ref`) + 증분 033 의 4(`observation_repo` · `observation_worktree` ·
 `observation_want` · `observation_answer`) + 증분 034 의 1(`server_secret`) + 증분 036 의 1(`conversation_seen`) + 증분 041 의 1(`conversation_launch`) + 증분 043 의 1(`answer_delivery`) + 증분 046 의 4(`conversation_clock` · `conversation_window` ·
-`conversation_visit` · `conversation_end`) = 54 선언에서, 증분 038 이
-걷은 1(`session_inbox` - 기준선의 선언은 남고 명시 폐기 규칙 `pg.RetiredOf` 가 뺀다) = 53. 증분 024 · 028 · 029 · 031 · 032 · 033 · 034 · 036 · 041 · 043 · 046 의 스물셋은 SQLite
+`conversation_visit` · `conversation_end`) + 증분 048 의 1(`project_repo`) + 증분 049 의 1(`worker_run`) = 56 선언에서, 증분 038 이
+걷은 1(`session_inbox` - 기준선의 선언은 남고 명시 폐기 규칙 `pg.RetiredOf` 가 뺀다) = 55. 증분 024 · 028 · 029 · 031 · 032 · 033 · 034 · 036 · 041 · 043 · 046 · 048 · 049 의 스물다섯은 SQLite
 판에 없는 Postgres 전용 표다(이관 밖 - 아래 「서브 프로젝트」 · 「저장된 보기」 · 「알림 원장」 · §6 「첨부」). 옛 SQLite 판(판 22 까지)은 31 에 둘을 더 선언해 33 이었다: FTS5 가상 표 `judgment_fts`
 (PG 에서는 `judgment` 의 pg_trgm GIN 식 인덱스가 그 자리라 표가 아니다)와, 증분 011 이 DROP 한 죽은 표 `item_dependents` 의
 선언(기준선은 옮기지 않았다). 산식의 검산은 `store/schema_table_count_test.go` 가 **이름 목록으로** 잠근다: 기준선 · 증분의
-선언 − 걷은 표 = 살아 있는 원장의 표 = `wantTables`(53). 수만 맞추는 시험이 아니다 — 하나를 지우고 하나를 더하면 거기서 빨개진다.
+선언 − 걷은 표 = 살아 있는 원장의 표 = `wantTables`(55). 수만 맞추는 시험이 아니다 — 하나를 지우고 하나를 더하면 거기서 빨개진다.
 
 **실측(2026-09-16, 운영 원장 `mode=ro` 사본):** 판 15 에서 `sqlite_master` 30개
 (선언 25 + 그림자 4 + `sqlite_sequence` 1), 증분 016 을 얹어 **31개**. 실제로 다른 세션이 `sqlite_master` 값(28, 그때 `landing_queue` 전)을 "테이블 수"로
@@ -642,6 +642,25 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   그것을 「못 읽었다」 한 줄로 낸다(「없음」으로 접지 않는다). 옛 서버 · 캐시 응답이면 줄이 없다. 응답을 잃은 훅의 같은 키 재문의는 첫 응답의
   재생이라 칸도 그대로고, 다른 키로 같은 대화를 다시 열면 방문을 잇는 열기라 칸이 없다.
   넘겨받기의 성공 사건은 사람 회수와 같은 `claim.reclaim` 이라 선점 구간 접기는 같고, 끝 종류만 `claim.take`(보드 타임라인 「넘겨받음」)로 가른다.
+  **작업자 run 은 표시다**(증분 049 의 `worker_run` - 조정 대화의 Agent 호출 하나 × 카드의 시작 · 끝): 보드 카드에 「작업자 N」 칩을 얹는 재료일
+  뿐 판정 재료(꼬리표 · 선점 · 물은 차례 · finish · 닫기)가 아니고, 업무 코드는 이 표를 읽지도 쓰지도 않는다. 표시가 실패하거나 느려도 업무
+  동작 · 응답 바이트가 바뀌지 않게, 업무와 나눠 쓰는 자원이 하나도 없게 짓는다:
+  ① 훅 - 업무 훅(`worker-card` · `worker-close`)은 그대로이고, 표시는 같은 하네스 사건에 `async` 로 따로 단 명령 `fd hook worker-run` 이다(하네스가
+  같은 stdin 을 명령마다 따로 준다 - 표시의 해석 실패 · 지연 · 패닉은 다른 프로세스의 일이다). 칸은 하나씩 따로 읽는다.
+  ② 번호 - run 행 번호는 `worker_run` 의 IDENTITY 다. `event` · 대화 순번 행에 쓰지 않으므로 업무 번호(event.id · 사람 차례)를 소비하지 않는다.
+  FK 가 없어 업무 쓰기(카드 옮기기 · 지우기)가 run 행을 기다릴 길도 없다(옮겨진 카드의 옛 행은 그 카드에 안 붙고 14일 뒤 지워진다).
+  ③ 연결 - 서버는 같은 원장에 표시 전용 연결 풀(`store.OpenDisplay`, 상한 2 · 문장 상한 2초 · 잠금 대기 1초)을 따로 연다. 표시의 인증 조회 ·
+  쓰기 · 읽기가 모두 그 풀이다. 못 열면 표시 경로만 503 이다.
+  ④ HTTP - 표시 경로(`/api/v1/runs/start` · `/api/v1/runs/end` · `GET /api/v1/runs` · `/ui/runs.json`)는 미들웨어 사슬에서 업무 한도 **앞에서**
+  갈라져(api 의 `withDisplay`) 표시 한도(원격 주소당, 업무 한도와 다른 버킷) → 표시 풀 위 인증 → 처리기로만 간다. 업무 한도 · 업무 인증 ·
+  자격증명 본 시각 · 기기 맥박 · 멱등 · 고리를 지나지 않는다.
+  ⑤ 파일 - 클라이언트는 보고를 설정 폴더의 `hooks/fd-run-display/` 스풀에만 적고 그 안만 청소한다(3일 · 256개). 업무 표식(`fd-worker-once`) ·
+  띄우기 기록(`fd-worker-cards`) · 복구 묶음(`fd-worker-close.rejected`)은 읽지도 쓰지도 않는다. 업무 아웃박스를 쓰지 않는다.
+  시작은 `PreToolUse(Agent)` 의 tool_use_id · 지시문의 `fd:<id>`(`none` 빼고, 작업자가 띄운 작업자 · 건너뛰는 종류 빼고) · 대화 · 프로젝트,
+  끝은 `SubagentStop` 의 작업자 meta.json 의 toolUseId 다. 시작 · 끝은 기기 토큰만 적고(기계 · 계정은 토큰에서), 끝은 그 기계의 그 호출 행에만
+  붙는다. 업무 훅이 띄우기를 거절해도 표시는 모르므로 끝 소식 없이 24시간 지난 run 은 「작업자 끝 소식 없음」으로 따로 센다(표시의 정직한 한계).
+  `cmd/fd` · `api` · `store` 의 차등 시험이 표시 없음 · 표시 실패 · 표시 정상에서 업무 응답 · event 번호가 같음을, 한도 · 연결 풀 · 업무 폴더가
+  표시에 안 닿음을 잰다.
   **끝은 표시다**(대화의 끝 관측 - `conversation_end`): 종료 훅(`SessionEnd` - 사유 무관) · 같은 창의 다음 방문 · 하네스 프로세스 사라짐은 그 기기가 본
   그 방문의 끝이다. 종료 훅은 `POST /conversations/ended` 로 창 · 증표 · 그 대화의 방문 순번(이 창의 증표 파일)을 실어 한 번 알린다 - 기기 토큰만,
   아웃박스에 안 넣는다(못 닿으면 그대로 끝). 하네스 프로세스 사라짐은 fd agent 가 같은 경로 · 같은 본문(`process_gone`)으로 그 창의 마지막
@@ -2703,6 +2722,9 @@ GET    /sessions?id=<카드>             (카드 id 로 지목 — 좌표 해석
 POST   /sessions/{id}/signals       POST   /sessions/{id}/workspaces  ← 클라이언트 0건(아래)
 POST   /sessions/{id}/rekey         (옛 훅 호환 — 아무것도 안 든 카드의 cc 만 옮긴다. 선점 · 레인 · 줄 행을 든 카드는 409 rekey_holds_work)
 POST   /sessions/{id}/close-idle    (훅 전용 — /clear 로 끝난 대화의 카드를 아무것도 안 들었을 때만 닫는다 {why, session_cc}. 셈 · 인가 재검과 닫기가 한 쓰기 잠금. 그 카드를 연 기기만. 카드가 session_cc 아닌 대화로 옮겨졌으면 409 session_conversation_moved. 선점 409 session_holds_claims · 레인 · 줄 행 409 session_holds_work. 옛 서버는 404 라 훅이 PATCH 닫기로 떨어진다)
+POST   /runs/start                  (훅 전용 — 작업자 run 시작 {tool_use_id, session_cc, project, items}. 기기 토큰만(그 밖 403 run_forbidden). 카드마다 started · duplicate · unknown. 표시 전용 - 업무 사슬 밖, 위 「작업자 run 은 표시다」)
+POST   /runs/end                    (훅 전용 — 그 기기의 그 호출 run 끝 {tool_use_id, agent_id?}. 응답 {ended})
+GET    /runs?project=               (프로젝트의 카드별 run 요약 {cards:[{item, open, stale, last_start, last_end}]}. 화면은 /ui/runs.json)
 POST   /conversations/ended         (훅 · fd agent 전용 — 기기가 본 대화 방문의 끝을 적는다 {session_cc, window, window_cred, visit, how(session_end|process_gone), reason}. 기기 토큰만(그 밖 403 conversation_end_forbidden). 그 기기의 창 · 방문으로 증명 못 하면 404 conversation_unknown. 표지는 그 방문에, 최신 방문이 아니면 사건에 stale. 응답 {marked, duplicate, stale, no_visit}. 표시 · 계측 전용 - 위 「끝은 표시다」)
 GET    /inbox?project[&view=notifications][&for_cc][&queue=hide]  (계정 기기 토큰만: 내 계정의 미확인 알림 · 사람 차례에서 돌아온 카드 · 최근 사람 노트 한 장 - `fd inbox`. view 는 없어도 notifications 와 같은 응답. for_cc(부른 대화의 cc, 원값 하나)를 실으면 그 대화의 몫으로 가르고 scope 를 싣는다. queue=hide 를 함께 실으면 대기열(받을 세션 없음) 몫도 숨기고 scope.queued 로 센다. 위에서 먼저 걸린 것: 알림 표면 인가 403 notification_forbidden(모든 /inbox 요청에 질의 해석보다 먼저) → 깨진 질의 400 bad_query → item · machine · legacy 키가 하나라도 있으면 410 inbox_gone → view 가 notifications 하나가 아니면 400 bad_view → project 가 앞뒤 공백 없는 값 하나가 아니면 400 bad_project → for_cc 두 번 · 빈 값 · 앞뒤 공백 400 bad_query → queue 가 hide 하나가 아니거나 for_cc 없이 실림 400 bad_query → 이 기계에 없는 대화 404 not_found. 옛 받는 곳 적기 · 지우기(/sessions/{id}/inbox 의 PUT · DELETE - 라우트 없음 404 no_route)와 카드별 받는 세션 조회는 0.104 에서 걷었다. 아래 「알림 원장」 · 「처리 자격 관문」)
 GET    /notifications?project&state&limit&before  GET /notifications/{id}  POST /notifications/{id}/ack {session_id?}  (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 내 계정이 받는 알림 목록(state=unacked · all) · 하나 · 손 확인. 남의 알림은 404. 손 확인의 session_id 는 그 세션을 연 기기만(403 session_not_yours, 없는 세션 404). 아래 「알림 원장」)
@@ -3118,7 +3140,7 @@ Host 이름(모드와 상관없이 비었으면 「적은 이름 없음」) · �
 
 ### 훅 8종 — 전부 `${CLAUDE_PLUGIN_ROOT}/bin/fd` 절대경로, 막는 것은 worker-card · main-tree-guard 둘
 
-이벤트 8종에 그룹 11개 · 훅 명령 10개다 - 질문 도구 훅(`fd hook ask-tool`) 하나가 `PreToolUse` · `PostToolUse` 의 둘째 그룹(matcher
+이벤트 8종에 그룹 11개 · 훅 명령 11개다 - 작업자 run 표시 훅(`fd hook worker-run`)은 `PreToolUse(Agent)` · `SubagentStop` 그룹의 둘째 명령(`async` - 업무 훅과 다른 프로세스, §3 「작업자 run 은 표시다」)이고, 질문 도구 훅(`fd hook ask-tool`) 하나가 `PreToolUse` · `PostToolUse` 의 둘째 그룹(matcher
 `AskUserQuestion`)이다(matcher · async 가 첫 그룹과 달라 한 그룹에 못 합친다). 주 트리 막기(`fd hook main-tree-guard`)가 `PreToolUse` 의 셋째 그룹이다. 아래 표는 그룹마다 한 줄이고, 그 수 · 줄과 제목의 이벤트 수를
 `cmd/fd/plugin_test.go` 의 `TestDesignHookTableMatchesHooksJSON` 이 `hooks.json` 과 맞댄다(줄이 「하네스 제한 N초」를 말하면 그 N 이 그 그룹의
 `timeout` 인지도 - 하는 일 산문은 안 잠근다). `docs/reference` 한 · 영의 「플러그인이 붙이는 것」 표도 같은 시험이 그룹마다 한 줄인지 잰다.
@@ -3132,10 +3154,10 @@ Host 이름(모드와 상관없이 비었으면 「적은 이름 없음」) · �
 | `PreCompact` | — | `async` `fd note --draft` — 압축으로 판단이 날아가는 것만 막는다 |
 | `Stop` | — | `fd hook stop` → 재진입 · 대기 가드 **앞**에서 채팅 답 몫(직전 응답의 제시 기록 · 묻기 꼴 - 결정 꼴이면 분리 자식이 카드를 열고, 예/아니오 · 산문 고르는 질문은 질문 표지. 출력 · 네트워크 0) → 처방(발화 7조건, 전이 1회) 주입 + 라이프사이클 단계면 decision:block(대화 단위 판정 · 방벽은 stop_hook_active). 보통 사람 턴의 산문 고르는 질문은 접수 하나에 한 번 decision:block(「[fd 질문 꼴]」 - 아래 「채팅 답」). **fail-open, 하네스 제한 5초** |
 | `SessionEnd` | — | `async` `fd hook session-end` → 로컬 받는 곳을 끝 사유와 무관하게 끝 표지로 닫는다(늦은 프롬프트가 되살리지 못하게). 같은 폭으로 이 창의 방문 끝을 서버에 한 번 알린다(`POST /conversations/ended` - 표시 · 계측 전용, 「끝은 표시다」). 사유가 `clear` 일 때만 떠나는 대화의 카드를 닫는다(코드가 거른다). **선점이 있으면 안 닫는다** |
-| `PreToolUse` | `Agent` | `fd hook worker-card` → 작업자 지시에 `fd:<id>`(또는 `fd:none`)가 없거나 카드 기록 · 꼬리표를 못 달면 **거절**(permissionDecision deny), 있으면 `status:running` + 닫는 줄 꼬리글(updatedInput). 막는 훅 둘 중 하나다 |
+| `PreToolUse` | `Agent` | `fd hook worker-card` → 작업자 지시에 `fd:<id>`(또는 `fd:none`)가 없거나 카드 기록 · 꼬리표를 못 달면 **거절**(permissionDecision deny), 있으면 `status:running` + 닫는 줄 꼬리글(updatedInput). 막는 훅 둘 중 하나다. 같은 그룹의 둘째 명령 `async` `fd hook worker-run` 이 run 시작을 표시 원장에 보고한다(막지 않음 · 출력 0) |
 | `PreToolUse` | `AskUserQuestion` | `fd hook ask-tool` → 질문을 로컬 기록(가린 질문 · 보기 · 설명 · 여럿 고름)으로 남기고 분리 자식(`--askq`)이 질문마다 결정 카드(`src:ask-tool`)를 연다. 막지 않는다 - 출력 0바이트, 서버가 꺼져도 질문은 뜬다. 동기인 까닭: 도구 화면이 뜨기 전에 기록이 디스크에 있어야 Post 가 오지 않는 취소에도 카드가 선다 |
 | `PreToolUse` | `Edit\|Write\|NotebookEdit` | `fd hook main-tree-guard` → 고칠 파일이 이 기기에 묶인(`fd project register`) 저장소의 **주 워크트리** 안이고 `git check-ignore` 가 무시하지 않으면 **거절**(permissionDecision deny)하고 `pick` 으로 선점한 워크트리에서 고치라고 낸다(스펙 「등록 프로젝트의 주 트리 편집 막기」). 판정은 네트워크 없이 설정 파일 · 파일시스템 · git 하나로 하고(묶기가 없으면 git 도 안 띄운다), `newApp` 전에 갈린다. 링크된 워크트리 · 하위 저장소 · `.git` 안 · 무시 파일은 지난다. 판정 실패(설정 · git · 패닉)는 **허용**(fail-open) - git 실패는 systemMessage 로 알린다. `FD_MAIN_TREE_GUARD=off` 가 끈다. Bash 편집은 못 막는다 - Stop 처방의 `main-dirty` · `stray-branch` 가 알린다 |
-| `SubagentStop` | — | `fd hook worker-close` → 작업자 마지막 말의 `FD_FINISH`·`FD_OWNER`·`FD_BLOCKED` 로 finish · 꼬리표 · 막힘 판단, 그 작업자를 띄운 호출에 이 세션이 기록한 카드만. 결과는 systemMessage + 설정 폴더 로그. 줄 규약은 board/README 「작업자 카드 훅」 |
+| `SubagentStop` | — | `fd hook worker-close` → 작업자 마지막 말의 `FD_FINISH`·`FD_OWNER`·`FD_BLOCKED` 로 finish · 꼬리표 · 막힘 판단, 그 작업자를 띄운 호출에 이 세션이 기록한 카드만. 결과는 systemMessage + 설정 폴더 로그. 줄 규약은 board/README 「작업자 카드 훅」. 같은 그룹의 둘째 명령 `async` `fd hook worker-run` 이 run 끝을 표시 원장에 보고한다 |
 
 SessionStart(배너 뒤) · PostToolUse(beat 뒤) · Stop(좌표를 확인한 갈래)은 끝에 기기 관측 찌르기를 한다 - 파일만 읽고 분리 자식
 (`fd observe --background`, 유닉스만)을 띄우며 기다리지 않는다(위 「기기 관측」의 「보내는 쪽」). `hooks.json` 은 그대로다.

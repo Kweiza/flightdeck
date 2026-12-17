@@ -90,7 +90,10 @@ func TestMoveItemCarriesRevisionsAndJudgmentLinks(t *testing.T) {
 // itemKeyedNotMoved 는 (project, item_id) 를 들었지만 **일부러 안 옮기는** 표다. 사유가 값이다.
 //
 // 비어 있는 것이 정상이다. 여기에 오르는 표가 생기면 그 사유가 이동의 의미와 맞는지 다시 읽어라.
-var itemKeyedNotMoved = map[string]string{}
+var itemKeyedNotMoved = map[string]string{
+	"worker_run": "작업자 run 표시(증분 049)는 표시 원장(store.Display - 다른 연결 풀)만 쓰고 업무 Tx 는 이 표에 문장을 내지 않는다 - " +
+		"카드 옮기기가 표시 행을 잠그거나 기다리지 않게. 옛 좌표의 행은 옮겨진 카드에 안 붙고 RunKeep 뒤 지워진다(표시만 잃는다).",
+}
 
 // 이동 목록은 **스키마에서 뽑은 목록**과 맞아야 한다.
 //

@@ -187,10 +187,10 @@ Enabling it attaches all of the following.
 | `UserPromptSubmit` hook | `prompt` signal + unacknowledged notices |
 | `PostToolUse`(Edit\|Write\|NotebookEdit) hook | `tool` signal + **uncommitted footprints** — the only source for the path-overlap axis |
 | `PostToolUse`(AskUserQuestion) hook | Writes the answer a person picked in the question tool to that question's decision card — a pick closes the card |
-| `PreToolUse`(Agent) hook | **Blocks** launching a worker whose prompt has no `fd:<id>` (or `fd:none`), and otherwise tags that card `status:running` — one of the two hooks that block |
+| `PreToolUse`(Agent) hook | **Blocks** launching a worker whose prompt has no `fd:<id>` (or `fd:none`), and otherwise tags that card `status:running` — one of the two hooks that block. A separate `async` command on the same event reports the worker run start to the board display |
 | `PreToolUse`(AskUserQuestion) hook | Opens a decision card for each choice question asked through the question tool — never blocks |
 | `PreToolUse`(Edit\|Write\|NotebookEdit) hook | **Blocks** an edit to a file inside the main worktree of a repository bound on this machine, unless git ignores it, and points to the worktree of a `pick`ed item. Allows the edit when it cannot decide; `FD_MAIN_TREE_GUARD=off` turns it off |
-| `SubagentStop` hook | Closes the worker's card, or tags it or records a block, from the `FD_FINISH` · `FD_OWNER` · `FD_BLOCKED` lines in the worker's last message |
+| `SubagentStop` hook | Closes the worker's card, or tags it or records a block, from the `FD_FINISH` · `FD_OWNER` · `FD_BLOCKED` lines in the worker's last message. A separate `async` command on the same event reports the worker run end to the board display |
 | `PreCompact` hook | Leaves the coordinates as a draft judgment just before compaction |
 | `Stop` hook | Asks for prescriptions at end of turn and injects them as `additionalContext` |
 | `SessionEnd` hook | Records on this machine's receiver that the conversation left this process (whatever the end reason), and only when the reason is `/clear` closes the leaving conversation's session card (not while it holds a claim) |

@@ -1323,6 +1323,8 @@ var jsCatalog = [][2]string{
 	{`"닫기"`, `"Close"`},
 	{`"닫은 까닭"`, `"Close reason"`},
 	{`"닫을 차례"`, `"Ready to close"`},
+	{`"작업자 끝 소식 없음"`, `"Worker end not heard"`},
+	{`"작업자 "`, `"Workers "`},
 	{`"닫음"`, `"Closed"`},
 	{`"담당자"`, `"Assignee"`},
 	{`"담당자 바꾸기"`, `"Change assignee"`},

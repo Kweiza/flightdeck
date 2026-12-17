@@ -22,6 +22,15 @@ const tests = [];
 const test = (name, f) => tests.push([name, f]);
 const flush = () => new Promise((r) => setImmediate(r));
 
+// ---- 작업자 run 표시 ----
+test("runChips 는 끝 소식 없는 run 수를 「작업자 N」, 오래된 열린 run 만이면 점선 칩, 요약이 없으면 빈 줄이다", () => {
+  assert.deepEqual(J(P.runChips(null)), []);
+  assert.deepEqual(J(P.runChips({ item: "a", open: 0, stale: 0, last_end: "2026-01-01T00:00:00Z" })), []);
+  assert.deepEqual(J(P.runChips({ item: "a", open: 2, stale: 1 })), [{ t: "작업자 2", cls: "turn" }]);
+  assert.deepEqual(J(P.runChips({ item: "a", open: 0, stale: 1 })), [{ t: "작업자 끝 소식 없음", cls: "span" }]);
+  assert.deepEqual(J(E.runChips({ item: "a", open: 1, stale: 0 })), [{ t: "Workers 1", cls: "turn" }]);
+});
+
 // ---- 마크다운 ----
 test("safeHref 는 절대 http · https 만, 사용자 정보 없는 주소만 건다", () => {
   assert.equal(P.safeHref("https://a.example/b?c=1"), "https://a.example/b?c=1");

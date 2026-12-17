@@ -168,7 +168,14 @@ const idleInTxTimeout = 6 * lockTimeout
 type pgLimits struct {
 	lock     time.Duration // lock_timeout
 	idleInTx time.Duration // idle_in_transaction_session_timeout
+	// stmt 는 statement_timeout 이다. 0 이면 걸지 않는다(업무 원장 - 긴 덤프 · 이관 문장이 있다). 표시 원장(OpenDisplay)만 건다.
+	stmt time.Duration
+	// pool 은 연결 풀 상한이다. 0 이면 업무 기본값(pgPoolMax)이다. 표시 원장은 따로 작게 둔다(displayPoolMax).
+	pool int
 }
+
+// pgPoolMax 는 업무 원장의 동시 연결 상한이다(openPGWith 의 ★).
+const pgPoolMax = 8
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 열기
@@ -205,8 +212,12 @@ func openPGWith(t Target, log *slog.Logger, lim pgLimits) (*Store, error) {
 	db := stdlib.OpenDB(*cfg)
 	// 동시 연결 상한. 쓰기는 전역 잠금에서 한 줄로 서므로 늘려도 처리량이 안 는다. 커밋 뒤 이벤트 흘리기가
 	// 연결 하나를 더 쓰므로 둘보다 작으면 안 된다(SQLite 와 같은 값).
-	db.SetMaxOpenConns(8)
-	db.SetMaxIdleConns(8)
+	pool := lim.pool
+	if pool <= 0 {
+		pool = pgPoolMax
+	}
+	db.SetMaxOpenConns(pool)
+	db.SetMaxIdleConns(pool)
 	ctx := context.Background()
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
@@ -392,10 +403,14 @@ type pgParam struct{ name, ms string }
 
 // pgSessionParams 는 연결마다 거는 상한들이다.
 func pgSessionParams(lim pgLimits) []pgParam {
-	return []pgParam{
+	ps := []pgParam{
 		{"lock_timeout", millis(lim.lock)},
 		{"idle_in_transaction_session_timeout", millis(lim.idleInTx)},
 	}
+	if lim.stmt > 0 {
+		ps = append(ps, pgParam{"statement_timeout", millis(lim.stmt)})
+	}
+	return ps
 }
 
 // millis 는 시간 상한을 밀리초 정수 문자열로 쓴다(Postgres 설정 · SQLite pragma · pg_dump 인자가 같은 꼴로 받는다). 순수 함수다.

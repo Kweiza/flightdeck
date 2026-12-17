@@ -609,6 +609,13 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	}
 	apiOpt := serveAPIOptions(token, opts.rate, log, ac, watcher, ledgerJob, screenOpts, mount)
 	apiOpt.Attachments = att
+	// ★ 작업자 run 표시 원장은 업무 원장과 다른 연결 풀이다(store.OpenDisplay). 못 열어도 업무는 그대로 띄우고 표시만 끈다.
+	if disp, derr := store.OpenDisplay(path, log); derr != nil {
+		log.Warn("작업자 run 표시 원장을 못 열어 표시만 끈다(업무는 그대로)", "error", derr.Error())
+	} else {
+		defer disp.Close()
+		apiOpt.Display = disp
+	}
 	handler := buildHandler(svc, webH, apiOpt)
 
 	// ★ 이 함수가 띄우는 뒤 작업(원장 백업 · 계획기)과 서비스의 뒤 읽기의 주인이다. 돌아오기 전에 세우고 끝나기를 기다린다 - 이
