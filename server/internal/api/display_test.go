@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -285,5 +286,26 @@ func TestDisplayLeavesBusinessBytesUnchanged(t *testing.T) {
 				t.Errorf("갈래 %d 의 %d번째 업무 응답이 main 과 다르다\n main %s\n 얻음 %s", mode, i, base[i], got[i])
 			}
 		}
+	}
+}
+
+// TestDisplayRateLimitKeysRequesterBehindProxy 는 FD_TLS=proxy 뒤에서 표시 한도가 프록시 주소가 아니라 요청자마다 따로 세는지 잰다 -
+// 원격 주소로 지으면 프록시 뒤 기기 전부가 한 버킷을 나눠, 한 기기가 남의 표시를 굶긴다.
+func TestDisplayRateLimitKeysRequesterBehindProxy(t *testing.T) {
+	pol := auth.TLSPolicy{Mode: auth.TLSProxy, Trusted: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	e := newDisplayEnv(t, displayWorking, func(o *Options) { o.TLS = pol; o.DisplayRatePerMinute = 1 })
+	tok := displayDevice(e, "m-run")
+	via := func(client string) []reqOpt {
+		return []reqOpt{bearer(tok), withRemote("10.9.8.7:1234"), withHeader("X-Forwarded-Proto", "https"), withHeader("X-Forwarded-For", client)}
+	}
+	end := map[string]any{"tool_use_id": "toolu_x"}
+	if w := e.do(http.MethodPost, RunsEndPath, end, via("192.0.2.1")...); w.Code != http.StatusOK {
+		t.Fatalf("첫 요청자의 첫 보고 %d %s", w.Code, w.Body.String())
+	}
+	if w := e.do(http.MethodPost, RunsEndPath, end, via("192.0.2.1")...); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("첫 요청자의 둘째 보고가 한도에 안 걸렸다 %d", w.Code)
+	}
+	if w := e.do(http.MethodPost, RunsEndPath, end, via("198.51.100.9")...); w.Code != http.StatusOK {
+		t.Fatalf("같은 프록시 뒤 다른 요청자가 남의 표시 한도에 걸렸다 %d %s", w.Code, w.Body.String())
 	}
 }

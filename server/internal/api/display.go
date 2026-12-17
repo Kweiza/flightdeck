@@ -115,7 +115,7 @@ func (s *server) serveDisplay(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	d := s.disp
-	if !d.lim.allow(hostOf(r.RemoteAddr)) {
+	if !d.lim.allow(requesterKey(r, s.opt.TLS)) { // 업무 한도처럼 원격 주소로 지으면 프록시 뒤 기기 전부가 한 버킷을 나눈다
 		s.writeError(w, r, Classified{Status: http.StatusTooManyRequests, Code: "display_rate_limited",
 			Message: "표시 보고 한도를 넘었다", Guidance: "표시 보고는 버려도 된다 - 업무 요청의 한도와는 따로다.", RetryAfter: 30})
 		return
