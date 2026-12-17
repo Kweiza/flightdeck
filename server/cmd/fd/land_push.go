@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -146,6 +148,18 @@ func ffMainTree(ctx context.Context, top, tracking, branch string) string {
 // runLandPush 는 fd land --push 다. 종료코드는 LandExitCode 와 같은 질문(「지금 랜딩이 끝났나」)에 답한다 - 보고까지 가서 반납했을
 // 때만 0 이다.
 func (a *App) runLandPush(ctx context.Context, project, sess string, out io.Writer) int {
+	dir, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(out, "push 하지 않았다 — 지금 디렉토리를 못 읽었다: %v\n", err)
+		return 1
+	}
+	// 레인을 잡을 프로젝트와 push 할 저장소가 같은가를 차례 앞에서 잰다 - 다르면 B 의 레인으로 A 를 push 하고 B 에 성공을 보고한다. 다르면
+	// 이미 쥔 자리도 놓는다(leave 는 줄에 없어도 성립한다).
+	if why := LandPushRepoRefusal(a.landPushRepo(dir, project)); why != "" {
+		fmt.Fprintf(out, "push 하지 않았다 — %s. 그 프로젝트의 저장소(워크트리)에서 fd land --push 해라.\n", why)
+		a.landWrite(ctx, CmdLandLeave, landReq{Project: project, SessionID: sess, Mode: api.LandModeLeave, Detail: landPushRepoLeave}, out)
+		return 1
+	}
 	lr, sent := a.landWrite(ctx, CmdLandAcquire, landReq{Project: project, SessionID: sess, Mode: api.LandModeAcquire}, out)
 	if !sent {
 		return 1
@@ -157,11 +171,6 @@ func (a *App) runLandPush(ctx context.Context, project, sess string, out io.Writ
 	remote, branch, err := landPushTarget(lr.Procedure)
 	if err != nil {
 		fmt.Fprintf(out, "push 하지 않았다 — %v. 레인은 쥔 채다(그만두려면 fd land --leave \"<사유>\").\n", err)
-		return 1
-	}
-	dir, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintf(out, "push 하지 않았다 — 지금 디렉토리를 못 읽었다: %v\n", err)
 		return 1
 	}
 	pctx, cancel := context.WithTimeout(ctx, landPushTimeout)
@@ -254,4 +263,51 @@ func landPushDetail(r landPushResult, tip string) string {
 		seen = "원격 미확인"
 	}
 	return fmt.Sprintf("원격 랜딩 %s %s · %s", tip, r.Head, seen)
+}
+
+// landPushRepoLeave 는 대상이 지금 저장소와 달라 줄에서 빠질 때의 고정 사유다.
+const landPushRepoLeave = "원격 랜딩 대상 프로젝트가 지금 저장소와 달라 push 하지 않았다"
+
+// landPushRepo 는 원격 랜딩의 대상과 지금 저장소를 맞댈 재료다.
+type landPushRepo struct {
+	Target      string   // 레인을 잡을 프로젝트(--project 또는 이 세션의 것)
+	LocalKey    string   // 이 실행의 프로젝트 키(FD_PROJECT · 묶기 · 주 저장소 이름 - 세션이 연 키)
+	LocalCommon string   // 이 실행의 저장소(git 공통 디렉토리)
+	DirCommon   string   // push 할 디렉토리의 저장소(못 읽었으면 빈 글)
+	Bound       []string // 이 저장소 묶기의 지문(뿌리 커밋 - 묶기가 없거나 지문이 없으면 빈다)
+	DirRoots    []string // push 할 디렉토리의 뿌리 커밋(Bound 가 있을 때만 잰다, 못 읽었으면 빈다)
+}
+
+// landPushRepo 는 dir 에서 push 할 때의 맞댐 재료를 읽는다.
+func (a *App) landPushRepo(dir, target string) landPushRepo {
+	r := landPushRepo{Target: target, LocalKey: a.proj.ID, LocalCommon: a.proj.CommonDir}
+	if out, err := gitOut(dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
+		r.DirCommon = strings.TrimSpace(out)
+	}
+	path, _ := ConfigPath(a.env, homeDir(a.env))
+	cfg, _, _ := LoadConfig(path)
+	if i := cfg.Repo(r.LocalCommon); i >= 0 && len(cfg.Repos[i].Fingerprint) > 0 {
+		r.Bound = cfg.Repos[i].Fingerprint
+		if top, err := gitOut(dir, "rev-parse", "--show-toplevel"); err == nil {
+			r.DirRoots, _ = readRepoRoots(top)
+		}
+	}
+	return r
+}
+
+// LandPushRepoRefusal 은 원격 랜딩을 하지 않을 까닭이다(빈 글이면 한다). 순수 함수다. push 는 지금 디렉토리의 origin · HEAD 로 하므로
+// 레인의 프로젝트가 그 저장소의 것이어야 한다: 지금 디렉토리가 이 실행의 저장소이고, 대상이 이 실행의 프로젝트 키이고, 묶기 지문이
+// 있으면 지금 저장소의 뿌리 커밋이 그것과 겹쳐야 한다. 뿌리를 못 읽은 것(얕은 클론)은 어긋남으로 보지 않는다 - 등록도 원격으로만 맞댄다.
+func LandPushRepoRefusal(r landPushRepo) string {
+	if strings.TrimSpace(r.DirCommon) == "" || strings.TrimSpace(r.LocalCommon) == "" ||
+		filepath.Clean(r.DirCommon) != filepath.Clean(r.LocalCommon) {
+		return "지금 디렉토리의 저장소가 이 실행의 저장소(" + clip(orDash(r.LocalKey), 64) + ")가 아니다"
+	}
+	if strings.TrimSpace(r.Target) != strings.TrimSpace(r.LocalKey) {
+		return "대상 프로젝트 " + clip(orDash(r.Target), 64) + " 는 지금 저장소의 프로젝트 " + clip(orDash(r.LocalKey), 64) + " 가 아니다"
+	}
+	if len(r.Bound) > 0 && len(r.DirRoots) > 0 && !slices.ContainsFunc(r.DirRoots, func(x string) bool { return slices.Contains(r.Bound, x) }) {
+		return "지금 저장소의 뿌리 커밋이 이 저장소 묶기의 지문과 겹치지 않는다"
+	}
+	return ""
 }

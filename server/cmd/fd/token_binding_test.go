@@ -124,7 +124,7 @@ func TestLegacyTokenIsPinnedOnFirstReadAndDoesNotFollowAnOldWriter(t *testing.T)
 		t.Fatalf("전제: 옛 꼴 토큰 파일이 아니다: %s", raw)
 	}
 	env := envOf(map[string]string{"FD_STATE_DIR": dir})
-	if ep := ResolveEndpointFor(env, "/h", ""); ep.URL != a || ep.Token != legacyTok || !ep.DeviceLogin {
+	if ep := ResolveEndpointFor(env, "/h", "", ""); ep.URL != a || ep.Token != legacyTok || !ep.DeviceLogin {
 		t.Fatalf("새 판의 첫 읽기가 옛 꼴 토큰을 그때 주소로 안 싣는다: %s %q (%s · 경고 %q)", ep.URL, ep.Token, ep.TokenSource, ep.Warn)
 	}
 	raw, st := tokenFileOf(t, path, DefaultServerName)
@@ -141,7 +141,7 @@ func TestLegacyTokenIsPinnedOnFirstReadAndDoesNotFollowAnOldWriter(t *testing.T)
 	if err := SaveConfig(path, Config{Servers: []ServerEntry{{Name: DefaultServerName, URL: b}}}); err != nil {
 		t.Fatal(err)
 	}
-	ep := ResolveEndpointFor(env, "/h", "")
+	ep := ResolveEndpointFor(env, "/h", "", "")
 	if ep.URL != b || ep.Token != "" || !strings.Contains(ep.TokenSource, "안 싣는다") {
 		t.Fatalf("옛 판이 기준 경로를 바꾼 뒤 못박은 토큰이 새 경로로 실렸다: %s %q (%s)", ep.URL, ep.Token, ep.TokenSource)
 	}
@@ -210,7 +210,7 @@ func TestTokenSourceDecidesDeviceLogin(t *testing.T) {
 		}
 		setup(path)
 		env["FD_STATE_DIR"] = dir
-		return ResolveEndpointFor(envOf(env), "/h", "")
+		return ResolveEndpointFor(envOf(env), "/h", "", "")
 	}
 	if ep := resolve(t, func(path string) {
 		st, _ := storedTokenAt(u, device, "dev-1")
@@ -251,10 +251,10 @@ func TestFDURLToAnotherBasePathLeavesTheStoredTokenBehind(t *testing.T) {
 	path := filepath.Join(dir, "config.json")
 	const a, b = "https://fd.example.internal/a", "https://fd.example.internal/b"
 	saveBoundServer(t, path, a, a, "fdd_token-of-a")
-	if ep := ResolveEndpointFor(envOf(map[string]string{"FD_STATE_DIR": dir}), "/h", ""); ep.URL != a || ep.Token != "fdd_token-of-a" {
+	if ep := ResolveEndpointFor(envOf(map[string]string{"FD_STATE_DIR": dir}), "/h", "", ""); ep.URL != a || ep.Token != "fdd_token-of-a" {
 		t.Fatalf("전제: 항목 주소로 토큰을 안 싣는다: %s %q (%s)", ep.URL, ep.Token, ep.TokenSource)
 	}
-	ep := ResolveEndpointFor(envOf(map[string]string{"FD_STATE_DIR": dir, "FD_URL": b}), "/h", "")
+	ep := ResolveEndpointFor(envOf(map[string]string{"FD_STATE_DIR": dir, "FD_URL": b}), "/h", "", "")
 	if ep.URL != b || ep.Token != "" || !strings.Contains(ep.TokenSource, "안 싣는다") {
 		t.Fatalf("FD_URL 의 다른 기준 경로로 저장된 토큰이 실렸다: %s %q (%s)", ep.URL, ep.Token, ep.TokenSource)
 	}

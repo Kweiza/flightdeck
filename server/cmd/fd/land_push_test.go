@@ -248,3 +248,74 @@ func lastLandingRow(t *testing.T, h *harness) (kind, detail string) {
 	}
 	return kind, detail
 }
+
+// TestLandPushRepoRefusalJudgesTargetAgainstThisRepo 는 원격 랜딩의 대상 · 저장소 맞댐 판정이다(막음: --project 로 워크스페이스 멤버 B 를
+// 고르면 레인은 B 에 잡고 push 는 지금 디렉토리 A 의 origin · HEAD 로 해서 B 에 성공을 보고했다). 갈래마다 한 겹씩 어긋난다.
+func TestLandPushRepoRefusalJudgesTargetAgainstThisRepo(t *testing.T) {
+	ok := landPushRepo{Target: "a", LocalKey: "a", LocalCommon: "/r/a/.git", DirCommon: "/r/a/.git/", Bound: []string{"r1"}, DirRoots: []string{"r0", "r1"}}
+	if why := LandPushRepoRefusal(ok); why != "" {
+		t.Fatalf("같은 저장소 · 같은 키를 거절했다: %s", why)
+	}
+	cases := map[string]func(*landPushRepo){
+		"다른 프로젝트":      func(r *landPushRepo) { r.Target = "b" },
+		"다른 저장소 디렉토리":  func(r *landPushRepo) { r.DirCommon = "/r/b/.git" },
+		"디렉토리 저장소 모름":  func(r *landPushRepo) { r.DirCommon = "" },
+		"뿌리가 지문과 안 겹침": func(r *landPushRepo) { r.DirRoots = []string{"r9"} },
+	}
+	for name, mut := range cases {
+		r := ok
+		mut(&r)
+		if LandPushRepoRefusal(r) == "" {
+			t.Errorf("%s: push 를 허락했다", name)
+		}
+	}
+	// 지문이 없거나 뿌리를 못 읽었으면(얕은 클론) 뿌리로는 거절하지 않는다.
+	for _, r := range []landPushRepo{{Target: "a", LocalKey: "a", LocalCommon: "/r/a/.git", DirCommon: "/r/a/.git", DirRoots: []string{"r9"}},
+		{Target: "a", LocalKey: "a", LocalCommon: "/r/a/.git", DirCommon: "/r/a/.git", Bound: []string{"r1"}}} {
+		if why := LandPushRepoRefusal(r); why != "" {
+			t.Errorf("잴 수 없는 뿌리로 거절했다(%+v): %s", r, why)
+		}
+	}
+}
+
+// TestFdLandPushRefusesAnotherProjectAndLeavesTheLane 는 대상이 지금 저장소와 다르면 push 하지 않고 쥔 레인을 놓는다는 것이다.
+func TestFdLandPushRefusesAnotherProjectAndLeavesTheLane(t *testing.T) {
+	r := newPushRig(t)
+	t.Chdir(r.wt)
+	h := newHarness(t)
+	before := r.remoteTip(t)
+	code, out := h.runAs("cc-push", "land", "--push", "--project", "someone-else")
+	if code == 0 {
+		t.Fatalf("다른 프로젝트 대상인데 0 으로 끝났다:\n%s", out)
+	}
+	mustContain(t, "push stdout", out, "대상 프로젝트 someone-else")
+	if got := r.remoteTip(t); got != before {
+		t.Fatalf("다른 프로젝트 대상인데 push 했다: %s → %s", before, got)
+	}
+
+	// 이 프로젝트의 레인을 쥔 뒤, 이 세션의 워크트리(FD_WORKTREE)가 아닌 다른 저장소에서 --push 하면 push 하지 않고 레인을 놓는다.
+	if code, out := h.runAs("cc-push", "land"); code != 0 {
+		t.Fatalf("줄 서기가 %d:\n%s", code, out)
+	}
+	if _, held := laneHolder(t, h); !held {
+		t.Fatal("전제: 레인을 안 쥐었다")
+	}
+	other := gitRepo(t)
+	t.Chdir(other)
+	e := map[string]string{}
+	for k, v := range h.env {
+		e[k] = v
+	}
+	e["CLAUDE_CODE_SESSION_ID"], e["FD_WORKTREE"] = "cc-push", r.wt
+	code, out = h.runEnv(e, "", "land", "--push")
+	if code == 0 {
+		t.Fatalf("다른 저장소 디렉토리인데 0 으로 끝났다:\n%s", out)
+	}
+	mustContain(t, "push stdout", out, "지금 디렉토리의 저장소가")
+	if got := r.remoteTip(t); got != before {
+		t.Fatalf("다른 저장소 디렉토리에서 push 했다: %s → %s", before, got)
+	}
+	if rows := laneLive(t, h); len(rows) != 0 {
+		t.Fatalf("어긋난 대상인데 줄에 %d행이 남았다 - 레인을 놓아야 한다", len(rows))
+	}
+}

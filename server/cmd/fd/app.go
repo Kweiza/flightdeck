@@ -108,7 +108,7 @@ func newApp(env func(string) (string, bool), log *slog.Logger, cwd string, stdin
 	// ★ 프로젝트 좌표를 클라이언트보다 먼저 푼다 - 요청이 갈 서버를 이 저장소의 묶기(설정 repos[])가 고른다. 훅이 입력의 cwd 로
 	// 저장소를 다시 정하면 클라이언트도 그 저장소로 다시 고른다(bindProject).
 	proj := resolveProject(env, cwd)
-	cli := newClientFor(sd, env, home, proj.CommonDir, log)
+	cli := newClientFor(sd, env, home, proj.CommonDir, proj.ID, log)
 	proj = applyBoundProject(env, proj, cli.Endpoint.BoundProject)
 	// 설정 파일의 경고(깨졌다·권한이 넓다)를 같은 자리로 합류시킨다 —
 	// notice 는 "도구가 스스로 못 한 것"의 자리이고, 조용히 사라지면 안 된다.
@@ -161,7 +161,7 @@ func (a *App) bindProject(p ProjectCoord) {
 	if filepath.Clean(strings.TrimSpace(p.CommonDir)) == filepath.Clean(strings.TrimSpace(a.cliRepo)) {
 		return
 	}
-	cli := newClientFor(a.sd, a.env, homeDir(a.env), p.CommonDir, a.log)
+	cli := newClientFor(a.sd, a.env, homeDir(a.env), p.CommonDir, p.ID, a.log)
 	cli.Session = a.cli.Session
 	a.wireClient(cli)
 	a.cli, a.cliRepo = cli, p.CommonDir
@@ -393,6 +393,9 @@ func (a *App) sessionReq(ccSession, label string) openReq {
 // 폐기된다. nil 이면 다시 묻지 않는다.
 func (a *App) openSession(ctx context.Context, in openReq, retry func() time.Duration) (res service.SessionResult, stale bool, err error) {
 	ccSession := in.CCSessionID
+	if in.Roots == nil {
+		in.Roots = a.sessionRoots(in.ProjectPath)
+	}
 	// 세션 열기는 **고정 키를 쓰지 않는다** — 응답에 지금 상태(신규 여부·선점 목록)가
 	// 실려 있어 고정하면 낡은 답이 재생된다. 중복 등록은 3중키가 이미 막는다. 결과 모름의 재문의만 같은 키를 다시 쓴다(아래).
 	key := FreshKey(a.cli.Session)
@@ -446,6 +449,45 @@ func (a *App) openSession(ctx context.Context, in openReq, retry func() time.Dur
 	// 재생될 때 똑같은 FK 위반으로 죽는다.
 	a.adoptResolvedProject(res.Project.ID)
 	return res, true, nil
+}
+
+// sessionRootsTTL 은 세션 열기에 싣는 뿌리 커밋을 다시 재지 않고 쓰는 동안이다. 세션 열기는 훅마다 돌고 `rev-list --max-parents=0` 은
+// 이력 전체를 훑는다 - 뿌리는 거의 안 바뀌므로(무관한 이력을 합치거나 고아 브랜치로 옮길 때만) 훅마다 재지 않는다.
+const sessionRootsTTL = 10 * time.Minute
+
+// sessionRoots 는 세션 열기에 싣는 저장소 root 의 뿌리 커밋이다. 재기는 등록과 같은 함수(readRepoRoots)이고, 잰 값은 상태 디렉토리의
+// roots/ 에 sessionRootsTTL 동안 둔다 - 응답 캐시(cache/)에 두지 않는다: 거기 칸의 시각은 「마지막 접속」의 근거다(LastContact).
+// 못 읽었으면 nil 이다(칸을 싣지 않는다 - 모름을 빈 지문으로 접지 않는다).
+func (a *App) sessionRoots(root string) []string {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return nil
+	}
+	root = filepath.Clean(root)
+	file := filepath.Join(a.sd.sub("roots"), CacheKey(root))
+	now := a.now()
+	var kept sessionRootsEntry
+	if b, err := os.ReadFile(file); err == nil && json.Unmarshal(b, &kept) == nil && kept.Path == root && len(kept.Roots) > 0 &&
+		!now.Before(kept.At) && now.Sub(kept.At) < sessionRootsTTL {
+		return kept.Roots
+	}
+	roots, why := readRepoRoots(root)
+	if why != "" || len(roots) == 0 {
+		return nil
+	}
+	if b, err := json.Marshal(sessionRootsEntry{At: now, Path: root, Roots: roots}); err == nil {
+		if werr := writeFileAtomic(file, b); werr != nil {
+			a.log.Warn("뿌리 커밋 기록 실패", "error", werr.Error())
+		}
+	}
+	return roots
+}
+
+// sessionRootsEntry 는 roots/ 의 칸 하나다.
+type sessionRootsEntry struct {
+	At    time.Time `json:"at"`
+	Path  string    `json:"path"`
+	Roots []string  `json:"roots"`
 }
 
 // IsUnregistered 는 err 가 서버의 「미등록 프로젝트」 거절(409 project_unregistered)인가다.

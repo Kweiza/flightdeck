@@ -58,6 +58,9 @@ type openReq struct {
 	// SessionStart 훅만 싣는다. 옛 서버는 모르는 칸을 버린다(증표를 안 내니 파일도 안 생긴다).
 	Window     string `json:"window,omitempty"`
 	WindowCred string `json:"window_cred,omitempty"`
+	// Roots 는 이 저장소(ProjectPath)의 HEAD 뿌리 커밋이다(등록 요청의 지문과 같은 읽기 - readRepoRoots, 같은 꼴 - 정렬 · 중복 없는
+	// 전체 OID). 서버는 키의 저장 지문과 맞대 이름만 같은 다른 저장소의 세션을 거절한다. 못 읽었으면 싣지 않는다. 옛 서버는 모르는 칸을 버린다.
+	Roots []string `json:"roots,omitempty"`
 }
 
 type beatReq struct {

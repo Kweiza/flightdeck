@@ -994,7 +994,7 @@ func (a *App) observeSetup(ctx context.Context) SetupState {
 		}
 		return a.env(k)
 	}
-	st.HeldDevice = isDeviceToken(ResolveEndpointFor(noEnvToken, homeDir(a.env), a.cliRepo).Token)
+	st.HeldDevice = isDeviceToken(ResolveEndpointFor(noEnvToken, homeDir(a.env), a.cliRepo, a.proj.ID).Token)
 	cfgPath, _ := ConfigPath(a.env, homeDir(a.env))
 	st.TokenSetRefused = SetupTokenRefusal(cfgPath) != nil
 	if st.Reachable && st.AuthMode != "" {

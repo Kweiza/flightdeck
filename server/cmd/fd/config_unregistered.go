@@ -30,7 +30,9 @@ const UnregisteredSchema = 1
 // UnregisteredGuidance 는 미등록 저장소의 안내 한 줄이다(SessionStart 배너 · MCP 도구 · CLI 거절이 같은 글을 낸다).
 const UnregisteredGuidance = "이 저장소는 fd 에 등록되지 않았다. `fd project register` 로 등록하면 보드에 보인다"
 
-// UnregisteredMark 는 서버 항목 하나가 저장소 하나(git 공통 디렉토리)를 미등록이라 답한 사실이다. Project 는 그때 연 프로젝트 키다(안내용).
+// UnregisteredMark 는 서버 항목 하나가 저장소 하나(git 공통 디렉토리)의 프로젝트 키 하나를 미등록이라 답한 사실이다. Project 는 그때 연
+// 프로젝트 키이고 막기의 축이다 - 같은 저장소라도 다른 키(FD_PROJECT)의 세션은 막지 않는다(그 키는 등록돼 있을 수 있다). Project 가
+// 빈 옛 꼴 표지는 키를 모르므로 그 저장소 전체를 막는다(앞선 판 그대로) - 등록(BindRepo)이나 같은 짝의 새 표지가 지운다.
 type UnregisteredMark struct {
 	Server    string    `json:"server"`
 	CommonDir string    `json:"common_dir"`
@@ -65,20 +67,28 @@ func ParseUnregisteredFile(b []byte) (unregisteredFile, error) {
 	return uf, nil
 }
 
-// unregisteredMark 는 묶기가 없는 저장소 commonDir 이 기본 서버(servers[0])에 미등록이라는 표지다. 순수 함수다. 묶기가 있으면 표지는 듣지
-// 않는다(묶기가 이긴다 - 사람이 등록했다).
-func (c *Config) unregisteredMark(commonDir string) (UnregisteredMark, bool) {
+// unregisteredMark 는 묶기가 없는 저장소 commonDir 의 프로젝트 키 project 가 기본 서버(servers[0])에 미등록이라는 표지다. 순수 함수다.
+// 묶기가 있으면 표지는 듣지 않는다(묶기가 이긴다 - 사람이 등록했다). 판정은 MarkBlocks 다.
+func (c *Config) unregisteredMark(commonDir, project string) (UnregisteredMark, bool) {
 	cd := strings.TrimSpace(commonDir)
 	if cd == "" || len(c.Servers) == 0 || c.Repo(cd) >= 0 {
 		return UnregisteredMark{}, false
 	}
 	cd = filepath.Clean(cd)
 	for _, m := range c.Unregistered {
-		if m.Server == c.Servers[0].Name && m.CommonDir == cd {
+		if m.Server == c.Servers[0].Name && m.CommonDir == cd && MarkBlocks(m, project) {
 			return m, true
 		}
 	}
 	return UnregisteredMark{}, false
+}
+
+// MarkBlocks 는 (서버, 저장소)가 맞는 표지 m 이 프로젝트 키 project 의 전송을 막는가다. 순수 함수다. 키가 같을 때만 막는다. 표지에 키가
+// 없거나(옛 꼴) 부르는 쪽이 키를 모르면(project 빈 글 - 관측처럼 프로젝트에 매이지 않는 전송) 막는다 - 모르는 것을 「다른 키」로 접어
+// 미등록 저장소의 것을 내보내지 않는다.
+func MarkBlocks(m UnregisteredMark, project string) bool {
+	mk, pk := strings.TrimSpace(m.Project), strings.TrimSpace(project)
+	return mk == "" || pk == "" || mk == pk
 }
 
 // UnregisteredRefusal 은 표지 m 으로 보내지 않는 사유다.
@@ -87,15 +97,19 @@ func UnregisteredRefusal(m UnregisteredMark) string {
 		clip(orDash(m.Project), 64) + " 를 미등록이라 답해 이 저장소에서는 아무것도 보내지 않는다"
 }
 
-// WithUnregistered 는 (server, commonDir) 표지를 넣은(같은 짝이면 바꾼) 설정이다. 순수 함수다(사본을 낸다).
+// WithUnregistered 는 (server, commonDir, project) 표지를 넣은(같은 셋이면 바꾼) 설정이다. 순수 함수다(사본을 낸다). 같은 (server,
+// commonDir) 의 옛 꼴 표지(키 없음)는 뺀다 - 그 서버가 방금 키를 대어 답했으니 키 없는 옛 답은 새 답으로 갈음한다.
 func WithUnregistered(cfg Config, m UnregisteredMark) Config {
 	m.CommonDir = filepath.Clean(strings.TrimSpace(m.CommonDir))
+	m.Project = strings.TrimSpace(m.Project)
 	m.At = m.At.UTC()
 	out := []UnregisteredMark{m}
 	for _, o := range cfg.Unregistered {
-		if o.Server != m.Server || o.CommonDir != m.CommonDir {
-			out = append(out, o)
+		samePair := o.Server == m.Server && o.CommonDir == m.CommonDir
+		if samePair && (o.Project == m.Project || strings.TrimSpace(o.Project) == "") {
+			continue
 		}
+		out = append(out, o)
 	}
 	cfg.Unregistered = out
 	return cfg

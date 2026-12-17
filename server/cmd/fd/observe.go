@@ -103,7 +103,7 @@ func loadObsPlan(get func(string) (string, bool), home, commonDir string, now ti
 		b := cfg.Repos[r]
 		p.In.Binding = &observe.Binding{Server: b.Server, Project: b.Project, Fingerprint: slices.Clone(b.Fingerprint)}
 	}
-	sel, _, _ := cfg.SelectServer(key)
+	sel, _, _ := cfg.SelectServer(key, "") // 관측은 프로젝트에 매이지 않는다 - 그 저장소의 표지는 키와 무관하게 막는다(MarkBlocks)
 	if sel < 0 {
 		return p
 	}

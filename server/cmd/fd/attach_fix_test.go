@@ -180,7 +180,7 @@ func TestAttachConfigWritableByOthersDropsRoots(t *testing.T) {
 	if err := os.Chmod(sp, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	ep := ResolveEndpointFor(envOf(r.h.env), r.h.home, "")
+	ep := ResolveEndpointFor(envOf(r.h.env), r.h.home, "", "")
 	if len(ep.AttachRoots) != 0 || !strings.Contains(ep.AttachWhy, "그룹 · 남이 쓸 수 있다") || ep.Token == "" {
 		t.Fatalf("남이 쓸 수 있는 설정: roots %v why %q 토큰 있음 %v", ep.AttachRoots, ep.AttachWhy, ep.Token != "")
 	}
@@ -190,7 +190,7 @@ func TestAttachConfigWritableByOthersDropsRoots(t *testing.T) {
 	if err := os.Chmod(sp, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if ep := ResolveEndpointFor(envOf(r.h.env), r.h.home, ""); len(ep.AttachRoots) != 1 {
+	if ep := ResolveEndpointFor(envOf(r.h.env), r.h.home, "", ""); len(ep.AttachRoots) != 1 {
 		t.Fatalf("되돌린 뒤 허가: %q", ep.AttachWhy)
 	}
 }

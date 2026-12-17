@@ -138,10 +138,10 @@ func TestStoredTokenIsSentOnlyToItsOrigin(t *testing.T) {
 func TestRepoBindingSelectsTheServer(t *testing.T) {
 	cfg := Config{Servers: []ServerEntry{{Name: "a", URL: "https://a.example"}, {Name: "b", URL: "https://b.example"}}}
 	cfg = BindRepo(cfg, RepoBinding{CommonDir: "/r/one/.git", Server: "b", Project: "one"})
-	if i, _, _ := cfg.SelectServer("/r/one/.git/"); i != 1 {
+	if i, _, _ := cfg.SelectServer("/r/one/.git/", ""); i != 1 {
 		t.Fatalf("묶인 저장소가 서버 b 로 안 간다: %d", i)
 	}
-	if i, _, _ := cfg.SelectServer("/r/two/.git"); i != 0 {
+	if i, _, _ := cfg.SelectServer("/r/two/.git", ""); i != 0 {
 		t.Fatalf("묶기 없는 저장소가 첫 서버로 안 간다: %d", i)
 	}
 	cfg.Repos[0].Attach = true

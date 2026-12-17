@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -264,18 +265,18 @@ func TestUnregisteredMarkIsNotWrittenForBoundReposOrFDURL(t *testing.T) {
 func TestSelectServerHonoursTheUnregisteredMark(t *testing.T) {
 	base := Config{Schema: ConfigSchema, Servers: []ServerEntry{{Name: "a", URL: "https://a.example.invalid"}, {Name: "b", URL: "https://b.example.invalid"}}}
 	marked := WithUnregistered(base, UnregisteredMark{Server: "a", CommonDir: "/r/x/.git", Project: "x", At: time.Now()})
-	if i, _, refuse := marked.SelectServer("/r/x/.git"); i != -1 || !strings.Contains(refuse, "fd project register") {
+	if i, _, refuse := marked.SelectServer("/r/x/.git", ""); i != -1 || !strings.Contains(refuse, "fd project register") {
 		t.Fatalf("표지가 있는 저장소로 보낸다: %d %q", i, refuse)
 	}
-	if i, _, refuse := marked.SelectServer("/r/y/.git"); i != 0 || refuse != "" {
+	if i, _, refuse := marked.SelectServer("/r/y/.git", ""); i != 0 || refuse != "" {
 		t.Fatalf("다른 저장소까지 막는다: %d %q", i, refuse)
 	}
 	other := WithUnregistered(base, UnregisteredMark{Server: "b", CommonDir: "/r/x/.git"})
-	if i, _, _ := other.SelectServer("/r/x/.git"); i != 0 {
+	if i, _, _ := other.SelectServer("/r/x/.git", ""); i != 0 {
 		t.Fatalf("기본 서버가 아닌 서버의 표지를 들었다: %d", i)
 	}
 	bound := BindRepo(marked, RepoBinding{CommonDir: "/r/x/.git", Server: "b", Project: "x"})
-	if i, _, _ := bound.SelectServer("/r/x/.git"); i != 1 || len(bound.Unregistered) != 0 {
+	if i, _, _ := bound.SelectServer("/r/x/.git", ""); i != 1 || len(bound.Unregistered) != 0 {
 		t.Fatalf("묶기가 표지를 안 이긴다: %d %+v", i, bound.Unregistered)
 	}
 	gone := marked
@@ -407,5 +408,135 @@ func TestSuggestListsOnlyExistingWorktrees(t *testing.T) {
 		if strings.HasPrefix(r, "POST") {
 			t.Fatalf("제안이 쓰기를 냈다: %v", rs.requests())
 		}
+	}
+}
+
+// TestRegisterNeverSendsTheOriginCredentials 는 등록 본문에 origin 원문(사용자 정보 · 토큰 · 포트)이 없고, 서버가 접는 지문은 원문과
+// 같다는 것이다(막음: 등록이 git 호스트 자격증명이 든 origin 원문을 등록 서버로 POST 했다). 서버가 거절할 꼴(질의)은 보내지도 않는다.
+func TestRegisterNeverSendsTheOriginCredentials(t *testing.T) {
+	rs := newRegServer(t)
+	env, repo, _, _ := registerRig(t, rs.URL)
+	const raw = "https://alice:leak-tok-9@git.example.com:8443/org/repo.git"
+	pgit(t, repo, "remote", "add", "origin", raw)
+	app := newApp(envOf(env), quietLogger(), repo, strings.NewReader(""))
+	var out strings.Builder
+	if code := app.runProject(context.Background(), []string{"register"}, &out); code != 0 {
+		t.Fatalf("등록이 실패했다(%d):\n%s", code, out.String())
+	}
+	body := string(rs.bodies["POST /api/v1/projects"])
+	for _, leak := range []string{"alice", "leak-tok-9", "8443", "https://"} {
+		if strings.Contains(body, leak) {
+			t.Fatalf("등록 본문에 origin 원문 조각 %q 가 실렸다: %s", leak, body)
+		}
+	}
+	var sent registerReq
+	if err := json.Unmarshal([]byte(body), &sent); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := judge.NormalizeRemote(raw)
+	if got, _ := judge.NormalizeRemote(sent.RemoteURL); want == "" || got != want {
+		t.Fatalf("서버가 접을 지문 %q - 원문의 지문 %q 와 같아야 한다(보낸 것 %q)", got, want, sent.RemoteURL)
+	}
+
+	// 질의에 토큰을 실은 origin 은 서버도 거절한다 - 원문을 보내 거절받지 않고 여기서 멈춘다.
+	pgit(t, repo, "remote", "set-url", "origin", "https://git.example.com/org/repo?private_token=leak-tok-9")
+	n := len(rs.requests())
+	out.Reset()
+	if code := app.runProject(context.Background(), []string{"register"}, &out); code == 0 {
+		t.Fatalf("질의가 든 origin 의 등록이 0 으로 끝났다:\n%s", out.String())
+	}
+	if got := rs.requests(); len(got) != n {
+		t.Fatalf("질의가 든 origin 으로 서버에 보냈다: %v", got[n:])
+	}
+	if strings.Contains(out.String(), "leak-tok-9") {
+		t.Fatalf("거절 글에 origin 원문이 실렸다:\n%s", out.String())
+	}
+}
+
+// TestSessionOpenCarriesTheRepoRoots 는 세션 열기 요청이 등록과 같은 읽기(readRepoRoots)로 잰 이 저장소의 뿌리 커밋을 roots 칸에
+// 싣는다는 것이다 - 서버가 키의 지문과 맞대 이름만 같은 다른 저장소의 세션을 거절한다. 잰 값은 roots/ 에 두고 다시 쓴다.
+func TestSessionOpenCarriesTheRepoRoots(t *testing.T) {
+	rs := newRegServer(t)
+	env, repo, _, _ := registerRig(t, rs.URL)
+	want, why := readRepoRoots(repo)
+	if why != "" || len(want) != 1 {
+		t.Fatalf("전제: 뿌리를 못 읽었다 %v %q", want, why)
+	}
+	app := newApp(envOf(env), quietLogger(), repo, strings.NewReader(""))
+	_, _, _ = app.OpenSession(context.Background(), "11111111-1111-4111-8111-111111111111", "")
+	var sent struct {
+		Roots []string `json:"roots"`
+	}
+	if err := json.Unmarshal(rs.bodies["POST /api/v1/sessions"], &sent); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent.Roots) != 1 || sent.Roots[0] != want[0] {
+		t.Fatalf("세션 열기의 roots %v - 등록이 재는 뿌리 %v 여야 한다", sent.Roots, want)
+	}
+	if ents, err := os.ReadDir(app.sd.sub("roots")); err != nil || len(ents) != 1 {
+		t.Fatalf("잰 뿌리를 roots/ 에 두지 않았다: %v %d", err, len(ents))
+	}
+	// 남긴 칸은 그 경로의 것만 쓴다 - 다른 경로 칸으로 바꿔 두면 다시 잰다.
+	file := filepath.Join(app.sd.sub("roots"), CacheKey(repo))
+	b, _ := json.Marshal(sessionRootsEntry{At: app.now(), Path: "/elsewhere", Roots: []string{strings.Repeat("a", 40)}})
+	if err := os.WriteFile(file, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.sessionRoots(repo); len(got) != 1 || got[0] != want[0] {
+		t.Fatalf("다른 경로의 칸을 썼다: %v", got)
+	}
+	// 저장소가 아니면 칸을 싣지 않는다(모름을 빈 지문으로 접지 않는다).
+	if got := app.sessionRoots(t.TempDir()); got != nil {
+		t.Fatalf("저장소가 아닌 자리의 뿌리 %v", got)
+	}
+}
+
+// TestUnregisteredMarkBlocksOnlyThatProjectKey 는 미등록 표지가 거절받은 프로젝트 키만 막는다는 것이다(막음: 표지가 서버 이름 ·
+// 공통 디렉토리만 봐서 같은 저장소의 이미 등록된 다른 FD_PROJECT 세션까지 막았다). 옛 꼴 표지(키 없음)는 그 저장소 전체를 막고, 등록이나
+// 같은 짝의 새 표지가 지운다.
+func TestUnregisteredMarkBlocksOnlyThatProjectKey(t *testing.T) {
+	rs := newRegServer(t)
+	rs.open = func() (int, string) {
+		return http.StatusConflict, `{"error":{"code":"project_unregistered","message":"미등록"}}`
+	}
+	env, repo, path, cd := registerRig(t, rs.URL)
+	env["FD_PROJECT"] = "unreg-key"
+	app := newApp(envOf(env), quietLogger(), repo, strings.NewReader(""))
+	_, _, _ = app.OpenSession(context.Background(), "11111111-1111-4111-8111-111111111111", "")
+	cfg := loadCfg(t, path)
+	if len(cfg.Unregistered) != 1 || cfg.Unregistered[0].Project != "unreg-key" {
+		t.Fatalf("거절받은 키를 표지에 안 적었다: %+v", cfg.Unregistered)
+	}
+	if app = newApp(envOf(env), quietLogger(), repo, strings.NewReader("")); app.cli.Endpoint.Refuse == "" || !app.cli.Endpoint.Unregistered {
+		t.Fatal("거절받은 키의 세션이 다시 나간다")
+	}
+	env["FD_PROJECT"] = "registered-key"
+	if app = newApp(envOf(env), quietLogger(), repo, strings.NewReader("")); app.cli.Endpoint.Refuse != "" || app.cli.Endpoint.Unregistered {
+		t.Fatalf("같은 저장소의 다른 키까지 막았다: %q", app.cli.Endpoint.Refuse)
+	}
+
+	// 판정 갈래: 키가 같을 때만 막고, 옛 꼴(키 없음) · 키를 모르는 부름(관측)은 막는다.
+	base := Config{Schema: ConfigSchema, Servers: []ServerEntry{{Name: "a", URL: "https://a.example.invalid"}}}
+	keyed := WithUnregistered(base, UnregisteredMark{Server: "a", CommonDir: cd, Project: "k1", At: time.Now()})
+	for _, c := range []struct {
+		cfg     Config
+		project string
+		blocked bool
+	}{
+		{keyed, "k1", true}, {keyed, "k2", false}, {keyed, "", true},
+		{WithUnregistered(base, UnregisteredMark{Server: "a", CommonDir: cd}), "k2", true},
+	} {
+		if i, _, _ := c.cfg.SelectServer(cd, c.project); (i == -1) != c.blocked {
+			t.Errorf("표지 %+v · 키 %q: 고른 자리 %d - 막음 %v 여야 한다", c.cfg.Unregistered, c.project, i, c.blocked)
+		}
+	}
+	// 같은 짝의 키 있는 새 표지가 옛 꼴을 갈음하고, 다른 키 표지는 따로 남는다.
+	old := WithUnregistered(base, UnregisteredMark{Server: "a", CommonDir: cd})
+	next := WithUnregistered(WithUnregistered(old, UnregisteredMark{Server: "a", CommonDir: cd, Project: "k1"}), UnregisteredMark{Server: "a", CommonDir: cd, Project: "k3"})
+	if len(next.Unregistered) != 2 {
+		t.Fatalf("표지 %+v - 옛 꼴은 지워지고 k1 · k3 둘이 남아야 한다", next.Unregistered)
+	}
+	if i, _, _ := next.SelectServer(cd, "k2"); i != 0 {
+		t.Fatal("옛 꼴을 갈음한 뒤에도 다른 키를 막는다")
 	}
 }

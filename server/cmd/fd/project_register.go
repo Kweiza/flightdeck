@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/gitreader"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -62,24 +63,31 @@ type registerReq struct {
 type RepoFacts struct {
 	Roots         []string // 뿌리 커밋(얕은 클론 · 빈 저장소면 빈다)
 	RootsWhy      string   // 뿌리를 못 읽은 까닭(비면 읽었다)
-	RemoteURL     string   // origin 원문 - 서버가 정규화하고 자격증명을 버린다
+	RemoteURL     string   // origin 을 자격증명 · 포트 · 질의 없이 다시 지은 주소(judge.RedactRemote) - 원문은 서버에 안 나간다
+	RemoteWhy     string   // origin 을 받을 수 있는 꼴로 못 지은 까닭(비면 지었거나 origin 이 없다)
 	DefaultBranch string   // origin/HEAD 가 가리키는 브랜치(모르면 빈 글 - 서버가 main 으로 둔다)
 }
 
-// readRepoFacts 는 저장소 root 의 등록 사실을 읽는다. 지문은 기기 관측과 같은 읽기(gitreader.RootCommits, 기기 정책)로 짓는다 - 두 자리가
-// 다른 지문을 내지 않게.
-func readRepoFacts(root string) RepoFacts {
-	var f RepoFacts
+// readRepoRoots 는 저장소 root 의 HEAD 뿌리 커밋이다. 지문은 기기 관측과 같은 읽기(gitreader.RootCommits, 기기 정책)로 짓는다 - 두 자리가
+// 다른 지문을 내지 않게. 등록(readRepoFacts)과 세션 열기(sessionRoots)가 이 한 함수로 잰다. 못 읽었으면 빈 목록과 까닭이다.
+func readRepoRoots(root string) (roots []string, why string) {
 	roots, err := gitreader.New(root, gitreader.WithDevicePolicy(), gitreader.WithTimeout(registerGitTimeout)).
 		RootCommits(context.Background(), "HEAD")
-	switch {
-	case err != nil:
-		f.Roots, f.RootsWhy = []string{}, gitreader.ReasonCode(err)
-	default:
-		f.Roots = roots
+	if err != nil {
+		return []string{}, gitreader.ReasonCode(err)
 	}
+	return roots, ""
+}
+
+// readRepoFacts 는 저장소 root 의 등록 사실을 읽는다.
+func readRepoFacts(root string) RepoFacts {
+	var f RepoFacts
+	f.Roots, f.RootsWhy = readRepoRoots(root)
 	if u, err := gitOut(root, "remote", "get-url", "origin"); err == nil {
-		f.RemoteURL = u
+		f.RemoteURL, err = judge.RedactRemote(u)
+		if err != nil {
+			f.RemoteWhy = err.Error()
+		}
 	}
 	if b, err := gitOut(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
 		f.DefaultBranch = strings.TrimPrefix(b, "origin/")
@@ -138,6 +146,11 @@ func (a *App) runProjectRegister(ctx context.Context, args []string, out io.Writ
 		project = ProjectIDFromPath(a.proj.Path)
 	}
 	facts := readRepoFacts(a.proj.Path)
+	if facts.RemoteWhy != "" {
+		// 서버도 같은 규칙(judge.NormalizeRemote)으로 거절할 주소다 - 원문을 보내 거절받지 않고 여기서 멈춘다.
+		fmt.Fprintf(out, "등록하지 않았다: origin %s\n", facts.RemoteWhy)
+		return 1
+	}
 	switch {
 	case facts.RootsWhy != "":
 		fmt.Fprintf(out, "★ 뿌리 커밋을 못 읽어(%s) 원격 주소로만 맞댄다\n", facts.RootsWhy)

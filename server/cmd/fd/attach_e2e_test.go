@@ -451,20 +451,20 @@ func TestAttachRootsBoundToDestination(t *testing.T) {
 	}
 	a, _ := AttachDest("https://a.example")
 	write("https://a.example", a)
-	if ep := ResolveEndpointFor(get, dir, ""); len(ep.AttachRoots) != 1 {
+	if ep := ResolveEndpointFor(get, dir, "", ""); len(ep.AttachRoots) != 1 {
 		t.Fatalf("허가한 그대로인데 뿌리가 없다: %q", ep.AttachWhy)
 	}
 	write("https://moved.example", a)
-	if ep := ResolveEndpointFor(get, dir, ""); len(ep.AttachRoots) != 0 || ep.AttachWhy == "" {
+	if ep := ResolveEndpointFor(get, dir, "", ""); len(ep.AttachRoots) != 0 || ep.AttachWhy == "" {
 		t.Fatal("주소를 바꿨는데 옛 허가가 따라갔다")
 	}
 	write("https://a.example", a)
 	tok := envOf(map[string]string{"FD_STATE_DIR": dir, "HOME": dir, "FD_TOKEN": "x"})
-	if ep := ResolveEndpointFor(tok, dir, ""); len(ep.AttachRoots) != 0 {
+	if ep := ResolveEndpointFor(tok, dir, "", ""); len(ep.AttachRoots) != 0 {
 		t.Fatal("FD_TOKEN 으로 덮었는데 허가가 쓰였다")
 	}
 	other := envOf(map[string]string{"FD_STATE_DIR": dir, "HOME": dir, "FD_URL": "https://b.example"})
-	if ep := ResolveEndpointFor(other, dir, ""); len(ep.AttachRoots) != 0 {
+	if ep := ResolveEndpointFor(other, dir, "", ""); len(ep.AttachRoots) != 0 {
 		t.Fatal("FD_URL 로 다른 서버를 가리켰는데 허가가 쓰였다")
 	}
 	_ = json.Valid

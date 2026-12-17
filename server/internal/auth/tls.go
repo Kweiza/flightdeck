@@ -580,18 +580,17 @@ func RequesterKey(a netip.Addr, ok bool) string {
 	return netip.PrefixFrom(a, 64).Masked().String()
 }
 
-// RequesterNet 은 요청자가 속한 망의 키다. 순수 함수다. IPv4 는 주소 하나(/32), IPv6 는 /48 이다 - 한 가정 · 한 사무실이 받는 IPv6 는
-// 보통 /56 · /48 이라 /64(RequesterKey)를 수백 개 가진다. 요청자마다 한도는 /64 로 재되, 바닥난 예산의 몫을 나누는 축(fairPool)은 이
-// 망으로 잰다 - /64 마다 몫을 주면 회선 하나가 몫 전체를 다 채워 서버 전체의 로그인을 막는다. IPv4 는 한 회선이 보통 주소 하나(NAT 뒤)라
-// 주소가 곧 회선이다 - /24 로 묶으면 같은 /24 의 이웃(같은 클라우드 · 통신사 대역)이 남의 몫을 쓰고 남의 몫을 바닥낸다. 못 읽은 주소는
-// RequesterKey 와 같은 "unknown" 한 키다.
+// RequesterNet 은 요청자가 속한 망의 키다. 순수 함수다. IPv4 는 /24, IPv6 는 /48 이다 - 한 회선 · 한 사업자가 싸게 늘리는 주소의 굵기다
+// (IPv4 주소 여럿은 같은 /24 에서 싸게 나온다, IPv6 회선은 보통 /56 · /48 을 받아 /64 를 수백 개 가진다). 바닥난 예산의 몫(fairPool)은 두
+// 단계다: 이 망마다의 상한 안에서 요청자(RequesterKey - IPv4 주소 · IPv6 /64)마다 몫이다. 망 상한만 두면 같은 망의 이웃이 소유자 몫을
+// 쓰고, 요청자 몫만 두면 싼 주소 여럿이 몫 전체를 채운다. 못 읽은 주소는 RequesterKey 와 같은 "unknown" 한 키다.
 func RequesterNet(a netip.Addr, ok bool) string {
 	if !ok || !a.IsValid() {
 		return "unknown"
 	}
 	a = a.Unmap()
 	if a.Is4() {
-		return a.String()
+		return netip.PrefixFrom(a, 24).Masked().String()
 	}
 	return netip.PrefixFrom(a, 48).Masked().String()
 }

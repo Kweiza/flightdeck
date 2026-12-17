@@ -347,6 +347,57 @@ func TestDevicePollBudgetIsFairWhenTheGlobalPoolIsEmpty(t *testing.T) {
 	}
 }
 
+// TestDevicePollShareIsTwoLevelNetThenRequester 는 바닥난 예산의 몫이 두 단계인지 본다: 망(IPv4 /24 · IPv6 /48) 하나는 싼 주소 · /64 를
+// 아무리 늘려도 망 상한(몫의 fairNetShares 배)만 지나 몫 전체를 못 채우고, 같은 망의 이웃이 제 몫을 다 써도 다른 요청자의 몫은 남는다
+// (막음: IPv4 주소마다 몫이면 싼 주소 여럿이 몫 전체를 썼고, /24 마다 몫이면 이웃이 소유자 몫을 썼다).
+func TestDevicePollShareIsTwoLevelNetThenRequester(t *testing.T) {
+	at := func(s string) requester {
+		a := netip.MustParseAddr(s)
+		return requester{key: auth.RequesterKey(a, true), net: auth.RequesterNet(a, true)}
+	}
+	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	b := newDevicePollBudget(func() time.Time { return now })
+	for i := 0; i < devicePollGlobalBurst; i++ {
+		if !b.allow(rq("flood-" + itoa(i))) {
+			t.Fatalf("전역 예산 안 %d 번째가 막혔다", i)
+		}
+	}
+	netCap := devicePollShareBurst * fairNetShares
+	if netCap >= devicePollShareTotalBurst || fairNetShares < 2 {
+		t.Fatalf("전제: 망 상한 %d 가 몫 전체 %d 보다 작고 몫 둘 이상이어야 한다", netCap, devicePollShareTotalBurst)
+	}
+	for _, c := range []struct{ name, prefix, suffix string }{{"IPv4 /24", "203.0.113.", ""}, {"IPv6 /48", "2001:db8:7:", "::1"}} {
+		passed := 0
+		for i := 0; i < 200; i++ {
+			for j := 0; j < devicePollShareBurst+1; j++ {
+				if b.allow(at(c.prefix + itoa(i+1) + c.suffix)) {
+					passed++
+				}
+			}
+		}
+		if passed != netCap {
+			t.Fatalf("%s 하나의 요청자 200 개가 지난 수 %d - 망 상한 %d 여야 한다(망 하나가 몫 전체를 채운다)", c.name, passed, netCap)
+		}
+	}
+	if !b.allow(at("198.51.100.9")) {
+		t.Fatal("두 망이 몫을 두드린 뒤 다른 망의 첫 폴링이 막혔다")
+	}
+	// 같은 망(192.0.2.0/24)의 이웃이 제 몫을 다 써도 소유자의 몫은 그대로다.
+	for i := 0; i < devicePollShareBurst; i++ {
+		if !b.allow(at("192.0.2.66")) {
+			t.Fatalf("이웃의 %d 번째가 막혔다", i)
+		}
+	}
+	if b.allow(at("192.0.2.66")) {
+		t.Fatal("몫을 다 쓴 이웃이 또 통했다 - 이웃이 망 상한을 다 쓴다")
+	}
+	for i := 0; i < devicePollShareBurst; i++ {
+		if !b.allow(at("192.0.2.7")) {
+			t.Fatalf("이웃이 몫을 다 쓴 뒤 같은 망 소유자의 %d 번째 폴링이 막혔다 - 이웃이 남의 몫을 쓴다", i)
+		}
+	}
+}
+
 func TestJudgeDevicePoll(t *testing.T) {
 	t0 := time.Now()
 	if !JudgeDevicePoll(time.Time{}, false, t0) || JudgeDevicePoll(t0, true, t0.Add(devicePollMinGap-time.Millisecond)) ||

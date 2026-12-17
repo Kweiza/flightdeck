@@ -277,12 +277,13 @@ type Client struct {
 // CLI·훅·MCP 가 각자 다른 규칙을 갖게 되고, 이 레포는 "같은 판정을 두 자리에 두면
 // 한쪽만 고칠 때 조용히 어긋난다"를 세 번 겪었다.
 func newClient(sd StateDir, get func(string) (string, bool), home string, log *slog.Logger) *Client {
-	return newClientFor(sd, get, home, "", log)
+	return newClientFor(sd, get, home, "", "", log)
 }
 
-// newClientFor 는 저장소(git 공통 디렉토리 commonDir - 비면 묶기 없음) 하나의 요청을 실을 클라이언트다. 서버 고르기는 ResolveEndpointFor 다.
-func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir string, log *slog.Logger) *Client {
-	return newClientAt(sd, get, home, ResolveEndpointFor(get, home, commonDir), log)
+// newClientFor 는 저장소(git 공통 디렉토리 commonDir - 비면 묶기 없음)의 프로젝트 키 project 요청을 실을 클라이언트다. 서버 고르기는
+// ResolveEndpointFor 다.
+func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir, project string, log *slog.Logger) *Client {
+	return newClientAt(sd, get, home, ResolveEndpointFor(get, home, commonDir, project), log)
 }
 
 // newClientAt 은 이미 정한 좌표 ep 로 클라이언트를 짓는다(저장소 묶기로 고른 것 - newClientFor, 서버 항목 이름으로 고른 것 -

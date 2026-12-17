@@ -239,18 +239,25 @@ func TestRequesterKeyGroupsIPv6By64(t *testing.T) {
 	}
 }
 
-// TestRequesterNetGroupsIPv6By48AndIPv4ByAddress 는 몫의 축(망)이 IPv6 /48 · IPv4 주소 하나로 묶인다는 것이다(막음: /64 마다 몫을 주어
-// 회선 하나가 가진 /64 수백 개로 몫 전체를 채웠다 · IPv4 /24 로 묶어 같은 /24 의 이웃이 소유자 몫을 썼다).
-func TestRequesterNetGroupsIPv6By48AndIPv4ByAddress(t *testing.T) {
+// TestRequesterNetGroupsIPv6By48AndIPv4By24 는 몫의 망 상한 축이 IPv6 /48 · IPv4 /24 로 묶이고, 요청자 키(IPv6 /64 · IPv4 주소)는 그
+// 안에서 갈린다는 것이다(막음: IPv4 주소마다 몫이면 싼 주소 여럿이 몫 전체를 채웠다 · /64 마다 몫이면 회선 하나가 /64 수백 개로 채웠다).
+func TestRequesterNetGroupsIPv6By48AndIPv4By24(t *testing.T) {
 	n := func(s string) string { return RequesterNet(netip.MustParseAddr(s), true) }
+	k := func(s string) string { return RequesterKey(netip.MustParseAddr(s), true) }
 	if n("2001:db8:1:2::1") != n("2001:db8:1:ff00::9") || n("2001:db8:1:2::1") != "2001:db8:1::/48" {
 		t.Fatalf("같은 /48 이 다른 망이다: %s %s", n("2001:db8:1:2::1"), n("2001:db8:1:ff00::9"))
 	}
 	if n("2001:db8:1::1") == n("2001:db8:2::1") {
 		t.Fatal("다른 /48 이 같은 망이다")
 	}
-	if n("192.0.2.7") != "192.0.2.7" || n("::ffff:192.0.2.7") != "192.0.2.7" || n("192.0.2.7") == n("192.0.2.8") {
-		t.Fatalf("IPv4 망 %s %s %s - 주소 하나가 망이어야 한다(같은 /24 이웃과 몫을 나누지 않는다)", n("192.0.2.7"), n("::ffff:192.0.2.7"), n("192.0.2.8"))
+	if n("192.0.2.7") != "192.0.2.0/24" || n("::ffff:192.0.2.7") != "192.0.2.0/24" || n("192.0.2.200") != n("192.0.2.7") {
+		t.Fatalf("IPv4 망 %s %s %s - 같은 /24 가 한 망이어야 한다", n("192.0.2.7"), n("::ffff:192.0.2.7"), n("192.0.2.200"))
+	}
+	if n("192.0.2.7") == n("192.0.3.7") {
+		t.Fatal("다른 /24 가 같은 망이다")
+	}
+	if k("192.0.2.7") == k("192.0.2.8") || k("2001:db8:1:2::1") == k("2001:db8:1:3::1") {
+		t.Fatal("같은 망 안의 요청자 키가 갈리지 않는다 - 이웃이 남의 몫을 쓴다")
 	}
 	if RequesterNet(netip.Addr{}, false) != "unknown" {
 		t.Fatal("못 읽은 주소의 망")

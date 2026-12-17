@@ -364,12 +364,12 @@ func (c *Config) Repo(commonDir string) int {
 
 // SelectServer 는 이 저장소(commonDir)의 요청이 갈 서버 항목 자리다. 순수 함수다. 묶기(repos[])가 있으면 그 서버, 없으면
 // servers[0] 이다 - 묶기가 비어도 첫 서버로 보낸다(서버의 자동 등록 깃발이 그 세션을 받는다). 단 그 서버가 이 저장소를 미등록이라 답한
-// 표지가 있으면(unregisteredMark) **보내지 않는다** - -1 과 안내(UnregisteredRefusal)를 낸다(「미등록이면 안 보냄」, 스펙 4.2.4). 서버가
+// 표지가 있으면(unregisteredMark - 프로젝트 키 project 까지 맞을 때, MarkBlocks) **보내지 않는다** - -1 과 안내(UnregisteredRefusal)를 낸다(「미등록이면 안 보냄」, 스펙 4.2.4). 서버가
 // 하나도 없으면 -1 이다.
 //
 // ★ 묶기가 없는 서버 이름을 가리키면(설정을 손으로 고쳤다) **첫 서버로 보내지 않는다** - -1 과 거절 사유(refuse)를 낸다. 사람이 이
 // 저장소를 다른 서버에 묶겠다고 적었는데 그 판단을 첫 서버에 보내면 묶기의 뜻을 말없이 뒤집는다.
-func (c *Config) SelectServer(commonDir string) (idx int, why, refuse string) {
+func (c *Config) SelectServer(commonDir, project string) (idx int, why, refuse string) {
 	if c.Unreadable != "" {
 		return -1, "", c.Unreadable
 	}
@@ -382,7 +382,7 @@ func (c *Config) SelectServer(commonDir string) (idx int, why, refuse string) {
 				" 를 가리킨다 - 다른 서버로 보내지 않는다. fd project register --server <이름> 으로 다시 묶거나 fd project unregister 로 푼다"
 		}
 	}
-	if m, ok := c.unregisteredMark(commonDir); ok {
+	if m, ok := c.unregisteredMark(commonDir, project); ok {
 		return -1, "", UnregisteredRefusal(m)
 	}
 	if len(c.Servers) == 0 {
@@ -1086,10 +1086,11 @@ func withConfigLock(path string, body func() error) error {
 
 // ResolveEndpoint 는 이번 실행이 쓸 주소·토큰을 정한다(저장소 묶기 없이 - 첫 서버). ResolveEndpointFor 를 보라.
 func ResolveEndpoint(get func(string) (string, bool), home string) Endpoint {
-	return ResolveEndpointFor(get, home, "")
+	return ResolveEndpointFor(get, home, "", "")
 }
 
-// ResolveEndpointFor 는 저장소(commonDir, git 공통 디렉토리 - 비면 묶기 없음)의 요청이 쓸 주소·토큰을 정한다.
+// ResolveEndpointFor 는 저장소(commonDir, git 공통 디렉토리 - 비면 묶기 없음)의 프로젝트 키 project(비면 모름 - 미등록 표지를 키 없이
+// 잰다, MarkBlocks) 요청이 쓸 주소·토큰을 정한다.
 //
 // 주소: **FD_URL > 이 저장소가 묶인 서버(없으면 첫 서버)의 주소 > 기본값.** 기본값은 이 머신의 서버 설정(FD_ADDR · FD_TLS)에서
 // 고른다(LocalServerURL) - 서버와 같은 환경을 받는 헬스체크가 서버가 실제로 듣는 체계 · 포트를 친다. 묶기가 깨졌으면(없는 서버를
@@ -1100,13 +1101,13 @@ func ResolveEndpoint(get func(string) (string, bool), home string) Endpoint {
 //
 // ★ 저장된 토큰은 origin 으로만 짝짓는다(설계 「다중 서버」). 셸에 남은 FD_URL 하나가 기기 토큰을 다른 호스트로 실어 보내지 않는다.
 // ★ 고른 항목의 토큰을 먼저 읽는다 - origin 으로 항목을 다시 찾으면 같은 origin 의 다른 항목(다른 계정)의 토큰이 실린다.
-func ResolveEndpointFor(get func(string) (string, bool), home, commonDir string) Endpoint {
+func ResolveEndpointFor(get func(string) (string, bool), home, commonDir, project string) Endpoint {
 	return resolveEndpoint(get, home, func(cfg *Config, ep *Endpoint) (int, string, string) {
-		sel, why, refuse := cfg.SelectServer(commonDir)
+		sel, why, refuse := cfg.SelectServer(commonDir, project)
 		if r := cfg.Repo(commonDir); r >= 0 && sel >= 0 {
 			ep.BoundProject = strings.TrimSpace(cfg.Repos[r].Project)
 		}
-		_, ep.Unregistered = cfg.unregisteredMark(commonDir)
+		_, ep.Unregistered = cfg.unregisteredMark(commonDir, project)
 		return sel, why, refuse
 	})
 }

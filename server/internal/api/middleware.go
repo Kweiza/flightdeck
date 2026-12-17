@@ -790,41 +790,49 @@ func (l *limiter) evictLocked(now time.Time) {
 	delete(l.buckets, victim)
 }
 
-// fairPool 은 키마다의 버킷(pool)을 먼저 온 순서로 쓰되, 그것이 바닥나면 요청자마다 작은 몫(share)을 남기는 한도다. 몫은 그 키의 몫
-// 전체 상한(shareTotal) 안에서만 나간다. 몫의 「요청자」는 부르는 쪽이 정하는 몫 축이다 - 자격증명 이전 표면은 요청자의 망
-// (requester.net)을 준다. 몫 전체를 채우는 데 드는 축 수(shareTotal / share)가 곧 남을 다 막는 값이라, 축은 공격자가 싸게 늘리지 못하는
-// 굵기여야 한다.
+// fairPool 은 키마다의 버킷(pool)을 먼저 온 순서로 쓰되, 그것이 바닥나면 요청자마다 작은 몫(share)을 남기는 한도다. 몫은 두 단계다:
+// 요청자(requester.key - IPv4 주소 · IPv6 /64)마다의 몫(share)이 그 요청자가 속한 망(requester.net - IPv4 /24 · IPv6 /48)마다의 상한
+// (net, 몫의 fairNetShares 배) 안에서만 나가고, 그 위에 키의 몫 전체 상한(shareTotal)이 있다.
+//   - 망 상한이 없으면 같은 망의 싼 주소 여럿이 각자 몫을 받아 몫 전체를 채운다(망 하나가 남을 다 막는다).
+//   - 요청자 몫이 없으면 같은 망의 이웃 하나가 망의 몫을 다 써 소유자 몫이 없다.
 //
 // ★ 선착순 버킷 하나면 요청을 쏟는 쪽 하나가 그 키를 쓰는 모든 사람을 막는다(남의 로그인 · 폴링을 429 로). 몫이 있으면 쏟는 쪽이
 // 버킷을 다 비워도 다른 요청자의 첫 몇 번은 통과하고, 쏟는 쪽은 제 몫만큼으로 준다. 버킷이 남은 동안 쓴 요청은 몫을 안 깎는다 - 평소
-// 쓰임이 위급할 때의 몫을 먹지 않게. 몫 전체 상한이 있어 요청자 키를 아주 많이 가진 쪽도 그 키의 통과 수를 pool + shareTotal 위로 못
+// 쓰임이 위급할 때의 몫을 먹지 않게. 몫 전체 상한이 있어 망을 아주 많이 가진 쪽도 그 키의 통과 수를 pool + shareTotal 위로 못
 // 올린다(그만큼 가진 쪽이면 몫 전체도 바닥난다 - 이 한도가 못 막는 자리다).
 //
 // 자격증명 이전 표면의 시도 한도(attemptGate 의 대상 겹 · 서버 전체 겹)와 기기 토큰 교환의 폴링 예산(devicePollBudget)이 이 한 꼴을 쓴다.
 type fairPool struct {
 	pool       *limiter // 키마다
 	share      *limiter // (요청자, 키)마다
+	net        *limiter // (망, 키)마다
 	shareTotal *limiter // 키마다
 }
+
+// fairNetShares 는 망 하나의 상한이 요청자 몫 몇 개인가다. 1 보다 커야 같은 망의 이웃 하나가 망 상한을 다 써도 다른 요청자 몫이 남고,
+// 작아야 한 망이 몫 전체(shareTotal)를 못 채운다 - 시도 한도의 대상 겹(몫 2 · 전체 10)에서 망 하나는 6 이다.
+const fairNetShares = 3
 
 // fairRate 는 fairPool 한 겹의 분당 속도와 버스트다.
 type fairRate struct{ perMinute, burst int }
 
-// newFairPool 은 fairPool 하나를 만든다. max 는 겹마다 쥘 버킷 수의 상한이다(limiter.max).
+// newFairPool 은 fairPool 하나를 만든다. max 는 겹마다 쥘 버킷 수의 상한이다(limiter.max). 망 상한은 몫의 fairNetShares 배다.
 func newFairPool(pool, share, shareTotal fairRate, max int, now func() time.Time) *fairPool {
 	return &fairPool{
 		pool:       newLimiter(pool.perMinute, pool.burst, now).withMax(max),
 		share:      newLimiter(share.perMinute, share.burst, now).withMax(max),
+		net:        newLimiter(share.perMinute*fairNetShares, share.burst*fairNetShares, now).withMax(max),
 		shareTotal: newLimiter(shareTotal.perMinute, shareTotal.burst, now).withMax(max),
 	}
 }
 
-// allow 는 몫 축 share 의 key 요청 1건을 통과시킬지 본다(fairPool 의 ★).
-func (f *fairPool) allow(share, key string) bool {
+// allow 는 요청자 rq 의 key 요청 1건을 통과시킬지 본다(fairPool 의 ★). 요청자 몫 → 망 상한 → 몫 전체 순이다 - 제 몫을 다 쓴 요청자는
+// 망 상한을 안 깎는다(이웃의 몫을 먹지 않는다).
+func (f *fairPool) allow(rq requester, key string) bool {
 	if f.pool.allow(key) {
 		return true
 	}
-	return f.share.allow(share+"\x00"+key) && f.shareTotal.allow(key)
+	return f.share.allow(rq.key+"\x00"+key) && f.net.allow(rq.net+"\x00"+key) && f.shareTotal.allow(key)
 }
 
 func hostOf(remoteAddr string) string {
