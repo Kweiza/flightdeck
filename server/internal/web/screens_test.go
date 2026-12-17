@@ -100,6 +100,7 @@ var allViews = []screen.View{
 	screen.Result{Title: "끝", Message: "됐다"},
 	screen.Admin{Base: "./", Key: "k"},
 	screen.RemoveProject{Project: "p", Action: "project-remove", Key: "k"},
+	screen.PurgeAttachment{SHA: "ab", Action: "attachment-purge", Key: "k"},
 	screen.Landing{Target: "./" + screen.LandingSlot + "/device"},
 }
 
@@ -519,22 +520,23 @@ func TestAdminFormsActionsAndKeys(t *testing.T) {
 		keys[f.key] = true
 	}
 	want := map[string]int{
-		"actions/admin/account-role":    2, // 자기 행 빼고
-		"actions/admin/account-disable": 2, // 자기 행 빼고
-		"actions/admin/reset-link":      3, // 자기 행도
-		"actions/admin/invite":          1,
-		"actions/admin/invite-revoke":   2, // live 만
-		"actions/admin/device-revoke":   2, // Live 만
-		"actions/project-view":          2,
-		"actions/admin/project-remove":  2,
+		"actions/admin/account-role":     2, // 자기 행 빼고
+		"actions/admin/account-disable":  2, // 자기 행 빼고
+		"actions/admin/reset-link":       3, // 자기 행도
+		"actions/admin/invite":           1,
+		"actions/admin/invite-revoke":    2, // live 만
+		"actions/admin/device-revoke":    2, // Live 만
+		"actions/project-view":           2,
+		"actions/admin/project-remove":   2,
+		"actions/admin/attachment-purge": 1,
 	}
 	for path, n := range want {
 		if count[path] != n {
 			t.Errorf("%s 폼이 %d개다, 기대 %d", path, count[path], n)
 		}
 	}
-	if len(forms) != 16 {
-		t.Errorf("폼이 %d개다, 기대 16", len(forms))
+	if len(forms) != 17 {
+		t.Errorf("폼이 %d개다, 기대 17", len(forms))
 	}
 	for _, f := range forms {
 		switch strings.TrimPrefix(f.path, "../") {
@@ -592,6 +594,11 @@ func TestAdminFormsActionsAndKeys(t *testing.T) {
 		case "actions/admin/project-remove":
 			if !strings.Contains(f.body, `name="id"`) || !strings.Contains(f.body, `name="reason" required`) {
 				t.Errorf("지우기 폼에 id · 필수 reason 이 없다:\n%s", f.body)
+			}
+		case "actions/admin/attachment-purge":
+			if !strings.Contains(f.body, `name="sha256" required`) || !strings.Contains(f.body, `name="reason" required`) ||
+				strings.Contains(f.body, `name="confirm"`) {
+				t.Errorf("첨부 지우기 폼은 필수 sha256 · reason 의 세기여야 한다:\n%s", f.body)
 			}
 		}
 	}
@@ -701,6 +708,43 @@ func TestRemoveProjectRefusalHasNoForm(t *testing.T) {
 		Blocking: map[string]int{evil: 1}, Reason: evil,
 		Action: evil, Key: evil, Back: evil}))
 	mustNotLeak(t, body(t, screen.RemoveProject{Project: evil, Refusal: evil, Back: evil}))
+}
+
+// ── 첨부 지우기 확인 ────────────────────────────────────────────────────────
+
+func TestPurgeAttachmentConfirm(t *testing.T) {
+	sha := strings.Repeat("ab", 32)
+	doc := body(t, screen.PurgeAttachment{SHA: sha, Reason: "실수", Rows: 2, Refs: 3, Items: 2, Judgments: 1, ProjectCount: 2,
+		Projects: []string{"", "alpha"}, Size: "5000 바이트", Mime: "image/png", Placed: true, Orphans: 1, Held: true,
+		Action: "attachment-purge", Key: "web:purge:1", Back: "../admin"})
+	f := formsOf(doc)
+	if len(f) != 1 {
+		t.Fatalf("확인 폼이 %d개다", len(f))
+	}
+	if a, _ := actionOf(f[0]); a != "attachment-purge?key=web%3apurge%3a1" && a != "attachment-purge?key=web:purge:1" {
+		t.Errorf("확인 폼 action 이 %q 다", a)
+	}
+	for _, want := range []string{`type="hidden" name="sha256" value="` + sha + `"`, `type="hidden" name="reason" value="실수"`,
+		`type="hidden" name="rows" value="2"`, `type="hidden" name="refs" value="3"`, `type="hidden" name="confirm" value="1"`} {
+		if !strings.Contains(f[0], want) {
+			t.Errorf("확인 폼에 %q 가 없다", want)
+		}
+	}
+	for _, want := range []string{`<td class="mono">attachment</td><td>2</td>`, `<td class="mono">attachment_ref</td><td>3</td>`,
+		"(프로젝트 없음)", "alpha", "image/png · 5000 바이트", `<a href="../admin">돌아간다</a>`} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("확인 화면에 %q 가 없다", want)
+		}
+	}
+	if strings.Contains(doc, `class="err"`) {
+		t.Error("첫 확인인데 바뀜 문장이 나왔다")
+	}
+	changed := body(t, screen.PurgeAttachment{SHA: sha, Reason: "실수", Changed: "셈이 바뀌었다", Action: "attachment-purge", Key: "k"})
+	if !strings.Contains(changed, `<p class="err">셈이 바뀌었다</p>`) || len(formsOf(changed)) != 1 {
+		t.Errorf("바뀐 셈 화면은 문장과 새 확인 폼을 보여야 한다:\n%s", changed)
+	}
+	mustNotLeak(t, body(t, screen.PurgeAttachment{SHA: evil, Reason: evil, Projects: []string{evil}, Mime: evil, Size: evil,
+		Changed: evil, Action: evil, Key: evil, Back: evil}))
 }
 
 // ── 공통 조각 ──────────────────────────────────────────────────────────────

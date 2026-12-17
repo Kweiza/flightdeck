@@ -79,8 +79,11 @@ const (
 	projectRemovePattern = "POST /api/v1/projects/{id}/remove"
 	// adminProjectRemovePattern 은 관리 화면의 프로젝트 지우기다(replayNeedsProjectAdmin - 화면 판정 AccountScreenWrite 도 따로 잰다).
 	adminProjectRemovePattern = "POST " + adminProjectRemovePath
-	accountPatchPattern       = "PATCH /api/v1/admin/accounts/{id}"
-	deviceRevokePattern       = "POST /api/v1/devices/{id}/revoke"
+	// adminAttachmentPurgePattern 은 관리 화면의 첨부 지우기다 - 되돌릴 수 없는 지우기라 프로젝트 지우기와 같은 판정(replayNeedsProjectAdmin)을
+	// 다시 잰다(service.Attachments.Purge 의 첫머리 · 쓰기 Tx 와 같은 auth.RequireProjectAdmin).
+	adminAttachmentPurgePattern = "POST " + adminAttachmentPurgePath
+	accountPatchPattern         = "PATCH /api/v1/admin/accounts/{id}"
+	deviceRevokePattern         = "POST /api/v1/devices/{id}/revoke"
 	// subprojectWritePattern 은 서브 프로젝트 쓰기 라우트다(replaySubprojectWrite).
 	subprojectWritePattern = "POST /api/v1/projects/{id}/subprojects"
 	// subprojectPinPattern 은 카드 고정 라우트다(replaySubprojectPin).
@@ -98,7 +101,7 @@ const (
 // web 의 라우트는 api mux 의 Fallback("/") 뒤라 패턴이 "/" 이므로 그 갈래만 경로로 가른다(web 의 mux 도 그 경로를 그대로 맞춘다).
 func ReplayRule(method, pattern, urlPath string) replayRule {
 	switch pattern {
-	case projectRemovePattern, adminProjectRemovePattern, uiProjectViewPattern:
+	case projectRemovePattern, adminProjectRemovePattern, adminAttachmentPurgePattern, uiProjectViewPattern:
 		return replayNeedsProjectAdmin
 	case accountPatchPattern:
 		return replayNeedsAdmin

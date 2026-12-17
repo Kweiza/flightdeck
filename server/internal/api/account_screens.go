@@ -138,6 +138,9 @@ const adminActionPrefix = "/actions/admin/"
 // adminProjectRemovePath 는 관리 화면의 프로젝트 지우기다(세기 → 확인 두 단계).
 const adminProjectRemovePath = "/actions/admin/project-remove"
 
+// adminAttachmentPurgePath 는 관리 화면의 첨부 지우기다(세기 → 확인 두 단계).
+const adminAttachmentPurgePath = "/actions/admin/attachment-purge"
+
 // render 는 계정 화면 하나를 그 상태 코드로 그린다. 렌더러가 없으면 JSON 오류로 접는다.
 func (s *server) render(w http.ResponseWriter, r *http.Request, status int, v screen.View) {
 	secretPageHeaders(w.Header())
@@ -533,6 +536,7 @@ var adminNotices = map[string]string{
 	"device-revoked":    "기기 토큰을 철회했다 - 그 기기의 열린 스트림을 끊었다",
 	"device-unchanged":  "이미 철회된 기기다",
 	"project-removed":   "프로젝트를 지웠다",
+	"attachment-purged": "첨부를 지웠다 - 원장 행 · 참조 · 바이트를 모두 지웠고 그 사실은 event 에 남았다",
 	"pin":               "프로젝트를 고정했다",
 	"unpin":             "프로젝트 고정을 풀었다",
 	"archive":           "프로젝트를 보관했다",
@@ -875,4 +879,45 @@ func (s *server) handleAdminProjectRemove(w http.ResponseWriter, r *http.Request
 		v.Refusal = why
 	}
 	s.render(w, r, http.StatusOK, v)
+}
+
+// handleAdminAttachmentPurge 는 관리자 첨부 지우기의 두 단계다: confirm 이 없으면 세어 확인 한 장을 보이고(새 멱등 키), 있으면 본 셈
+// (rows · refs)으로 지운다. 판정 · 세기 · 지우기는 service.Attachments.Purge 하나다(쓰기 Tx 안에서 주체와 셈을 다시 잰다).
+func (s *server) handleAdminAttachmentPurge(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.adminForm(w, r); !ok {
+		return
+	}
+	sha, reason := strings.TrimSpace(r.PostFormValue("sha256")), strings.TrimSpace(r.PostFormValue("reason"))
+	var seen *store.AttachmentPurgeCounts
+	if r.PostFormValue("confirm") == "1" {
+		rows, rerr := strconv.Atoi(r.PostFormValue("rows"))
+		refs, ferr := strconv.Atoi(r.PostFormValue("refs"))
+		if rerr != nil || ferr != nil || rows < 0 || refs < 0 {
+			s.renderResult(w, r, http.StatusBadRequest, "하지 못했다", "확인한 셈이 없다 - 관리 화면에서 다시 세어라", AdminPath, "관리")
+			return
+		}
+		seen = &store.AttachmentPurgeCounts{Rows: rows, Refs: refs}
+	}
+	res, err := s.attachments().Purge(r.Context(), sha, reason, seen)
+	if err != nil {
+		s.screenFail(w, r, err, AdminPath, "관리")
+		return
+	}
+	if res.Purged {
+		s.adminDone(w, r, "attachment-purged", sha[:12])
+		return
+	}
+	s.render(w, r, http.StatusOK, PurgeAttachmentView(res, reason, rel(r, adminAttachmentPurgePath), s.adminKey()+"-purge-"+sha[:12], rel(r, AdminPath)))
+}
+
+// PurgeAttachmentView 는 첨부 지우기 결과(세기)를 확인 화면 값으로 옮긴다. 순수 함수다.
+func PurgeAttachmentView(res service.AttachmentPurgeResult, reason, action, key, back string) screen.PurgeAttachment {
+	c := res.Counts
+	v := screen.PurgeAttachment{SHA: res.SHA, Reason: reason, Rows: c.Rows, Refs: c.Refs, Items: c.Items, Judgments: c.Judgments,
+		ProjectCount: c.ProjectCount, Projects: c.Projects, Mime: c.Mime, Placed: res.Bytes.Placed, Orphans: res.Bytes.Orphans,
+		Held: res.Bytes.Held, Changed: res.Refusal, Action: action, Key: key, Back: back}
+	if c.Mime != "" {
+		v.Size = sizeText(c.Size)
+	}
+	return v
 }

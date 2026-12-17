@@ -625,6 +625,7 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /actions/admin/reset-link", s.handleAdminResetLink)
 	mux.HandleFunc("POST /actions/admin/device-revoke", s.handleAdminDeviceRevoke)
 	mux.HandleFunc("POST /actions/admin/project-remove", s.handleAdminProjectRemove)
+	mux.HandleFunc("POST /actions/admin/attachment-purge", s.handleAdminAttachmentPurge)
 
 	// 못 맞춘 요청. Fallback 이 있으면 그쪽으로 넘기고, 없으면 JSON 404 다.
 	// 기본 404 는 평문이라 클라이언트가 오류 본문을 파싱하는 경로가 두 벌이 된다.

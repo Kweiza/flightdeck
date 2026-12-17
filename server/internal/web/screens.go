@@ -88,6 +88,8 @@ func (s *screenPageSet) of(v screen.View) (screenPage, bool) {
 		return s.admin, true
 	case screen.RemoveProject:
 		return s.removeProject, true
+	case screen.PurgeAttachment:
+		return s.purgeAttachment, true
 	case screen.Landing:
 		return s.landing, true
 	}
@@ -119,7 +121,7 @@ func FormatAt(t time.Time) string {
 
 // screenPageSet 은 계정 화면 꼴마다의 템플릿 한 벌이다(전송 정책 함수 값 하나에 묶인 것).
 type screenPageSet struct {
-	login, signup, reset, device, result, admin, removeProject, landing screenPage
+	login, signup, reset, device, result, admin, removeProject, purgeAttachment, landing screenPage
 }
 
 // newScreenPageSet 은 계정 화면의 틀(screen_base.gohtml - 머리 · 스타일 · 공통 조각, 색 토큰, 평문 알림 조각)을 짓고 화면마다 그것을
@@ -134,14 +136,15 @@ func newScreenPageSet(plaintext bool) *screenPageSet {
 		return screenPage{template.Must(template.Must(base.Clone()).ParseFS(files, file)), surface{name, object}}
 	}
 	return &screenPageSet{
-		login:         page("login.gohtml", "로그인 화면", "로그인 화면을"),
-		signup:        page("signup.gohtml", "가입 화면", "가입 화면을"),
-		reset:         page("reset.gohtml", "암호 정하기 화면", "암호 정하기 화면을"),
-		device:        page("device.gohtml", "기기 승인 화면", "기기 승인 화면을"),
-		result:        page("result.gohtml", "결과 화면", "결과 화면을"),
-		admin:         page("admin.gohtml", "관리 화면", "관리 화면을"),
-		removeProject: page("remove_project.gohtml", "프로젝트 지우기 확인 화면", "프로젝트 지우기 확인 화면을"),
-		landing:       page("landing.gohtml", "보드 주소 안내 화면", "보드 주소 안내 화면을"),
+		login:           page("login.gohtml", "로그인 화면", "로그인 화면을"),
+		signup:          page("signup.gohtml", "가입 화면", "가입 화면을"),
+		reset:           page("reset.gohtml", "암호 정하기 화면", "암호 정하기 화면을"),
+		device:          page("device.gohtml", "기기 승인 화면", "기기 승인 화면을"),
+		result:          page("result.gohtml", "결과 화면", "결과 화면을"),
+		admin:           page("admin.gohtml", "관리 화면", "관리 화면을"),
+		removeProject:   page("remove_project.gohtml", "프로젝트 지우기 확인 화면", "프로젝트 지우기 확인 화면을"),
+		landing:         page("landing.gohtml", "보드 주소 안내 화면", "보드 주소 안내 화면을"),
+		purgeAttachment: page("purge_attachment.gohtml", "첨부 지우기 확인 화면", "첨부 지우기 확인 화면을"),
 	}
 }
 

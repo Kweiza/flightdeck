@@ -1,0 +1,43 @@
+{{/* 관리자 첨부 지우기의 확인 단계(screen.PurgeAttachment). 틀은 screen_base.gohtml, 꼴은 프로젝트 지우기 확인(remove_project.gohtml)과 같다.
+
+     ★ 지울 원장 행(첨부 · 참조)과 바이트 자리(제자리 · 격리본 · held/)를 따로 보인다 - 행이 0 이고 바이트만 남은 재시도도 같은 단추로 지운다.
+     ★ 확인 폼은 본 셈(rows · refs)과 관리 화면에서 적은 사유를 그대로 싣는다(hidden). 지우기 Tx 가 셈을 다시 재고 다르면 아무것도 안 지우고
+       이 화면을 Changed 와 함께 새 셈으로 다시 보인다 - 본 적 없는 참조를 지우지 않는다. */}}
+{{define "title"}}flightdeck - 첨부 지우기{{end}}
+
+{{define "body"}}
+<main>
+  <h1>첨부 지우기</h1>
+  {{template "plaintextBand"}}
+  <p class="sub">첨부: <span class="mono">{{.SHA}}</span>{{with .Reason}} · 사유: {{.}}{{end}}</p>
+  {{with .Changed}}<p class="err">{{.}}</p>{{end}}
+  <h2>지우면 함께 지워질 원장 행</h2>
+  <table>
+    <tr><th>셈</th><th>수</th></tr>
+    <tr><td class="mono">attachment</td><td>{{.Rows}}</td></tr>
+    <tr><td class="mono">attachment_ref</td><td>{{.Refs}}</td></tr>
+    <tr><td>참조하는 카드</td><td>{{.Items}}</td></tr>
+    <tr><td>참조하는 판단</td><td>{{.Judgments}}</td></tr>
+    <tr><td>참조가 있는 프로젝트</td><td>{{.ProjectCount}}{{range .Projects}} · <span class="mono">{{if .}}{{.}}{{else}}(프로젝트 없음){{end}}</span>{{end}}</td></tr>
+    {{with .Mime}}<tr><td>형식 · 크기</td><td class="mono">{{.}} · {{$.Size}}</td></tr>{{end}}
+  </table>
+  <h2>지울 바이트</h2>
+  <table>
+    <tr><th>자리</th><th>있음</th></tr>
+    <tr><td>제자리(내려받기가 닿는다)</td><td>{{if .Placed}}있음{{else}}<span class="dim">없음</span>{{end}}</td></tr>
+    <tr><td>격리본(orphan/)</td><td>{{.Orphans}}</td></tr>
+    <tr><td>비밀 꼴 보관본(held/)</td><td>{{if .Held}}있음{{else}}<span class="dim">없음</span>{{end}}</td></tr>
+  </table>
+  <p class="hint">카드 · 판단 본문의 첨부 줄은 그대로 남는다(본문 · 개정 이력은 고치지 않는다) - 지운 뒤에는 그 줄이 열리지 않는다. 지웠다는 사실은 event 에 남는다.</p>
+  <p class="hint">지우면 되돌릴 수 없다. 위 수가 예상과 다르면 지우지 말고 돌아간다.</p>
+  <form method="post" action="{{.Action}}?key={{.Key}}" class="stack">
+    <input type="hidden" name="sha256" value="{{.SHA}}">
+    <input type="hidden" name="reason" value="{{.Reason}}">
+    <input type="hidden" name="rows" value="{{.Rows}}">
+    <input type="hidden" name="refs" value="{{.Refs}}">
+    <input type="hidden" name="confirm" value="1">
+    <button type="submit" class="danger">지운다</button>
+  </form>
+  {{with .Back}}<p><a href="{{.}}">돌아간다</a></p>{{end}}
+</main>
+{{end}}

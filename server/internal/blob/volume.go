@@ -497,7 +497,7 @@ func (v *Volume) DropOrphans(sha string) error {
 	if !ValidSHA(sha) {
 		return ErrBadSHA
 	}
-	matches, err := filepath.Glob(filepath.Join(v.root, "orphan", sha+"-*"))
+	matches, err := v.orphansOf(sha)
 	if err != nil {
 		return err
 	}

@@ -121,7 +121,12 @@ func (e *attEnv) files(t *testing.T, sub string) int {
 // cite 는 계정 a 로 본문에 sha 를 인용한 카드를 원장에 직접 쓴다(참조 채우기는 store 의 작성자 안이다).
 func (e *attEnv) cite(t *testing.T, id, sha string) {
 	t.Helper()
-	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindDevice, AccountID: e.accA, MachineID: "m-a"})
+	e.citeAs(t, auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindDevice, AccountID: e.accA, MachineID: "m-a"}), id, sha)
+}
+
+// citeAs 는 ctx 의 주체로 본문에 sha 를 인용한 카드를 원장에 직접 쓴다.
+func (e *attEnv) citeAs(t *testing.T, ctx context.Context, id, sha string) {
+	t.Helper()
 	if err := e.st.AddItem(ctx, model.Item{Project: testProject, ID: id, Title: id, Body: "그림: att:sha256:" + sha, Paths: []string{"x/"}}); err != nil {
 		t.Fatal(err)
 	}

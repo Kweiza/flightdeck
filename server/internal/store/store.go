@@ -1583,11 +1583,11 @@ var downTableLoss = map[string]downLoss{"board_view": boardViewLoss, "board_view
 	"notification": notificationLoss, "notification_target": notificationLoss, "notification_attempt": notificationLoss,
 	"attachment": attachmentLoss, "attachment_ref": attachmentLoss}
 
-// attachmentLoss 는 첨부 원장(증분 032)의 내림 문구다. 첨부 행 · 참조를 지우는 관리 길은 아직 없다(참조된 바이트는 사실상 영구 - 관리자 지우기는
-// 후속) - 행이 남은 원장의 되돌리기는 판올림 전 덤프다. 디스크의 바이트는 내림이 건드리지 않는다.
+// attachmentLoss 는 첨부 원장(증분 032)의 내림 문구다. 첨부 행 · 참조를 지우는 관리 길은 sha 하나씩이다(관리 화면의 「첨부 지우기」 -
+// store.PurgeAttachment) - 많으면 판올림 전 덤프가 되돌리기다. 디스크의 바이트는 내림이 건드리지 않는다.
 var attachmentLoss = downLoss{What: "첨부 · 첨부 참조 기록을",
-	Way: "첨부만 지우는 길은 없다. 되돌리려면 판올림 전 덤프로 `fd migrate --rollback`(덤프 자리 FD_BACKUP_DIR · --backup-dir, " +
-		"그 덤프 뒤의 쓰기를 잃는다) - 디스크의 첨부 바이트는 그대로 남는다"}
+	Way: "관리 화면(/admin)의 「첨부 지우기」로 sha 마다 지우거나(바이트도 함께 지운다), 판올림 전 덤프로 `fd migrate --rollback`" +
+		"(덤프 자리 FD_BACKUP_DIR · --backup-dir, 그 덤프 뒤의 쓰기를 잃는다 - 디스크의 첨부 바이트는 그대로 남는다)"}
 
 // downIndexGuards 는 인덱스를 지우기 전에 원장의 뜻을 재는 관문이다(더한 인덱스 이름 → 관문, 잠근 뒤 내림 Tx 에서 돈다). 인덱스만 더한
 // 증분은 기록을 잃지 않지만, 그 판이 새로 읽기 시작한 기록을 아래 판이 안 읽으면 뜻이 바뀐다 - 그런 증분은 뜻이 바뀌는 행이 없을 때만

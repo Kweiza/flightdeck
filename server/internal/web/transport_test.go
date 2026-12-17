@@ -54,6 +54,7 @@ var placeViews = []struct {
 	{"결과(한 번 보이는 링크)", screen.Result{Title: "초대를 만들었다", Link: "../invite/tok-1", Back: "../admin"}, []string{plainLink}},
 	{"관리", adminFixture(), []string{plainLink}},
 	{"프로젝트 지우기 확인", screen.RemoveProject{Project: "p", Action: "project-remove", Key: "k"}, nil},
+	{"첨부 지우기 확인", screen.PurgeAttachment{SHA: "ab", Action: "attachment-purge", Key: "k"}, nil},
 	{"보드 주소 안내", screen.Landing{Target: "./" + screen.LandingSlot + "/"}, nil},
 }
 

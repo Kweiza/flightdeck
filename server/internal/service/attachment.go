@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -74,6 +75,10 @@ const (
 	CodeSecretContent = "attachment_secret_content"
 	// CodeEncoding 은 identity 아닌 Content-Encoding 올리기다(415) - 본문은 원시 바이트다.
 	CodeEncoding = "attachment_encoding"
+	// CodePurgeReason 은 사유 없는 관리자 첨부 지우기다(400) - 되돌릴 수 없는 지우기라 사유가 감사 기록에 남는다.
+	CodePurgeReason = "attachment_purge_reason"
+	// CodePurgeBytesLeft 는 원장 행은 지웠는데 바이트를 다 못 지운 관리자 첨부 지우기다(500) - 같은 지우기를 다시 하면 남은 자리만 지운다.
+	CodePurgeBytesLeft = "attachment_purge_bytes_left"
 )
 
 // AttachmentError 는 첨부 표면의 확정 거절이다. api 가 상태 · 코드 그대로 옮긴다(RetryAfter 가 있으면 머리로).
@@ -1072,4 +1077,103 @@ func (k *keyedLock) TryLock(key string) (func(), bool) {
 		k.drop(key, e)
 		return nil, false
 	}
+}
+
+// AttachmentPurgeResult 는 관리자 첨부 지우기 한 번의 결과다. Purged 가 거짓이면 세기만 했다(확인 화면) - Refusal 이 있으면 확인한 셈이
+// 바뀌어 아무것도 안 지웠고 Counts 는 새 셈이다.
+type AttachmentPurgeResult struct {
+	SHA     string
+	Counts  store.AttachmentPurgeCounts
+	Bytes   blob.Presence
+	Purged  bool
+	Refusal string
+}
+
+// Purge 는 관리자 첨부 지우기다(설계 「첨부」의 「관리자 지우기」). seen 이 nil 이면 세기만 한다(확인 화면 - 아무것도 안 바꾼다). seen 이
+// 있으면 그 셈(사람이 본 행 · 참조 수)으로 지운다:
+//
+//  1. 판정은 프로젝트 지우기와 같은 한 판정이다(auth.RequireProjectAdmin - 되돌릴 수 없는 지우기는 관리자의 브라우저 로그인만, 기기 토큰은
+//     관리자 계정이어도 못 한다). 서비스 첫머리 · 쓰기 Tx 의 첫 일 · 멱등 재생이 같은 판정을 지난다.
+//  2. 볼륨을 쓰는 일로 들어가(enter - 드레인이면 503) sha 잠금을 잡는다 - 그 sha 의 올리기 · HEAD · 쓸기가 행 지우기부터 바이트 지우기까지
+//     못 끼어든다. 셈 · 바이트 자리도 그 잠금 아래에서 다시 잰다.
+//  3. 원장 행(참조 · 첨부)과 감사 기록이 한 Tx 다(store.PurgeAttachment). Tx 안 셈이 본 셈과 다르면 아무것도 안 지우고 새 셈으로 확인을
+//     다시 받는다.
+//  4. 커밋이 확정된 **뒤에만** 바이트를 세 자리(제자리 · 격리본 · held/)에서 지운다. 결과 불명이면 바이트를 둔다(503 - 다시 세면 행 0 ·
+//     바이트 있음으로 보이고, 그 지우기가 바이트를 마저 지운다).
+//
+// 본문의 att: 줄은 그대로 남는다(본문 · 개정 이력은 고치지 않는다) - 참조 · 첨부 행이 없으니 내려받기는 404 이고, 같은 바이트를 누군가 다시
+// 올리기 전에는 참조가 다시 서지 않는다.
+func (a *Attachments) Purge(ctx context.Context, sha, reason string, seen *store.AttachmentPurgeCounts) (AttachmentPurgeResult, error) {
+	if err := auth.RequireProjectAdmin(principalOf(ctx)); err != nil {
+		return AttachmentPurgeResult{}, err
+	}
+	switch {
+	case !blob.ValidSHA(sha):
+		return AttachmentPurgeResult{}, attErr(http.StatusBadRequest, CodeBadSHA, "sha256 은 64 자 소문자 hex 여야 한다")
+	case strings.TrimSpace(reason) == "":
+		return AttachmentPurgeResult{}, attErr(http.StatusBadRequest, CodePurgeReason, "되돌릴 수 없는 지우기다 - 왜 지우는지를 적어라. 감사 기록에 남는다")
+	}
+	if seen == nil {
+		vol, err := a.current() // 세기는 읽기다 - 드레인 중에도 돈다
+		if err != nil {
+			return AttachmentPurgeResult{}, err
+		}
+		return a.purgeCount(ctx, vol, sha)
+	}
+	vol, done, err := a.enter()
+	if err != nil {
+		return AttachmentPurgeResult{}, err
+	}
+	defer done()
+	unlock, err := a.lockSHA(ctx, sha)
+	if err != nil {
+		return AttachmentPurgeResult{}, err
+	}
+	defer unlock()
+	out, err := a.purgeCount(ctx, vol, sha)
+	if err != nil {
+		return AttachmentPurgeResult{}, err
+	}
+	// 잠금을 잡은 뒤의 일은 요청 문맥과 뗀다 - 커밋한 뒤 연결이 끊겨도 바이트 지우기까지 간다.
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attachSettleBudget)
+	defer cancel()
+	purged, uncertain, err := a.st.PurgeAttachment(sctx, store.AttachmentPurge{SHA: sha, Seen: *seen, Reason: strings.TrimSpace(reason),
+		Bytes: map[string]any{"placed": out.Bytes.Placed, "orphans": out.Bytes.Orphans, "held": out.Bytes.Held}},
+		store.Actor{Principal: principalOf(ctx), Permit: auth.RequireProjectAdmin})
+	var changed *store.AttachmentPurgeChangedError
+	switch {
+	case errors.As(err, &changed):
+		out.Counts, out.Refusal = changed.Counts, changed.Error()
+		return out, nil
+	case uncertain:
+		a.log.WarnContext(ctx, "첨부 지우기 커밋 결과를 모른다 - 바이트를 둔다", "sha", sha[:12])
+		return AttachmentPurgeResult{}, &AttachmentError{Status: http.StatusServiceUnavailable, Code: CodeResultUnknown, RetryAfter: 1,
+			Message: "지우기 결과를 확인하지 못했다 - 바이트는 그대로 두었다. 다시 세어 확인해라"}
+	case err != nil:
+		return AttachmentPurgeResult{}, err
+	}
+	out.Counts, out.Purged = purged, true
+	if err := vol.Purge(sha); err != nil {
+		a.log.ErrorContext(ctx, "첨부 행은 지웠는데 바이트를 다 못 지웠다 - 같은 지우기를 다시 해라", "sha", sha[:12], "error", err.Error())
+		return AttachmentPurgeResult{}, attErr(http.StatusInternalServerError, CodePurgeBytesLeft,
+			"원장 행은 지웠는데 첨부 바이트를 다 못 지웠다 - 같은 sha 로 다시 지우면 남은 바이트만 지운다(서버 로그에 까닭)")
+	}
+	a.log.InfoContext(ctx, "관리자가 첨부를 지웠다", "sha", sha[:12], "rows", purged.Rows, "refs", purged.Refs)
+	return out, nil
+}
+
+// purgeCount 는 지울 원장 행과 바이트 자리를 센다. 둘 다 없으면 404 다(없는 sha 에 확인 단추를 내지 않는다).
+func (a *Attachments) purgeCount(ctx context.Context, vol *blob.Volume, sha string) (AttachmentPurgeResult, error) {
+	c, err := a.st.AttachmentPurgeCounts(ctx, sha)
+	if err != nil {
+		return AttachmentPurgeResult{}, err
+	}
+	b, err := vol.Presence(sha)
+	if err != nil {
+		return AttachmentPurgeResult{}, fmt.Errorf("첨부 바이트 자리 읽기 실패: %w", err)
+	}
+	if c.Empty() && !b.Any() {
+		return AttachmentPurgeResult{}, attErr(http.StatusNotFound, CodeNotFound, "그런 첨부가 없다(원장 행도 바이트도 없다)")
+	}
+	return AttachmentPurgeResult{SHA: sha, Counts: c, Bytes: b}, nil
 }

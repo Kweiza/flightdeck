@@ -241,6 +241,28 @@ type RemoveProject struct {
 	Back    string
 }
 
+// PurgeAttachment 는 관리자 첨부 지우기의 확인 단계다(세기 → 확인 두 단계). 확인 폼은 본 셈(Rows · Refs)을 되싣는다 - 지우기 Tx 가 같은
+// 셈을 다시 재고 다르면 아무것도 안 지우고 이 화면을 Changed 와 함께 다시 보인다.
+type PurgeAttachment struct {
+	SHA    string
+	Reason string
+	// Rows 는 첨부 행(올린 계정마다 하나), Refs 는 참조 행, Items · Judgments 는 참조하는 서로 다른 카드 · 판단 수다.
+	Rows, Refs, Items, Judgments int
+	// ProjectCount 는 참조의 서로 다른 프로젝트 수, Projects 는 그 앞 몇 개의 이름이다(프로젝트 없는 판단 참조는 빈 글).
+	ProjectCount int
+	Projects     []string
+	Size, Mime   string
+	// Placed · Orphans · Held 는 바이트 자리다: 제자리(열람이 닿는다) · 격리본 수 · 비밀 꼴이라 뺀 보관본(held/).
+	Placed  bool
+	Orphans int
+	Held    bool
+	// Changed 는 확인한 셈이 그사이 바뀌어 지우지 않았다는 문장이다(빈 글이면 첫 확인).
+	Changed string
+	Action  string
+	Key     string
+	Back    string
+}
+
 // Landing 은 화면 탑재 밖에서 자격증명 없이 온 화면 요청에 내는 한 장이다 - 로그인 폼 대신이다.
 //
 // ★ 탑재 이름(보드 주소의 짐작할 수 없는 마디)을 싣지 않는다. 같은 호스트의 다른 서버도 이 응답을 받을 수 있다 - 이름을 알려 주면 그
@@ -256,11 +278,12 @@ type Landing struct {
 // LandingSlot 은 Landing.Target 에서 탑재 이름이 들어갈 자리다. 탑재 이름의 꼴(`fd-<포트>-<꼬리>`)이 아니라 엉뚱한 이름으로 새지 않는다.
 const LandingSlot = "__fd_mount__"
 
-func (Landing) screenView()       {}
-func (Login) screenView()         {}
-func (Signup) screenView()        {}
-func (Reset) screenView()         {}
-func (Device) screenView()        {}
-func (Result) screenView()        {}
-func (Admin) screenView()         {}
-func (RemoveProject) screenView() {}
+func (Landing) screenView()         {}
+func (Login) screenView()           {}
+func (Signup) screenView()          {}
+func (Reset) screenView()           {}
+func (Device) screenView()          {}
+func (Result) screenView()          {}
+func (Admin) screenView()           {}
+func (RemoveProject) screenView()   {}
+func (PurgeAttachment) screenView() {}

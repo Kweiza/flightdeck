@@ -541,3 +541,117 @@ func (s *Store) BodyWriters(ctx context.Context, project string, itemIDs []strin
 	}
 	return out, nil
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 관리자 첨부 지우기 - 참조된 첨부(실수로 올린 비밀 · held/ 로 뺀 보관본 포함)를 행 · 참조 · 바이트까지 한 판정으로 지운다
+// ─────────────────────────────────────────────────────────────────────────────
+
+// EventAttachmentPurged 는 관리자 첨부 지우기의 감사 기록이다(지우기 Tx 안에서 넣는다 - 커밋될 때만 있고 빠지지 않는다).
+const EventAttachmentPurged = "attachment.purged"
+
+// attachmentPurgeProjectsMax 는 감사 기록 · 확인 화면에 싣는 참조 프로젝트 이름의 최대 수다(나머지는 수로만 - ProjectCount).
+const attachmentPurgeProjectsMax = 32
+
+// AttachmentPurgeCounts 는 sha 하나를 지우면 함께 사라질 원장 행의 셈이다. 확인 화면이 보이고, 확인 요청이 되싣고(Rows · Refs), 지우기
+// Tx 가 같은 함수로 다시 센다.
+type AttachmentPurgeCounts struct {
+	Rows         int      // attachment 행 - 그 바이트를 올린 계정마다 하나
+	Refs         int      // attachment_ref 행
+	Items        int      // 그 sha 를 참조하는 서로 다른 카드
+	Judgments    int      // 그 sha 를 참조하는 서로 다른 판단
+	ProjectCount int      // 참조의 서로 다른 프로젝트 수(프로젝트 없는 판단 참조는 빈 글 하나로 센다)
+	Projects     []string // 그 앞 attachmentPurgeProjectsMax 개(이름 차례)
+	Size         int64    // 첫 행의 크기(행이 없으면 0)
+	Mime         string
+}
+
+// SameRows 는 사람이 본 셈과 지금 셈이 지울 행에서 같은가다(행 · 참조 수). 다르면 그사이 올리기 · 참조 채우기가 끼었다 - 본 적 없는 행을
+// 지우지 않는다.
+func (c AttachmentPurgeCounts) SameRows(o AttachmentPurgeCounts) bool {
+	return c.Rows == o.Rows && c.Refs == o.Refs
+}
+
+// Empty 는 지울 원장 행이 없는가다.
+func (c AttachmentPurgeCounts) Empty() bool { return c.Rows == 0 && c.Refs == 0 }
+
+// AttachmentPurgeChangedError 는 확인한 셈과 지우기 Tx 안의 셈이 다르다는 것이다 - 아무것도 안 지웠다. Counts 는 Tx 안의 새 셈이다.
+type AttachmentPurgeChangedError struct{ Counts AttachmentPurgeCounts }
+
+func (e *AttachmentPurgeChangedError) Error() string {
+	return "확인한 뒤 그 첨부의 행 · 참조 수가 바뀌었다 - 다시 세어 확인해라"
+}
+
+// attachmentPurgeCounts 는 지울 행을 센다. 모두 sha 색인이다(참조 색인 (sha256) 포함). 읽기 · 지우기 Tx 가 같은 함수를 쓴다.
+func attachmentPurgeCounts(ctx context.Context, q Reader, sha string) (AttachmentPurgeCounts, error) {
+	var c AttachmentPurgeCounts
+	var projects string
+	err := q.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM attachment WHERE sha256 = ?),
+		(SELECT count(*) FROM attachment_ref WHERE sha256 = ?),
+		(SELECT count(DISTINCT project || chr(31) || item_id) FROM attachment_ref WHERE sha256 = ? AND item_id IS NOT NULL),
+		(SELECT count(DISTINCT judgment_id) FROM attachment_ref WHERE sha256 = ? AND judgment_id IS NOT NULL),
+		(SELECT count(DISTINCT COALESCE(project, '')) FROM attachment_ref WHERE sha256 = ?),
+		COALESCE((SELECT string_agg(p, chr(31) ORDER BY p) FROM (SELECT DISTINCT COALESCE(project, '') AS p FROM attachment_ref
+			WHERE sha256 = ? ORDER BY 1 LIMIT ?) x), chr(30))`,
+		sha, sha, sha, sha, sha, sha, attachmentPurgeProjectsMax).
+		Scan(&c.Rows, &c.Refs, &c.Items, &c.Judgments, &c.ProjectCount, &projects)
+	if err != nil {
+		return c, fmt.Errorf("첨부 지우기 셈 실패: %w", err)
+	}
+	if projects != "\x1e" {
+		c.Projects = strings.Split(projects, "\x1f")
+	}
+	if c.Size, c.Mime, _, err = firstAttachment(ctx, q, sha); err != nil {
+		return c, err
+	}
+	return c, nil
+}
+
+// AttachmentPurgeCounts 는 지우기 확인 화면의 셈이다(읽기 - 아무것도 안 쓴다).
+func (s *Store) AttachmentPurgeCounts(ctx context.Context, sha string) (AttachmentPurgeCounts, error) {
+	return attachmentPurgeCounts(ctx, s.db, sha)
+}
+
+// AttachmentPurge 는 지우기 Tx 의 재료다. Seen 은 사람이 확인 화면에서 본 셈(행 · 참조 수만 맞댄다), Reason 은 적은 사유, Bytes 는 부른 쪽이
+// sha 잠금 아래 잰 바이트 자리(감사 기록에 싣는다 - 원장은 볼륨을 모른다).
+type AttachmentPurge struct {
+	SHA    string
+	Seen   AttachmentPurgeCounts
+	Reason string
+	Bytes  map[string]any
+}
+
+// PurgeAttachment 는 sha 의 참조 행과 첨부 행을 한 Tx 에서 지우고 감사 기록을 같은 Tx 에 넣는다. Tx 의 첫 일로 주체를 지금 사실로 다시 잰다
+// (by.Permit - 관리자의 브라우저 로그인). 같은 Tx 에서 다시 센 수가 본 셈과 다르면 *AttachmentPurgeChangedError 로 아무것도 안 지운다.
+// 지울 행이 0 이어도(바이트만 남은 재시도) 감사 기록은 남긴다. 지운 셈과 커밋 결과 불명 여부를 낸다 - 부른 쪽은 오류가 없을 때만 바이트를
+// 지운다(결과 불명은 늘 오류와 함께 온다).
+//
+// ★ 참조 INSERT(fillAttachmentRefs)도 전역 쓰기 잠금 안에서 첨부 행을 다시 읽으므로, 이 Tx 뒤에 같은 sha 의 참조가 다시 서는 길은 그 바이트를
+// 누군가 다시 올리는 것뿐이다(UseRef 는 첨부 행을 요구한다).
+func (s *Store) PurgeAttachment(ctx context.Context, req AttachmentPurge, by Actor) (purged AttachmentPurgeCounts, uncertain bool, err error) {
+	done, err := s.txRun(ctx, func(t *Tx) error {
+		now, err := t.RequireActor(by, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		c, err := attachmentPurgeCounts(t.ctx, t.tx, req.SHA)
+		if err != nil {
+			return err
+		}
+		if !c.SameRows(req.Seen) {
+			return &AttachmentPurgeChangedError{Counts: c}
+		}
+		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM attachment_ref WHERE sha256 = ?`, req.SHA); err != nil {
+			return fmt.Errorf("첨부 참조 지우기 실패: %w", err)
+		}
+		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM attachment WHERE sha256 = ?`, req.SHA); err != nil {
+			return fmt.Errorf("첨부 행 지우기 실패: %w", err)
+		}
+		purged = c
+		return t.insertCommittedEvent(EventAttachmentPurged, ActorPayload(now, "", map[string]any{
+			"sha256": req.SHA, "reason": clip(req.Reason, 400), "rows": c.Rows, "refs": c.Refs, "items": c.Items,
+			"judgments": c.Judgments, "project_count": c.ProjectCount, "projects": c.Projects, "size": c.Size, "bytes": req.Bytes,
+		}))
+	})
+	return purged, done.uncertain, err
+}

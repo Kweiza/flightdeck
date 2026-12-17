@@ -160,6 +160,16 @@
   {{else}}<p class="empty">프로젝트가 없다.</p>{{end}}
   </section>
 
+  <section id="attachments">
+  <h2>첨부 지우기</h2>
+  <p class="hint">카드 · 판단이 참조하는 첨부(실수로 올린 비밀 · 비밀 꼴이라 held/ 로 뺀 것 포함)를 원장 행 · 참조 · 바이트까지 지운다. 두 단계다 - sha256 과 사유를 적고 누르면 함께 지워질 수를 먼저 보이고, 거기서 한 번 더 확인한다.</p>
+  <form class="inline" method="post" action="{{$.Base}}actions/admin/attachment-purge?key={{$.Key}}-attachment-purge">
+    <input type="text" name="sha256" required pattern="[0-9a-f]{64}" placeholder="sha256(64자 소문자 hex)" aria-label="지울 첨부의 sha256" class="mono">
+    <input type="text" name="reason" required placeholder="사유" aria-label="지우는 사유">
+    <button type="submit" class="danger">세기</button>
+  </form>
+  </section>
+
   <section id="settings">
   <h2>서버 설정</h2>
   <p class="hint">읽기 전용이다 - 이 화면은 설정을 바꾸지 않는다.</p>

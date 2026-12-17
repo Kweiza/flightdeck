@@ -1927,10 +1927,26 @@ The server refuses an upload whose body starts with a private key or secret valu
 check existed are scanned once when the attachment place opens: only the head of each file is read, and files that match the same
 check are moved to `held/` in the attachment place. A held attachment answers 404 to download and HEAD, and uploading the same file
 again is refused with `attachment_secret_content`. Nothing is deleted - the key already reached the server, so rotate it, then check
-the files in `held/` and delete them by hand. The ledger row of a held attachment stays and still counts toward the used quota - freeing
-it needs its references gone (the sweep deletes unreferenced rows after 7 days). For now, removing the line from a body keeps the old
-reference (the revision history still shows the old body), so there is no way to drop references - only attachments that were never
-cited are freed after 7 days.
+the files in `held/` and delete them with "Purge attachment" on the admin screen (below). Until then the ledger row of a held attachment
+stays and still counts toward the used quota - removing the line from a body keeps the old reference (the revision history still shows
+the old body), so the sweep does not free it; "Purge attachment" frees the quota together with the rows and references.
+
+### Purge attachment (admin)
+
+The sweep never deletes an attachment that a card or judgment references. A secret uploaded by mistake, or a `held/` copy above, is
+deleted with "첨부 지우기" (Purge attachment) on the admin screen (`/admin`) - only from an admin's browser login (device tokens and `fd`
+commands cannot, even for an admin account).
+
+1. Enter the sha256 (64 lowercase hex characters - the `att:sha256:<hex>` line in the body) and a reason, then press "세기" (Count).
+   Nothing changes - it shows the ledger rows that go with it (attachment · references · referencing cards · judgments · projects) and
+   where the bytes are (placed · quarantined · `held/`).
+2. Press "지운다" (Purge) to delete the reference and attachment rows and the bytes in all three places. This cannot be undone. The
+   reason, counts and who purged are kept in the event `attachment.purged`. If the attachment was referenced or uploaded again after
+   counting, nothing is deleted and you are asked again with the new counts.
+
+The attachment line in bodies stays (bodies and revision history are not edited) - a purged attachment answers 404 to download. If the
+rows were deleted but some bytes were not, the result is `attachment_purge_bytes_left`; purging the same sha again deletes only the bytes
+left. If the save result is unknown (`attachment_result_unknown`) the bytes are kept - count again and purge.
 
 - **Server log.** WARN "… removed from viewing" carries the number held (`held` - the count so far even if the scan stops midway) and
   the number scanned (`scanned`). When a file cannot be read or moved, a WARN carries its first 12 sha characters and the kind (`kind` -
