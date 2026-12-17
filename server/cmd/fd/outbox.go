@@ -310,6 +310,9 @@ func IdempotencyStable(cmd string) (bool, string) {
 		//   응답을 그대로 재생하고, 지금은 지울 수 있는 프로젝트가 영원히 거절된 것처럼 보인다.
 		return false, "응답이 지금 상태다(그 순간의 항목·판단·교차 판단 수) — 고정하면 " +
 			"뒷사람이 항목을 치우고 같은 본문으로 다시 불러도 옛 거절이 재생된다"
+	case CmdProjectRegister:
+		return false, "응답이 지금 상태다(그 순간의 지문 대조 - 새로 만듦 · 맞댄 갈래) - 고정하면 그사이 지문이 바뀐 뒤 같은 본문으로 " +
+			"다시 불러도 옛 판정이 재생된다"
 	case CmdMove:
 		// ★ 이 가지도 기본값(false)과 동작은 같지만 사유를 명시한다 — CmdProjectRemove 와
 		//   같은 이유(최종 리뷰 Important-3의 규율을 그대로 잇는다). 고정하면 위험한

@@ -149,6 +149,14 @@ type RepoFingerprint struct {
 // Empty 는 지문이 하나도 없는가다 - 세션 열기의 자동 등록으로 생긴 옛 프로젝트가 그렇다.
 func (f RepoFingerprint) Empty() bool { return len(f.Roots) == 0 && len(f.Remotes) == 0 }
 
+// SeenWorktree 는 한 기기의 세션이 열렸던 워크트리 하나다(`fd project register --suggest` - GET /api/v1/worktrees/seen). Worktree 는
+// 그 기기 안에서만 뜻이 있는 절대경로이고, Project 는 그 워크트리의 가장 최근 세션의 프로젝트 키다.
+type SeenWorktree struct {
+	Worktree   string    `json:"worktree"`
+	Project    string    `json:"project"`
+	LastOpened time.Time `json:"last_opened"`
+}
+
 // WorkspaceMember 는 루트 프로젝트가 선언한 멤버 레포 하나다(증분 014).
 //
 // ★ 이 타입이 model 에 사는 이유는 **세 계층이 같은 값을 나르기 때문**이다:

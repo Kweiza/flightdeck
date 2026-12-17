@@ -157,3 +157,49 @@ func TestAutoRegisterOff(t *testing.T) {
 		t.Fatalf("등록 뒤 소유자 기기의 열기가 경로를 %q 로 남겼다(%v) - %q 여야 한다", path, err, e.repo)
 	}
 }
+
+// TestWorktreesSeenReadsOnlyThisDevice 는 등록 제안의 읽기(GET /api/v1/worktrees/seen)가 기기 토큰의 자기 기기 세션만 내고, 클라이언트가
+// 댄 옛 machine id 는 주인 길(소유자 기기 · 공용 토큰)일 때만 더한다는 것이다 - 소유자 밖 기기가 남의 옛 id 로 그 워크트리를 못 읽는다.
+func TestWorktreesSeenReadsOnlyThisDevice(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	owner := bearer(e.device("m-owner", e.bootstrapOn("admin").AccountID))
+	e.member("kim")
+	kim := bearer(e.device("m-kim", "kim"))
+	wt := func(name string) string { return e.repo + "/" + name }
+	open := func(machine, worktree, cc string, who reqOpt) {
+		t.Helper()
+		body := map[string]any{"project": testProject, "project_path": e.repo, "machine_id": machine, "worktree": worktree, "cc_session_id": cc}
+		if w := e.write(http.MethodPost, "/api/v1/sessions", body, who); w.Code >= 300 {
+			t.Fatalf("세션 열기가 %d %s 다", w.Code, w.Body.String())
+		}
+	}
+	open("legacy-1", wt("legacy"), "cc-l", bearer(sharedToken))
+	open("ignored", wt("owner"), "cc-o", owner)
+	open("ignored", wt("kim"), "cc-k", kim)
+
+	seen := func(who reqOpt, machine string) (int, []string) {
+		t.Helper()
+		w := e.do(http.MethodGet, "/api/v1/worktrees/seen?machine="+machine, nil, who)
+		if w.Code != http.StatusOK {
+			return w.Code, nil
+		}
+		var out []string
+		for _, v := range asList(decodeBody(t, w)["worktrees"]) {
+			out = append(out, v.(map[string]any)["worktree"].(string))
+		}
+		slices.Sort(out)
+		return w.Code, out
+	}
+	if _, got := seen(kim, "legacy-1"); !slices.Equal(got, []string{wt("kim")}) {
+		t.Fatalf("소유자 밖 기기가 %v 를 읽었다 - 자기 기기 것만이어야 한다", got)
+	}
+	if _, got := seen(owner, "legacy-1"); !slices.Equal(got, []string{wt("legacy"), wt("owner")}) {
+		t.Fatalf("소유자 기기가 %v 를 읽었다 - 자기 기기와 옛 id 의 것이어야 한다", got)
+	}
+	if _, got := seen(bearer(sharedToken), "legacy-1"); !slices.Equal(got, []string{wt("legacy")}) {
+		t.Fatalf("공용 토큰이 %v 를 읽었다 - 옛 id 의 것이어야 한다", got)
+	}
+	if code, _ := seen(bearer(sharedToken), ""); code != http.StatusForbidden {
+		t.Fatalf("읽을 기기 없는 읽기가 %d 다 - 403 이어야 한다", code)
+	}
+}

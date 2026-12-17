@@ -80,6 +80,9 @@ type Config struct {
 	// Plaintext 는 이 기기의 평문 동의다(plaintext-consent.json - PlaintextConsentPath). 서버 항목 하나 · 그 항목의 주소 하나에 묶인다
 	// (PlaintextConsentAt). 쓰기(encodeConfig)는 살아 있는 동의만 남긴다(livePlaintextConsents).
 	Plaintext []PlaintextConsent
+	// Unregistered 는 서버가 미등록이라 답한 저장소의 표지다(unregistered.json - config_unregistered.go). 표지가 있고 묶기가 없는 저장소는
+	// 아무 서버에도 보내지 않는다(SelectServer). 쓰기(encodeConfig)는 살아 있는 표지만 남긴다(liveUnregistered).
+	Unregistered []UnregisteredMark
 	// Unreadable 는 이 설정으로는 어느 서버에도 보내지 않는 사유다(비면 보낸다 - 파일에 안 쓴다). 저장소 묶기(servers.json)가 있는데 못
 	// 읽었으면 채운다(readConfig) - 묶기를 모르는 채 config.json 의 첫 서버로 보내면 다른 서버에 묶인 저장소의 판단이 그리로 간다.
 	Unreadable string
@@ -360,7 +363,8 @@ func (c *Config) Repo(commonDir string) int {
 }
 
 // SelectServer 는 이 저장소(commonDir)의 요청이 갈 서버 항목 자리다. 순수 함수다. 묶기(repos[])가 있으면 그 서버, 없으면
-// servers[0] 이다 - 프로젝트 등록 단계가 오기 전에는 묶기가 비어도 첫 서버로 보낸다(그 단계가 「미등록이면 안 보냄」을 켠다). 서버가
+// servers[0] 이다 - 묶기가 비어도 첫 서버로 보낸다(서버의 자동 등록 깃발이 그 세션을 받는다). 단 그 서버가 이 저장소를 미등록이라 답한
+// 표지가 있으면(unregisteredMark) **보내지 않는다** - -1 과 안내(UnregisteredRefusal)를 낸다(「미등록이면 안 보냄」, 스펙 4.2.4). 서버가
 // 하나도 없으면 -1 이다.
 //
 // ★ 묶기가 없는 서버 이름을 가리키면(설정을 손으로 고쳤다) **첫 서버로 보내지 않는다** - -1 과 거절 사유(refuse)를 낸다. 사람이 이
@@ -377,6 +381,9 @@ func (c *Config) SelectServer(commonDir string) (idx int, why, refuse string) {
 			return -1, "", "이 저장소(" + clip(c.Repos[r].CommonDir, 200) + ")의 묶기가 설정에 없는 서버 " + clip(c.Repos[r].Server, 64) +
 				" 를 가리킨다 - 다른 서버로 보내지 않는다. fd project register --server <이름> 으로 다시 묶거나 fd project unregister 로 푼다"
 		}
+	}
+	if m, ok := c.unregisteredMark(commonDir); ok {
+		return -1, "", UnregisteredRefusal(m)
 	}
 	if len(c.Servers) == 0 {
 		return -1, "", ""
@@ -664,7 +671,14 @@ func readConfig(path string) (cfg Config, found bool, warn string, broken bool) 
 		warn = joinWarn(warn, w3)
 		cfg.Plaintext = pf.Consents
 	}
-	return cfg, f1 || f2, warn, b1 || b2 || b3
+	// ★ 미등록 표지 파일을 못 읽으면 표지가 없는 것으로 간다(지금처럼 보내고 서버가 다시 409 로 답한다 - 다른 서버로 새는 사고가 아니다).
+	// 쓰기는 그 파일을 덮지 않는다(broken).
+	uf, _, w4, b4, _ := readFileOf(UnregisteredPath(path), "미등록 표지 unregistered.json", ParseUnregisteredFile)
+	warn = joinWarn(warn, w4)
+	if !b4 {
+		cfg.Unregistered = uf.Marks
+	}
+	return cfg, f1 || f2, warn, b1 || b2 || b3 || b4
 }
 
 // readFileOf 는 설정 파일 하나를 읽는다. 없으면 found 거짓 · 경고 없음, 있는데 못 읽었거나 해석하지 못했으면 broken 참 · 경고다. 넓은
@@ -886,7 +900,11 @@ func encodeConfig(path string, cfg Config) ([]fileWrite, error) {
 		}
 		pw.Data = append(buf, '\n')
 	}
-	return append(out, pw), nil
+	uw, err := encodeUnregistered(path, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, pw, uw), nil
 }
 
 // TokenChange 는 설정 쓰기 하나가 함께 바꿀 토큰 파일이다. Token 이 nil 이면 그 서버의 토큰 파일을 지운다.
@@ -1083,12 +1101,38 @@ func ResolveEndpoint(get func(string) (string, bool), home string) Endpoint {
 // ★ 저장된 토큰은 origin 으로만 짝짓는다(설계 「다중 서버」). 셸에 남은 FD_URL 하나가 기기 토큰을 다른 호스트로 실어 보내지 않는다.
 // ★ 고른 항목의 토큰을 먼저 읽는다 - origin 으로 항목을 다시 찾으면 같은 origin 의 다른 항목(다른 계정)의 토큰이 실린다.
 func ResolveEndpointFor(get func(string) (string, bool), home, commonDir string) Endpoint {
+	return resolveEndpoint(get, home, func(cfg *Config, ep *Endpoint) (int, string, string) {
+		sel, why, refuse := cfg.SelectServer(commonDir)
+		if r := cfg.Repo(commonDir); r >= 0 && sel >= 0 {
+			ep.BoundProject = strings.TrimSpace(cfg.Repos[r].Project)
+		}
+		_, ep.Unregistered = cfg.unregisteredMark(commonDir)
+		return sel, why, refuse
+	})
+}
+
+// ResolveEndpointForServer 는 서버 항목 name 으로 가는 요청의 주소 · 토큰이다(저장소 묶기와 무관 - `fd project register --server`). 주소 ·
+// 토큰 규칙은 ResolveEndpointFor 와 같은 한 자리(resolveEndpoint)다. 항목이 없으면 보내지 않는다(Refuse).
+func ResolveEndpointForServer(get func(string) (string, bool), home, name string) Endpoint {
+	return resolveEndpoint(get, home, func(cfg *Config, _ *Endpoint) (int, string, string) {
+		if cfg.Unreadable != "" {
+			return -1, "", cfg.Unreadable
+		}
+		if i := cfg.Server(name); i >= 0 {
+			return i, "서버 항목 " + name + " 를 골랐다", ""
+		}
+		return -1, "", "서버 항목 " + clip(orDash(name), 64) + " 가 설정에 없다 - fd server add <이름> <주소> 나 fd login <주소> 로 먼저 만든다"
+	})
+}
+
+// resolveEndpoint 는 서버 항목 고르기(pick - 자리 · 까닭 · 거절 사유)만 갈리는 주소 · 토큰 결정의 한 자리다.
+func resolveEndpoint(get func(string) (string, bool), home string, pick func(cfg *Config, ep *Endpoint) (int, string, string)) Endpoint {
 	path, _ := ConfigPath(get, home)
 	cfg, _, warn := LoadConfig(path)
 
 	ep := Endpoint{Warn: warn}
 	ep.URL, ep.URLSource, ep.PinCert = LocalServerURL(get)
-	sel, why, refuse := cfg.SelectServer(commonDir)
+	sel, why, refuse := pick(&cfg, &ep)
 	if sel >= 0 {
 		ep.Server = cfg.Servers[sel].Name
 		if u := cfg.Servers[sel].URL; u != "" {
@@ -1097,7 +1141,7 @@ func ResolveEndpointFor(get func(string) (string, bool), home, commonDir string)
 	}
 	if v, ok := get("FD_URL"); ok && strings.TrimSpace(v) != "" {
 		ep.URL, ep.URLSource, ep.PinCert = strings.TrimRight(strings.TrimSpace(v), "/"), "FD_URL 환경변수", ""
-		refuse = "" // 사람이 이 실행 한 번의 주소를 명시했다
+		refuse, ep.Unregistered = "", false // 사람이 이 실행 한 번의 주소를 명시했다
 	}
 	if refuse != "" {
 		ep.Refuse, ep.URLSource = refuse, "보내지 않는다 - "+refuse
@@ -1194,6 +1238,12 @@ type Endpoint struct {
 	// AttachServer 는 그 서버 항목(토큰을 고른 항목)의 이름이다. 쓰기마다 설정을 다시 읽어 이 항목의 지금 허가를 쓴다(철회 반영 - P7).
 	// FD_TOKEN 으로 덮었거나 항목이 안 갈리면 비어 있다(허가 없음).
 	AttachServer string
+	// BoundProject 는 이 저장소의 묶기(repos[])가 적은 프로젝트 키다(`fd project register --as` 가 고른 키 - 비면 묶기 없음). 세션 · 쓰기가
+	// 싣는 프로젝트 키는 이것이 이긴다(FD_PROJECT 가 없을 때 - applyBoundProject).
+	BoundProject string
+	// Unregistered 는 이 저장소가 기본 서버에 미등록이라는 표지가 있어 보내지 않는가다(Refuse 가 그 안내다). SessionStart 가 이것을 보고
+	// 네트워크 없이 안내만 낸다.
+	Unregistered bool
 }
 
 // AttachDest 는 허가 목적지의 꼴이다: 주소의 origin + 경로(끝 / 뺌). 순수 함수다.
@@ -1254,6 +1304,30 @@ func AttachRootsNow(get func(string) (string, bool), home, name, reqURL string) 
 		return nil, "설정을 못 읽어 첨부 허용 폴더(attach_roots)를 안 쓴다"
 	}
 	return attachRootsIn(cfg, name, reqURL)
+}
+
+// RepoRootsIn 은 설정 cfg 에서 (가) 묶인 저장소 뿌리다(스펙 4.6.1): 저장소 commonDir 이 서버 항목 server 에 묶였고 그 묶기의 자동 첨부가
+// 켜졌으면 이 세션의 워크트리(worktree) 하나, 아니면 없음. 순수 함수다. 요청이 가는 항목(server)과 묶기의 항목이 같아야 한다 - 서버 B 로
+// 가는 쓰기가 서버 A 에 묶인 저장소의 파일을 올리지 않게. 설정 파일을 남이 쓸 수 있으면 안 쓴다(P2 - attach_roots 와 같다).
+func RepoRootsIn(cfg Config, commonDir, server, worktree string) []string {
+	r := cfg.Repo(commonDir)
+	if r < 0 || server == "" || strings.TrimSpace(worktree) == "" || cfg.AttachUnsafe != "" {
+		return nil
+	}
+	if b := cfg.Repos[r]; b.Server != server || !b.Attach {
+		return nil
+	}
+	return []string{filepath.Clean(worktree)}
+}
+
+// RepoRootsNow 는 RepoRootsIn 을 설정 파일에서 **다시 읽어** 낸다 - 쓰기마다 부른다(묶기를 풀면 다음 쓰기부터 안 쓴다). 못 읽으면 없음이다.
+func RepoRootsNow(get func(string) (string, bool), home, commonDir, server, worktree string) []string {
+	path, _ := ConfigPath(get, home)
+	cfg, _, _, broken := readConfig(path)
+	if broken {
+		return nil
+	}
+	return RepoRootsIn(cfg, commonDir, server, worktree)
 }
 
 // ConfigPath 는 설정 파일 자리를 고른다. 순수 함수다.

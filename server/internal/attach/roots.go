@@ -19,7 +19,7 @@ type Scope struct {
 	// Roots 는 (다) 요청이 가는 서버 항목의 attach_roots 다 - 허가 목적지 묶기(설정)를 지난 값만 온다. 허가 때 잰 신원(ID)이 지금 연
 	// 디렉토리와 같을 때만 쓴다(P8 - 허가 뒤 뿌리 교체).
 	Roots []Root
-	// RepoRoots 는 (가) 그 세션이 묶인 저장소의 워크트리 자리다. U-REG 전이라 지금은 늘 비어 있다(자리만 둔다).
+	// RepoRoots 는 (가) 그 세션이 묶인 저장소의 워크트리 자리다(그 서버 항목에 묶였고 자동 첨부가 켜졌을 때만 - cmd/fd RepoRootsIn).
 	RepoRoots []string
 }
 

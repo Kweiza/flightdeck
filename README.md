@@ -1111,9 +1111,18 @@ write fails the new token stays, and logging in again after fixing the cause tak
 fd login https://fd.example.internal:7420   # enter the code shown in the browser to get a device token (--name names the server)
 read -rs L; printf '%s\n' "$L" | fd login --invite -; unset L   # paste the invite link and press Enter (not echoed) - sign up and log in
 fd whoami                                    # which server requests go to, and the account and device it sees
-fd project register                          # bind this repo to the first server (or --server)
+fd project register                          # register this repo on the first server (or --server); bind it here once the server accepts (--as for another key)
+fd project register --suggest                # list worktrees where this device's sessions opened that still exist (registers nothing)
+fd project unregister                        # drop only this device's binding (the server's project stays)
+fd server ls                                 # server entries (the first is the default for unbound repos) · add <name> <url> · rm <name>
 fd logout                                    # revoke this device on the server and delete the token file
 ```
+
+When the server refuses a session open as unregistered (409 `project_unregistered`), this device leaves a mark for that repository,
+and from then on its hooks, MCP and CLI send nothing to any server - `SessionStart` only says 「이 저장소는 fd 에 등록되지 않았다.
+`fd project register` 로 등록하면 보드에 보인다」 (this repository is not registered with fd; register it with `fd project register` to
+show it on the board). Registering clears the mark. Owner-device sessions that the server's auto-registration (`FD_AUTO_REGISTER`, on by
+default) accepts keep working as before.
 
 The device id is this machine's machine-id, so sessions this machine opened before logging in carry on afterwards. `fd login` and
 `fd logout` pass the same gate as `fd setup --token`: they do not switch while outbox entries queued under the current credential

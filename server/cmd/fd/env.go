@@ -708,6 +708,20 @@ func resolveProject(get func(string) (string, bool), cwd string) ProjectCoord {
 	return c
 }
 
+// applyBoundProject 는 이 저장소의 묶기가 적은 프로젝트 키(bound - `fd project register --as` 가 고른 키, 비면 묶기 없음)를 좌표에 얹는다.
+// 순수 함수다(get 만 읽는다). FD_PROJECT 가 있으면 그것이 이긴다(resolveProject 와 같은 사람의 명시). 묶기를 안 따르면 `--as` 로 다른 키에
+// 등록한 저장소의 세션이 basename 키로 열려 미등록이 된다.
+func applyBoundProject(get func(string) (string, bool), c ProjectCoord, bound string) ProjectCoord {
+	if v, ok := get("FD_PROJECT"); ok && strings.TrimSpace(v) != "" {
+		return c
+	}
+	if b := strings.TrimSpace(bound); b != "" && b != c.ID {
+		c.ID = b
+		c.Detail += " · 프로젝트 id 는 이 저장소의 묶기(repos[])가 정했다"
+	}
+	return c
+}
+
 // gitOutTimeout 은 git 한 줄 읽기의 기한이다. 부르는 자리는 모두 훅 앞머리의 rev-parse 라 바로 끝난다 - 묶인 git(잠긴 색인 · 네트워크 파일
 // 시스템)이 Stop · UPS 훅 전체를 붙잡지 않게 짧게 끊는다(끊기면 오류 - 부르는 쪽은 git 없음과 같게 다룬다).
 var gitOutTimeout = 3 * time.Second

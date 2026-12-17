@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -509,6 +510,30 @@ func TestReclaimVerdictSkipsTheTargetReadForTheOwnerAccount(t *testing.T) {
 		})
 		if v.OK != c.wantOK || read != c.wantRead || !errors.Is(err, c.wantErr) || (c.wantErr == nil && err != nil) {
 			t.Errorf("%s: ok=%v read=%v err=%v", c.name, v.OK, read, err)
+		}
+	}
+}
+
+// TestJudgeWorktreeSuggest 는 등록 제안이 읽을 기기의 판정이다: 기기 토큰은 자기 기기, 옛 id 는 주인 길만, 세션을 못 여는 주체는 거절.
+func TestJudgeWorktreeSuggest(t *testing.T) {
+	dev := auth.Principal{Kind: auth.KindDevice, AccountID: "kim", MachineID: "d1"}
+	cases := map[string]struct {
+		p      auth.Principal
+		opener OpenerVerdict
+		legacy string
+		want   []string
+	}{
+		"소유자 밖 기기는 옛 id 를 안 더한다": {dev, OpenerVerdict{OK: true}, "old", []string{"d1"}},
+		"소유자 기기는 옛 id 를 더한다":     {dev, OpenerVerdict{OK: true, OwnerPath: true}, "old", []string{"d1", "old"}},
+		"같은 id 는 한 번":            {dev, OpenerVerdict{OK: true, OwnerPath: true}, "d1", []string{"d1"}},
+		"공용 토큰은 옛 id 만":          {auth.Principal{Kind: auth.KindShared}, OpenerVerdict{OK: true, OwnerPath: true}, "old", []string{"old"}},
+		"공용 토큰 · 옛 id 없음":        {auth.Principal{Kind: auth.KindShared}, OpenerVerdict{OK: true, OwnerPath: true}, " ", nil},
+		"세션을 못 여는 주체":            {auth.Principal{Kind: auth.KindWeb, AccountID: "kim"}, OpenerVerdict{Reason: "x"}, "old", nil},
+	}
+	for name, c := range cases {
+		v := JudgeWorktreeSuggest(c.p, c.opener, c.legacy)
+		if v.OK != (c.want != nil) || !slices.Equal(v.Machines, c.want) {
+			t.Errorf("%s: %+v - %v 여야 한다", name, v, c.want)
 		}
 	}
 }

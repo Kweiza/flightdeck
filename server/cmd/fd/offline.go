@@ -76,6 +76,8 @@ const (
 	// 아래 JudgeOffline·outbox.go 의 IdempotencyStable 이 이 상수로 잡아 둔 갈래를 안 타고
 	// default(최종 리뷰 Important-3)로 조용히 떨어진다.
 	CmdProjectRemove = "project-remove"
+	// CmdProjectRegister 는 이 저장소를 서버에 등록하는 것이다(`fd project register` - POST /api/v1/projects).
+	CmdProjectRegister = "project-register"
 	// CmdMove 는 항목을 다른 프로젝트로 옮기는 것이다(`fd move`).
 	//
 	// ★ 값이 cmd/fd/cmds.go 의 runMove 안 a.cli.Write 호출부와 글자 그대로 같아야 한다 —
@@ -190,6 +192,10 @@ func JudgeOffline(cmd string) OfflineVerdict {
 			"삭제 판정은 원장의 지금 상태(항목·판단·다른 프로젝트의 판단 수)를 실시간으로 세어 " +
 				"내린다 — 되돌릴 수 없는 삭제를 오프라인의 낡은 셈으로 실행하면 그 사이 새로 " +
 				"생긴 항목·판단을 못 보고 지울 위험이 있다. 서버가 돌아오면 다시 실행하라"}
+	case CmdProjectRegister:
+		return OfflineVerdict{OfflineRefuse,
+			"등록은 서버가 지금 원장의 지문과 맞대 판정한다 - 쌓아 두었다 재생하면 그사이 같은 키가 다른 저장소에 묶였을 수 있고, " +
+				"서버가 받기 전에 묶기를 적으면 이 저장소의 세션이 미등록 키로 간다. 서버가 돌아오면 다시 실행하라"}
 	case CmdMove:
 		// ★ CmdProjectRemove 와 같은 결의 판단이다 — 표 밖으로 떨어지면 사유가 "정의돼
 		//   있지 않다"가 되어 설계 결함처럼 읽힌다. 동작(거절)은 default 와 같지만

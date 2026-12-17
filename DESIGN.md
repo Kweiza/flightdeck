@@ -2727,6 +2727,7 @@ POST   /landing/rows/{id}/release   (물린 줄 행을 사람이 회수 — 남�
 GET    /landing/queue               (줄 전체의 읽기 전용 조회 — 취득 판정은 여전히 POST 하나다)
 POST   /judgments                   GET    /judgments?q=
 POST   /counters/{name}/next        GET|PUT /snapshots/{key}
+GET    /worktrees/seen?machine=<옛 machine id>  (`fd project register --suggest` - 이 기기 세션이 열렸던 워크트리, 옛 id 는 주인 길만. §8 「저장소 지문과 등록」)
 POST   /projects                    GET    /projects/{id}  (등록 · 지문 대조 {key, fingerprint[루트 sha], remote_url, default_branch} - 없는 키 201 · 있는 키 200 matched_by root · remote · adopted, 다른 저장소 409 fingerprint_mismatch, 꼴 400, 기기 토큰 · 전환 단계 주체만(그 밖 403 register_forbidden). 읽기는 그 키와 지문. 아래 §8 「저장소 지문과 등록」)
 GET    /projects                    POST   /projects/{id}/remove  (잔해 지우기 — `--yes` 없이는 세기만 한다. 머리 전용이라 늘 거절이다: 관리자의 기기 토큰은 403 `admin_browser_only`, 공용 토큰 · 무인증은 403 `admin_account_required` - 지우기는 관리 화면)
 GET    /projects/{id}/subprojects?history&limit  (서브 프로젝트 정의 · 개정 머리 · 명부 · 요청하면 최근 개정 - 한 읽기 스냅숏, 쓰지 않는다)
@@ -5252,7 +5253,7 @@ active)에서 superseded 가 1% 를 넘으면 판정 불가다 - 역할을 합�
 
 ### CLI `bin/fd`
 
-`status open beat note next pick add finish close move label assign inbox parent amend attach show after land lane claim project alloc observe setup login logout whoami doctor agent admin migrate import export`
+`status open beat note next pick add finish close move label assign inbox parent amend attach show after land lane claim project server alloc observe setup login logout whoami doctor agent admin migrate import export`
 
 **`serve`·`mcp`·`hook` 처럼 사람이 직접 안 부르는 서브명령이 이 목록 밖에 있다.**
 `selfcheck` 가 그중 하나다 — 자동 갱신 축이 새 바이너리를 **자식으로 돌려 검증**할 때만 쓴다(§7).
@@ -5900,6 +5901,21 @@ compose 두 번째 서비스) 중 **티커**를 골랐다. `selfwatch` 가 정�
 값은 끔 + 경고(끄려다 틀린 글자가 자동 등록을 남기지 않게). 이미 원장에 있는 프로젝트는 깃발과 무관하게 지금처럼 열린다. 미등록 거절은 쓰기 0
 이고(시도 이벤트 · 실패 이벤트도 안 남긴다 - 등록 전 기기의 훅은 프롬프트마다 다시 연다), 「아직 준비 안 됨」이라 멱등 기록에 안 남는다 - 등록
 뒤 같은 키의 재시도가 선다.
+
+**기기 쪽(`fd project register` · `unregister` · `--suggest` · `fd server`).** 등록은 서버에 먼저 묻고(뿌리 커밋 · `origin` 원문 · `origin/HEAD`
+의 브랜치를 싣는다), 서버가 받았을 때만 이 기기의 묶기(`servers.json` 의 `repos[]`)를 **서버가 낸 키로** 적는다 - 거절 · 미도달이면 묶기를
+안 적는다(서버가 모르는 키로 묶으면 그 저장소의 세션이 미등록 키로 간다). 묶기는 두 가지를 정한다: 요청이 갈 서버 항목(`SelectServer`)과
+세션 · 쓰기가 싣는 프로젝트 키(`--as` 로 고른 키가 basename 을 이긴다, `FD_PROJECT` 가 있으면 그것). `unregister` 는 이 기기의 묶기만 푼다.
+`--suggest` 는 디스크를 훑지 않고 `GET /worktrees/seen?machine=<옛 machine id>` 가 낸 워크트리(이 기기 토큰의 기기 세션 + 주인 길이면 옛
+machine id 의 세션 - `service.JudgeWorktreeSuggest`, 소유자 밖 기기가 댄 옛 id 는 안 더한다) 중 지금 디스크에 있는 것만 보여 준다.
+`fd server add|ls|rm` 은 서버 항목을 고친다(빼기는 묶인 저장소 · 저장된 토큰이 없을 때만 - 토큰은 `fd logout` 이 철회하고 지운다).
+
+**미등록이면 안 보냄.** 「등록되지 않았다」의 정본은 서버다. 묶기 없음을 곧 미등록으로 보면 자동 등록 깃발 아래 지금 도는 소유자 기기의
+세션이 모두 멈춘다. 그래서 세션 열기가 409 `project_unregistered` 를 받으면 기기가 그 (기본 서버 항목, git 공통 디렉토리)에 표지를 남기고
+(`unregistered.json` - 옛 판이 모르는 따로 둔 파일), 그 뒤 그 저장소의 훅 · MCP · CLI 는 어느 서버에도 아무것도 안 보낸다(전송 거절).
+`SessionStart` 는 네트워크 없이 「이 저장소는 fd 에 등록되지 않았다. `fd project register` 로 등록하면 보드에 보인다」만 낸다. 등록이 묶기를
+적으며 표지를 지운다. 묶인 저장소의 거절과 `FD_URL` 로 덮은 실행의 거절은 안내만 하고 표지를 안 적는다. 첨부의 (가) 뿌리(묶인 저장소의
+워크트리)는 요청이 가는 항목이 그 묶기의 항목이고 묶기의 `attach` 가 켜졌을 때만 켠다(새 등록은 켠다).
 
 정본은 레포 안의 커밋된 `.flightdeck.yaml` 이고 서버 DB 는 캐시다. 서버가 저장하는 것은
 `path`·`remote_url`·`default_branch`·시크릿의 호스트 경로뿐이며, 나머지는 **대상 ref 의 파일에서 읽는다**(로컬 사본을 믿지 않는다).

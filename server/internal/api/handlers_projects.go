@@ -60,6 +60,17 @@ func (s *server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, res)
 }
 
+// handleDeviceWorktrees 는 이 주체의 기기 세션이 열렸던 워크트리다(`fd project register --suggest`). machine 은 옛 machine id 다 - 더할지는
+// service.JudgeWorktreeSuggest 가 정한다(주인 길만). 읽기만 한다.
+func (s *server) handleDeviceWorktrees(w http.ResponseWriter, r *http.Request) {
+	list, err := s.svc.DeviceWorktrees(r.Context(), r.URL.Query().Get("machine"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, map[string]any{"worktrees": list})
+}
+
 // handleRemoveProject 는 프로젝트를 지운다. **되돌릴 수 없다.** 사유가 필수고, confirm 이
 // 없으면 세기만 한다 — 그 두 안전판은 service.RemoveProject 가 지킨다(여기서 다시 판정하지
 // 않는다. 두 벌이 되면 반드시 표류한다).

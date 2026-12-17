@@ -896,9 +896,16 @@ codex                      # 한 번은 TUI 로 띄워 "Hooks need review" 를 �
 fd login https://fd.example.internal:7420   # 브라우저에서 보이는 코드를 넣어 기기 토큰을 받는다(--name 으로 서버 이름)
 read -rs L; printf '%s\n' "$L" | fd login --invite -; unset L   # 받은 초대 링크를 붙여 넣고 Enter(화면에 안 보인다) - 가입하며 로그인
 fd whoami                                    # 지금 요청이 가는 서버와 서버가 읽은 계정 · 기기
-fd project register                          # 이 저장소를 첫 서버(또는 --server)에 묶는다
+fd project register                          # 이 저장소를 첫 서버(또는 --server)에 등록하고, 서버가 받으면 이 기기에 묶는다(--as 로 다른 키)
+fd project register --suggest                # 이 기기의 세션이 열렸던 워크트리 중 지금 있는 것을 보여 준다(등록 안 함)
+fd project unregister                        # 이 기기의 묶기만 푼다(서버의 프로젝트는 그대로)
+fd server ls                                 # 서버 항목(첫 항목이 묶기 없는 저장소의 기본 서버) · add <이름> <주소> · rm <이름>
 fd logout                                    # 서버에서 이 기기를 철회하고 토큰 파일을 지운다
 ```
+
+서버가 세션 열기를 「미등록」(409 `project_unregistered`)으로 거절하면 이 기기는 그 저장소에 표지를 남기고, 그 뒤 그 저장소의 훅 · MCP ·
+CLI 는 어느 서버에도 아무것도 안 보낸다 - `SessionStart` 가 「이 저장소는 fd 에 등록되지 않았다. `fd project register` 로 등록하면 보드에
+보인다」만 낸다. 등록하면 표지가 지워진다. 서버의 자동 등록(`FD_AUTO_REGISTER`, 기본 켬)이 받는 소유자 기기의 세션은 그대로다.
 
 기기 id 는 이 머신의 machine-id 다 — 로그인 전에 이 머신이 연 세션이 로그인 뒤에도 이어진다. `fd login` · `fd logout` 은
 `fd setup --token` 과 같은 관문을 지난다: 지금 자격증명으로 쌓인 아웃박스 줄이 남아 있으면 바꾸지 않는다(`--hold-outbox`).

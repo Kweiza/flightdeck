@@ -320,8 +320,12 @@ func extractCmdFacts(t *testing.T) cmdFacts {
 		// `c.do(...)`(Read·Write·replay·Healthz 의 구현)도 걸린다 — 그건 탈출구가
 		// 아니라 Client 의 정문 그 자체다. 리시버가 `<무엇>.cli` 형태(a.cli·b.app.cli)일
 		// 때만 "App 이 Client 의 표준 경로를 벗어났다"는 뜻이 된다.
-		recv, ok := sel.X.(*ast.SelectorExpr)
-		if !ok || recv.Sel.Name != "cli" {
+		// 지역 변수 cli(다른 서버 항목으로 지은 *Client - `fd project register --server`)도 같은 정문이다.
+		if recv, ok := sel.X.(*ast.SelectorExpr); ok {
+			if recv.Sel.Name != "cli" {
+				continue
+			}
+		} else if id, ok := sel.X.(*ast.Ident); !ok || id.Name != "cli" {
 			continue
 		}
 		switch sel.Sel.Name {

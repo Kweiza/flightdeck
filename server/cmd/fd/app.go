@@ -109,6 +109,7 @@ func newApp(env func(string) (string, bool), log *slog.Logger, cwd string, stdin
 	// 저장소를 다시 정하면 클라이언트도 그 저장소로 다시 고른다(bindProject).
 	proj := resolveProject(env, cwd)
 	cli := newClientFor(sd, env, home, proj.CommonDir, log)
+	proj = applyBoundProject(env, proj, cli.Endpoint.BoundProject)
 	// 설정 파일의 경고(깨졌다·권한이 넓다)를 같은 자리로 합류시킨다 —
 	// notice 는 "도구가 스스로 못 한 것"의 자리이고, 조용히 사라지면 안 된다.
 	if w := strings.TrimSpace(cli.Endpoint.Warn); w != "" {
@@ -155,6 +156,7 @@ func newApp(env func(string) (string, bool), log *slog.Logger, cwd string, stdin
 //
 // ★ 저장소가 같으면 클라이언트를 그대로 둔다(세션 · 큐 상태를 잃지 않는다). 바꿀 때는 멱등 키의 앞 절반(Session)을 옮겨 싣는다.
 func (a *App) bindProject(p ProjectCoord) {
+	defer func() { a.proj = applyBoundProject(a.env, p, a.cli.Endpoint.BoundProject) }()
 	a.proj = p
 	if filepath.Clean(strings.TrimSpace(p.CommonDir)) == filepath.Clean(strings.TrimSpace(a.cliRepo)) {
 		return
@@ -427,6 +429,7 @@ func (a *App) openSession(ctx context.Context, in openReq, retry func() time.Dur
 		return res, false, nil
 	}
 	if !Unreachable(werr, 0) {
+		a.noteUnregistered(werr, in.Project)
 		return res, false, werr
 	}
 	ent, cerr := a.cli.cache().Get(sessionCachePath + "/" + ccSession)
@@ -443,6 +446,36 @@ func (a *App) openSession(ctx context.Context, in openReq, retry func() time.Dur
 	// 재생될 때 똑같은 FK 위반으로 죽는다.
 	a.adoptResolvedProject(res.Project.ID)
 	return res, true, nil
+}
+
+// IsUnregistered 는 err 가 서버의 「미등록 프로젝트」 거절(409 project_unregistered)인가다.
+func IsUnregistered(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Code == service.CodeProjectUnregistered
+}
+
+// noteUnregistered 는 세션 열기가 미등록 거절을 받았으면 이 저장소의 미등록 표지를 적는다(config_unregistered.go) - 그 뒤 이 저장소의
+// 훅 · MCP · CLI 는 그 서버로 아무것도 안 보낸다. 표지는 묶기 없이 기본 서버로 간 요청에만 적는다: 묶인 저장소(사람이 등록했다)와 FD_URL 로
+// 이 실행만 덮은 요청(어느 항목인지 모른다)은 안내만 하고 적지 않는다. 적기 실패는 로그만 남긴다(다음 열기가 다시 409 를 받는다).
+func (a *App) noteUnregistered(err error, project string) {
+	ep := a.cli.Endpoint
+	if !IsUnregistered(err) || ep.Server == "" || ep.BoundProject != "" || strings.TrimSpace(a.cliRepo) == "" {
+		return
+	}
+	if v, ok := a.env("FD_URL"); ok && strings.TrimSpace(v) != "" {
+		return
+	}
+	path, _ := ConfigPath(a.env, homeDir(a.env))
+	_, uerr := UpdateConfig(path, func(cfg *Config) error {
+		if cfg.Server(ep.Server) < 0 || cfg.Repo(a.cliRepo) >= 0 {
+			return nil // 그사이 항목이 사라졌거나 묶였다 - 적을 것이 없다
+		}
+		*cfg = WithUnregistered(*cfg, UnregisteredMark{Server: ep.Server, CommonDir: a.cliRepo, Project: project, At: a.now()})
+		return nil
+	})
+	if uerr != nil {
+		a.log.Warn("미등록 표지를 못 적었다", "error", uerr.Error(), "server", clip(ep.Server, 64))
+	}
 }
 
 // adoptResolvedProject 는 서버가 **실제로 연 프로젝트**를 이 프로세스의 좌표로 채택한다.

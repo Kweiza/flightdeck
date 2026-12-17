@@ -255,6 +255,47 @@ func (t *Tx) FindSession(machineID, worktree, ccSessionID string) (model.Session
 	return sessionByTriple(t.ctx, t.tx, machineID, worktree, ccSessionID)
 }
 
+// SessionWorktreesOf 는 machine_id 가 machines 중 하나인 세션이 열렸던 워크트리마다 가장 최근 세션의 프로젝트와 시각이다(최근 먼저,
+// 많아야 limit 개). 읽기만 한다. machines 가 비면 빈 목록이다 - 「아무 기기」로 넓히지 않는다.
+func (s *Store) SessionWorktreesOf(ctx context.Context, machines []string, limit int) ([]model.SeenWorktree, error) {
+	var ids []any
+	for _, m := range machines {
+		if m = strings.TrimSpace(m); m != "" {
+			ids = append(ids, m)
+		}
+	}
+	if len(ids) == 0 {
+		return []model.SeenWorktree{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT worktree, project, opened_at FROM session WHERE machine_id IN (`+qmarks(len(ids))+`) ORDER BY opened_at DESC, id`, ids...)
+	if err != nil {
+		return nil, fmt.Errorf("기기 워크트리 조회 실패: %w", err)
+	}
+	defer rows.Close()
+	out := []model.SeenWorktree{}
+	seen := map[string]bool{}
+	for rows.Next() {
+		var w model.SeenWorktree
+		var opened string
+		if err := rows.Scan(&w.Worktree, &w.Project, &opened); err != nil {
+			return nil, fmt.Errorf("기기 워크트리 행 해석 실패: %w", err)
+		}
+		if seen[w.Worktree] || len(out) >= limit {
+			continue
+		}
+		if w.LastOpened, err = parseTime(opened); err != nil {
+			return nil, err
+		}
+		seen[w.Worktree] = true
+		out = append(out, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("기기 워크트리 조회 순회 실패: %w", err)
+	}
+	return out, nil
+}
+
 // DivergentSessions 는 **같은 대화(cc_session_id)인데 project 나 machine 이 다른** 세션을 낸다.
 //
 // ★ 키를 바꾸지 않는다. 세션 정체는 (machine, worktree, cc) 3중키 그대로이고, 이 조회는

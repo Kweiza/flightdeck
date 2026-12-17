@@ -244,6 +244,8 @@ func jsonTagsIn(st *ast.StructType, pkg string, structs map[string]*ast.StructTy
 // 시험을 함께 낸다(actor_test.go).
 var claimedQueryKeys = map[string]string{
 	"query:handleFindSession.machine": "기기가 정해지지 않은 전환 단계 주체만 읽는다 - 기기 토큰이면 토큰의 기기로 찾는다(machineOf)",
+	"query:handleDeviceWorktrees.machine": "옛 machine id 의 자기 신고 - 주인 길(소유자 기기 · 전환 단계 주체)만 더해 읽고 소유자 밖 기기는 " +
+		"토큰의 기기만 읽는다(service.JudgeWorktreeSuggest, TestWorktreesSeenReadsOnlyThisDevice)",
 }
 
 // TestQueryAndFormKeysCarryNoActorFields 는 본문 감사(위)의 짝이다: 핸들러가 읽는 질의 키(r.URL.Query() 의 Get · 색인, 질의를

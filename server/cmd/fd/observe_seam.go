@@ -32,7 +32,7 @@ var writeObserveTrigger = map[string]string{
 	"beat": "", "note": "", "add": "", "alloc": "",
 	CmdLandLeave: "", CmdLaneRelease: "", CmdClaimRelease: "", CmdClaimLeave: "", CmdProjectRemove: "", CmdMove: "",
 	CmdAfterCut: "", CmdLabel: "", CmdPrescriptions: "", CmdAmend: "", CmdAssign: "", CmdProjectSubPin: "", CmdParent: "",
-	CmdInbox: "",
+	CmdInbox: "", CmdProjectRegister: "", // 등록은 관측을 안 탄다(관측 클라이언트에 안 꽂힌 서버 항목 클라이언트로 간다 - clientForServer)
 }
 
 const (

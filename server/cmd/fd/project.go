@@ -23,8 +23,9 @@ func (a *App) runProject(ctx context.Context, args []string, out io.Writer) int 
 	const help = "fd project ls  — 등록된 프로젝트와 그 실적을 낸다\n" +
 		"  fd project rm --project <id> --reason \"...\" [--yes]  — 잔해를 지운다(관리자의 브라우저 로그인만 - 거절되면 관리 화면 /admin 을 안내한다)\n" +
 		"  fd project sub <ls|set|rm|ack> …  - 서브 프로젝트(프로젝트 안의 이름 붙은 경로 범위)를 보고 고친다\n" +
-		"  fd project register [--server <서버>] [--as <이름>]  — 이 저장소를 설정의 서버 항목에 묶는다\n" +
-		"  fd project unregister  — 이 저장소의 묶기를 지운다"
+		"  fd project register [--server <서버>] [--as <이름>]  — 이 저장소를 서버에 등록(지문 대조)하고 이 기기에 묶는다\n" +
+		"  fd project register --suggest [--server <서버>]  — 이 기기의 세션이 열렸던 워크트리 중 지금 있는 것을 보여 준다(등록 안 함)\n" +
+		"  fd project unregister  — 이 기기의 묶기만 푼다(서버의 프로젝트는 그대로)"
 	// 선두가 플래그면 하위 명령을 빼먹은 것이다(runClaim 과 같은 갈래) — 그대로 두면
 	// `fd project --foo` 가 "모르는 project 하위 명령: --foo" 라는 엉뚱한 말을 한다.
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
@@ -40,7 +41,7 @@ func (a *App) runProject(ctx context.Context, args []string, out io.Writer) int 
 	case "sub":
 		return a.runProjectSub(ctx, args[1:], out)
 	case "register":
-		return a.runProjectRegister(args[1:], out)
+		return a.runProjectRegister(ctx, args[1:], out)
 	case "unregister":
 		return a.runProjectUnregister(args[1:], out)
 	default:

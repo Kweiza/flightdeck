@@ -109,8 +109,13 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd project ls                           등록된 프로젝트와 그 실적을 표로 낸다(지울 수 있는지도 말한다)
   fd project rm --project <id> --reason … 잔해 프로젝트를 원장에서 지운다(--yes 없이는 세기만 한다)
   fd project register [--server <서버>] [--as <이름>]
-                                          이 저장소를 설정의 서버 항목에 묶는다(요청이 그 서버로 간다)
-  fd project unregister                   이 저장소의 묶기를 지운다
+                                          이 저장소를 서버에 등록(지문 대조)하고, 서버가 받으면 이 기기에 묶는다
+                                          (요청이 그 서버 · 그 프로젝트 키로 간다)
+  fd project register --suggest [--server <서버>]
+                                          이 기기의 세션이 열렸던 워크트리 중 지금 있는 것을 보여 준다(등록 안 함)
+  fd project unregister                   이 기기의 묶기만 푼다(서버의 프로젝트는 그대로)
+  fd server ls | add <이름> <주소> | rm <이름>
+                                          이 기기의 서버 항목을 보고 고친다(첫 항목이 묶기 없는 저장소의 기본 서버)
   fd alloc <counter>                      원자 발번
   fd observe [--all] [--dry-run] [--json] 이 저장소(--all 이면 묶은 저장소 전부)의 기기 관측을 한 번 올린다 - 그 저장소에서
                                           세션을 연 서버 주소로, 설정의 저장 기기 토큰으로만(FD_URL · FD_TOKEN 이 있으면 안 보낸다).
@@ -288,6 +293,8 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 		return app.runClaim(ctx, args[1:], stdout)
 	case "project":
 		return app.runProject(ctx, args[1:], stdout)
+	case "server":
+		return app.runServer(ctx, args[1:], stdout)
 	case "alloc":
 		return app.runAlloc(ctx, args[1:], stdout)
 	case "observe":

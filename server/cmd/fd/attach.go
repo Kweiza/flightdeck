@@ -845,7 +845,9 @@ func (a *App) wireAttach(c *Client) {
 			// ★ 임시 뿌리는 cc 를 몰라도 늘 넣는다 - 지키는 구역이라 cc 없음이면 그 안은 어떤 attach_roots 로도 안 풀린다(P1).
 			// attach_roots 는 쓰기마다 설정을 다시 읽어 그 항목의 지금 허가를 쓴다(철회 반영 - P7).
 			roots, _ := AttachRootsNow(a.env, homeDir(a.env), c.Endpoint.AttachServer, c.URL)
-			return attach.Scope{CC: cc, TmpRoots: claudeTmpRootsFn(), Roots: roots}, why
+			// (가) 이 세션이 묶인 저장소의 워크트리 - 이 클라이언트를 고른 저장소(cliRepo)가 요청이 가는 그 항목에 묶였을 때만.
+			repo := RepoRootsNow(a.env, homeDir(a.env), a.cliRepo, c.Endpoint.AttachServer, a.proj.Worktree)
+			return attach.Scope{CC: cc, TmpRoots: claudeTmpRootsFn(), Roots: roots, RepoRoots: repo}, why
 		},
 	}
 }

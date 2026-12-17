@@ -395,6 +395,11 @@ func ClassifyError(err error) Classified {
 		return Classified{Status: http.StatusForbidden, Code: "register_forbidden", Message: regForbidden.Error(),
 			Guidance: "등록은 저장소가 있는 기기의 토큰(`fd login`)으로 한다."}
 	}
+	var suggestForbidden *service.SuggestForbiddenError
+	if errors.As(err, &suggestForbidden) {
+		return Classified{Status: http.StatusForbidden, Code: "suggest_forbidden", Message: suggestForbidden.Error(),
+			Guidance: "제안은 저장소가 있는 기기의 토큰(`fd login`)으로 읽는다."}
+	}
 	var regRefused *service.ProjectRegisterError
 	if errors.As(err, &regRefused) {
 		c := Classified{Status: http.StatusBadRequest, Code: regRefused.Code, Message: regRefused.Error()}

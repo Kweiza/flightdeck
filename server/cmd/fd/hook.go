@@ -320,6 +320,11 @@ func (a *App) runHook(ctx context.Context, event string, stdin io.Reader, out io
 func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer) {
 	hookBegan := a.now()
 	a.bindHookCWD(p)
+	// 미등록 표지가 있는 저장소는 어느 서버에도 아무것도 안 보낸다(스펙 4.2.4) - 받는 곳 · 정산 · 관측 같은 네트워크 몫 전부 앞에서 안내만 낸다.
+	if a.cli.Endpoint.Unregistered {
+		emitContext(out, "SessionStart", a.lang.Text(UnregisteredGuidance+"."))
+		return
+	}
 	turn := a.receiverTurn(p) // 받는 곳 차례는 네트워크 전에 받는다(agent_files.go 의 regTakeTick)
 	defer turn.close()
 	// 이 기기의 밀린 채팅 답 기록(대화 가리지 않음)은 분리 자식이 정산한다 - 본체는 띄우기만 하고 기다리지 않는다(settle.go startSweep).
@@ -403,7 +408,9 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	}
 	if err != nil {
 		a.log.Error("훅에서 세션 열기 실패", "mode", "session-start", "error", err.Error())
-		if reachable {
+		if IsUnregistered(err) {
+			in.Notice = strings.TrimSpace(in.Notice + " " + UnregisteredGuidance + ".")
+		} else if reachable {
 			in.Notice = strings.TrimSpace(in.Notice + " 세션 등록에 실패했다: " + clip(err.Error(), 200))
 		}
 	} else {

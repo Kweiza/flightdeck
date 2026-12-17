@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -137,4 +139,55 @@ func (s *Service) ProjectRegistrationOf(ctx context.Context, key string) (Projec
 	}
 	return ProjectRegistration{Project: proj.ID, DefaultBranch: proj.DefaultBranch, CreatedAt: proj.CreatedAt,
 		Archived: !proj.ArchivedAt.IsZero(), Fingerprint: fp}, nil
+}
+
+// suggestLimit 은 `fd project register --suggest` 가 받는 워크트리 수의 상한이다(사람이 훑어볼 목록이다).
+const suggestLimit = 200
+
+// SuggestVerdict 는 워크트리 제안 읽기의 판정이다. OK 면 Machines 의 세션만 읽는다.
+type SuggestVerdict struct {
+	OK       bool
+	Machines []string
+	Reason   string
+}
+
+// JudgeWorktreeSuggest 는 주체 p 가 어느 기기의 세션 워크트리를 읽어도 되는가다. 순수 함수다. legacy 는 클라이언트가 댄 옛 machine id 다
+// (계정 단계 전의 세션이 그 값으로 열렸다). opener 는 그 주체의 세션 열기 판정이다(JudgeSessionOpener).
+//
+// ★ 클라이언트가 댄 id 로 남의 세션을 읽지 않는다: 기기 토큰은 **자기 기기 id** 의 세션만 읽는다. 옛 machine id 를 더하는 것은 마운트
+// 주인 길(소유자 계정의 기기 · 전환 단계 주체 · 서버 안 호출)뿐이다 - 계정 단계 전의 세션은 모두 그 길로 열렸고, 그 주체는 지금도 보드에서
+// 모든 세션의 워크트리를 본다. 소유자 밖 기기가 옛 id 를 대도 그 id 는 안 더한다(조용히 빼고 자기 기기만).
+func JudgeWorktreeSuggest(p auth.Principal, opener OpenerVerdict, legacy string) SuggestVerdict {
+	if !opener.OK {
+		return SuggestVerdict{Reason: opener.Reason}
+	}
+	var ms []string
+	if p.Kind == auth.KindDevice && p.MachineID != "" {
+		ms = append(ms, p.MachineID)
+	}
+	if l := strings.TrimSpace(legacy); opener.OwnerPath && l != "" && (len(ms) == 0 || ms[0] != l) {
+		ms = append(ms, l)
+	}
+	if len(ms) == 0 {
+		return SuggestVerdict{Reason: "읽을 기기가 없다 - 기기 토큰(`fd login`)으로 부르거나 옛 machine id 를 함께 준다"}
+	}
+	return SuggestVerdict{OK: true, Machines: ms}
+}
+
+// SuggestForbiddenError 는 워크트리 제안을 읽을 수 없는 주체의 읽기다(403).
+type SuggestForbiddenError struct{ Reason string }
+
+func (e *SuggestForbiddenError) Error() string { return "worktree suggest 거절: " + e.Reason }
+
+// DeviceWorktrees 는 이 주체의 기기(와 주인 길이면 옛 machine id)의 세션이 열렸던 워크트리다(JudgeWorktreeSuggest). 읽기만 한다.
+func (s *Service) DeviceWorktrees(ctx context.Context, legacy string) ([]model.SeenWorktree, error) {
+	opener, err := s.openerVerdict(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v := JudgeWorktreeSuggest(principalOf(ctx), opener, legacy)
+	if !v.OK {
+		return nil, &SuggestForbiddenError{Reason: v.Reason}
+	}
+	return s.st.SessionWorktreesOf(ctx, v.Machines, suggestLimit)
 }

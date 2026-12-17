@@ -282,7 +282,12 @@ func newClient(sd StateDir, get func(string) (string, bool), home string, log *s
 
 // newClientFor 는 저장소(git 공통 디렉토리 commonDir - 비면 묶기 없음) 하나의 요청을 실을 클라이언트다. 서버 고르기는 ResolveEndpointFor 다.
 func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir string, log *slog.Logger) *Client {
-	ep := ResolveEndpointFor(get, home, commonDir)
+	return newClientAt(sd, get, home, ResolveEndpointFor(get, home, commonDir), log)
+}
+
+// newClientAt 은 이미 정한 좌표 ep 로 클라이언트를 짓는다(저장소 묶기로 고른 것 - newClientFor, 서버 항목 이름으로 고른 것 -
+// `fd project register --server`). 전송 · 거절 · 캐시 · 큐의 조립은 이 한 자리다.
+func newClientAt(sd StateDir, get func(string) (string, bool), home string, ep Endpoint, log *slog.Logger) *Client {
 	url, token := ep.URL, ep.Token
 	timeout := 5 * time.Second
 	if v, ok := get("FD_TIMEOUT"); ok {
@@ -305,7 +310,7 @@ func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir 
 		ep.Warn = strings.TrimSpace(ep.Warn + " " + pinWarn)
 	}
 	if ep.Refuse != "" {
-		// 저장소 묶기가 깨졌다(ResolveEndpointFor) - 아무 서버에도 안 보낸다. 미도달이 아니라 전송 거절이라 쓰기는 거절로 끝나고
+		// 저장소 묶기가 깨졌거나 이 저장소가 미등록 표지를 달았다(ResolveEndpointFor) - 아무 서버에도 안 보낸다. 미도달이 아니라 전송 거절이라 쓰기는 거절로 끝나고
 		// 아웃박스 재생은 횟수를 안 먹고 남긴다(JudgeReplayFailure). 묶기를 고치면 다음 실행이 보낸다.
 		c.HTTP.Transport = refusingTransport{reason: ep.Refuse}
 		ep.Warn = joinWarn(ep.Warn, ep.Refuse)
