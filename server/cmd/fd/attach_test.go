@@ -22,7 +22,7 @@ func attachTestClient(t *testing.T, h http.Handler) *Client {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	c, _ := newServerClient(srv.URL, "", "", "", "", false, 0, quietLogger())
+	c, _ := newServerClient(srv.URL, Credential{}, "", "", "", false, 0, quietLogger())
 	return c
 }
 

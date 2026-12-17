@@ -37,11 +37,13 @@ const (
 
 // obsDest 는 관측이 갈 곳이다 - 설정에서 읽은 값만.
 type obsDest struct {
-	Server  string // 서버 항목 이름
-	URL     string // 그 항목의 주소
-	Token   string // 그 항목이 그 origin 에서 받은 저장 기기 토큰
-	Consent string // 그 주소를 덮는 평문 동의(PlaintextKey 꼴 - 비면 없다)
-	CfgPath string
+	Server string // 서버 항목 이름
+	URL    string // 그 항목의 주소
+	Token  string // 그 항목이 그 origin 에서 받은 저장 기기 토큰
+	// DeviceLogin 은 Token 이 기기 로그인 토큰 파일의 기기 토큰인가다(TokenFact.DeviceLogin - 평문 동의한 주소로는 참일 때만 싣는다).
+	DeviceLogin bool
+	Consent     string // 그 주소를 덮는 평문 동의(PlaintextKey 꼴 - 비면 없다)
+	CfgPath     string
 }
 
 // obsSender 는 obsDest 하나로 지은 송신 어댑터다. consent 는 평문 동의를 읽는 자리다(nil 이면 c.liveConsent - 시험이 순서를 잰다).
@@ -55,7 +57,7 @@ var _ observe.Sender = obsSender{}
 // newObsSender 는 dest 로 송신 클라이언트를 짓는다(newServerClient - 평문 거절 · 동의 감시는 일반 요청과 같은 한 자리). 리다이렉트는
 // 전부 거절한다.
 func newObsSender(d obsDest, log *slog.Logger) obsSender {
-	c, _ := newServerClient(d.URL, d.Token, d.Consent, "", d.CfgPath, false, obsPutTimeout, log) // 고정 인증서가 없어 경고도 없다
+	c, _ := newServerClient(d.URL, Credential{Token: d.Token, DeviceLogin: d.DeviceLogin}, d.Consent, "", d.CfgPath, false, obsPutTimeout, log) // 고정 인증서가 없어 경고도 없다
 	hc := *c.HTTP
 	hc.CheckRedirect = refuseRedirect
 	c.HTTP = &hc
@@ -96,7 +98,7 @@ func (s obsSender) Put(ctx context.Context, prepare func() ([]byte, bool)) obser
 		read = s.c.liveConsent
 	}
 	consent := read()
-	if why := CredentialTransportRefusal(s.c.URL, true, s.c.Token, s.c.AllowInsecureHTTP, consent); why != "" {
+	if why := CredentialTransportRefusal(s.c.URL, true, s.c.credential(), s.c.AllowInsecureHTTP, consent); why != "" {
 		return observe.Reply{Err: &TransportRefusal{Reason: why}, Unreached: true}
 	}
 	body, ok := prepare()

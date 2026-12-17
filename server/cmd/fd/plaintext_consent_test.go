@@ -135,7 +135,7 @@ func TestPlaintextKey(t *testing.T) {
 	if !NeedsPlaintextConsent("http://bücher.example:7420") {
 		t.Error("ASCII 아닌 이름도 원격 평문이다 - 동의를 못 적을 뿐 늘 거절이어야 한다")
 	}
-	if why := CredentialTransportRefusal("http://user:hunter2@bücher.example:7420", true, "", false, ""); why == "" || strings.Contains(why, "hunter2") {
+	if why := CredentialTransportRefusal("http://user:hunter2@bücher.example:7420", true, Credential{}, false, ""); why == "" || strings.Contains(why, "hunter2") {
 		t.Errorf("적을 수 없는 주소의 거절이 없거나 사용자 정보를 실었다: %q", why)
 	}
 }
@@ -361,11 +361,24 @@ func (s *wireServer) seen() []seenRequest {
 	return append([]seenRequest(nil), s.reqs...)
 }
 
-// consentDeviceToken 은 평문 동의한 주소로 싣는 시험 토큰이다 - 계정 기기 토큰 꼴(fdd_ + base62 43자)이어야 동의가 싣는다
-// (CredentialTransportRefusal 의 좁힘).
+// consentDeviceToken 은 평문 동의한 주소로 싣는 시험 토큰이다 - 계정 기기 토큰 꼴(fdd_ + base62 43자)이고, 기기 로그인 토큰 파일에
+// 둬야(loginTokenAt) 동의가 싣는다(CredentialTransportRefusal 의 좁힘 - FD_TOKEN 으로 주면 꼴과 무관하게 거절이다).
 var consentDeviceToken = "fdd_" + strings.Repeat("t", 43)
 
-// consentedConfig 는 서버 항목 default 를 그 주소로 두고 그 주소에 평문 동의를 적은 설정이다(토큰 없음 - 자격증명은 FD_TOKEN 으로 준다).
+// loginTokenAt 은 설정 path 의 서버 항목 default 에 fd login 이 받아 둔 것과 같은 기기 토큰 파일(consentDeviceToken - 그 주소에 묶임)을
+// 쓴다.
+func loginTokenAt(t *testing.T, path, entryURL string) {
+	t.Helper()
+	st, ok := storedTokenAt(entryURL, consentDeviceToken, "dev-consent")
+	if !ok {
+		t.Fatalf("토큰을 묶을 수 없는 주소다: %s", entryURL)
+	}
+	if err := SaveToken(path, DefaultServerName, st); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// consentedConfig 는 서버 항목 default 를 그 주소로 두고 그 주소에 평문 동의를 적은 설정이다(토큰 없음 - 기기 토큰은 loginTokenAt 으로 둔다).
 func consentedConfig(t *testing.T, dir, entryURL string) string {
 	t.Helper()
 	path := filepath.Join(dir, "config.json")
@@ -388,7 +401,7 @@ func TestConsentedPlaintextCarriesTheTokenOnlyToThatAddress(t *testing.T) {
 	lookupTo(t, map[string][]string{plainHost: {"127.0.0.1"}})
 	plain, otherPlain := plainURLOf(t, srv.Server, plainHost), plainURLOf(t, other.Server, plainHost)
 	dir := t.TempDir()
-	consentedConfig(t, dir, plain)
+	loginTokenAt(t, consentedConfig(t, dir, plain), plain)
 	tok := consentDeviceToken
 
 	healthz := func(env map[string]string) error {
@@ -396,13 +409,14 @@ func TestConsentedPlaintextCarriesTheTokenOnlyToThatAddress(t *testing.T) {
 		_, err := cli.Healthz(context.Background())
 		return err
 	}
-	if err := healthz(map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": tok}); err != nil {
+	if err := healthz(map[string]string{"FD_STATE_DIR": dir}); err != nil {
 		t.Fatalf("동의한 주소로 못 보냈다: %v", err)
 	}
 	if got := srv.seen(); len(got) != 1 || got[0].Auth != "Bearer "+tok || got[0].Host != strings.TrimPrefix(plain, "http://") {
 		t.Fatalf("동의한 주소의 서버가 토큰을 실은 요청 하나를 안 받았다: %+v", got)
 	}
 	for _, fdURL := range []string{otherPlain, plain + "/other", "http://fd.unknown.test:7420"} {
+		// 저장된 토큰은 FD_URL 을 안 따라가므로 FD_TOKEN 을 함께 준다 - 동의가 덮지 않는 주소면 그것도 보내기 전에 거절이다.
 		err := healthz(map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": tok, "FD_URL": fdURL})
 		var refused *TransportRefusal
 		if !errors.As(err, &refused) || Unreachable(err, 0) {
@@ -417,9 +431,10 @@ func TestConsentedPlaintextCarriesTheTokenOnlyToThatAddress(t *testing.T) {
 	}
 }
 
-// TestConsentedPlaintextNeverCarriesTheSharedToken 은 평문 동의가 계정 기기 토큰만 싣는다는 것이다: 같은 동의한 주소라도 전환 단계의
-// 공용 토큰(FD_TOKEN · config.json 의 token 칸 - 기기 토큰 꼴이 아닌 값)은 보내기 전에 거절하고(망에 0건, 미도달이 아니다) 사유가 그
-// 값을 되읊지 않는다. 기기 토큰은 같은 주소로 나간다.
+// TestConsentedPlaintextNeverCarriesTheSharedToken 은 평문 동의가 기기 로그인 토큰 파일의 기기 토큰만 싣는다는 것이다: 같은 동의한
+// 주소라도 전환 단계의 공용 토큰 자리(FD_TOKEN · config.json 의 token 칸)에서 온 값은 **꼴이 기기 토큰이어도** 보내기 전에 거절하고
+// (망에 0건, 미도달이 아니다 - 서버는 그런 FD_TOKEN 도 공용 토큰으로 받는다) 사유가 그 값을 되읊지 않는다. 토큰 파일의 기기 토큰은 같은
+// 주소로 나간다.
 func TestConsentedPlaintextNeverCarriesTheSharedToken(t *testing.T) {
 	srv := newWireServer(t, nil)
 	lookupTo(t, map[string][]string{plainHost: {"127.0.0.1"}})
@@ -454,6 +469,8 @@ func TestConsentedPlaintextNeverCarriesTheSharedToken(t *testing.T) {
 		{"FD_TOKEN 의 공용 토큰", "", shared, shared},
 		{"config.json 의 공용 토큰 칸", shared, "", shared},
 		{"기기 토큰이 아닌 예약 접두", "", "fds_" + strings.Repeat("s", 43), "fds_"},
+		{"기기 토큰 꼴의 FD_TOKEN", "", consentDeviceToken, consentDeviceToken},
+		{"기기 토큰 꼴의 공용 토큰 칸", consentDeviceToken, "", consentDeviceToken},
 	} {
 		ep, err := healthz(consented(c.mirror), c.fdToken)
 		if ep.PlaintextConsent.URL == "" || ep.Token == "" {
@@ -471,9 +488,11 @@ func TestConsentedPlaintextNeverCarriesTheSharedToken(t *testing.T) {
 	if got := srv.seen(); len(got) != 0 {
 		t.Fatalf("기기 토큰이 아닌 토큰을 실은 요청이 평문으로 나갔다: %+v", got)
 	}
-	// 같은 동의 · 같은 주소의 기기 토큰은 나간다 - 공용 토큰 칸이 있어도 FD_TOKEN 의 기기 토큰이 먼저다.
-	if _, err := healthz(consented(shared), consentDeviceToken); err != nil {
-		t.Fatalf("동의한 주소로 기기 토큰을 못 보냈다: %v", err)
+	// 같은 동의 · 같은 주소의 토큰 파일 기기 토큰은 나간다 - 공용 토큰 칸이 있어도 토큰 파일이 먼저다.
+	withLogin := consented(shared)
+	loginTokenAt(t, filepath.Join(withLogin, "config.json"), plain)
+	if ep, err := healthz(withLogin, ""); err != nil || !ep.DeviceLogin {
+		t.Fatalf("동의한 주소로 토큰 파일의 기기 토큰을 못 보냈다: %v (출처 %q)", err, ep.TokenSource)
 	}
 	if got := srv.seen(); len(got) != 1 || got[0].Auth != "Bearer "+consentDeviceToken {
 		t.Fatalf("동의한 주소의 서버가 기기 토큰을 실은 요청 하나를 안 받았다: %+v", got)
@@ -557,8 +576,8 @@ func TestConsentedNameResolvingToAPublicIPSendsNothing(t *testing.T) {
 	srv := newWireServer(t, nil)
 	lookupTo(t, map[string][]string{plainHost: {"198.51.100.7"}})
 	dir := t.TempDir()
-	consentedConfig(t, dir, plainURLOf(t, srv.Server, plainHost))
-	env := map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": consentDeviceToken, "HOME": t.TempDir()}
+	loginTokenAt(t, consentedConfig(t, dir, plainURLOf(t, srv.Server, plainHost)), plainURLOf(t, srv.Server, plainHost))
+	env := map[string]string{"FD_STATE_DIR": dir, "HOME": t.TempDir()}
 	cli := newClient(ResolveStateDir(envOf(env), ""), envOf(env), env["HOME"], quietLogger())
 	_, err := cli.Healthz(context.Background())
 	var refused *TransportRefusal
@@ -621,8 +640,8 @@ func TestConsentedRouteDoesNotFollowRedirectsOutsideTheBase(t *testing.T) {
 	})
 	lookupTo(t, map[string][]string{plainHost: {"127.0.0.1"}})
 	dir := t.TempDir()
-	consentedConfig(t, dir, plainURLOf(t, srv.Server, plainHost)+"/fd")
-	env := map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": consentDeviceToken}
+	loginTokenAt(t, consentedConfig(t, dir, plainURLOf(t, srv.Server, plainHost)+"/fd"), plainURLOf(t, srv.Server, plainHost)+"/fd")
+	env := map[string]string{"FD_STATE_DIR": dir}
 	cli := newClient(ResolveStateDir(envOf(env), ""), envOf(env), "/h", quietLogger())
 	_, err := cli.Healthz(context.Background())
 	var refused *TransportRefusal
@@ -701,18 +720,18 @@ func probePlaintextRouteProxy(t *testing.T) {
 	lookupTo(t, map[string][]string{plainHost: {"127.0.0.1"}})
 	consentTerminalIs(t, false)
 	dir := t.TempDir()
-	consentedConfig(t, dir, "http://"+net.JoinHostPort(plainHost, os.Getenv("FD_TEST_PROBE_TARGET_PORT")))
-	tok := consentDeviceToken
+	probeURL := "http://" + net.JoinHostPort(plainHost, os.Getenv("FD_TEST_PROBE_TARGET_PORT"))
+	loginTokenAt(t, consentedConfig(t, dir, probeURL), probeURL)
 	hit := func(env map[string]string) error {
 		cli := newClient(ResolveStateDir(envOf(env), ""), envOf(env), "/h", quietLogger())
 		_, err := cli.Healthz(context.Background())
 		return err
 	}
-	if err := hit(map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": tok}); err != nil {
+	if err := hit(map[string]string{"FD_STATE_DIR": dir}); err != nil {
 		t.Fatalf("동의한 주소로 못 보냈다: %v", err)
 	}
 	var refused *TransportRefusal
-	if err := hit(map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": tok, "FD_URL": "http://fd.unconsented.test:7420"}); !errors.As(err, &refused) {
+	if err := hit(map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": consentDeviceToken, "FD_URL": "http://fd.unconsented.test:7420"}); !errors.As(err, &refused) {
 		t.Fatalf("동의 없는 원격 평문이 전송 거절이 아니다: %v", err)
 	}
 	env, cfgPath := inviteEnv(t, "http://fd.escape.test:7420")
@@ -984,7 +1003,7 @@ func TestDoctorReadsHealthWithoutCredentialsAndShowsConsent(t *testing.T) {
 		env[k] = v
 	}
 	delete(env, "FD_URL")
-	env["FD_TOKEN"] = consentDeviceToken
+	delete(env, "FD_TOKEN")
 	cfgPath, _ := ConfigPath(envOf(env), h.home)
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
 		t.Fatal(err)
@@ -993,6 +1012,7 @@ func TestDoctorReadsHealthWithoutCredentialsAndShowsConsent(t *testing.T) {
 	if err := SaveConfig(cfgPath, cfg); err != nil {
 		t.Fatal(err)
 	}
+	loginTokenAt(t, cfgPath, plain)
 	_, out := h.runEnv(env, "", "doctor")
 	mustContain(t, "doctor", out, "평문 동의 있음 · "+plain+" (서버 항목 "+DefaultServerName, "전송 모드 ", "(서버가 말한 값)", "전송 거절 수  ")
 
@@ -1003,7 +1023,7 @@ func TestDoctorReadsHealthWithoutCredentialsAndShowsConsent(t *testing.T) {
 		if r.Path == "/healthz" && firstHealthz < 0 {
 			firstHealthz = i
 		}
-		carried = carried || r.Auth == "Bearer "+env["FD_TOKEN"]
+		carried = carried || r.Auth == "Bearer "+consentDeviceToken
 	}
 	if firstHealthz < 0 || seen[firstHealthz].Auth != "" {
 		t.Fatalf("doctor 의 첫 /healthz 가 자격증명을 실었다(또는 안 쳤다): %+v", seen)
@@ -1197,7 +1217,8 @@ func TestRevokedConsentStopsTheSameClient(t *testing.T) {
 	plain := plainURLOf(t, srv.Server, plainHost)
 	dir := t.TempDir()
 	path := consentedConfig(t, dir, plain)
-	env := map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": consentDeviceToken, "HOME": t.TempDir()}
+	loginTokenAt(t, path, plain)
+	env := map[string]string{"FD_STATE_DIR": dir, "HOME": t.TempDir()}
 	cli := newClient(ResolveStateDir(envOf(env), ""), envOf(env), env["HOME"], quietLogger())
 	ctx := context.Background()
 	var refused *TransportRefusal
@@ -1243,10 +1264,11 @@ func TestGroupOrOtherWritableConsentFileIsNotUsed(t *testing.T) {
 	}{{0o620, false}, {0o602, false}, {0o660, false}, {0o640, true}, {0o600, true}} {
 		dir := t.TempDir()
 		path := consentedConfig(t, dir, lan)
+		loginTokenAt(t, path, lan)
 		if err := os.Chmod(PlaintextConsentPath(path), c.mode); err != nil {
 			t.Fatal(err)
 		}
-		env := map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": consentDeviceToken, "HOME": t.TempDir()}
+		env := map[string]string{"FD_STATE_DIR": dir, "HOME": t.TempDir()}
 		ep := ResolveEndpoint(envOf(env), env["HOME"])
 		if got := ep.PlaintextConsent.URL == lan; got != c.used {
 			t.Errorf("%04o: 동의를 썼는가 %v - %v 여야 한다 (경고 %q)", c.mode, got, c.used, ep.Warn)
@@ -1303,7 +1325,7 @@ func TestDoctorEscapeHatchAdviceRecordsWhileTheVariableIsOn(t *testing.T) {
 	}
 	delete(env, InsecureHTTPEnv)
 	ep := ResolveEndpoint(envOf(env), h.home)
-	if ep.PlaintextConsent.URL != lan || CredentialTransportRefusal(ep.URL, true, "", false, ep.PlaintextConsent.URL) != "" {
+	if ep.PlaintextConsent.URL != lan || CredentialTransportRefusal(ep.URL, true, Credential{}, false, ep.PlaintextConsent.URL) != "" {
 		t.Fatalf("변수를 지운 뒤 그 동의로 싣지 못한다: %s · %+v", ep.URL, ep.PlaintextConsent)
 	}
 }
@@ -1423,8 +1445,8 @@ func TestDialRefusalAfterTheHeadersWereWrittenIsOutcomeUnknown(t *testing.T) {
 	t.Cleanup(func() { plaintextLookup = old })
 	plain := plainURLOf(t, srv.Server, plainHost)
 	dir := t.TempDir()
-	consentedConfig(t, dir, plain)
-	env := map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": consentDeviceToken, "HOME": t.TempDir()}
+	loginTokenAt(t, consentedConfig(t, dir, plain), plain)
+	env := map[string]string{"FD_STATE_DIR": dir, "HOME": t.TempDir()}
 	cli := newClient(ResolveStateDir(envOf(env), ""), envOf(env), env["HOME"], quietLogger())
 	ctx := context.Background()
 	if _, err := cli.Healthz(ctx); err != nil {

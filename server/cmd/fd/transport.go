@@ -125,14 +125,16 @@ func IsLoopbackHost(host string) bool {
 // 망을 안 건넌다(컨테이너 안의 헬스체크 · 같은 머신의 서버). 평문 http 원격은 둘로만 지난다: 이 주소를 글자 그대로 덮는 이 기기의 평문
 // 동의(consent - PlaintextConsentCovers), 또는 옛 탈출구(allowInsecure). 둘 다 사유를 바꾸지 않고 판정만 넘긴다.
 //
-// ★ 평문 동의는 계정 단계 자격증명만 싣는다: 실을 Authorization 토큰(bearer - 비면 머리 없음)이 있으면 기기 토큰(fdd_)이어야 한다. 전환
-// 단계의 공용 토큰(FD_TOKEN 환경변수 · config.json 의 token 칸)은 사람 · 기기별로 끝낼 수 없어서, 동의한 주소라도 평문으로 안 싣는다
+// ★ 평문 동의는 계정 단계 자격증명만 싣는다: 실을 Authorization 토큰(bearer.Token - 비면 머리 없음)이 있으면 기기 로그인으로 받아 토큰
+// 파일에 저장된 기기 토큰(bearer.DeviceLogin - TokenFact.DeviceLogin)이어야 한다. **값의 꼴(fdd_)로 재지 않는다** - 서버는 기기 토큰
+// 꼴의 FD_TOKEN 도 공용 토큰으로 받으므로, 꼴로 재면 그런 공용 비밀이 평문으로 나간다. 전환 단계의 공용 토큰(FD_TOKEN 환경변수 ·
+// config.json 의 token 칸)은 꼴과 무관하게 사람 · 기기별로 끝낼 수 없는 것으로 보아, 동의한 주소라도 평문으로 안 싣는다
 // (plaintextSharedRefusal). 머리 없는 요청(로그인 폴링 · 초대 - 기기 토큰을 받는 길)은 그대로 지난다. 옛 탈출구는 이 좁힘 밖이다(모든
 // 주소 · 모든 토큰 - 옛 동작).
 //
 // ★ 토큰이 없다고 판정을 건너뛰지 않는다. 앞선 판은 토큰 · 본문 비밀이 없는 요청(토큰 없는 기기의 fd note)을 재지 않아, 이름이 공인
 // IP 로 풀리거나 환경 프록시가 잡히면 그쪽이 판단 본문을 먼저 받았다(서버의 401 은 그 뒤다).
-func CredentialTransportRefusal(rawURL string, carries bool, bearer string, allowInsecure bool, consent string) string {
+func CredentialTransportRefusal(rawURL string, carries bool, bearer Credential, allowInsecure bool, consent string) string {
 	if why := ServerURLShapeRefusal(rawURL); why != "" {
 		return why
 	}
@@ -151,7 +153,7 @@ func CredentialTransportRefusal(rawURL string, carries bool, bearer string, allo
 		case IsLoopbackHost(u.Hostname()) || allowInsecure:
 			return ""
 		case PlaintextConsentCovers(consent, rawURL):
-			if bearer != "" && !isDeviceToken(bearer) {
+			if bearer.Token != "" && !bearer.DeviceLogin {
 				return plaintextSharedRefusal(consent)
 			}
 			return ""
@@ -161,13 +163,21 @@ func CredentialTransportRefusal(rawURL string, carries bool, bearer string, allo
 	return fmt.Sprintf("모르는 주소 체계 %q - http(루프백) · https 만 쓴다", clip(u.Scheme, 20))
 }
 
-// plaintextSharedRefusal 은 평문 동의한 주소(key - PlaintextKey 꼴)로 기기 토큰이 아닌 토큰을 실으려 할 때의 거절 글이다. 토큰 값은
-// 싣지 않는다.
+// plaintextSharedRefusal 은 평문 동의한 주소(key - PlaintextKey 꼴)로 기기 로그인 토큰 파일 밖에서 온 토큰을 실으려 할 때의 거절 글이다.
+// 토큰 값은 싣지 않는다.
 func plaintextSharedRefusal(key string) string {
-	return fmt.Sprintf("평문 동의한 주소(%s)로는 계정 기기 토큰(fd login 이 받는 것)만 싣는다 - 이번 토큰은 기기 토큰이 아니다(전환 단계의 "+
-		"공용 토큰: %s 환경변수 · config.json 의 token 칸). 공용 토큰은 사람 · 기기별로 끝낼 수 없어 평문에 태우지 않는다. %s 를 비우고 "+
-		"fd login %s 로 기기 토큰을 받거나, 서버를 https 로 열고(FD_TLS=files · proxy) 주소를 https:// 로 바꿔라",
-		clip(key, 160), "FD_TOKEN", "FD_TOKEN", clip(key, 160))
+	return fmt.Sprintf("평문 동의한 주소(%s)로는 fd login 이 받아 토큰 파일에 둔 계정 기기 토큰만 싣는다 - 이번 토큰은 그 자리에서 온 것이 "+
+		"아니다(%s 환경변수 · config.json 의 token 칸 - 값의 꼴과 무관하게 전환 단계의 공용 토큰으로 본다). 공용 토큰은 사람 · 기기별로 "+
+		"끝낼 수 없어 평문에 태우지 않는다. %s 를 비우고 fd login %s 로 기기 토큰을 받거나, 서버를 https 로 열고(FD_TLS=files · proxy) "+
+		"주소를 https:// 로 바꿔라", clip(key, 160), "FD_TOKEN", "FD_TOKEN", clip(key, 160))
+}
+
+// Credential 은 Authorization 에 실을 토큰과 그 출처다. DeviceLogin 은 그 토큰이 기기 로그인(fd login)으로 받아 토큰 파일에 저장된 기기
+// 토큰일 때만 참이다(TokenFact.DeviceLogin) - FD_TOKEN · config.json 공용 토큰 칸의 값은 꼴과 무관하게 거짓이다. 평문 동의한 주소로는
+// 참인 것만 싣는다(CredentialTransportRefusal). 영값은 토큰 없음이다.
+type Credential struct {
+	Token       string
+	DeviceLogin bool
 }
 
 // plaintextRefusal 은 동의 없는 평문 http 원격의 거절 글이다. 그 주소를 동의가 맞대는 꼴 그대로 보이고, 새 길(주소별 동의)과 옛

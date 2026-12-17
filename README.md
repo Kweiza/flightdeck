@@ -1091,7 +1091,11 @@ version sees that address too). Each server's device token lives in `~/.flightde
 address it was issued for. A request carries a stored token only when its scheme, host, port and base path all match that address - the
 device token file first, else the shared token in `config.json` - and a request carrying a token does not follow a redirect outside
 that base path. So pointing `FD_URL` at another address (including another base path on the same host) leaves the stored token behind;
-to send a token there, give `FD_TOKEN` too. A machine with only the old format (no `servers.json`) is **read in place, never
+to send a token there, give `FD_TOKEN` too. An old-version token file with no base path is pinned once to the base path of the server
+address at the moment the new version first reads the configuration, and rewritten (if the scheme, host or port differ it is not pinned
+and not sent) - **before upgrading, do not leave an address changed by an old `fd setup --url` to another base path on the same host.**
+If it changed before the new version first read it, the token is pinned to the changed path; then delete that token file, run
+`fd login` to the right address again, and revoke the old device on the admin screen (`/admin`). A machine with only the old format (no `servers.json`) is **read in place, never
 converted** — the new version reads `config.json` as a single server `default` with that token. The shared token changes only
 through `fd setup --token` or `--clear-token` (and `--url` to another origin or base path); `fd logout` deletes only the device token file. Every config write
 re-reads and rewrites under the same file lock. A repo bound to a server missing from the config (a broken binding) is refused
@@ -1667,8 +1671,9 @@ has full power again.
   to an address with the same host and port but another base path does not offer the stored device token as proof.
 - **Requests without a token too.** They carry work data (judgment bodies, the project in the path, login codes), so to an address without
   consent only a credential-free `GET /healthz` goes out.
-- **Consent carries only an account device token.** The transition-stage shared token (the `FD_TOKEN` environment variable, the `token`
-  field of `config.json`) is refused before sending even to a consented address - it cannot be revoked per person or device. If refused,
+- **Consent carries only an account device token** - only the one `fd login` received and stored in the token file. The transition-stage
+  shared token (the `FD_TOKEN` environment variable, the `token` field of `config.json`) is refused before sending even to a consented
+  address, even when its value has the device token shape (`fdd_`) - it cannot be revoked per person or device. If refused,
   clear `FD_TOKEN` and get a device token with `fd login`.
 - **A server address holds only the scheme, host, port and base path.** With user info (`user:pass@` - Go sends it as Basic auth), a query
   (`?`) or a fragment (`#`), `fd setup --url` and `fd login` neither save nor sign in, and with such an address in the configuration or

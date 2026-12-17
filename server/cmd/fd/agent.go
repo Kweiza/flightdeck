@@ -405,9 +405,16 @@ func (r *agentRunner) curHost() window.Host {
 type serverSpec struct {
 	Name, URL, Origin, Token, Account, Machine, Consent, PinCert string
 	Insecure                                                     bool
+	// DeviceLogin 은 Token 이 기기 로그인 토큰 파일의 기기 토큰인가다(TokenFact.DeviceLogin - serverSpecs 는 참인 것만 낸다).
+	DeviceLogin bool
 }
 
-// serverSpecs 는 설정의 서버 항목 가운데 계정 기기 토큰(fdd_)이 그 주소의 origin 에 묶여 있는 것 전부다.
+// credential 은 이 서버에 실을 자격증명이다.
+func (sp serverSpec) credential() Credential {
+	return Credential{Token: sp.Token, DeviceLogin: sp.DeviceLogin}
+}
+
+// serverSpecs 는 설정의 서버 항목 가운데 기기 로그인으로 받은 계정 기기 토큰(토큰 파일 - TokenFact.DeviceLogin)이 그 주소에 묶여 있는 것 전부다.
 func (r *agentRunner) serverSpecs() ([]serverSpec, string) {
 	cfgPath, _ := ConfigPath(r.get, r.home)
 	cfg, _, warn := LoadConfig(cfgPath)
@@ -429,11 +436,11 @@ func (r *agentRunner) serverSpecs() ([]serverSpec, string) {
 			continue
 		}
 		tf, found, _, _ := cfg.TokenFor(cfgPath, s.Name, u)
-		if !found || !isDeviceToken(tf.Token) {
+		if !found || !tf.DeviceLogin() {
 			continue
 		}
 		sp := serverSpec{Name: s.Name, URL: u, Origin: origin, Token: tf.Token, Account: s.Account, Machine: firstNonEmpty(tf.DeviceID, s.DeviceID),
-			PinCert: pin, Insecure: strings.TrimSpace(insecure) == "1"}
+			PinCert: pin, Insecure: strings.TrimSpace(insecure) == "1", DeviceLogin: tf.DeviceLogin()}
 		if pc, ok := cfg.PlaintextConsentAt(u); ok {
 			sp.Consent = pc.URL
 		}
@@ -622,8 +629,8 @@ func newServerAgent(r *agentRunner, sp serverSpec, stopSelf context.CancelFunc) 
 	// 기기 API 와 스트림은 일반 CLI 와 같은 길(newServerClient)로 짓는다 - 전송 직전 평문 동의를 다시 재는 것까지 같다. 스트림만 전체 기한이
 	// 없다(머리 · 오류 본문 기한은 connectOnce, 본문은 무바이트 기한).
 	cfgPath, _ := ConfigPath(r.get, r.home)
-	api, _ := newServerClient(sp.URL, sp.Token, sp.Consent, sp.PinCert, cfgPath, sp.Insecure, r.k.APITimeout, r.log)
-	stream, _ := newServerClient(sp.URL, sp.Token, sp.Consent, sp.PinCert, cfgPath, sp.Insecure, 0, r.log)
+	api, _ := newServerClient(sp.URL, sp.credential(), sp.Consent, sp.PinCert, cfgPath, sp.Insecure, r.k.APITimeout, r.log)
+	stream, _ := newServerClient(sp.URL, sp.credential(), sp.Consent, sp.PinCert, cfgPath, sp.Insecure, 0, r.log)
 	s := &serverAgent{r: r, spec: sp, k: r.k, log: r.log.With("server", sp.Name), api: api, stream: stream, stopSelf: stopSelf,
 		saveCh: make(chan chan error, 16), obs: map[string]*obsRec{}, dead: map[string]deadRec{}, excluded: map[string]string{}, warned: map[string]bool{},
 		batchEnd: map[string]time.Time{}, ringAt: map[string]time.Time{}, wakePut: make(chan struct{}, 1), wakeFetch: make(chan struct{}, 1),

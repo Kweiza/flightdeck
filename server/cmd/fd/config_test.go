@@ -200,11 +200,11 @@ func saveServer(t *testing.T, path, url, token string) {
 	if token == "" {
 		return
 	}
-	origin, ok := OriginOf(url)
+	st, ok := storedTokenAt(url, token, "")
 	if !ok {
 		t.Fatalf("origin 을 못 읽었다: %q", url)
 	}
-	if err := SaveToken(path, DefaultServerName, StoredToken{Origin: origin, Token: token}); err != nil {
+	if err := SaveToken(path, DefaultServerName, st); err != nil {
 		t.Fatalf("토큰 저장 실패: %v", err)
 	}
 }

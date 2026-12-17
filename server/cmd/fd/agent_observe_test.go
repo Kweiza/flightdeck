@@ -495,8 +495,8 @@ func multiServerConfig(t *testing.T, o *obsRig, servers [][3]string, binds map[s
 		}
 	})
 	for _, s := range servers {
-		origin, _ := OriginOf(s[1])
-		if err := SaveToken(path, s[0], StoredToken{Origin: origin, Token: s[2], DeviceID: agentTestMachine}); err != nil {
+		st, _ := storedTokenAt(s[1], s[2], agentTestMachine) // fd login 이 남기는 꼴 - 받은 주소의 기준 경로까지 묶는다
+		if err := SaveToken(path, s[0], st); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -659,7 +659,10 @@ func TestAgentObserveBarrier(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		check(t, o, tr, puts, hz)
+		// 토큰은 /a 에 묶였으므로 /b 로 바뀐 항목에는 저장 기기 토큰이 없다 - 장벽은 그 사유로 선다(PUT · healthz 0).
+		if tr.R.Skip != observe.SkipNoDeviceToken || len(o.f.obsPutsCopy()) != puts || o.f.obsHzCount() != hz {
+			t.Fatalf("장벽: %+v PUT %d→%d healthz %d→%d", tr.R, puts, len(o.f.obsPutsCopy()), hz, o.f.obsHzCount())
+		}
 		if slices.ContainsFunc(o.f.obsPutsCopy(), func(p obsReq) bool { return p.Prefix == "/b" }) {
 			t.Fatal("옛 서버 agent 가 /b 로 보냈다")
 		}

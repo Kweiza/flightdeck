@@ -69,7 +69,7 @@ func TestObserveDestIncludesTheBasePath(t *testing.T) {
 		}
 	}
 	setURL(srv.URL + "/team-a")
-	if err := SaveToken(e.cfgPath(), "s", StoredToken{Origin: origin, Token: tokA}); err != nil {
+	if err := SaveToken(e.cfgPath(), "s", StoredToken{Origin: origin, Base: "/team-a/", Token: tokA}); err != nil {
 		t.Fatal(err)
 	}
 	if err := observe.WriteHint(e.root(), observe.Hint{Dest: srv.URL + "/team-a", CommonDir: cd, DirID: observe.DirIdentity(cd),
@@ -78,7 +78,8 @@ func TestObserveDestIncludesTheBasePath(t *testing.T) {
 	}
 	setURL(srv.URL + "/team-b")
 	code, out, _ := e.runFD(repo, e.env, "observe")
-	if code != 3 || !strings.Contains(out, "세션을 연 기록이 없다") {
+	// 토큰은 /team-a 에서 받은 것이라 /team-b 항목에는 저장 기기 토큰이 없다 - 단서를 보기 전에 선다.
+	if code != 3 || !strings.Contains(out, "저장 기기 토큰이 없다") {
 		t.Fatalf("다른 기준 경로로 보내려 했다: %d %q", code, out)
 	}
 	for _, r := range seen() {

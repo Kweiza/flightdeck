@@ -764,11 +764,11 @@ func (r *agentRig) saveConfig(account string) {
 	if err := SaveConfig(path, Config{Servers: []ServerEntry{{Name: agentTestServer, URL: r.f.srv.URL, Account: account}}}); err != nil {
 		r.t.Fatalf("설정을 못 썼다: %v", err)
 	}
-	origin, ok := OriginOf(r.f.srv.URL)
+	st, ok := storedTokenAt(r.f.srv.URL, agentTestToken, agentTestMachine)
 	if !ok {
 		r.t.Fatalf("origin 을 못 읽었다: %s", r.f.srv.URL)
 	}
-	if err := SaveToken(path, agentTestServer, StoredToken{Origin: origin, Token: agentTestToken, DeviceID: agentTestMachine}); err != nil {
+	if err := SaveToken(path, agentTestServer, st); err != nil {
 		r.t.Fatalf("토큰을 못 썼다: %v", err)
 	}
 }

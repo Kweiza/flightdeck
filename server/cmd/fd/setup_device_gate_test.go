@@ -25,7 +25,8 @@ func saveDeviceLogin(t *testing.T, path, url, origin, token string) {
 	if err := SaveConfig(path, Config{Servers: []ServerEntry{{Name: DefaultServerName, URL: url}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveToken(path, DefaultServerName, StoredToken{Origin: origin, Token: token, DeviceID: "dev-1"}); err != nil {
+	base, _ := TokenBase(url) // origin 이 url 과 다르면 그 출처에서 받은 토큰이다(같은 기준 경로)
+	if err := SaveToken(path, DefaultServerName, StoredToken{Origin: origin, Base: base, Token: token, DeviceID: "dev-1"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -113,7 +114,7 @@ func TestSetupTokenGateHoldsInsideTheLock(t *testing.T) {
 		t.Fatalf("전제: 로그인 전 계획은 선다: %v", err)
 	}
 	dev := newDeviceToken(t)
-	if err := SaveToken(path, DefaultServerName, StoredToken{Origin: origin, Token: dev}); err != nil {
+	if err := SaveToken(path, DefaultServerName, StoredToken{Origin: origin, Base: "/", Token: dev}); err != nil {
 		t.Fatal(err)
 	}
 	before := snapshot(t, dir)

@@ -45,7 +45,7 @@ func unitAgent(t *testing.T, env map[string]string, rawURL, consent string, k ag
 		id: strings.Repeat("a", 32), salt: strings.Repeat("5", 32), log: quietLogger(), k: k}
 	origin, _ := OriginOf(rawURL)
 	return newServerAgent(r, serverSpec{Name: agentTestServer, URL: rawURL, Origin: origin, Token: agentTestToken, Account: agentTestAccount,
-		Machine: agentTestMachine, Consent: consent}, func() {})
+		Machine: agentTestMachine, Consent: consent, DeviceLogin: true}, func() {})
 }
 
 // obsOf 는 PUT 하나에 실린 세션 id 의 관측 번호다(없으면 0).

@@ -257,7 +257,7 @@ func TestSetupGateMeasuresThePlannedCredential(t *testing.T) {
 	_, env, cfgPath, ob := setupSwitchHarness(t) // 서버는 내려간 채 - A(옛 토큰)로 쌓인 줄 1건
 	cfg, _, _ := LoadConfig(cfgPath)
 	plan, err := PlanSetupSave(cfg, cfgPath, "", switchedToken, false)
-	if err != nil || !plan.Changed || plan.GateToken != "old-shared-token-before-the-switch" {
+	if err != nil || !plan.Changed || plan.GateCred.Token != "old-shared-token-before-the-switch" {
 		t.Fatalf("전제가 깨졌다 - 계획이 A 를 스냅숏으로 안 잡았다: %+v %v", plan, err)
 	}
 	origin, _ := OriginOf(plan.OldURL)

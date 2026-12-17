@@ -206,6 +206,9 @@ func parseAPIError(status int, path string, raw []byte) *APIError {
 type Client struct {
 	URL   string
 	Token string
+	// DeviceLogin 은 Token 이 기기 로그인으로 받아 토큰 파일에 저장된 기기 토큰인가다(Credential - 평문 동의한 주소로는 참일 때만 싣는다).
+	// Token 과 함께만 바꾼다(newServerClient · clientFor · withoutCredentials).
+	DeviceLogin bool
 	// AllowInsecureHTTP 는 비루프백 평문 http 로도 토큰을 싣는 옛 탈출구다(FD_INSECURE_HTTP=1 - 모든 주소 · 범위 판정 없음). 기본은 거절이다.
 	AllowInsecureHTTP bool
 	// PlaintextConsent 는 이 클라이언트의 주소(URL)에 대한 이 기기의 평문 동의다(PlaintextKey 꼴 - 비면 없다). URL 을 글자 그대로 덮을
@@ -297,7 +300,7 @@ func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir 
 	}
 	insecure, _ := get(InsecureHTTPEnv)
 	cfgPath, _ := ConfigPath(get, home)
-	c, pinWarn := newServerClient(url, token, ep.PlaintextConsent.URL, ep.PinCert, cfgPath, strings.TrimSpace(insecure) == "1", timeout, log)
+	c, pinWarn := newServerClient(url, Credential{Token: token, DeviceLogin: ep.DeviceLogin}, ep.PlaintextConsent.URL, ep.PinCert, cfgPath, strings.TrimSpace(insecure) == "1", timeout, log)
 	if pinWarn != "" {
 		ep.Warn = strings.TrimSpace(ep.Warn + " " + pinWarn)
 	}
@@ -318,11 +321,12 @@ func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir 
 //
 // ★ 일반 CLI(newClientFor)와 fd agent(기기 API · 스트림)가 이 한 자리로 짓는다 - 동의 감시를 한쪽만 빠뜨리면 오래 도는 agent 가 사람이 거둔
 // 동의로 평문 요청을 계속 싣는다.
-func newServerClient(url, token, consent, pinCert, cfgPath string, insecure bool, timeout time.Duration, log *slog.Logger) (*Client, string) {
+func newServerClient(url string, cred Credential, consent, pinCert, cfgPath string, insecure bool, timeout time.Duration, log *slog.Logger) (*Client, string) {
 	hc, pinWarn := newHTTPClient(timeout, pinCert, plaintextRoute(url, consent))
 	return &Client{
 		URL:               url,
-		Token:             token,
+		Token:             cred.Token,
+		DeviceLogin:       cred.DeviceLogin,
 		AllowInsecureHTTP: insecure,
 		PlaintextConsent:  consent,
 		consentWatch:      newConsentWatch(cfgPath),
@@ -423,7 +427,7 @@ func (c *Client) sendWith(ctx context.Context, hc *http.Client, method, path str
 	// 없는 요청은 무자격증명 GET /healthz 하나다(fd doctor 의 첫 조회 - 서버 상태 · 전송 모드만 읽는다). 그 밖은 토큰이 없어도 작업
 	// 데이터(경로의 프로젝트 · 항목, 본문의 판단 · 로그인 비밀, 응답의 원장)를 싣는다.
 	carries := !(c.Token == "" && method == http.MethodGet && path == healthzPath)
-	if why := CredentialTransportRefusal(c.URL, carries, c.Token, c.AllowInsecureHTTP, consent()); why != "" {
+	if why := CredentialTransportRefusal(c.URL, carries, c.credential(), c.AllowInsecureHTTP, consent()); why != "" {
 		return nil, &TransportRefusal{Reason: why}
 	}
 	if c.Token != "" {
@@ -931,8 +935,13 @@ type healthzResponse struct {
 // 그 밖의 요청은 토큰이 없어도 판정을 지난다(Client.do).
 func (c *Client) withoutCredentials() *Client {
 	d := *c
-	d.Token = ""
+	d.Token, d.DeviceLogin = "", false
 	return &d
+}
+
+// credential 은 이 클라이언트가 실을 자격증명(토큰과 그 출처)이다.
+func (c *Client) credential() Credential {
+	return Credential{Token: c.Token, DeviceLogin: c.DeviceLogin}
 }
 
 // healthzPath 는 서버 상태 조회의 경로다. 무자격증명 GET 이면 전송 판정이 실을 것이 없다고 보는 단 하나의 요청이다(Client.do).

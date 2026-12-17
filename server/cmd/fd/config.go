@@ -254,9 +254,13 @@ type configV1 struct {
 // 싣는다(BoundTo) - 서버 이름 · 파일 이름으로 짝짓지 않는다.
 //
 // ★ 출처만 묶으면 같은 호스트 · 포트의 다른 기준 경로(앞단 프록시 뒤의 다른 서비스)로 FD_URL 덮기 · 주소 바꾸기 하나에 Bearer 가 실린다.
-// Base 가 빈 토큰은 이 칸이 생기기 전 판(또는 옛 판 fd login)이 쓴 것이다 - 읽을 때 그 서버 항목의 지금 주소의 기준 경로로 본다
-// (Config.tokensOf). 파일은 고쳐 쓰지 않는다(읽는 자리에서 옮기지 않는다). 주소를 바꾸는 fd setup --url 은 옛 꼴 토큰을 옛 주소의 기준
-// 경로로 못박아 다시 쓴다(PlanSetupSave) - 안 그러면 옛 꼴 토큰이 바뀐 기준 경로를 따라간다.
+// Base 가 빈 토큰은 이 칸이 생기기 전 판(또는 옛 판 fd login · setup)이 쓴 것이다 - 새 판이 설정을 처음 읽을 때(LoadConfig) 그 서버
+// 항목의 그때 주소의 기준 경로로 **한 번 못박아 토큰 파일에 다시 쓰고**(pinLegacyTokenFiles - 설정 잠금 · 원자 쓰기 · 0600), 그 뒤로는
+// 못박은 값만 쓴다. 판정 자리(BoundTo · tokensOf)는 지금 설정 주소에서 기준 경로를 추정하지 않는다 - 앞선 판은 읽을 때마다 지금 주소로
+// 보아, 옛 판 fd setup --url 이 같은 출처의 기준 경로를 바꾸면 그 토큰이 바뀐 경로(다른 서비스)를 따라갔다. 토큰 출처가 그 항목 주소의
+// 출처와 다르면 못박지 않는다(아무 데도 안 묶인 채 남는다). 남는 틈: 새 판이 처음 읽기 **전에** 옛 판이 기준 경로를 바꿨으면 바뀐 경로로
+// 못박힌다(README 업그레이드 안내). 옛 판은 모르는 칸(base)을 읽기만 하고 버리지 않는다 - 그 토큰을 다시 쓰는 것은 새 토큰을 받는
+// 옛 판 fd login · setup --token 뿐이고, 그것은 그 주소에서 받은 새 토큰이라 다음 읽기가 그 주소로 다시 못박는다.
 type StoredToken struct {
 	Origin string `json:"origin"`
 	Base   string `json:"base,omitempty"`
@@ -279,7 +283,7 @@ func TokenBase(raw string) (string, bool) {
 }
 
 // BoundTo 는 이 토큰을 주소 raw 로 가는 요청에 실어도 되는가다: origin 과 기준 경로(TokenBase)가 둘 다 같다. 순수 함수다. Base 가 빈
-// 토큰(옛 꼴 - 아직 기준 경로를 못 채운 것)은 아무 데도 안 묶인다 - 읽는 자리(Config.tokensOf)가 채운 뒤에 잰다.
+// 토큰(옛 꼴 - 아직 못박지 못한 것)은 아무 데도 안 묶인다(StoredToken 의 ★ - 못박기는 pinLegacyTokenFiles 한 자리다).
 func (st StoredToken) BoundTo(raw string) bool {
 	o, ok := OriginOf(raw)
 	b, bok := TokenBase(raw)
@@ -475,22 +479,85 @@ func (c *Config) mirrorToken() (StoredToken, bool) {
 	return storedTokenAt(orDefaultURL(c.URL), tok, "")
 }
 
-// withLegacyBase 는 Base 가 빈 옛 꼴 토큰 st 를 서버 항목 server 의 지금 주소의 기준 경로로 본 것이다(StoredToken 의 ★). 항목이 없으면
-// 그대로다(아무 데도 안 묶인다). Base 가 있으면 그대로다.
-func (c *Config) withLegacyBase(server string, st StoredToken) StoredToken {
+// pinLegacyBase 는 Base 가 빈 옛 꼴 토큰 st 를 서버 항목 주소 entryURL 의 기준 경로로 못박은 것이다(StoredToken 의 ★). 순수 함수다.
+// Base 가 이미 있거나 · 주소를 못 읽었거나 · 토큰 출처가 그 주소의 출처와 다르면 거짓이다(못박지 않는다 - 다른 출처의 주소에서 경로를
+// 빌려 오면 그 출처로 돌아왔을 때 엉뚱한 경로에 묶인다).
+func pinLegacyBase(entryURL string, st StoredToken) (StoredToken, bool) {
 	if st.Base != "" {
-		return st
+		return st, false
 	}
-	if i := c.Server(server); i >= 0 {
-		st.Base, _ = TokenBase(serverURL(c.Servers[i]))
+	o, ok := OriginOf(entryURL)
+	b, bok := TokenBase(entryURL)
+	if !ok || !bok || o != st.Origin {
+		return st, false
 	}
-	return st
+	st.Base = b
+	return st, true
 }
 
-// TokenFact 는 서버 항목 하나의 저장된 토큰 하나와 그것을 읽은 자리다.
+// pinLegacyTokenFiles 는 설정 cfg 의 서버 항목마다, 그 토큰 파일이 옛 꼴(Base 없음)이면 그 항목의 지금 주소의 기준 경로로 못박아 다시
+// 쓴다(StoredToken 의 ★). 못박을 것이 없으면 잠금도 안 잡는다(LoadConfig 가 모든 실행에서 부른다). 있으면 설정 잠금 안에서 설정과
+// 토큰 파일을 **다시 읽고** 같은 판정으로 쓴다 - 그사이 fd login 이 새 토큰을 썼으면 그것을 옛 값으로 덮지 않는다. 경고는 못 쓴 까닭이다
+// (그 토큰은 못박히지 않은 채라 어느 요청에도 안 실린다 - 닫힌 쪽). 토큰 값은 싣지 않는다.
+//
+// ★ 잠금을 쥔 자리(UpdateConfigTokens · SaveTokenThenConfig 의 mutate)에서 부르지 않는다 - 같은 잠금을 다시 잡으려다 예산을 다 쓴다.
+// 그 자리는 readConfigForWrite 로 읽고, 옛 꼴을 만나면 PlanSetupSave 처럼 pinLegacyBase 로 직접 다룬다.
+func pinLegacyTokenFiles(path string, cfg Config) string {
+	pending := func(c Config) bool {
+		for _, s := range c.Servers {
+			if st, found, _ := LoadToken(path, s.Name); found {
+				if _, ok := pinLegacyBase(serverURL(s), st); ok {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if !pending(cfg) {
+		return ""
+	}
+	err := withConfigLock(path, func() error {
+		fresh, err := readConfigForWrite(path)
+		if err != nil {
+			return err
+		}
+		for _, s := range fresh.Servers {
+			st, found, _ := LoadToken(path, s.Name)
+			if !found {
+				continue
+			}
+			if p, ok := pinLegacyBase(serverURL(s), st); ok {
+				if err := SaveToken(path, s.Name, p); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "옛 꼴 토큰 파일(기준 경로 없음)을 지금 서버 주소의 기준 경로로 못박지 못했다(" + clip(err.Error(), 300) +
+			") - 그 토큰은 이번 실행에 안 싣는다. 다음 실행이 다시 해 보거나, fd login 으로 새로 받아라"
+	}
+	return ""
+}
+
+// TokenFact 는 서버 항목 하나의 저장된 토큰 하나와 그것을 읽은 자리다. File 은 그 서버의 토큰 파일에서 읽었는가다(거짓이면 config.json
+// 의 공용 토큰 칸 - 거울).
 type TokenFact struct {
 	StoredToken
 	Source string
+	File   bool
+}
+
+// Credential 은 이 토큰을 실을 자격증명이다 - 기기 로그인 출처인지(DeviceLogin)를 함께 나른다.
+func (t TokenFact) Credential() Credential {
+	return Credential{Token: t.Token, DeviceLogin: t.DeviceLogin()}
+}
+
+// DeviceLogin 은 이 토큰이 기기 로그인(fd login)으로 받아 토큰 파일에 저장된 기기 토큰인가다: 토큰 파일에서 읽었고 기기 토큰의 꼴이다.
+// 거울 칸(공용 토큰 칸)의 값은 꼴이 기기 토큰이어도 아니다 - 그 칸은 전환 단계의 공용 비밀 자리다.
+func (t TokenFact) DeviceLogin() bool {
+	return t.File && isDeviceToken(t.Token)
 }
 
 // tokensOf 는 서버 항목 하나의 저장된 토큰 후보다 - 토큰 파일이 먼저, 그 항목이 servers[0] 이면 다음이 거울 칸(공용 토큰)이다. 경고는
@@ -499,11 +566,11 @@ func (c *Config) tokensOf(configPath, server string) ([]TokenFact, string) {
 	var out []TokenFact
 	st, found, warn := LoadToken(configPath, server)
 	if found {
-		out = append(out, TokenFact{c.withLegacyBase(server, st), "토큰 파일 " + TokenPath(configPath, server)})
+		out = append(out, TokenFact{StoredToken: st, Source: "토큰 파일 " + TokenPath(configPath, server), File: true})
 	}
 	if len(c.Servers) > 0 && c.Servers[0].Name == server {
 		if m, ok := c.mirrorToken(); ok {
-			out = append(out, TokenFact{m, "config.json 의 공용 토큰 칸(옛 판 fd 와 함께 읽는 거울)"})
+			out = append(out, TokenFact{StoredToken: m, Source: "config.json 의 공용 토큰 칸(옛 판 fd 와 함께 읽는 거울)"})
 		}
 	}
 	return out, warn
@@ -544,8 +611,9 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-// LoadConfig 는 설정(config.json 과 servers.json)을 읽는다. **없는 것은 오류가 아니다**(아직 설정 안 한 것뿐이다). **읽기만 한다** -
-// 판 1 도 그 자리에서 옮기지 않는다(머리말).
+// LoadConfig 는 설정(config.json 과 servers.json)을 읽는다. **없는 것은 오류가 아니다**(아직 설정 안 한 것뿐이다). 설정 파일은 **읽기만
+// 한다** - 판 1 도 그 자리에서 옮기지 않는다(머리말). 쓰는 것은 하나, 옛 꼴 토큰 파일(기준 경로 없음)을 그때 주소의 기준 경로로 한 번
+// 못박는 것뿐이다(pinLegacyTokenFiles - StoredToken 의 ★). 옛 판은 그 칸을 모르고 읽기만 하므로 내려가도 그대로 돈다.
 //
 // ★ 깨진 파일에 죽지 않는다. 오타 하나로 모든 fd 호출이 멈추면 그쪽이 더 나쁘다.
 // 다만 **조용히 넘어가지도 않는다** — 사유를 warn 으로 올려 fd doctor 가 찍게 한다. 판 2 머신(servers.json 이 있다)이면 요청은
@@ -553,7 +621,7 @@ func writeFileAtomic(path string, data []byte) error {
 // (값, 출처, 경고) 셋을 내는 이 모양은 MachineID 가 이미 쓰는 것이다.
 func LoadConfig(path string) (cfg Config, found bool, warn string) {
 	cfg, found, warn, _ = readConfig(path)
-	return cfg, found, warn
+	return cfg, found, joinWarn(warn, pinLegacyTokenFiles(path, cfg))
 }
 
 // readConfig 는 LoadConfig 에 더해, 있는데 못 읽은 파일이 있었는가(broken)를 낸다 - 쓰기(UpdateConfig)는 그 파일을 덮지 않는다.
@@ -1079,7 +1147,7 @@ func ResolveEndpointFor(get func(string) (string, bool), home, commonDir string)
 	ep.Warn = joinWarn(ep.Warn, twarn)
 	switch {
 	case found:
-		ep.Token, ep.TokenServer = tf.Token, name
+		ep.Token, ep.TokenServer, ep.DeviceLogin = tf.Token, name, tf.DeviceLogin()
 		ep.TokenSource = tf.Source + " (" + tf.Where() + " 에서 받은 것)"
 		if isDeviceToken(tf.Token) {
 			ep.DeviceID = tf.DeviceID
@@ -1107,6 +1175,9 @@ type Endpoint struct {
 	Server string
 	// TokenServer 는 실은 저장된 토큰의 서버 항목 이름이다(FD_TOKEN · 무토큰이면 빈 글).
 	TokenServer string
+	// DeviceLogin 은 실은 토큰이 기기 로그인으로 받아 토큰 파일에 저장된 기기 토큰인가다(TokenFact.DeviceLogin). FD_TOKEN · 거울 칸의
+	// 값은 꼴과 무관하게 거짓이다 - 평문 동의한 주소로는 참인 것만 싣는다(CredentialTransportRefusal).
+	DeviceLogin bool
 	// DeviceID 는 실은 저장된 토큰이 기기 토큰일 때 `fd login` 이 그 토큰과 함께 받은 기기 id 다(그 밖 · 옛 토큰 파일이면 빈 글). 서버는
 	// 기기 토큰으로 연 카드의 machine_id 를 이 값으로 적는다 - MCP 가 카드를 열기 전 기계 축의 처음 값이다(DeviceAxis).
 	DeviceID string
@@ -1212,10 +1283,10 @@ type SetupSave struct {
 	TokenLabel string
 	// OldURL 은 바꾸기 전 그 항목의 주소다 - 관문이 이 주소 · 그 토큰(바꾸는 대상의 지금 자격증명)으로 남은 줄을 잰다.
 	OldURL string
-	// GateToken 은 관문이 잰 그 항목의 지금 토큰이다(credentialClient 와 같은 읽기 - 없으면 빈 글). Apply 가 잠금 안에서 다시 잰 값과
+	// GateCred 는 관문이 잰 그 항목의 지금 자격증명이다(credentialClient 와 같은 읽기 - 없으면 빈 값). Apply 가 잠금 안에서 다시 잰 값과
 	// 맞대 본다.
-	GateToken string
-	// GateConsent 는 관문이 그 옛 주소로 비밀을 실을 때 쓴 평문 동의다(PlaintextKey 꼴 - 없으면 빈 글). GateToken 과 같이 맞대 본다.
+	GateCred Credential
+	// GateConsent 는 관문이 그 옛 주소로 비밀을 실을 때 쓴 평문 동의다(PlaintextKey 꼴 - 없으면 빈 글). GateCred 와 같이 맞대 본다.
 	GateConsent string
 	// Consent 는 이번 저장이 그 항목의 새 주소에 적을 평문 동의다(PlaintextKey 꼴 - 비면 안 적는다). 사람이 이번 실행에서 그 주소를 보고
 	// 허락했을 때만 채운다(fd setup 의 askPlaintext). Apply 가 잠금 안에서 그 항목에 적고, 주소가 안 맞으면 쓰기가 버린다
@@ -1240,16 +1311,19 @@ func PlanSetupSave(cfg Config, path, setURL, setToken string, clear bool) (Setup
 	p := SetupSave{Config: cfg, Server: 0, setURL: setURL, setToken: setToken, clear: clear}
 	srv := &p.Config.Servers[0]
 	p.OldURL = serverURL(*srv)
+	// 옛 꼴 토큰 파일(Base 없음 - LoadConfig 가 아직 못박지 못한 것)은 여기서 옛 주소(지금 항목 주소)의 기준 경로로 못박는다
+	// (pinLegacyBase - pinLegacyTokenFiles 와 같은 판정). 이 계획은 잠금 안에서도 다시 세우므로(Apply) 잠금을 잡는 pinLegacyTokenFiles 를
+	// 부르지 않고, 저장하면 그 못박은 토큰을 쓴다.
+	legacy, isLegacy, _ := LoadToken(path, srv.Name)
+	legacy, isLegacy = pinLegacyBase(p.OldURL, legacy)
 	if tf, found, _, _ := cfg.TokenFor(path, srv.Name, p.OldURL); found {
-		p.GateToken = tf.Token
+		p.GateCred = tf.Credential()
+	} else if isLegacy {
+		p.GateCred = TokenFact{StoredToken: legacy, File: true}.Credential()
 	}
 	if pc, ok := cfg.PlaintextConsentAt(p.OldURL); ok {
 		p.GateConsent = pc.URL
 	}
-	// 옛 꼴 토큰 파일(Base 없음)은 지금 항목 주소의 기준 경로로 읽힌다(withLegacyBase) - 주소를 바꾸기 **전에** 옛 주소로 못박아 둔다.
-	legacy, isLegacy, _ := LoadToken(path, srv.Name)
-	isLegacy = isLegacy && legacy.Base == ""
-	legacy = p.Config.withLegacyBase(srv.Name, legacy)
 	if v := strings.TrimRight(strings.TrimSpace(setURL), "/"); v != "" {
 		if why := ServerURLShapeRefusal(v); why != "" {
 			return SetupSave{}, errors.New(why)
@@ -1262,11 +1336,14 @@ func PlanSetupSave(cfg Config, path, setURL, setToken string, clear bool) (Setup
 	}
 	p.Changed = serverURL(*srv) != p.OldURL
 	cur, found, _, _ := cfg.TokenFor(path, srv.Name, serverURL(*srv))
-	if isLegacy && p.Changed && !clear && strings.TrimSpace(setToken) == "" {
-		// ★ cfg 의 항목은 이미 새 주소라(srv 가 같은 배열을 가리킨다) TokenFor 는 옛 꼴 토큰을 새 기준 경로로 읽었다. 못박은 값으로 다시 잰다
-		// (거울 토큰은 아직 옛 거울 주소에 묶여 바뀐 주소에는 안 맞는다). 저장하면 그 못박은 토큰을 쓴다 - 다음 실행도 옛 주소에만 싣는다.
-		p.Token = &legacy
-		found = legacy.BoundTo(serverURL(*srv))
+	if isLegacy && !clear && strings.TrimSpace(setToken) == "" {
+		// ★ TokenFor 는 못박히지 않은 옛 꼴 토큰을 어디에도 안 묶는다. 옛 주소로 못박은 값으로 다시 잰다(거울 토큰은 아직 옛 거울 주소에
+		// 묶여 바뀐 주소에는 안 맞는다). 주소를 바꾸는 저장은 그 못박은 토큰을 쓴다 - 다음 실행도 옛 주소에만 싣는다. 주소가 그대로면
+		// 다음 LoadConfig 가 같은 값으로 못박으므로 여기서 쓰지 않는다.
+		found = found || legacy.BoundTo(serverURL(*srv))
+		if p.Changed {
+			p.Token = &legacy
+		}
 	}
 	where := strings.TrimRight(strings.TrimSpace(serverURL(*srv)), "/")
 	switch {
@@ -1373,7 +1450,7 @@ func (p SetupSave) Apply(path string) error {
 		if err != nil {
 			return nil, err
 		}
-		if fresh.Config.Servers[fresh.Server].Name != name || fresh.OldURL != p.OldURL || fresh.GateToken != p.GateToken ||
+		if fresh.Config.Servers[fresh.Server].Name != name || fresh.OldURL != p.OldURL || fresh.GateCred != p.GateCred ||
 			fresh.GateConsent != p.GateConsent || (fresh.Changed && !p.Changed) {
 			return nil, errors.New("계획한 뒤 설정이 바뀌었다(다른 fd 가 그사이 설정을 썼다) - 아무것도 안 바꿨다. fd setup 을 다시 해라")
 		}

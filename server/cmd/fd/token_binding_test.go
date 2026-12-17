@@ -81,18 +81,167 @@ func TestTokenForDoesNotCarryToAnotherBasePath(t *testing.T) {
 		t.Fatalf("같은 출처의 다른 기준 경로로 토큰을 싣는다(found=%v why=%q)", found, why)
 	}
 
-	// 기준 경로 칸이 없는 옛 꼴 토큰 파일은 항목의 지금 주소(/a)의 기준 경로로 본다 - /b 로는 안 간다. 읽기는 파일을 안 고친다.
+	// 기준 경로 칸이 없는 옛 꼴 토큰 파일은 판정 자리(TokenFor)가 지금 주소에서 경로를 추정하지 않는다 - 못박히기 전에는 어디에도 안
+	// 싣는다(못박기는 LoadConfig 의 pinLegacyTokenFiles 한 자리다).
 	saveBoundServer(t, path, a, "", "fdd_legacy")
-	before, _ := os.ReadFile(TokenPath(path, DefaultServerName))
-	cfg, _, _ = LoadConfig(path)
-	if _, found, _, _ := cfg.TokenFor(path, DefaultServerName, a); !found {
-		t.Fatal("옛 꼴 토큰을 항목 주소로 안 싣는다")
+	cfg, _, _, _ = readConfig(path)
+	for _, u := range []string{a, b} {
+		if _, found, _, _ := cfg.TokenFor(path, DefaultServerName, u); found {
+			t.Fatalf("못박히지 않은 옛 꼴 토큰을 %s 로 싣는다 - 지금 주소에서 기준 경로를 추정했다", u)
+		}
 	}
-	if _, found, _, _ := cfg.TokenFor(path, DefaultServerName, b); found {
-		t.Fatal("옛 꼴 토큰을 같은 출처의 다른 기준 경로로 싣는다")
+}
+
+// tokenFileOf 는 서버 항목 server 의 토큰 파일을 날것과 해석한 꼴로 읽는다.
+func tokenFileOf(t *testing.T, path, server string) (string, StoredToken) {
+	t.Helper()
+	raw, err := os.ReadFile(TokenPath(path, server))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if after, _ := os.ReadFile(TokenPath(path, DefaultServerName)); string(after) != string(before) {
-		t.Fatalf("읽는 자리에서 토큰 파일을 고쳐 썼다:\n전 %s\n후 %s", before, after)
+	var st StoredToken
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatalf("토큰 파일을 해석하지 못했다: %v", err)
+	}
+	return string(raw), st
+}
+
+// TestLegacyTokenIsPinnedOnFirstReadAndDoesNotFollowAnOldWriter 는 옛 판 설정 작성자 + 새 판 판독자 조합이다: 기준 경로 칸이 없는 옛
+// 꼴 토큰 파일을 새 판이 처음 읽으면 그때 주소(/a)의 기준 경로로 못박아 다시 쓰고(0600 · 토큰 · 기기 id 그대로), 그 뒤 옛 판 fd setup
+// --url 이 같은 출처의 다른 기준 경로(/b)로 설정만 바꿔도(토큰 파일은 안 건드린다) 그 토큰은 /b 로 안 실린다.
+func TestLegacyTokenIsPinnedOnFirstReadAndDoesNotFollowAnOldWriter(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	const a, b = "https://fd.example.internal/a", "https://fd.example.internal/b"
+	legacyTok := "fdd_" + strings.Repeat("L", 43)
+	saveBoundServer(t, path, a, "", legacyTok)
+	st0, _ := storedTokenAt(a, legacyTok, "dev-legacy")
+	st0.Base = ""
+	if err := SaveToken(path, DefaultServerName, st0); err != nil {
+		t.Fatal(err)
+	}
+	if raw, st := tokenFileOf(t, path, DefaultServerName); st.Base != "" || strings.Contains(raw, `"base"`) {
+		t.Fatalf("전제: 옛 꼴 토큰 파일이 아니다: %s", raw)
+	}
+	env := envOf(map[string]string{"FD_STATE_DIR": dir})
+	if ep := ResolveEndpointFor(env, "/h", ""); ep.URL != a || ep.Token != legacyTok || !ep.DeviceLogin {
+		t.Fatalf("새 판의 첫 읽기가 옛 꼴 토큰을 그때 주소로 안 싣는다: %s %q (%s · 경고 %q)", ep.URL, ep.Token, ep.TokenSource, ep.Warn)
+	}
+	raw, st := tokenFileOf(t, path, DefaultServerName)
+	if st.Base != "/a/" || st.Origin != st0.Origin || st.Token != legacyTok || st.DeviceID != "dev-legacy" {
+		t.Fatalf("첫 읽기가 그때 주소의 기준 경로로 못박지 않았다: %s", raw)
+	}
+	if tokenFilePermsMeaningful {
+		if fi, err := os.Stat(TokenPath(path, DefaultServerName)); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("못박은 토큰 파일 권한이 0600 이 아니다: %v %v", fi.Mode().Perm(), err)
+		}
+	}
+
+	// 옛 판 fd setup --url: 설정의 항목 주소만 /b 로 바꾼다(그 판은 기준 경로를 몰라 토큰 파일을 다시 쓰지 않는다).
+	if err := SaveConfig(path, Config{Servers: []ServerEntry{{Name: DefaultServerName, URL: b}}}); err != nil {
+		t.Fatal(err)
+	}
+	ep := ResolveEndpointFor(env, "/h", "")
+	if ep.URL != b || ep.Token != "" || !strings.Contains(ep.TokenSource, "안 싣는다") {
+		t.Fatalf("옛 판이 기준 경로를 바꾼 뒤 못박은 토큰이 새 경로로 실렸다: %s %q (%s)", ep.URL, ep.Token, ep.TokenSource)
+	}
+	if again, _ := tokenFileOf(t, path, DefaultServerName); again != raw {
+		t.Fatalf("못박은 토큰 파일을 다시 고쳐 썼다:\n전 %s\n후 %s", raw, again)
+	}
+}
+
+// TestLegacyTokenOfAnotherOriginIsNotPinned 는 토큰 출처가 항목 주소의 출처와 다른 옛 꼴 토큰을 못박지 않는가다 - 파일 그대로, 어느
+// 주소로도 안 싣는다(지금처럼).
+func TestLegacyTokenOfAnotherOriginIsNotPinned(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	const entry = "https://fd.example.internal/a"
+	saveBoundServer(t, path, entry, "", "fdd_legacy")
+	st, _ := storedTokenAt("https://other.example.internal/a", "fdd_legacy", "")
+	st.Base = ""
+	if err := SaveToken(path, DefaultServerName, st); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := tokenFileOf(t, path, DefaultServerName)
+	cfg, _, _ := LoadConfig(path)
+	if after, _ := tokenFileOf(t, path, DefaultServerName); after != before {
+		t.Fatalf("다른 출처의 옛 꼴 토큰을 못박았다:\n전 %s\n후 %s", before, after)
+	}
+	for _, u := range []string{entry, "https://other.example.internal/a"} {
+		if _, found, _, _ := cfg.TokenFor(path, DefaultServerName, u); found {
+			t.Fatalf("다른 출처의 옛 꼴 토큰을 %s 로 싣는다", u)
+		}
+	}
+}
+
+// TestLegacyTokenPinFailureSendsNothing 은 못박기를 못 쓰면(토큰 디렉토리에 쓸 수 없다) 경고를 내고 그 토큰을 안 싣는가다 - 지금 주소로
+// 추정해 싣는 쪽으로 떨어지지 않는다.
+func TestLegacyTokenPinFailureSendsNothing(t *testing.T) {
+	if !tokenFilePermsMeaningful || os.Geteuid() == 0 {
+		t.Skip("디렉토리 쓰기 권한으로 쓰기를 막을 수 없는 환경이다")
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	const a = "https://fd.example.internal/a"
+	saveBoundServer(t, path, a, "", "fdd_legacy")
+	tokens := filepath.Dir(TokenPath(path, DefaultServerName))
+	if err := os.Chmod(tokens, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(tokens, 0o700) })
+	cfg, _, warn := LoadConfig(path)
+	if !strings.Contains(warn, "못박지 못했다") || strings.Contains(warn, "fdd_legacy") {
+		t.Fatalf("못박기 실패를 말하지 않거나 토큰 값을 실었다: %q", warn)
+	}
+	if _, found, _, _ := cfg.TokenFor(path, DefaultServerName, a); found {
+		t.Fatal("못박지 못한 옛 꼴 토큰을 지금 주소로 싣는다")
+	}
+}
+
+// TestTokenSourceDecidesDeviceLogin 은 평문 동의 판정이 쓰는 출처(DeviceLogin)가 값의 꼴이 아니라 자리로 갈리는가다: 기기 로그인 토큰
+// 파일의 기기 토큰만 참이고, 기기 토큰 꼴의 FD_TOKEN · config.json 공용 토큰 칸은 거짓이다.
+func TestTokenSourceDecidesDeviceLogin(t *testing.T) {
+	const u = "https://fd.example.internal:7420"
+	device := "fdd_" + strings.Repeat("D", 43)
+	resolve := func(t *testing.T, setup func(path string), env map[string]string) Endpoint {
+		t.Helper()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.json")
+		if err := SaveConfig(path, Config{Servers: []ServerEntry{{Name: DefaultServerName, URL: u}}}); err != nil {
+			t.Fatal(err)
+		}
+		setup(path)
+		env["FD_STATE_DIR"] = dir
+		return ResolveEndpointFor(envOf(env), "/h", "")
+	}
+	if ep := resolve(t, func(path string) {
+		st, _ := storedTokenAt(u, device, "dev-1")
+		if err := SaveToken(path, DefaultServerName, st); err != nil {
+			t.Fatal(err)
+		}
+	}, map[string]string{}); ep.Token != device || !ep.DeviceLogin {
+		t.Fatalf("토큰 파일의 기기 토큰이 기기 로그인 출처가 아니다: %q %v (%s)", ep.Token, ep.DeviceLogin, ep.TokenSource)
+	}
+	if ep := resolve(t, func(path string) {
+		st, _ := storedTokenAt(u, device, "dev-1")
+		if err := SaveToken(path, DefaultServerName, st); err != nil {
+			t.Fatal(err)
+		}
+	}, map[string]string{"FD_TOKEN": device}); ep.Token != device || ep.DeviceLogin {
+		t.Fatalf("기기 토큰 꼴의 FD_TOKEN 이 기기 로그인 출처로 잡혔다: %v (%s)", ep.DeviceLogin, ep.TokenSource)
+	}
+	if ep := resolve(t, func(path string) {
+		if err := SaveConfig(path, Config{URL: u, Token: device, Servers: []ServerEntry{{Name: DefaultServerName, URL: u}}}); err != nil {
+			t.Fatal(err)
+		}
+	}, map[string]string{}); ep.Token != device || ep.DeviceLogin {
+		t.Fatalf("기기 토큰 꼴의 공용 토큰 칸이 기기 로그인 출처로 잡혔다: %q %v (%s)", ep.Token, ep.DeviceLogin, ep.TokenSource)
+	}
+	if ep := resolve(t, func(path string) {
+		st, _ := storedTokenAt(u, "shared-in-token-file", "")
+		if err := SaveToken(path, DefaultServerName, st); err != nil {
+			t.Fatal(err)
+		}
+	}, map[string]string{}); ep.Token != "shared-in-token-file" || ep.DeviceLogin {
+		t.Fatalf("토큰 파일의 공용 토큰(fd setup --token)이 기기 로그인 출처로 잡혔다: %v", ep.DeviceLogin)
 	}
 }
 
@@ -117,7 +266,7 @@ func TestSetupURLPinsALegacyTokenToTheOldBasePath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	const a, b = "https://fd.example.internal/a", "https://fd.example.internal/b"
 	saveBoundServer(t, path, a, "", "fdd_legacy")
-	cfg, _, _ := LoadConfig(path)
+	cfg, _, _, _ := readConfig(path) // 못박기(LoadConfig) 전의 읽기 - 잠금 안에서 다시 세우는 계획이 보는 꼴이다
 	p, err := PlanSetupSave(cfg, path, b, "", false)
 	if err != nil || !p.Changed || p.Token == nil || p.Token.Base != "/a/" || !strings.Contains(p.TokenLabel, "안 싣는다") {
 		t.Fatalf("옛 꼴 토큰을 옛 기준 경로로 못박지 않았다: %+v %v", p, err)
@@ -138,11 +287,13 @@ func TestSetupURLPinsALegacyTokenToTheOldBasePath(t *testing.T) {
 		t.Fatalf("토큰 파일이 옛 주소로 못박히지 않았다: %s", raw)
 	}
 
-	// 기준 경로가 그대로인 저장(같은 주소)은 옛 꼴 파일을 고쳐 쓰지 않는다.
+	// 기준 경로가 그대로인 저장(같은 주소)은 옛 꼴 파일을 고쳐 쓰지 않는다(다음 LoadConfig 가 같은 값으로 못박는다) - 그 토큰은 그 주소에
+	// 묶인 것으로 보고, 관문도 그 토큰으로 잰다.
 	saveBoundServer(t, path, a, "", "fdd_legacy")
-	cfg, _, _ = LoadConfig(path)
-	if p, err := PlanSetupSave(cfg, path, a+"/", "", false); err != nil || p.Changed || p.Token != nil {
-		t.Fatalf("같은 주소인데 토큰을 다시 쓴다: %+v %v", p, err)
+	cfg, _, _, _ = readConfig(path)
+	if p, err := PlanSetupSave(cfg, path, a+"/", "", false); err != nil || p.Changed || p.Token != nil ||
+		p.GateCred != (Credential{Token: "fdd_legacy"}) || !strings.Contains(p.TokenLabel, "묶음") {
+		t.Fatalf("같은 주소인데 토큰을 다시 쓰거나 그 토큰을 못 봤다: %+v %v", p, err)
 	}
 }
 
@@ -205,7 +356,7 @@ func TestBearerRequestDoesNotFollowARedirectOutsideTheBasePath(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	ctx := context.Background()
-	c, _ := newServerClient(srv.URL+"/a", strings.Repeat("r", 32), "", "", "", false, 5*time.Second, quietLogger())
+	c, _ := newServerClient(srv.URL+"/a", Credential{Token: strings.Repeat("r", 32)}, "", "", "", false, 5*time.Second, quietLogger())
 	_, _, err := c.do(ctx, http.MethodGet, "/away", nil, "")
 	var refused *TransportRefusal
 	if !errors.As(err, &refused) || Unreachable(err, 0) {
@@ -218,7 +369,7 @@ func TestBearerRequestDoesNotFollowARedirectOutsideTheBasePath(t *testing.T) {
 		t.Fatalf("기준 경로 안 리다이렉트를 못 따라갔거나 토큰을 뗐다: %v", err)
 	}
 
-	bare, _ := newServerClient(srv.URL+"/a", "", "", "", "", false, 5*time.Second, quietLogger())
+	bare, _ := newServerClient(srv.URL+"/a", Credential{}, "", "", "", false, 5*time.Second, quietLogger())
 	if _, _, err := bare.do(ctx, http.MethodGet, "/away", nil, ""); err != nil || len(outside) != 1 || outside[0] != "" {
 		t.Fatalf("토큰 없는 요청의 리다이렉트 동작이 바뀌었다: %v %q", err, outside)
 	}

@@ -81,45 +81,51 @@ func TestCredentialTransportRefusal(t *testing.T) {
 		{"http://127.0.0.1:7420?x=1", true, false, "", true},
 		{"http://10.0.0.5:7420?x=1", true, true, "http://10.0.0.5:7420", true},
 	} {
-		why := CredentialTransportRefusal(c.url, c.token, "", c.escape, c.consent)
+		why := CredentialTransportRefusal(c.url, c.token, Credential{}, c.escape, c.consent)
 		if (why != "") != c.refused {
 			t.Errorf("%s (토큰 %v · 탈출구 %v · 동의 %q): 거절 %v 여야 하는데 %q", c.url, c.token, c.escape, c.consent, c.refused, why)
 		}
 	}
-	if why := CredentialTransportRefusal("https://user:secret-pw@fd.example.internal:7420", false, "", false, ""); strings.Contains(why, "secret-pw") ||
+	if why := CredentialTransportRefusal("https://user:secret-pw@fd.example.internal:7420", false, Credential{}, false, ""); strings.Contains(why, "secret-pw") ||
 		!strings.Contains(why, "https://fd.example.internal:7420") || !strings.Contains(why, "fd setup --url") {
 		t.Errorf("사용자 정보 거절이 그 비밀을 되읊거나 주소 · 처방을 안 말한다: %q", why)
 	}
-	// 평문 동의는 기기 토큰만 싣는다 - 실을 토큰이 기기 토큰 꼴이 아니면(공용 토큰 · 다른 예약 접두 · 꼴이 깨진 fdd_) 동의한 주소라도
-	// 거절이다. 머리 없는 요청(로그인 폴링)은 지난다. 루프백 · https · 옛 탈출구는 이 좁힘 밖이다.
+	// 평문 동의는 기기 로그인 토큰 파일의 기기 토큰만 싣는다 - 출처(DeviceLogin)로 잰다. 기기 토큰 꼴이어도 FD_TOKEN · 공용 토큰 칸에서
+	// 온 값(DeviceLogin 거짓)은 동의한 주소라도 거절이다(서버는 그런 FD_TOKEN 도 공용 토큰으로 받는다). 머리 없는 요청(로그인 폴링)은
+	// 지난다. 루프백 · https · 옛 탈출구는 이 좁힘 밖이다.
 	device := "fdd_" + strings.Repeat("D", 43)
+	login := func(tok string) Credential { return Credential{Token: tok, DeviceLogin: true} }
+	shared := func(tok string) Credential { return Credential{Token: tok} }
 	for _, c := range []struct {
-		url, bearer string
-		escape      bool
-		consent     string
-		refused     bool
+		url     string
+		bearer  Credential
+		escape  bool
+		consent string
+		refused bool
 	}{
-		{"http://10.0.0.5:7420", device, false, "http://10.0.0.5:7420", false},
-		{"http://10.0.0.5:7420", "", false, "http://10.0.0.5:7420", false},
-		{"http://10.0.0.5:7420", "shared-transition-token", false, "http://10.0.0.5:7420", true},
-		{"http://10.0.0.5:7420", "fds_" + strings.Repeat("D", 43), false, "http://10.0.0.5:7420", true},
-		{"http://10.0.0.5:7420", "fdd_short", false, "http://10.0.0.5:7420", true},
-		{"http://10.0.0.5:7420", "shared-transition-token", false, "", true},
-		{"http://10.0.0.5:7420", "shared-transition-token", true, "", false},
-		{"http://10.0.0.5:7420", "shared-transition-token", true, "http://10.0.0.5:7420", false},
-		{"http://127.0.0.1:7420", "shared-transition-token", false, "", false},
-		{"https://fd.example.internal:7420", "shared-transition-token", false, "", false},
+		{"http://10.0.0.5:7420", login(device), false, "http://10.0.0.5:7420", false},
+		{"http://10.0.0.5:7420", Credential{}, false, "http://10.0.0.5:7420", false},
+		{"http://10.0.0.5:7420", shared(device), false, "http://10.0.0.5:7420", true}, // 기기 토큰 꼴의 FD_TOKEN · 공용 칸
+		{"http://10.0.0.5:7420", shared("shared-transition-token"), false, "http://10.0.0.5:7420", true},
+		{"http://10.0.0.5:7420", shared("fds_" + strings.Repeat("D", 43)), false, "http://10.0.0.5:7420", true},
+		{"http://10.0.0.5:7420", shared("fdd_short"), false, "http://10.0.0.5:7420", true},
+		{"http://10.0.0.5:7420", shared("shared-transition-token"), false, "", true},
+		{"http://10.0.0.5:7420", login(device), false, "", true}, // 동의 없는 원격 평문은 출처와 무관하게 거절
+		{"http://10.0.0.5:7420", shared("shared-transition-token"), true, "", false},
+		{"http://10.0.0.5:7420", shared("shared-transition-token"), true, "http://10.0.0.5:7420", false},
+		{"http://127.0.0.1:7420", shared("shared-transition-token"), false, "", false},
+		{"https://fd.example.internal:7420", shared("shared-transition-token"), false, "", false},
 	} {
 		why := CredentialTransportRefusal(c.url, true, c.bearer, c.escape, c.consent)
 		if (why != "") != c.refused {
-			t.Errorf("%s (토큰 %q · 탈출구 %v · 동의 %q): 거절 %v 여야 하는데 %q", c.url, c.bearer, c.escape, c.consent, c.refused, why)
+			t.Errorf("%s (토큰 %+v · 탈출구 %v · 동의 %q): 거절 %v 여야 하는데 %q", c.url, c.bearer, c.escape, c.consent, c.refused, why)
 		}
 	}
-	if why := CredentialTransportRefusal("http://10.0.0.5:7420", true, "shared-transition-token", false, "http://10.0.0.5:7420"); strings.Contains(why, "shared-transition-token") ||
+	if why := CredentialTransportRefusal("http://10.0.0.5:7420", true, Credential{Token: "shared-transition-token"}, false, "http://10.0.0.5:7420"); strings.Contains(why, "shared-transition-token") ||
 		!strings.Contains(why, "fd login http://10.0.0.5:7420") || !strings.Contains(why, "FD_TOKEN") {
 		t.Errorf("공용 토큰 거절이 그 값을 되읊거나 처방을 안 말한다: %q", why)
 	}
-	why := CredentialTransportRefusal("http://10.0.0.5:7420", true, "", false, "")
+	why := CredentialTransportRefusal("http://10.0.0.5:7420", true, Credential{}, false, "")
 	for _, want := range []string{InsecureHTTPEnv, "https", "fd login http://10.0.0.5:7420", "--" + AllowHTTPFlag + " http://10.0.0.5:7420"} {
 		if !strings.Contains(why, want) {
 			t.Errorf("거절 사유가 처방 %q 를 안 말한다: %q", want, why)

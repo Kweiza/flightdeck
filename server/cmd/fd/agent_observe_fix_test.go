@@ -163,7 +163,8 @@ func TestAgentObserveBarrierDuringCollect(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		if tr.R.Skip != observe.SkipTargetChanged || len(o.f.obsPutsCopy()) != puts || o.f.obsHzCount() != hz {
+		// 토큰은 /a 에 묶였으므로 다시 읽은 /b 항목에는 저장 기기 토큰이 없다 - 장벽은 그 사유로 선다(PUT · healthz 0).
+		if tr.R.Skip != observe.SkipNoDeviceToken || len(o.f.obsPutsCopy()) != puts || o.f.obsHzCount() != hz {
 			t.Fatalf("채집 중 기준 경로 바뀜 %+v PUT %d→%d healthz %d→%d", tr.R, puts, len(o.f.obsPutsCopy()), hz, o.f.obsHzCount())
 		}
 	})

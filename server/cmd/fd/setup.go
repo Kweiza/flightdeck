@@ -942,14 +942,14 @@ func expandHome(p, home string) string {
 	return p
 }
 
-// setupGate 는 fd setup 의 자격증명 관문이다. **계획이 잡은 스냅숏(대상 항목의 옛 주소 · 그 토큰 - SetupSave.OldURL · GateToken)으로
+// setupGate 는 fd setup 의 자격증명 관문이다. **계획이 잡은 스냅숏(대상 항목의 옛 주소 · 그 토큰 - SetupSave.OldURL · GateCred)으로
 // 잰다** - 토큰 파일을 다시 읽지 않는다. Apply 는 잠금 안에서 다시 세운 계획을 같은 스냅숏과 맞대 다르면 거절하므로, 관문이 잰 것과
 // 바꾸는 것이 한 자격증명이다.
 //
 // ★ 앞선 판은 관문에서 토큰을 다시 읽었다(credentialClient). 계획 때 A · 관문 때 B · 적용 때 다시 A 면 관문은 B 의 줄을 재고, Apply
 // 는 계획(A)과 같다고 보고 바꿔 A 로 쌓인 줄을 확인 없이 새 자격증명으로 넘겼다.
 func (a *App) setupGate(ctx context.Context, out io.Writer, hold bool, plan SetupSave) bool {
-	return a.credentialSwitch(ctx, out, hold, a.clientFor(plan.OldURL, plan.GateToken, plaintextAsk{Consent: plan.GateConsent}),
+	return a.credentialSwitch(ctx, out, hold, a.clientFor(plan.OldURL, plan.GateCred, plaintextAsk{Consent: plan.GateConsent}),
 		plaintextAsk{Consent: plan.Consent, Record: plan.Consent != ""})
 }
 

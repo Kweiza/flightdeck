@@ -168,9 +168,9 @@ func UpsertServer(cfg Config, e ServerEntry) Config {
 // 다른 주소의 사본에 실리면 안 된다 - 실려도 맞대기(PlaintextConsentCovers)가 거절하지만, 전송(plaintextRoute)과 판정을 한 값으로 짓는다.
 // grant.Record 면 이 실행에서 사람이 방금 한 허락이라(아직 파일에 없다) 보낼 때 철회를 다시 재지 않는다. 아니면 설정에서 읽은 동의라
 // 지금 클라이언트의 감시(consentWatch)를 물려받아 보낼 때마다 다시 잰다.
-func (a *App) clientFor(rawURL, token string, grant plaintextAsk) *Client {
+func (a *App) clientFor(rawURL string, cred Credential, grant plaintextAsk) *Client {
 	c := *a.cli
-	c.URL, c.Token = strings.TrimRight(strings.TrimSpace(rawURL), "/"), token
+	c.URL, c.Token, c.DeviceLogin = strings.TrimRight(strings.TrimSpace(rawURL), "/"), cred.Token, cred.DeviceLogin
 	c.PlaintextConsent = grant.Consent
 	if grant.Record {
 		c.consentWatch = nil
@@ -193,7 +193,7 @@ func (a *App) withGrant(c *Client, grant plaintextAsk) *Client {
 	if !grant.Record || c.Endpoint.Refuse != "" || !PlaintextConsentCovers(grant.Consent, c.URL) {
 		return c
 	}
-	return a.clientFor(c.URL, c.Token, grant)
+	return a.clientFor(c.URL, c.credential(), grant)
 }
 
 // credentialClient 는 서버 항목 name 의 지금 자격증명 - 주소 rawURL 과 그 origin 에 묶인 저장된 토큰(없으면 무토큰) · 그 주소의 평문 동의 -
@@ -201,11 +201,11 @@ func (a *App) withGrant(c *Client, grant plaintextAsk) *Client {
 // 그 항목의 토큰을 바꾸는 자리(fd login · logout · setup)가 관문(credentialSwitch)을 **바꾸는 대상의 이 자격증명**으로 잰다 - 이 실행의
 // 요청 자격증명(a.cli)으로 재면 A 저장소에서 B 서버를 로그아웃할 때 B 의 남은 줄을 안 보고 토큰을 철회한다.
 func (a *App) credentialClient(cfg Config, path, name, rawURL string) *Client {
-	tok := ""
+	var cred Credential
 	if tf, found, _, _ := cfg.TokenFor(path, name, rawURL); found {
-		tok = tf.Token
+		cred = tf.Credential()
 	}
-	return a.clientFor(rawURL, tok, plaintextAsk{Consent: plaintextConsentURL(cfg, rawURL)})
+	return a.clientFor(rawURL, cred, plaintextAsk{Consent: plaintextConsentURL(cfg, rawURL)})
 }
 
 // plaintextConsentURL 은 그 주소를 덮는 살아 있는 평문 동의의 주소다(없으면 빈 글).
@@ -289,7 +289,7 @@ func loginClaim(cfg Config, path, server, target, machine string, invited bool) 
 // 없다). grant 는 이 실행이 그 주소에 받은(또는 설정에 있는) 평문 동의다 - 동의가 claim.URL 을 글자 그대로 덮지 않으면 첫 요청부터
 // 보내기 전에 거절한다.
 func (a *App) loginClient(claim loginClaimed, grant plaintextAsk) *Client {
-	c := a.clientFor(claim.URL, "", grant)
+	c := a.clientFor(claim.URL, Credential{}, grant)
 	if claim.Proof != "" {
 		c.HTTP.CheckRedirect = checkRedirectWithin(c.URL)
 	}
@@ -319,7 +319,7 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 		return 1
 	}
 	// 주소 꼴(체계 · 호스트)부터 거절한다. 평문 http 원격의 판정은 아래 평문 동의 관문이 한다.
-	if why := CredentialTransportRefusal(target, true, "", true, ""); why != "" {
+	if why := CredentialTransportRefusal(target, true, Credential{}, true, ""); why != "" {
 		fmt.Fprintf(out, "로그인하지 않았다: %s\n", why)
 		return 1
 	}
@@ -579,12 +579,12 @@ func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 		return 1
 	}
 	if kind, ok := auth.KindOf(st.Token); ok && kind == auth.DeviceToken {
-		if st = cfg.withLegacyBase(server, st); !st.BoundTo(entryURL) {
+		if !st.BoundTo(entryURL) {
 			fmt.Fprintf(out, "로그아웃하지 않았다: 서버 %s 의 토큰은 다른 주소(%s)에서 받은 것이라 %s 에 철회를 묻지 않는다\n", server,
 				clip(st.Where(), 160), clip(strings.TrimRight(entryURL, "/"), 160))
 			return 1
 		}
-		if err := a.revokeOwnDevice(ctx, a.clientFor(entryURL, st.Token, plaintextAsk{Consent: plaintextConsentURL(cfg, entryURL)})); err != nil {
+		if err := a.revokeOwnDevice(ctx, a.clientFor(entryURL, TokenFact{StoredToken: st, File: true}.Credential(), plaintextAsk{Consent: plaintextConsentURL(cfg, entryURL)})); err != nil {
 			fmt.Fprintf(out, "로그아웃하지 않았다(토큰 파일은 그대로 둔다): %v\n", err)
 			return 1
 		}

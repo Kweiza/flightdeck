@@ -115,12 +115,13 @@ func loadObsPlan(get func(string) (string, bool), home, commonDir string, now ti
 		return p
 	}
 	p.In.Server = &observe.ServerEntry{Name: e.Name, Dest: dest}
-	if tf, found, _, _ := cfg.TokenFor(path, e.Name, u); found && isDeviceToken(tf.Token) {
-		p.In.Token = tf.Token
+	deviceLogin := false
+	if tf, found, _, _ := cfg.TokenFor(path, e.Name, u); found && tf.DeviceLogin() {
+		p.In.Token, deviceLogin = tf.Token, true
 	}
 	p.In.Hints = observe.LoadTargetHints(p.Root, dest, p.In.CommonDir)
 	pc, _ := cfg.PlaintextConsentAt(u)
-	p.Dest = obsDest{Server: e.Name, URL: strings.TrimRight(strings.TrimSpace(u), "/"), Token: p.In.Token, Consent: pc.URL, CfgPath: path}
+	p.Dest = obsDest{Server: e.Name, URL: strings.TrimRight(strings.TrimSpace(u), "/"), Token: p.In.Token, DeviceLogin: deviceLogin, Consent: pc.URL, CfgPath: path}
 	return p
 }
 
