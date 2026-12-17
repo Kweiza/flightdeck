@@ -917,6 +917,54 @@ test("폰 띠 보기: 사람이 고른 것 → 추천 → 첫 보기, 짝 없는
   assert.equal(P.barChoice(null, [], ""), null);
 });
 
+test("행 안 고르기: 보기는 짝 있는 것만(띠와 같은 목록), 칸 꼴은 읽는 중 · 못 읽음 · 못 고름 · 고름(확정 줄은 그때 본 표지일 때만), 칸반 표지가 바뀌면 다시 읽는다", () => {
+  const d = { options: [{ name: "가", choice: "A" }, { name: "나", choice: "B", recommended: true }, { name: "다", choice: "", recommended: true }] };
+  assert.deepEqual(J(P.pickOpts(d, ["A", "B"])), [{ name: "가", choice: "A", recommended: false }, { name: "나", choice: "B", recommended: true }]);
+  assert.deepEqual(J(P.pickOpts(null, ["예", "아니오"])), [{ name: "예", choice: "예", recommended: false }, { name: "아니오", choice: "아니오", recommended: false }]);
+  assert.deepEqual(J(P.pickOpts(d, ["A"])).map((o) => o.choice), ["A"], "picks 밖 보기는 빠진다");
+
+  const det = (view, card) => ({ project: "p", view: Object.assign({ human_state: "todo", acted: false, column: "owner", rev: 3, turn: 7, chosen: "" }, view),
+    card: Object.assign({ id: "k", state: "open", choices: ["예", "아니오"] }, card) });
+  assert.deepEqual(J(P.rowPickView(null)), { state: "loading" });
+  assert.deepEqual(J(P.rowPickView({ loading: true, d: det() })), { state: "loading" }, "다시 읽는 중에는 옛 보기를 누를 수 없다");
+  assert.deepEqual(J(P.rowPickView({ loading: false, d: null, failed: "읽기 실패 (HTTP 500)" })), { state: "failed", why: "읽기 실패 (HTTP 500)" });
+  assert.deepEqual(J(P.rowPickView({ d: det({ acted: true }) })), { state: "shut" }, "이 차례에 이미 골랐다");
+  assert.deepEqual(J(P.rowPickView({ d: det({ human_state: "" }) })), { state: "shut" }, "사람 차례가 아니다");
+  assert.deepEqual(J(P.rowPickView({ d: det({}, { state: "done" }) })), { state: "shut" }, "닫힌 카드");
+  assert.deepEqual(J(P.rowPickView({ d: det({}, { choices: [], decision: { options: [{ name: "다", choice: "" }] } }) })), { state: "shut" }, "짝 있는 보기가 없다");
+  const rp = { key: "p\nk", d: det(), confirm: null };
+  assert.deepEqual(J(P.rowPickView(rp)), { state: "pick", opts: J(P.pickOpts(null, ["예", "아니오"])), confirm: "" });
+  rp.key = P.cardKey("p", "k");
+  rp.confirm = { key: rp.key, choice: "아니오", rev: 3, turn: 7 };
+  assert.equal(P.rowPickView(rp).confirm, "아니오");
+  rp.d = det({ turn: 8 });
+  assert.equal(P.rowPickView(rp).confirm, "", "다시 읽어 차례가 바뀌면 확정 줄이 사라진다");
+  rp.d = det({ rev: 4 });
+  assert.equal(P.rowPickView(rp).confirm, "", "다시 읽어 개정이 바뀌면 확정 줄이 사라진다");
+
+  const seen = { loading: false, d: det() };
+  assert.equal(P.rowPickStale(seen, { mark: { rev: 3, column: "owner" } }), false);
+  assert.equal(P.rowPickStale(seen, { mark: { rev: 4, column: "owner" } }), true, "본문이 고쳐졌다");
+  assert.equal(P.rowPickStale(seen, { mark: { rev: 3, column: "running" } }), true, "선점돼 열이 바뀌었다");
+  assert.equal(P.rowPickStale({ loading: true, d: det() }, { mark: { rev: 4, column: "owner" } }), false, "이미 읽는 중");
+  assert.equal(P.rowPickStale({ loading: false, d: null }, { mark: { rev: 4, column: "owner" } }), false);
+  assert.equal(P.rowPickStale(seen, {}), false, "칸반 표지가 없으면 대지 않는다");
+});
+
+test("actBody: 댓글은 표지 없이, 옮기기는 개정 · 열, 고르기 · 했어 · 정정은 차례 · 사람 상태까지 싣고 덧붙일 칸을 더한다", () => {
+  const view = { rev: 3, column: "owner", turn: 7, human_state: "todo" };
+  assert.deepEqual(J(P.actBody("p", "k", view, "note", { text: "글" })), { project: "p", id: "k", action: "note", text: "글" });
+  assert.deepEqual(J(P.actBody("p", "k", view, "move", { to: "waiting" })),
+    { project: "p", id: "k", action: "move", expected_rev: 3, expected_column: "owner", to: "waiting" });
+  for (const a of ["choose", "done", "correct"]) {
+    assert.deepEqual(J(P.actBody("p", "k", view, a, {})),
+      { project: "p", id: "k", action: a, expected_rev: 3, expected_column: "owner", expected_turn: 7, expected_human_state: "todo" });
+  }
+  assert.equal(P.actBody("p", "k", view, "choose", { choice: "아니오" }).choice, "아니오");
+  assert.equal(P.choseText("아니오"), "「아니오」 로 골랐다 - 조정자 차례로 돌아갔다.");
+  assert.equal(E.choseText("No"), "「No」 chosen - back to the coordinator.");
+});
+
 test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, 다른 프로젝트에는 못 놓고, 화면 상태를 비운다", () => {
   const c = { project: "a", id: "x", mark: { rev: 2, column: "waiting" } };
   const drag = J(P.dragOf(c));

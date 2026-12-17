@@ -330,6 +330,109 @@ test("내 차례: 행 표 · 기다림 · 열기 단추(접근 이름) · 행 �
   assert.equal(b.S.item, "a1");
 });
 
+test("내 차례 행 안 고르기: 「고르기」가 칸을 펴 그 카드 상세를 읽고(행은 안 열린다), 보기 단추(추천 강조) → 확정 줄 → 칸이 읽은 표지로 고르기, 409 면 다시 읽고 성공이면 접는다", async () => {
+  const b = kanban({ mine: true });
+  const g = stubIO(b);
+  b.D("getJSON = function (path) { globalThis.__gets.push(path); var r = path.indexOf('ui/item.json') === 0 && globalThis.__item; return r ? Promise.resolve(JSON.parse(JSON.stringify(r))) : new Promise(function () {}); }");
+  const item = (view, extra) => ({ status: 200, body: Object.assign({ project: "p", at: NOW, judgments: [], media: [], failures: [], revisions: [],
+    item: { State: "open" }, claim: null, view: Object.assign({ human_state: "todo", acted: false, column: "owner", rev: 2, turn: "t9", chosen: "" }, view),
+    card: card({ id: "h1", title: "고를 것", column: "owner", owner_state: "todo",
+      decision: { question: "어느 쪽?", recommendation: "", judges: [], split: false,
+        options: [{ name: "가 안", choice: "가", recommended: true }, { name: "나 안", choice: "나" }, { name: "짝 없음", choice: "" }] } }) }, extra || {}) });
+  const row = () => one(b.$("mine-rows"), 'li.trow[data-id="h1"]');
+  const pickBtn = () => one(row(), ".go button[aria-expanded]");
+  assert.equal(pickBtn().textContent, "고르기");
+  assert.equal(pickBtn().getAttribute("aria-label"), "고르기: 고를 것");
+  assert.equal(pickBtn().getAttribute("aria-expanded"), "false");
+  assert.equal(row().querySelector(".rpick"), null, "접힌 행에는 칸이 없다");
+
+  pickBtn().click();
+  assert.equal(b.S.item, "", "「고르기」 누름은 서랍을 열지 않는다");
+  assert.deepEqual(g.__gets, ["ui/item.json?project=p&id=h1"]);
+  assert.equal(pickBtn().getAttribute("aria-expanded"), "true");
+  assert.equal(one(row(), ".rpick .hint").textContent, "읽는 중...");
+  g.__item = item();
+  b.D("loadRowPick")();
+  await tick();
+  const g0 = g.__gets.length;
+  let pick = one(row(), ".rpick");
+  assert.deepEqual(texts(pick, "button"), ["가 안추천", "나 안"], "짝 없는 보기는 단추가 없다");
+  assert.ok(cls(all(pick, "button")[0]).includes("primary"), "추천 보기는 강조 단추");
+  assert.deepEqual(texts(pick, ".chip.rec"), ["추천"]);
+  pick.click();
+  assert.equal(b.S.item, "", "칸 안 누름은 행으로 올라가지 않는다");
+
+  // 보기 → 확정 줄(서랍과 같은 줄) → 취소하면 보기로 돌아온다
+  all(pick, "button")[1].click();
+  let cf = one(row(), ".rpick .confirm");
+  assert.equal(one(cf, "strong").textContent, "「나」 로 확정한다");
+  assert.deepEqual(texts(cf, "button"), ["확정", "취소"]);
+  assert.equal(b.doc.activeElement, one(cf, "button.primary"), "확정 단추에 초점");
+  all(cf, "button")[1].click();
+  assert.equal(row().querySelector(".rpick .confirm"), null);
+
+  // 409: 같은 요청을 다시 보내지 않고 칸을 다시 읽는다
+  g.__post = conflict("turn_mismatch", { rev: 2, column: "owner", human_state: "todo", turn: "t10" });
+  all(one(row(), ".rpick"), "button")[1].click();
+  one(row(), ".rpick .confirm button.primary").click();
+  assert.equal(g.__posts.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(g.__posts[0])), ["ui/act", { project: "p", id: "h1", action: "choose", expected_rev: 2, expected_column: "owner", expected_turn: "t9",
+    expected_human_state: "todo", choice: "나" }], "기대값은 칸이 읽은 상세의 표지다");
+  await tick();
+  await tick();
+  assert.equal(g.__gets.length, g0 + 1, "409 뒤 칸을 다시 읽는다");
+  assert.ok(b.$("notice").textContent.startsWith("그사이 카드가 바뀌었다 - 보기를 다시 읽는다."));
+  assert.equal(g.__posts.length, 1);
+  assert.equal(row().querySelector(".rpick .confirm"), null, "다시 읽은 칸에는 확정 줄이 없다");
+
+  // 성공: 칸을 접고 알린 뒤 다시 읽는다
+  g.__post = { kind: "ok", status: 200, sig: "", key: "k", body: { outcome: "chosen", view: {} } };
+  all(one(row(), ".rpick"), "button")[0].click();
+  one(row(), ".rpick .confirm button.primary").click();
+  await tick();
+  assert.equal(g.__posts[1][1].choice, "가");
+  assert.equal(b.S.rpick, null);
+  assert.equal(g.__reloads, 1);
+  assert.equal(b.$("notice").textContent, "「가」 로 골랐다 - 조정자 차례로 돌아갔다.");
+  assert.equal(row().querySelector(".rpick"), null);
+  assert.equal(pickBtn().getAttribute("aria-expanded"), "false");
+
+  // 이미 고른 차례 · 못 읽음은 단추 없이 한 줄, 다시 누르면 접힌다
+  g.__item = item({ acted: true });
+  pickBtn().click();
+  await tick();
+  assert.equal(one(row(), ".rpick .hint").textContent, "지금은 여기서 못 고른다 - 열어서 본다.");
+  assert.equal(all(one(row(), ".rpick"), "button").length, 0);
+  pickBtn().click();
+  assert.equal(b.S.rpick, null);
+  g.__item = { status: 500, body: { error: { message: "망가짐" } } };
+  pickBtn().click();
+  await tick();
+  assert.equal(one(row(), ".rpick .bad-text").textContent, "보기를 못 읽었다: 망가짐 (HTTP 500)");
+  assert.deepEqual(texts(one(row(), ".rpick"), "button"), ["다시 읽기"]);
+
+  // 칸반 다시 그리기: 칸은 남고, 표지가 바뀌면 다시 읽고, 행에서 빠지면 접힌다
+  g.__item = item();
+  b.D("loadRowPick")();
+  await tick();
+  const n = g.__gets.length;
+  b.S.board = boardV(KCARDS.map((c) => (c.id === "h1" ? { ...c, mark: { rev: 2, column: "owner" } } : c)));
+  b.D("renderBoard")();
+  assert.equal(g.__gets.length, n, "표지가 같으면 다시 읽지 않는다");
+  assert.equal(all(one(row(), ".rpick"), "button").length, 2, "다시 그려도 칸이 남는다");
+  b.S.board = boardV(KCARDS.map((c) => (c.id === "h1" ? { ...c, mark: { rev: 3, column: "owner" } } : c)));
+  b.D("renderBoard")();
+  assert.equal(g.__gets.length, n + 1, "개정이 바뀌면 칸을 다시 읽는다");
+  b.S.board = boardV(KCARDS.filter((c) => c.id !== "h1"));
+  b.D("renderBoard")();
+  assert.equal(b.S.rpick, null, "행에서 빠진 카드의 칸은 접힌다");
+  // 보기가 없는 할 일 행에는 「고르기」가 없다
+  const k2 = kanban({ mine: true });
+  k2.S.board = boardV([card({ id: "o1", title: "할 일", column: "owner", owner_state: "todo", my_turn: "todo", owner: ["봐 줘"] })]);
+  k2.D("renderBoard")();
+  assert.equal(one(k2.$("mine-rows"), "li.trow").querySelector(".go button[aria-expanded]"), null);
+});
+
 test("아래 판: 목록이 잘리면 「외 N장」이 그 열로 · 막힘 표로 가고, 못 읽은 목록은 모름 줄, 줄 없는 판은 숨는다", () => {
   const b = boot();
   b.S.project = "p";

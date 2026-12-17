@@ -546,7 +546,8 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 			"if (g.back.length) add(box, backFold(g.back, cx, names));", "cx = cardCtx(v)"},
 		"clearBoard": {"\n    paintStrip(null);\n", `$("mine-view").hidden = true;`},
 		// 고르기의 200 은 outcome(엇갈림 · 같음)으로 알린다 - okText 를 그대로 성공으로 알리지 않는다(P.chooseSay).
-		"act":  {`var told = action === "choose" || action === "correct" ? P.chooseSay(r.body, P.pickedText(extra), okText) : { text: okText, bad: false };`, "say(told.text, told.bad);"},
+		"act": {`var told = action === "choose" || action === "correct" ? P.chooseSay(r.body, P.pickedText(extra), okText) : { text: okText, bad: false };`, "say(told.text, told.bad);",
+			"P.actBody(v.project, v.card.id, view, action, extra)"},
 		"init": {"\n    wireMenus();\n", `stripPick(b.getAttribute("data-strip"));`, "setInterval(tickWaits, 60000);"},
 		// 띠 누름 한 규칙(P.stripTarget): 고정 탭을 연 뒤(adoptAddress 가 옛 열을 비운다) 눌린 열 · 갈 자리를 둔다 - 순서는 아래 따로 잰다.
 		"stripPick":    {"var a = P.stripPress(key, S, S.phone);", "if (a.tab !== null) applyTab(P.FIXED_TABS[a.tab]);", "S.stripCol = a.stripCol;", "S.stripGo = a.go;"},
@@ -554,10 +555,16 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 		"adoptAddress": {"resetStripCols();"},
 		"refilter":     {"resetStripCols();"},
 		"paintStrip":   {"var view = P.stripView(v, S, S.phone);", `b.querySelector("b").textContent = x.b;`, `b.classList.toggle("zero", x.zero);`, `if (x.pressed !== null) b.setAttribute("aria-pressed", String(x.pressed));`},
-		"paintMine":    {"rowEl(c, now, turnUnk)", "\n    paintGlance(v);", `failed(v, "turn_at")`, "P.liveNow(v.at, S.boardRecv, Date.now())", `note.hidden = !!(v.viewer && v.viewer.account);`, `$("mine-table").hidden = !rows.length;`},
+		"paintMine":    {"syncRowPick(v, rows);", "rowEl(c, now, turnUnk)", "\n    paintGlance(v);", `failed(v, "turn_at")`, "P.liveNow(v.at, S.boardRecv, Date.now())", `note.hidden = !!(v.viewer && v.viewer.account);`, `$("mine-table").hidden = !rows.length;`},
 		"tickWaits":    {"P.liveNow(v.at, S.boardRecv, Date.now())", `fillWait(w, P.waitCell({ turn_at: w.getAttribute("data-at"), at_unknown: w.hasAttribute("data-at-unknown") }, now, unk));`},
-		"rowEl": {"P.rowView(c, now, turnUnk, location.href)", "fillWait(wait, r.wait);", "slotEl(r.slot)", "actEls(a, true)", "r.links.map(qaEl).concat([open])",
+		"rowEl": {"P.rowView(c, now, turnUnk, location.href)", "fillWait(wait, r.wait);", "slotEl(r.slot)", "actEls(a, true)", "r.links.map(qaEl).concat([rowPickBtn(project, c), open])", "rowPickEl(project, c.id)",
 			`open.setAttribute("aria-label", r.open);`, `row.addEventListener("click", function (e) { if (!e.target.closest("a")) openItem(project, c.id); });`},
+		// 행 안 고르기(board-rd-16): 단추 · 칸 누름은 행으로 안 올라가고, 기대값은 칸이 읽은 상세의 표지(P.actBody), 확정 줄은 서랍과 같은 confirmLine.
+		"rowPickBtn":  {"if (!P.choicesOf(c).length) return null;", "e.stopPropagation(); rowPickToggle(project, c.id);", `b.setAttribute("aria-expanded", `},
+		"rowPickEl":   {"var v = P.rowPickView(rp)", `box.addEventListener("click", function (e) { e.stopPropagation(); });`, "confirmLine(v.confirm, function () { rowChoose(rp, v.confirm); }"},
+		"loadRowPick": {`getJSON("ui/item.json?project=" + encodeURIComponent(rp.project) + "&id=" + encodeURIComponent(rp.id))`, "if (S.rpick !== rp || r.status === 401) return;"},
+		"syncRowPick": {"if (!c) { S.rpick = null; return; }", "if (P.rowPickStale(rp, c)) loadRowPick();"},
+		"rowChoose":   {`write("ui/act", P.actBody(d.project, d.card.id, d.view, "choose", { choice: choice })`, "P.chooseSay(r.body, choice, P.choseText(choice))", "say(told.text, told.bad);", "R.reload();"},
 		"paintGlance": {"var p = P.glancePanels(v), project = v.project;", `paintPanel($("glance-run"), p.run, project);`, `paintPanel($("glance-stop"), p.stop, project);`},
 		"paintPanel":  {`sec.querySelector("h2 .n").textContent = panel.head;`, "panel.rows.map(function (r) { return miniEl(r, project); })", "sec.hidden = !panel.rows.length;"},
 		"miniEl":      {"function () { openItem(project, r.id); }", `b.setAttribute("data-id", r.id);`, "if (project !== S.project) return;", "openAddress(P.blockedAddress(project));", "stripPick(r.go);"},
@@ -737,7 +744,7 @@ func TestBoardDecisionDrawer(t *testing.T) {
 		{"showDetail", "backdrop(true);", "서랍이 떠도 뒤(머리 · main)가 inert 가 아니다"},
 		{"hideDetail", "backdrop(false);", "서랍을 닫아도 뒤가 inert 로 남는다"},
 		{"backdrop", `if (x.id !== "detail" && x.id !== "detail-dim" && !/^(DIALOG|SCRIPT)$/.test(x.tagName)) x.inert = on;`, "inert 가 서랍 · 바깥 어둠 · 그림 상자까지 막거나 뒤를 안 막는다"},
-		{"confirmEl", `noRepeat(wbtn("확정"`, "확정 단추가 누른 채 되풀이된 Enter 를 받는다 - 「이것으로 고르기」 Enter 가 확정까지 누른다"},
+		{"confirmLine", `noRepeat(wbtn("확정"`, "확정 단추가 누른 채 되풀이된 Enter 를 받는다 - 「이것으로 고르기」 Enter 가 확정까지 누른다"},
 		{"noRepeat", "if (P.repeatPress(e)) e.preventDefault();", "되풀이 키를 안 막는다"},
 		{"focusMark", "/^(BUTTON|SELECT|SUMMARY)$/.test(a.tagName)", "다시 그리기 전 서랍 안 단추 · select · summary 초점을 적지 않는다"},
 		{"focusBack", "m.home ? focusFind(m) : null", "다시 그린 뒤 단추 · select · summary 초점을 되찾지 않는다(제목으로 간다)"},
@@ -1891,7 +1898,8 @@ func TestBoardMineViewEnglish(t *testing.T) {
 	}
 	script := scriptOf(t, en)
 	lit := regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
-	for _, fn := range []string{"slotOf", "ownerFirst", "waitCell", "nextAction", "rowView", "glancePanels", "rowEl", "fillWait", "miniEl"} {
+	for _, fn := range []string{"slotOf", "ownerFirst", "waitCell", "nextAction", "rowView", "glancePanels", "rowEl", "fillWait", "miniEl",
+		"rowPickBtn", "rowPickEl", "rowChoose", "rowPickView", "confirmLine", "choseText"} {
 		for _, l := range lit.FindAllString(fnBody(t, script, fn), -1) {
 			if lang.HasHangul(l) {
 				t.Errorf("영어 화면의 %s 가 한국어 글 %s 를 짓는다 - 언어 표(jsCatalog)에 리터럴 통째로 더한다", fn, l)

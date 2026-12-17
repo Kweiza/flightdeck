@@ -132,6 +132,10 @@ main.board.mine { display: block; padding-top: 0; }
 .trow .go { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); justify-content: flex-end; align-items: center; }
 .trow .go a { color: var(--ink-2); font-weight: 600; font-size: var(--fs-act); text-decoration: underline; text-underline-offset: 4px; white-space: nowrap; }
 .trow .go button { height: 36px; padding: 0 var(--sp-4); white-space: nowrap; }
+/* 행 안 보기 칸(서랍 없이 고르기): 카드 칸부터 행 끝까지(폰은 행 폭 전체), 보기 단추 줄(추천은 강조 단추 · 추천 칩) 또는 서랍과 같은 확정 줄 */
+.trow .rpick { grid-column: 3 / -1; display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; cursor: default; }
+.trow .rpick button { min-height: 36px; padding: 0 var(--sp-4); display: inline-flex; align-items: center; gap: var(--sp-2); }
+.trow .rpick .confirm { flex: 1 1 100%; margin-top: 0; }
 /* 상태 칸(1.4): 어두운 홈 안의 색 글 - 글이 뜻을 말하고 색은 거든다 */
 .slot { display: inline-flex; align-items: center; justify-content: center; height: 30px; min-width: 76px; padding: 0 var(--sp-3); background: var(--slot);
         border: 1px solid var(--line-2); border-radius: var(--r-slot); color: var(--amber); font-weight: 700; font-size: var(--fs-sub); white-space: nowrap; }
@@ -526,6 +530,8 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   .trow .act { grid-area: act; }
   .trow .go { grid-area: go; justify-content: flex-start; margin-top: var(--sp-2); }
   .trow .go button { height: 44px; flex: 1; }
+  .trow .rpick { grid-column: 1 / -1; }
+  .trow .rpick button { min-height: 44px; }
   .mini { grid-template-columns: 84px minmax(0, 1fr) auto; column-gap: var(--sp-3); padding: var(--sp-1) var(--sp-4); }
   .mpanel { left: var(--sp-2); right: var(--sp-2); max-width: none; }
   #view-menu .mpanel, #filter-menu .mpanel, #table-menu .mpanel, #dfilter-panel { left: 0; right: 0; min-width: 0; }
@@ -1462,12 +1468,35 @@ var FDPure = (function () {
     return t === j.pick ? "" : t;
   }
 
+  // pickOpts 는 고르기 단추를 달 보기 {name, choice, recommended} 다(결정 d 의 보기 차례 그대로): 결정 묶음이면 picks(P.choicesOf)에 든 보기만 - 짝 없는
+  // 보기는 추천이어도 빠진다. 결정 묶음 없이 선택: 줄만 있는 카드(d 없음)는 줄의 값이 곧 이름이다. 폰 띠(barChoice)와 내 차례 행 안 보기 칸(rowPickView)이 같은 목록을 쓴다.
+  function pickOpts(d, picks) {
+    return d ? (d.options || []).filter(function (o) { return !!o.choice && picks.indexOf(o.choice) >= 0; })
+      .map(function (o) { return { name: o.name, choice: o.choice, recommended: !!o.recommended }; })
+      : picks.map(function (p) { return { name: p, choice: p, recommended: false }; });
+  }
+  // rowPickView 는 내 차례 행 안 보기 칸 rp(S.rpick - 행에서 펼친 카드 하나와 그 카드 상세 d)의 꼴이다: 상세를 읽는 중이면 loading, 못 읽었으면
+  // failed(why), 그 상세의 표지로 고를 수 없으면(이미 골랐다 · 사람 차례가 아니다 · 닫혔다 - P.slotsOf 의 choose, 짝 있는 보기가 없다) shut, 아니면
+  // pick(보기 opts - P.pickOpts, 확정 줄이 선 보기 confirm - 그때 본 표지 rev · turn 이 지금 상세와 같을 때만, P.confirmShown).
+  function rowPickView(rp) {
+    if (!rp || rp.loading) return { state: "loading" };
+    if (!rp.d) return { state: "failed", why: rp.failed || "" };
+    var d = rp.d, opts = pickOpts(d.card.decision, choicesOf(d.card));
+    if (!slotsOf(d).choose || !opts.length) return { state: "shut" };
+    return { state: "pick", opts: opts, confirm: confirmShown(rp.confirm, d) ? rp.confirm.choice : "" };
+  }
+  // rowPickStale 은 새 칸반 답의 행 카드 c 가 펼친 보기 칸 rp 의 상세와 다른 표지인가다(칸반 표지 mark 의 개정 · 열 - 본문이 고쳐졌거나 옮겨졌다):
+  // 그러면 칸을 다시 읽는다 - 사람이 안 본 보기에 옛 표지로 쓰지 않게. 읽는 중이거나 상세 · 표지가 없으면 거짓이다.
+  function rowPickStale(rp, c) {
+    var v = rp && !rp.loading && rp.d && rp.d.view, m = c && c.mark;
+    return !!v && !!m && (m.rev !== v.rev || m.column !== v.column);
+  }
+
   // barChoice 는 폰 아래 띠에 올릴 보기다: 사람이 보기 카드를 눌러 고른 것(picked) → 추천 보기 → 첫 보기. 고를 수 있는 값(picks)만 오른다 - 선택: 줄과
   // 짝 없는 보기(o.choice 빈 것)는 추천이어도 띠에 오르지 않는다. 결정 묶음 없이 선택: 줄만 있는 카드(d 없음)는 줄의 값이 곧 이름이다. 고를 것이
   // 없으면 null. 돌려주는 것: { choice: 보낼 값, name: 띠 글, rec: 추천인가, picked: 사람이 고른 것인가 }.
   function barChoice(d, picks, picked) {
-    var opts = d ? (d.options || []).filter(function (o) { return !!o.choice && picks.indexOf(o.choice) >= 0; })
-      : picks.map(function (p) { return { name: p, choice: p }; });
+    var opts = pickOpts(d, picks);
     var mine = opts.filter(function (o) { return !!picked && o.choice === picked; })[0],
         o = mine || opts.filter(function (x) { return x.recommended; })[0] || opts[0];
     return o ? { choice: o.choice, name: o.name, rec: !!o.recommended, picked: !!mine } : null;
@@ -1671,6 +1700,18 @@ var FDPure = (function () {
   function nextView(seen, got, code) {
     return adoptCurrent(seen, got) && code !== "item_closed" && code !== "candidate_stale" && got.column !== "done" ? "adopt" : "reload";
   }
+
+  // actBody 는 사람 동작(ui/act) 한 번의 본문이다: 표지 view(그 단추를 그린 상세가 본 것)를 기대값으로 싣는다 - 댓글은 표지 없이, 그 밖은 개정 · 열,
+  // 고르기 · 했어 · 정정은 차례 · 사람 상태까지. 서랍(act)과 내 차례 행 안 고르기(rowChoose)가 같은 본문을 짓는다.
+  function actBody(project, id, view, action, extra) {
+    var body = { project: project, id: id, action: action };
+    if (action !== "note") { body.expected_rev = view.rev; body.expected_column = view.column; }
+    if (action === "choose" || action === "done" || action === "correct") { body.expected_turn = view.turn; body.expected_human_state = view.human_state; }
+    Object.keys(extra || {}).forEach(function (k) { body[k] = extra[k]; });
+    return body;
+  }
+  // choseText 는 보기 choice 를 고른 뒤의 알림이다(서버가 outcome 없이 받았을 때 - P.chooseSay 의 okText).
+  function choseText(choice) { return "「" + choice + "」 로 골랐다 - 조정자 차례로 돌아갔다."; }
 
   // chooseSay 는 고르기 성공 응답(2xx 본문 body)의 알림 { text, bad } 다. 고른 차례에 이미 답이 있으면 서버는 409 가 아니라 200 과 outcome 을
   // 낸다: conflict 는 다른 답이 먼저 확정돼 이번 보기는 엇갈림 기록만 남았다(확정 값 view.chosen · 그 출처 chosen_via 는 그대로) - 경고로 알린다.
@@ -3848,7 +3889,7 @@ var FDPure = (function () {
            queryPairs: queryPairs, viewAddress: viewAddress, boardSent: boardSent, boardFresh: boardFresh, extraChips: extraChips, extraShown: extraShown, mineTabShown: mineTabShown, dayZoneText: dayZoneText, filterCount: filterCount, statusLine: statusLine,
            withoutExtra: withoutExtra, dropKey: dropKey, clearedFilters: clearedFilters, filterRefused: filterRefused, unfiltered: unfiltered,
            assigneeOptions: assigneeOptions, labelOptions: labelOptions, optionsSig: optionsSig, backoff: backoff, makeRefresher: makeRefresher,
-           requestJSON: requestJSON, moveTargets: moveTargets, canAct: canAct, slotsOf: slotsOf, choicesOf: choicesOf, keyChoice: keyChoice, barChoice: barChoice, judgeSay: judgeSay, cardKey: cardKey, isOpenCard: isOpenCard, detailKey: detailKey, confirmShown: confirmShown,
+           requestJSON: requestJSON, moveTargets: moveTargets, canAct: canAct, slotsOf: slotsOf, choicesOf: choicesOf, keyChoice: keyChoice, barChoice: barChoice, pickOpts: pickOpts, rowPickView: rowPickView, rowPickStale: rowPickStale, actBody: actBody, choseText: choseText, judgeSay: judgeSay, cardKey: cardKey, isOpenCard: isOpenCard, detailKey: detailKey, confirmShown: confirmShown,
            repeatPress: repeatPress, pickBarView: pickBarView,
            dragOf: dragOf, canDrop: canDrop, resetForProject: resetForProject, pickValue: pickValue, draftAfterSend: draftAfterSend,
            newKey: newKey, makeKeyBook: makeKeyBook, outcome: outcome, adoptCurrent: adoptCurrent, nextView: nextView, chooseSay: chooseSay,
@@ -3962,6 +4003,9 @@ var FDPure = (function () {
             // 상태 띠: stripCol = 전체 보기에서 띠로 고른 열(눌림), stripGo = 다음 그리기 뒤 한 번 스크롤할 자리(막힘 판 · 열). boardRecv = 칸반 답을
             // 받은 때(브라우저 시계 - P.liveNow).
             stripCol: "", stripGo: "", boardRecv: NaN, backOpen: false,
+            // rpick = 내 차례 행에서 펼친 보기 칸 하나({key, project, id, d - 그 카드 상세(보기 · 표지를 한 스냅숏에서), loading, failed - 못 읽은 까닭,
+            // confirm - 확정 줄 {key, choice, rev, turn}}). 서랍 없이 고른다(rowPickToggle).
+            rpick: null,
             // phoneCol = 폰 칸반의 열 탭이 고른 열(P.colOn - 거르기와 따로), phone = 폰 칸반 너비인가(P.PHONE_MAX - init 의 matchMedia 가 맞춘다).
             phoneCol: "", phone: false,
             // 진행 화면: page = 칸반 | 진행(주소 page), progress · judgments = 마지막으로 그린 진행 · 판단 목록, jq = 판단 검색어, seqP = 진행 읽기
@@ -4394,6 +4438,7 @@ var FDPure = (function () {
   // 시간을 더한 서버 시각이다(P.liveNow - 기다림이 받은 때에 멈추지 않게, 1분마다 기다림 칸만 다시 그린다 - tickWaits).
   function paintMine(v) {
     var now = P.liveNow(v.at, S.boardRecv, Date.now()), rows = P.mineRows(v.cards), turnUnk = failed(v, "turn_at"), note = $("mine-note");
+    syncRowPick(v, rows);
     clear(note);
     note.hidden = !!(v.viewer && v.viewer.account);
     if (!note.hidden) add(note, noAccountEl("span"));
@@ -4404,9 +4449,10 @@ var FDPure = (function () {
     if (!rows.length && !empty.querySelector(".dimg")) empty.insertBefore(imgEl("empty"), empty.firstChild);
     paintGlance(v);
   }
-  // rowEl 은 내 차례 출발표 행 하나다(그림은 P.rowView): 기다림 · 상태 칸 · 제목 · 다음 행동 · 바로 가기 링크 · 「열기」(행에서 바로 쓰지 않는다 -
-  // 고르기 · 했어는 서랍에서). 여는 길은 행의 누름 하나다 - 「열기」 단추는 제 동작이 없고 누름이 행으로 올라온다(키보드 Enter · Space 도), 링크만
-  // 빼고. 기다림 칸은 진입 시각(data-at)과 그 시각을 모르는가(data-at-unknown)를 품어 tickWaits 가 그 칸만 다시 그린다.
+  // rowEl 은 내 차례 출발표 행 하나다(그림은 P.rowView): 기다림 · 상태 칸 · 제목 · 다음 행동 · 바로 가기 링크 · 「고르기」(보기가 있는 카드 - 행
+  // 안에 보기 칸을 편다, rowPickBtn) · 「열기」. 여는 길은 행의 누름 하나다 - 「열기」 단추는 제 동작이 없고 누름이 행으로 올라온다(키보드 Enter · Space
+  // 도), 링크와 보기 칸 · 「고르기」 누름만 빼고(그 둘은 누름을 행으로 올리지 않는다). 기다림 칸은 진입 시각(data-at)과 그 시각을 모르는가
+  // (data-at-unknown)를 품어 tickWaits 가 그 칸만 다시 그린다. 했어 · 댓글은 서랍에서 한다.
   function rowEl(c, now, turnUnk) {
     var r = P.rowView(c, now, turnUnk, location.href), project = c.project, a = r.act;
     var wait = el("span", "wait"), open = el("button", "primary", "열기");
@@ -4420,11 +4466,109 @@ var FDPure = (function () {
       el("span", "sc", slotEl(r.slot)),
       el("span", "tt", r.title),
       el("span", "act", actEls(a, true)),
-      el("span", "go", r.links.map(qaEl).concat([open]))
+      el("span", "go", r.links.map(qaEl).concat([rowPickBtn(project, c), open])),
+      rowPickEl(project, c.id)
     ]);
     row.setAttribute("data-id", c.id);
     row.addEventListener("click", function (e) { if (!e.target.closest("a")) openItem(project, c.id); });
     return row;
+  }
+
+  // ---- 내 차례 행 안 고르기(서랍 없이) ----
+  // rowPickBtn 은 보기가 있는 카드(P.choicesOf)의 「고르기」 단추다 - 누르면 행 안 보기 칸을 펴거나 접는다(aria-expanded). 누름은 행(서랍 열기)으로
+  // 올라가지 않는다. 보기가 없는 카드는 null 이다.
+  function rowPickBtn(project, c) {
+    if (!P.choicesOf(c).length) return null;
+    var b = btn("", "고르기", function (e) { e.stopPropagation(); rowPickToggle(project, c.id); });
+    b.setAttribute("aria-expanded", String(!!S.rpick && S.rpick.key === P.cardKey(project, c.id)));
+    b.setAttribute("aria-label", "고르기: " + c.title);
+    return b;
+  }
+  // rowPickToggle 은 행 (project, id) 의 보기 칸을 펴거나 접는다 - 펼친 칸은 하나다(다른 행을 펴면 앞 칸은 접힌다). 펼 때 그 카드 상세를 읽는다.
+  function rowPickToggle(project, id) {
+    var key = P.cardKey(project, id), prev = S.rpick;
+    S.rpick = prev && prev.key === key ? null : { key: key, project: project, id: id, d: null, loading: false, failed: "", confirm: null };
+    if (prev) paintRowPick(prev.key);
+    if (S.rpick) loadRowPick();
+  }
+  // loadRowPick 은 펼친 칸의 카드 상세(ui/item.json)를 읽는다 - 보기와 표지(view - 고르기의 기대값: 개정 · 열 · 차례 · 사람 상태)를 한 스냅숏에서
+  // 읽어, 사람이 본 보기에 그 표지를 싣는다(칸반 표지 mark 에는 차례가 없다). 늦게 온 답(그사이 접었거나 다른 칸을 폈다)은 버린다.
+  function loadRowPick() {
+    var rp = S.rpick;
+    if (!rp) return;
+    rp.loading = true;
+    paintRowPick(rp.key);
+    getJSON("ui/item.json?project=" + encodeURIComponent(rp.project) + "&id=" + encodeURIComponent(rp.id)).then(function (r) {
+      if (S.rpick !== rp || r.status === 401) return;
+      rp.loading = false;
+      rp.d = r.status === 200 ? r.body : null;
+      rp.failed = r.status === 200 ? "" : errText(r);
+      paintRowPick(rp.key);
+    });
+  }
+  // syncRowPick 은 새 칸반 답 v 의 행 rows 에 펼친 칸을 맞춘다: 그 카드가 행에서 빠졌으면(골랐다 · 옮겨졌다 · 다른 프로젝트) 접고, 칸반 표지가
+  // 칸이 읽은 표지와 다르면(P.rowPickStale) 다시 읽는다.
+  function syncRowPick(v, rows) {
+    var rp = S.rpick, c = rp ? rows.filter(function (x) { return P.cardKey(v.project, x.id) === rp.key; })[0] : null;
+    if (!rp) return;
+    if (!c) { S.rpick = null; return; }
+    if (P.rowPickStale(rp, c)) loadRowPick();
+  }
+  // paintRowPick 은 그려진 행 하나(key)의 보기 칸 · 「고르기」 펼침만 다시 그린다(행 표 전체를 다시 짓지 않는다). 행이 없으면(다른 화면) 그냥 둔다.
+  function paintRowPick(key) {
+    var row = Array.prototype.filter.call($("mine-rows").querySelectorAll("li.trow"), function (x) {
+      return S.board && P.cardKey(S.board.project, x.getAttribute("data-id")) === key;
+    })[0], old, go;
+    if (!row) return;
+    old = row.querySelector(".rpick");
+    if (old) row.removeChild(old);
+    add(row, rowPickEl(S.board.project, row.getAttribute("data-id")));
+    go = row.querySelector(".go button[aria-expanded]");
+    if (go) go.setAttribute("aria-expanded", String(!!S.rpick && S.rpick.key === key));
+  }
+  // rowPickEl 은 행 안 보기 칸이다(꼴은 P.rowPickView): 읽는 중 · 못 읽음(다시 읽기) · 여기서 못 고름 · 보기 단추(추천 칩, 추천은 강조) · 확정 줄
+  // (서랍과 같은 confirmLine). 칸 안 누름은 행으로 올라가지 않는다. 그 행의 칸이 펼쳐지지 않았으면 null 이다.
+  function rowPickEl(project, id) {
+    var rp = S.rpick;
+    if (!rp || rp.key !== P.cardKey(project, id)) return null;
+    var v = P.rowPickView(rp), box = el("div", "rpick");
+    box.addEventListener("click", function (e) { e.stopPropagation(); });
+    if (v.state === "loading") add(box, el("span", "hint", "읽는 중..."));
+    else if (v.state === "failed") add(box, [el("span", "bad-text", "보기를 못 읽었다: " + v.why), wbtn("다시 읽기", loadRowPick)]);
+    else if (v.state === "shut") add(box, el("span", "hint", "지금은 여기서 못 고른다 - 열어서 본다."));
+    else if (v.confirm) add(box, confirmLine(v.confirm, function () { rowChoose(rp, v.confirm); }, function () { rp.confirm = null; paintRowPick(rp.key); }));
+    else add(box, v.opts.map(function (o) {
+      return wbtn([o.name, o.recommended ? chip("추천", "rec") : null], function () { rowConfirm(rp, o.choice); }, o.recommended ? "primary" : "");
+    }));
+    return box;
+  }
+  // rowConfirm 은 칸의 보기 choice 에 확정 줄을 띄우고(그때 본 표지 - 다시 읽어 표지가 바뀌면 줄이 사라진다) 확정 단추에 초점을 둔다.
+  function rowConfirm(rp, choice) {
+    rp.confirm = { key: rp.key, choice: choice, rev: rp.d.view.rev, turn: rp.d.view.turn };
+    paintRowPick(rp.key);
+    var ok = $("mine-rows").querySelector(".rpick .confirm button.primary");
+    if (ok) ok.focus();
+  }
+  // rowChoose 는 칸에서 확정한 고르기다 - 기대값은 칸이 읽은 상세의 표지(P.actBody), 판정은 서버(ui/act)다. 성공이면 칸을 접고 알린 뒤(P.chooseSay -
+  // 엇갈림 · 같음 · 정정) 다시 읽는다(카드가 내 차례에서 빠진다). 지금 표지와 어긋나면(409) 칸을 다시 읽어 새 보기를 보인다 - 같은 요청을 다시 보내지 않는다.
+  function rowChoose(rp, choice) {
+    var d = rp.d;
+    write("ui/act", P.actBody(d.project, d.card.id, d.view, "choose", { choice: choice }), function (r) {
+      if (r.kind === "ok") {
+        if (S.rpick === rp) { S.rpick = null; paintRowPick(rp.key); }
+        var told = P.chooseSay(r.body, choice, P.choseText(choice));
+        say(told.text, told.bad);
+        R.reload();
+        return;
+      }
+      if (r.kind === "conflict" && S.rpick === rp) {
+        rp.confirm = null;
+        say("그사이 카드가 바뀌었다 - 보기를 다시 읽는다. 다시 보고 골라라: " + refusalText(r), true);
+        loadRowPick();
+        return;
+      }
+      say("못 했다: " + refusalText(r), true);
+    });
   }
   // fillWait 는 기다림 칸 box 를 P.waitCell 그림 w 로 채운다(수가 있으면 화면 읽기용 「기다림」 · 수 · 단위, 없으면 단위 글 하나 - 방금 · 미확인 · 빈 칸).
   function fillWait(box, w) {
@@ -6660,10 +6804,7 @@ var FDPure = (function () {
     var view = v.view;
     if (!P.isOpenCard(v, S)) { say("이 상세는 지금 연 카드의 것이 아니다 - 쓰지 않았다. 연 카드를 보고 다시 해라.", true); return; }
     if (!view && action !== "note") return;
-    var key = P.cardKey(v.project, v.card.id), body = { project: v.project, id: v.card.id, action: action };
-    if (action !== "note") { body.expected_rev = view.rev; body.expected_column = view.column; }
-    if (action === "choose" || action === "done" || action === "correct") { body.expected_turn = view.turn; body.expected_human_state = view.human_state; }
-    Object.keys(extra).forEach(function (k) { body[k] = extra[k]; });
+    var key = P.cardKey(v.project, v.card.id), body = P.actBody(v.project, v.card.id, view, action, extra);
     write("ui/act", body, function (r) {
       var d = S.detail, here = !!d && P.cardKey(d.project, d.card.id) === key;
       if (r.kind === "ok") {
@@ -7121,10 +7262,14 @@ var FDPure = (function () {
   // confirming 은 S.confirm 이 상세 v 의 보기 choice 를 그때와 같은 표지(rev · turn)로 확정하려는 중인가다.
   function confirming(v, choice) { return P.confirmShown(S.confirm, v) && S.confirm.choice === choice; }
   function confirmEl(v, choice) {
+    return confirmLine(choice, function () { act(v, "choose", { choice: choice }, P.choseText(choice)); }, function () { S.confirm = null; renderDetail(v); });
+  }
+  // confirmLine 은 보기 choice 의 확정 줄이다(서랍 보기 · 폰 띠 · 내 차례 행이 같은 줄): 확정(ok - 누른 채 되풀이된 키는 막는다) · 취소(cancel).
+  function confirmLine(choice, ok, cancel) {
     return el("div", "confirm", [el("strong", "", "「" + choice + "」 로 확정한다"),
       el("span", "hint", "고른 뒤 바꾸려면 조정자가 다시 물어야 한다"),
-      noRepeat(wbtn("확정", function () { act(v, "choose", { choice: choice }, "「" + choice + "」 로 골랐다 - 조정자 차례로 돌아갔다."); }, "primary")),
-      wbtn("취소", function () { S.confirm = null; renderDetail(v); })]);
+      noRepeat(wbtn("확정", ok, "primary")),
+      wbtn("취소", cancel)]);
   }
   // noRepeat 은 단추 b 가 누른 채 되풀이된 Enter · Space(P.repeatPress)로 눌리지 않게 한다 - 앞 단추를 누른 키가 초점을 따라와 이 단추를 누르지 않게.
   function noRepeat(b) {
