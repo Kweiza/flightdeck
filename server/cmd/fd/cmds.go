@@ -886,6 +886,7 @@ func (a *App) runLand(ctx context.Context, args []string, out io.Writer) int {
 	fail := fs.String("fail", "", "검증이 깨져 반납한다 — 사유를 함께 준다")
 	leave := fs.String("leave", "", "줄에서 스스로 빠진다 — 사유를 함께 준다")
 	ok := fs.Bool("ok", false, "다 쓰고 반납한다(랜딩됐다는 뜻이 아니다 — 레인을 놓았다는 뜻이다)")
+	push := fs.Bool("push", false, "원격 랜딩(설계 4.11): 차례를 쥐고 fetch · ff 확인 · push HEAD:<기본> · 원격 확인 · 주 트리 ff 뒤 ok 로 보고한다. 거절되면 fail 로 보고한다")
 	// 자원 이름은 **자유 문자열**이다 — 열거가 아니다(env:db · db:staging 처럼 함대가 정한다).
 	// 비면 서버가 "landing" 하나로 본다.
 	var resources stringList
@@ -898,11 +899,11 @@ func (a *App) runLand(ctx context.Context, args []string, out io.Writer) int {
 	// ★ 불리언만 **값도 본다.** `--ok=false` 는 준 것이지만 "보고하겠다"는 뜻이 아니다.
 	//   준 것만 보면 그 표기가 반납으로 둔갑하고, 그 반납은 되돌릴 수 없다.
 	//   문자열 둘은 반대다 — `--fail ""` 은 "사유 없이 보고하겠다"라서 서버가 거절해야 한다.
-	chose := map[string]bool{"ok": set["ok"] && *ok, "fail": set["fail"], "leave": set["leave"]}
+	chose := map[string]bool{"ok": set["ok"] && *ok, "fail": set["fail"], "leave": set["leave"], "push": set["push"] && *push}
 
 	// 둘 이상을 준 것은 도구가 조용히 하나를 고를 일이 아니다 — 보고와 이탈은 다른 원장 결과다.
 	var given []string
-	for _, n := range []string{"ok", "fail", "leave"} {
+	for _, n := range []string{"ok", "fail", "leave", "push"} {
 		if chose[n] {
 			given = append(given, "--"+n)
 		}
@@ -917,8 +918,8 @@ func (a *App) runLand(ctx context.Context, args []string, out io.Writer) int {
 	// ★ 다른 모드에 --resource 를 주면 **거절한다.** 조용히 버리면 사람은 자원을 걸었다고
 	// 믿는데 실제로는 아무 자원도 안 걸린다 — 그 어긋남은 남이 그 자원을 함께 잡을 때까지
 	// 안 보인다. 인자를 받되 버리는 표면은 이 레포가 이미 한 번 겪었다(landReq.Resources 주석).
-	if len(resources) > 0 && (chose["ok"] || chose["fail"] || chose["leave"]) {
-		fmt.Fprintln(out, "--resource 는 줄을 설 때만 쓴다 — 반납·이탈에는 걸 자원이 없다.")
+	if len(resources) > 0 && (chose["ok"] || chose["fail"] || chose["leave"] || chose["push"]) {
+		fmt.Fprintln(out, "--resource 는 줄을 설 때만 쓴다 — 반납·이탈·원격 랜딩(--push, 랜딩 레인)에는 걸 자원이 없다.")
 		return 2
 	}
 	switch {
@@ -942,24 +943,38 @@ func (a *App) runLand(ctx context.Context, args []string, out io.Writer) int {
 	a.cli.Session = sess
 	req.Project, req.SessionID = a.TargetProject(*project), sess
 
+	if chose["push"] {
+		defer a.printTail(ctx, out)
+		return a.runLandPush(ctx, req.Project, sess, out)
+	}
+	lr, sent := a.landWrite(ctx, cmd, req, out)
+	if !sent {
+		return 1
+	}
+	defer a.printTail(ctx, out)
+	return LandExitCode(lr.State)
+}
+
+// landWrite 는 land 요청 하나를 보내고 응답을 그린다(fd land · fd land --push 의 차례 · 보고가 지나는 한 자리). 못 보냈거나 응답을 못
+// 읽었으면 그 까닭을 찍고 false 다.
+func (a *App) landWrite(ctx context.Context, cmd string, req landReq, out io.Writer) (service.LandResult, bool) {
 	res, err := a.cli.Write(ctx, cmd, landingPath, req)
 	if err != nil {
 		fmt.Fprintln(out, FailureLine(cmd+" 하지 못했다", err, nil))
-		return 1
+		return service.LandResult{}, false
 	}
 	if !res.Sent {
 		// 레인 명령의 열화는 전부 거절이라 여기 오지 않는다. 그래도 조용히 성공으로 접지 않는다 —
 		// 표가 바뀌는 날 "안 한 일"이 0 으로 끝나는 것이 이 자리의 유일한 사고다.
 		fmt.Fprintf(out, "%s: %s\n", res.Mode, res.Reason)
-		return 1
+		return service.LandResult{}, false
 	}
 	var lr service.LandResult
 	if err := json.Unmarshal(res.Body, &lr); err != nil {
 		fmt.Fprintf(out, "랜딩 응답 해석 실패: %v\n", err)
-		return 1
+		return service.LandResult{}, false
 	}
 	fmt.Fprintln(out, strings.TrimRight(mcpsrv.RenderLand(lr, a.now()), "\n"))
-	defer a.printTail(ctx, out)
 	// ★ 렌더는 MCP 도구와 **공유**한다(같은 사실을 두 벌로 그리지 않는다). 그 대가로
 	//   차례 안내가 도구 인자 이름(result·leave)으로 적혀 있어 이 셸에서는 부를 수 없는
 	//   이름이다 — 없는 손잡이를 가리키는 문구는 이 레포가 결함으로 분류하는 부류라,
@@ -967,7 +982,7 @@ func (a *App) runLand(ctx context.Context, args []string, out io.Writer) int {
 	if lr.State == "turn" {
 		fmt.Fprintln(out, "이 셸에서는: fd land --ok · fd land --fail \"<사유>\" · fd land --leave \"<사유>\"")
 	}
-	return LandExitCode(lr.State)
+	return lr, true
 }
 
 // runLane 은 `fd lane <하위명령>` 이다. 있는 하위 명령은 release·wait 둘이다.

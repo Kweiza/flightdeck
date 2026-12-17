@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
@@ -526,5 +527,39 @@ func TestMCPReportWithoutTheLaneNeverClaimsItReleasedIt(t *testing.T) {
 	if len(rl.Entries) != 2 {
 		t.Fatalf("보고 뒤 줄이 %d행이다(기대 2) — 오타 한 번이 순번을 날렸다: %+v",
 			len(rl.Entries), rl.Entries)
+	}
+}
+
+// TestRenderLandTurnProcedure 는 원격 절차 칸이 있을 때만 절차 네 단계와 셸 손잡이를 내고, 없으면(지금처럼 · 옛 서버) 한 글자도 안 더한다는 것이다.
+func TestRenderLandTurnProcedure(t *testing.T) {
+	plain := RenderLand(service.LandResult{State: "turn", RowID: 5}, t0)
+	if strings.Contains(plain, "원격 랜딩 절차") || strings.Contains(plain, "--push") {
+		t.Fatalf("절차 칸이 없는데 원격 절차를 냈다:\n%s", plain)
+	}
+	got := RenderLand(service.LandResult{State: "turn", RowID: 5,
+		Procedure: &service.LandProcedure{Remote: "origin", Branch: "trunk", Why: "다른 기기"}}, t0)
+	for _, want := range []string{"원격 랜딩 절차다 - 다른 기기", "git fetch origin", "git rebase origin/trunk",
+		"git push origin HEAD:trunk", "merge --ff-only origin/trunk", "result: ok", "fd land --push"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("원격 절차에 %q 가 없다:\n%s", want, got)
+		}
+	}
+	if unknown := RenderLand(service.LandResult{State: "turn", Procedure: &service.LandProcedure{Remote: "origin"}}, t0); !strings.Contains(unknown, "HEAD:<기본 브랜치>") {
+		t.Errorf("브랜치를 모르는데 자리표를 안 냈다:\n%s", unknown)
+	}
+}
+
+// TestRenderLandTurnProcedureEnglish 는 원격 절차의 모든 줄이 영어 표에 있다는 것이다(까닭 다섯 모두).
+func TestRenderLandTurnProcedureEnglish(t *testing.T) {
+	for _, why := range []string{"세션 카드에 워크트리 좌표가 없다", "서버에 이 저장소의 마운트가 없다",
+		"서버가 이 저장소의 마운트를 못 읽었다", "서버에서 이 세션의 워크트리가 안 보인다(다른 기기)",
+		"서버가 저장소 마운트를 안 읽는다(FD_GIT_READER=observed-only)"} {
+		got := lang.English.Text(RenderLand(service.LandResult{State: "turn", RowID: 1, Resources: []string{"landing"},
+			Procedure: &service.LandProcedure{Remote: "origin", Branch: "main", Why: why}}, t0))
+		for _, line := range strings.Split(got, "\n") {
+			if lang.HasHangul(line) {
+				t.Errorf("영어 표에 없는 줄: %q", line)
+			}
+		}
 	}
 }

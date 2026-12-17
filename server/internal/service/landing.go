@@ -89,6 +89,9 @@ type LandResult struct {
 	// SubprojectDrift 는 차례(turn)에만 싣는 서브 프로젝트 낡음 꼬리다(subproject_tail.go). 정의가 없거나 세션이 다른 프로젝트 것이면
 	// 칸이 없다 - 옛 서버도 칸이 없고, 그때 렌더는 아무 말도 안 한다.
 	SubprojectDrift *BranchDrift `json:"subproject_drift,omitempty"`
+	// Procedure 는 차례(turn)에만 싣는 원격 랜딩 절차다(land_procedure.go). nil 이면 지금처럼(서버가 이 세션의 워크트리를 본다) - 옛
+	// 서버도 칸이 없고, 그때 렌더는 아무 말도 안 한다.
+	Procedure *LandProcedure `json:"procedure,omitempty"`
 }
 
 // LaneBlocker 는 waiting 일 때 나를 막는 자원 하나다.
@@ -369,6 +372,7 @@ func (s *Service) Land(ctx context.Context, in LandInput) (LandResult, error) {
 	}
 	// ★ 낡음 꼬리는 차례를 쥔 **뒤**, 응답 기한의 남은 몫 안에서 짓는다 - 넘기면 꼬리만 미확인이고 차례는 그대로 성공이다.
 	if out.State == "turn" {
+		out.Procedure = s.landProcedure(ctx, begin, in.Project, in.SessionID)
 		out.SubprojectDrift = s.driftTail(ctx, begin, landSite, in.Project, in.SessionID)
 	}
 	s.log.InfoContext(ctx, "랜딩 줄",

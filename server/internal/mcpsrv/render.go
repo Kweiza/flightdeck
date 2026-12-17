@@ -3116,6 +3116,7 @@ func RenderLand(r service.LandResult, now time.Time) string {
 			fmt.Fprintf(&b, "land · 네 차례다 — 레인을 쥐었다 (줄 행 %d)\n", r.RowID)
 		}
 		b.WriteString("다 쓰면 result 로 보고하고 반납해라. 줄 서 놓고 그만두려면 leave 를 써라.\n")
+		writeLandProcedure(&b, r.Procedure)
 		writeDriftTail(&b, r.SubprojectDrift)
 
 	case "waiting":
@@ -3200,6 +3201,25 @@ func RenderLand(r service.LandResult, now time.Time) string {
 		fmt.Fprintf(&b, "land · 이 서버가 모르는 상태 %q 다 — 서버 결함이다 (줄 행 %d)\n", r.State, r.RowID)
 	}
 	return b.String()
+}
+
+// writeLandProcedure 는 원격 랜딩 절차(설계 4.11)를 붙인다. 칸이 없으면(지금처럼 · 옛 서버) 아무 말도 안 한다. 원격 · 브랜치 이름은
+// 서버가 ref 이름 검사를 지난 값만 싣지만 단말에 그대로 찍으므로 한 번 더 자른다.
+func writeLandProcedure(b *strings.Builder, p *service.LandProcedure) {
+	if p == nil {
+		return
+	}
+	remote, branch := clip(p.Remote, 64), clip(p.Branch, 120)
+	if branch == "" {
+		branch = "<기본 브랜치>"
+	}
+	tip := remote + "/" + branch
+	fmt.Fprintf(b, "원격 랜딩 절차다 - %s.\n", clip(p.Why, 200))
+	fmt.Fprintf(b, "  1. 이 워크트리에서 git fetch %s → git rebase %s(충돌이면 여기서 푼다) → 검증\n", remote, tip)
+	fmt.Fprintf(b, "  2. git push %s HEAD:%s - ff 가 아니라 거절되면 result: fail 로 보고하고 다시 줄 선다\n", remote, branch)
+	fmt.Fprintf(b, "  3. 주 트리가 깨끗하면 git -C <주 트리> merge --ff-only %s\n", tip)
+	b.WriteString("  4. result: ok 로 보고한다\n")
+	b.WriteString("  셸에서는 1 의 검증 뒤 fd land --push 가 2~4 를 한다(ff 확인 · push · 원격 확인 · 주 트리 ff · 보고).\n")
 }
 
 // writeDriftTail 은 서브 프로젝트 낡음 꼬리(land 차례 · finish)를 붙인다. 글은 service.(*BranchDrift).Lines 하나다 - 칸이 없으면(옛

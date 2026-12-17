@@ -726,18 +726,21 @@ func applyBoundProject(get func(string) (string, bool), c ProjectCoord, bound st
 // 시스템)이 Stop · UPS 훅 전체를 붙잡지 않게 짧게 끊는다(끊기면 오류 - 부르는 쪽은 git 없음과 같게 다룬다).
 var gitOutTimeout = 3 * time.Second
 
-// gitOut 은 git 한 줄을 읽는다. 이 클라이언트가 git 을 부르는 유일한 자리다(띄운 자리 재기는 저장소 환경을 지운 launchGitOut).
+// gitOut 은 git 한 줄을 읽는다(기한 gitOutTimeout). 띄운 자리 재기는 저장소 환경을 지운 launchGitOut 이다.
 func gitOut(dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitOutTimeout)
 	defer cancel()
 	return gitOutCtx(ctx, dir, args...)
 }
 
-// gitOutCtx 는 부르는 쪽 기한(ctx) 안의 gitOut 이다 - 여러 줄을 한 예산에 묶는 훅(주 트리 막기 · Stop 의 트리 사실)이 쓴다. 오류는
-// *exec.ExitError 를 감싼다(종료 코드로 답을 가르는 check-ignore 가 errors.As 로 읽는다).
+// gitOutCtx 는 git 하나를 부르는 쪽 기한(ctx)으로 돌리고 표준 출력을 다듬어 낸다. 이 클라이언트가 git 을 부르는 한 자리다(gitOut ·
+// 여러 줄을 한 예산에 묶는 훅(주 트리 막기 · Stop 의 트리 사실) · fd land --push). 실패는 *exec.ExitError 를 감싼다 - 종료코드로 답을
+// 가르는 자리(check-ignore · merge-base --is-ancestor)는 errors.As 로 읽는다. 단말 묻기는 끈다(GIT_TERMINAL_PROMPT=0) - 훅 · 세션
+// 안에서는 답할 사람이 없어 기한까지 멈출 뿐이다.
 func gitOutCtx(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	var errb strings.Builder
 	cmd.Stderr = &errb
 	out, err := cmd.Output()
