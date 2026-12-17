@@ -15,16 +15,18 @@ import (
 // 입력(설계 「관리자 화면」 · 시도 제한).
 //
 // ★ 한도가 셋 겹이다. 버킷 하나를 먼저 온 순서로 나눠 쓰면(FCFS) 요청을 쏟는 한 쪽이 모든 사람의 로그인을 막는다. 그래서:
-//   - 요청자마다(requesterKey - 기기 코드 흐름과 같은 키): 한 주소가 쓸 수 있는 시도 수. 맨 먼저, **본문을 읽기 전에** 잰다 - 한
+//   - 요청자마다(requesterOf 의 key - 기기 코드 흐름과 같은 키): 한 주소가 쓸 수 있는 시도 수. 맨 먼저, **본문을 읽기 전에** 잰다 - 한
 //     요청자가 아래 두 겹을 비우지 못하게, 그리고 잘못된 본문(파싱 실패 · 상한 초과)도 시도로 세게(allowRequester).
 //   - 대상마다(로그인 이름 · 계정 · 링크): 주소를 많이 가진 쪽이 한 계정의 암호를 주소마다 나눠 맞춰 보지 못하게. 대상 버킷도
-//     **선착순이 아니다**(fairPool) - 한 주소가 남의 로그인 이름으로 버킷을 다 비워도 다른 주소의 같은 대상 시도는 요청자마다의 작은
+//     **선착순이 아니다**(fairPool) - 한 주소가 남의 로그인 이름으로 버킷을 다 비워도 다른 망의 같은 대상 시도는 망마다의 작은
 //     몫(attemptTargetSharePerMinute)으로 통과한다. 몫 전체도 대상마다 상한(attemptTargetShareTotalPerMinute)이라, 한 대상의 시도는
 //     분당 두 예산의 합을 못 넘는다.
 //   - 서버 전체의 비용 예산: 원장 조회 속도와, argon2 를 동시에 도는 수(attemptHashSlots)와 그 자리를 기다리는 수
-//     (attemptHashWaiters)의 상한. 조회 예산도 대상 겹과 같은 꼴(fairPool)이다 - 바닥나면 무거운 요청자부터 거절하고, 요청자마다 작은
+//     (attemptHashWaiters)의 상한. 조회 예산도 대상 겹과 같은 꼴(fairPool)이다 - 바닥나면 무거운 요청자부터 거절하고, 망마다 작은
 //     몫(attemptReservePerMinute)은 남긴다. 몫도 서버 전체 상한(attemptReserveTotalPerMinute) 안에서 나눈다 - 그래서 서버 전체의
 //     조회는 두 예산의 합을 못 넘는다. argon2 는 몫과 상관없이 자리 수가 상한이다(CPU · 메모리).
+//   - 몫의 축은 요청자 키(/64)가 아니라 망(requester.net - IPv4 /24 · IPv6 /48)이다. 몫 전체를 채우는 데 드는 축 수(몫 전체 / 몫)가
+//     곧 그 겹을 1분 막는 값이다 - 앞선 판은 /64 마다 몫이라 /56 · /48 회선 하나(/64 수백 개)로 서버 전체 로그인을 막았다.
 //   - 버킷 수 상한(attemptBucketMax): 키를 바꿔 가며 부르는 쪽이 한도 기록으로 메모리를 무한히 쓰지 못하게(limiter.max). 넘치면
 //     새 키를 거절하지 않고 가장 덜 쓴 버킷을 내보낸다 - 상한을 채운 쪽이 남의 첫 시도를 막지 못하게.
 //
@@ -37,8 +39,9 @@ const (
 	// 대상(로그인 이름 · 계정 · 링크) 하나의 시도 한도다(선착순 몫).
 	attemptTargetPerMinute = 10
 	attemptTargetBurst     = 10
-	// 대상 버킷이 바닥났을 때 (요청자, 대상)마다 남기는 몫과, 그 대상의 몫 전체 상한이다. 남이 내 로그인 이름으로 버킷을 비워도 주인은
-	// 분당 이만큼 더 시도할 수 있다. 주소를 몫 전체 / 몫(5)개 넘게 가진 쪽은 한 계정을 1분 막을 수 있다 - 이 한도가 못 막는 자리다.
+	// 대상 버킷이 바닥났을 때 (망, 대상)마다 남기는 몫과, 그 대상의 몫 전체 상한이다. 남이 내 로그인 이름으로 버킷을 비워도 주인은
+	// 분당 이만큼 더 시도할 수 있다. 몫 전체는 한 계정의 암호 추측 속도 상한이기도 해서 키우지 않는다 - 망(/24 · /48)을
+	// 몫 전체 / 몫(5)개 넘게 가진 쪽은 한 계정을 1분 막을 수 있다. 이 한도가 못 막는 자리다.
 	attemptTargetSharePerMinute      = 2
 	attemptTargetShareBurst          = 2
 	attemptTargetShareTotalPerMinute = 10
@@ -46,14 +49,15 @@ const (
 	// 서버 전체의 시도(원장 조회) 예산이다. 바닥나면 아래 몫 안의 요청자만 통과한다.
 	attemptGlobalPerMinute = 600
 	attemptGlobalBurst     = 120
-	// 조회 예산이 바닥났을 때 요청자 하나에 남기는 몫이다. 사람이 로그인 한두 번 하는 데는 넉넉하고, 주소를 많이 가진 쪽의 몫은
-	// 주소 하나에 분당 이만큼으로 준다(요청자 한도보다 작다).
+	// 조회 예산이 바닥났을 때 망(/24 · /48) 하나에 남기는 몫이다. 사람이 로그인 한두 번 하는 데는 넉넉하고, 주소를 많이 가진 쪽의
+	// 몫은 망 하나에 분당 이만큼으로 준다(요청자 한도보다 작다).
 	attemptReservePerMinute = 2
 	attemptReserveBurst     = 2
-	// 몫 전체의 서버 상한이다. 몫이 요청자마다 따로라 이것이 없으면 주소 수만큼 조회가 는다 - 서버 전체 조회는 분당
-	// attemptGlobalPerMinute + 이것을 못 넘는다.
-	attemptReserveTotalPerMinute = 600
-	attemptReserveTotalBurst     = 120
+	// 몫 전체의 서버 상한이다. 몫이 망마다 따로라 이것이 없으면 망 수만큼 조회가 는다 - 서버 전체 조회는 분당
+	// attemptGlobalPerMinute + 이것을 못 넘는다. 이 값 / 몫이 서버 전체 로그인을 1분 막는 데 드는 망 수라 조회 예산보다 크게 둔다
+	// (원장 조회 분당 수천은 가볍고, 비싼 argon2 는 자리 수가 따로 자른다).
+	attemptReserveTotalPerMinute = 2400
+	attemptReserveTotalBurst     = 480
 	// 시도 한도 기록이 쥐는 버킷 수의 상한이다(겹마다).
 	attemptBucketMax = 20000
 	// argon2 를 동시에 도는 수와 그 자리를 기다리는 수의 상한, 기다리는 최대 시간이다. 한 번이 19 MiB 라 동시 수가 메모리 상한이다.
@@ -74,7 +78,7 @@ var errHashBusy = errors.New(attemptBusy)
 // attemptGate 는 세 겹의 시도 한도와 암호 해시 자리다.
 type attemptGate struct {
 	requester *limiter
-	// target 은 대상마다, global 은 서버 전체(키 "")의 예산이다 - 둘 다 바닥나면 요청자마다 몫을 남긴다(fairPool).
+	// target 은 대상마다, global 은 서버 전체(키 "")의 예산이다 - 둘 다 바닥나면 망(requester.net)마다 몫을 남긴다(fairPool).
 	target  *fairPool
 	global  *fairPool
 	slots   chan struct{}
@@ -121,20 +125,21 @@ func LinkTarget(token string) string {
 
 // allow 는 이 시도를 받을지 본다. 요청자 → 대상(있으면) → 서버 전체 순이다. 대상이 본문 밖(경로 · 주체)에서 정해지는 화면이 본문을
 // 읽기 전에 한 번에 부른다.
-func (g *attemptGate) allow(requester, target string) bool {
-	return g.allowRequester(requester) && g.allowTarget(requester, target)
+func (g *attemptGate) allow(rq requester, target string) bool {
+	return g.allowRequester(rq) && g.allowTarget(rq, target)
 }
 
 // allowRequester 는 요청자 겹만 잰다. 대상이 본문에서 정해지는 화면(로그인)이 **본문을 읽기 전에** 부른다 - 잘못된 본문을 쏟는 쪽도
 // 이 한도에 걸린다.
-func (g *attemptGate) allowRequester(requester string) bool { return g.requester.allow(requester) }
+func (g *attemptGate) allowRequester(rq requester) bool { return g.requester.allow(rq.key) }
 
-// allowTarget 은 대상(있으면) · 서버 전체 겹을 잰다. 본문을 파싱해 대상을 안 뒤에 부른다. 두 겹 다 선착순이 아니다(fairPool 의 ★).
-func (g *attemptGate) allowTarget(requester, target string) bool {
-	if target != "" && !g.target.allow(requester, target) {
+// allowTarget 은 대상(있으면) · 서버 전체 겹을 잰다. 본문을 파싱해 대상을 안 뒤에 부른다. 두 겹 다 선착순이 아니고(fairPool 의 ★),
+// 몫은 요청자의 망(rq.net)마다다.
+func (g *attemptGate) allowTarget(rq requester, target string) bool {
+	if target != "" && !g.target.allow(rq.net, target) {
 		return false
 	}
-	return g.global.allow(requester, "")
+	return g.global.allow(rq.net, "")
 }
 
 // hash 는 암호 해시 자리 하나를 얻어 fn 을 돈다. 기다리는 수가 상한이면 곧장, 자리를 attemptHashWait 안에 못 얻으면 errHashBusy 다.
@@ -163,17 +168,17 @@ func (g *attemptGate) hash(ctx context.Context, fn func()) error {
 // attemptAllowed 는 이 요청의 시도를 세 겹 모두 잰다(attemptGate.allow). 대상이 본문 밖에서 정해지는 화면이 **본문을 읽기 전에**
 // 부른다. 막히면 429 를 쓰고 거짓을 돌려준다. 화면이면 render 로 그 화면을 429 로 그린다(nil 이면 JSON).
 func (s *server) attemptAllowed(w http.ResponseWriter, r *http.Request, target string, render func(status int, why string)) bool {
-	return s.attemptVerdict(w, r, render, s.attempts.allow(requesterKey(r, s.opt.TLS), target))
+	return s.attemptVerdict(w, r, render, s.attempts.allow(requesterOf(r, s.opt.TLS), target))
 }
 
 // requesterAllowed 는 요청자 겹만 잰다 - 대상이 본문에서 정해지는 화면이 본문을 읽기 전에 부른다(attemptGate.allowRequester).
 func (s *server) requesterAllowed(w http.ResponseWriter, r *http.Request, render func(status int, why string)) bool {
-	return s.attemptVerdict(w, r, render, s.attempts.allowRequester(requesterKey(r, s.opt.TLS)))
+	return s.attemptVerdict(w, r, render, s.attempts.allowRequester(requesterOf(r, s.opt.TLS)))
 }
 
 // targetAllowed 는 대상 · 서버 전체 겹을 잰다 - requesterAllowed 를 지난 요청이 본문을 파싱해 대상을 안 뒤에 부른다.
 func (s *server) targetAllowed(w http.ResponseWriter, r *http.Request, target string, render func(status int, why string)) bool {
-	return s.attemptVerdict(w, r, render, s.attempts.allowTarget(requesterKey(r, s.opt.TLS), target))
+	return s.attemptVerdict(w, r, render, s.attempts.allowTarget(requesterOf(r, s.opt.TLS), target))
 }
 
 // attemptVerdict 는 시도 한도의 판정을 응답으로 낸다. ok 면 아무것도 안 쓴다.

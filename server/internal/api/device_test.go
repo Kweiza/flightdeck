@@ -324,21 +324,21 @@ func TestDevicePollBudgetIsFairWhenTheGlobalPoolIsEmpty(t *testing.T) {
 	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	b := newDevicePollBudget(func() time.Time { return now })
 	for i := 0; i < devicePollGlobalBurst; i++ {
-		if !b.allow("flood-" + itoa(i)) {
+		if !b.allow(rq("flood-" + itoa(i))) {
 			t.Fatalf("전역 예산 안 %d 번째가 막혔다", i)
 		}
 	}
 	for i := 0; i < devicePollShareBurst; i++ {
-		if !b.allow("honest") {
+		if !b.allow(rq("honest")) {
 			t.Fatalf("전역 예산이 바닥난 뒤 처음 온 요청자의 %d 번째 폴링이 막혔다", i)
 		}
 	}
-	if b.allow("honest") {
+	if b.allow(rq("honest")) {
 		t.Fatal("몫을 다 쓴 요청자가 또 통했다")
 	}
 	passed := devicePollShareBurst
 	for i := 0; i < devicePollShareTotalBurst; i++ {
-		if b.allow("many-" + itoa(i)) {
+		if b.allow(rq("many-" + itoa(i))) {
 			passed++
 		}
 	}

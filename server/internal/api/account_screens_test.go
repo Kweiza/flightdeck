@@ -499,26 +499,94 @@ func TestPasswordAttemptLimitsPerRequesterAndTarget(t *testing.T) {
 			t.Fatalf("대상 한도 안 시도 %d 가 %d", i, c)
 		}
 	}
-	// 주인의 다른 주소는 그 대상을 여전히 시도한다(몫) - 앞선 판은 여기서 429 였다(남의 로그인을 막는 지렛대).
-	if c := try("198.51.100.2:1", "admin"); c != http.StatusUnauthorized {
+	// 주인의 다른 망의 주소는 그 대상을 여전히 시도한다(몫) - 앞선 판은 여기서 429 였다(남의 로그인을 막는 지렛대).
+	if c := try("198.51.9.2:1", "admin"); c != http.StatusUnauthorized {
 		t.Fatalf("공격 주소가 대상 버킷을 비운 뒤 주인의 주소 %d - 한 주소가 남의 로그인을 막는다", c)
 	}
-	// 주소를 바꿔 가며 같은 대상을 두드려도 몫 전체(대상마다)를 넘지 못한다 - 위의 주인이 몫 하나를 썼다.
+	// 망을 바꿔 가며 같은 대상을 두드려도 몫 전체(대상마다)를 넘지 못한다 - 위의 주인이 몫 하나를 썼다.
 	passed := 1
 	for i := 0; i < attemptTargetShareTotalBurst*2; i++ {
-		if try("198.51.100."+itoa(i+10)+":1", "ADMIN") == http.StatusUnauthorized {
+		if try("198.51."+itoa(i+10)+".1:1", "ADMIN") == http.StatusUnauthorized {
 			passed++
 		}
 	}
 	if passed != attemptTargetShareTotalBurst {
 		t.Fatalf("대상 버킷이 바닥난 뒤 몫으로 지난 수 %d - 몫 전체의 상한 %d 여야 한다", passed, attemptTargetShareTotalBurst)
 	}
-	if c := try("198.51.100.200:1", "ADMIN"); c != http.StatusTooManyRequests {
+	if c := try("198.51.200.1:1", "ADMIN"); c != http.StatusTooManyRequests {
 		t.Fatalf("주소를 바꿔 같은 대상(대소문자만 다름) 시도 %d", c)
 	}
 	// 다른 대상 · 다른 주소는 막히지 않는다.
-	if c := try("198.51.100.201:1", "other"); c != http.StatusUnauthorized {
+	if c := try("198.51.201.1:1", "other"); c != http.StatusUnauthorized {
 		t.Fatalf("다른 대상 %d", c)
+	}
+}
+
+// TestAttemptShareIsPerNetworkNotPer64 는 바닥난 예산의 몫이 /64 가 아니라 망(IPv6 /48 · IPv4 /24)마다라는 것이다. 막음: 앞선 판은 /64
+// 마다 몫이라 /56 · /48 회선 하나가 가진 /64 수백 개로 서버 전체의 몫을 채워 모든 로그인을 1분 429 로 만들었고, /64 여섯 개로 한
+// 계정을 막았다. 한 /48 안의 /64 를 아무리 바꿔도 몫은 망 하나 몫이고, 다른 망의 첫 로그인은 통과한다.
+func TestAttemptShareIsPerNetworkNotPer64(t *testing.T) {
+	e := newAccountEnv(t, stoppedClock)
+	try := func(remote, login string) int {
+		r := loginPost(t, testMount+"/login", url.Values{"login": {login}, "password": {"wrong password!"}, "next": {"/"}})
+		r.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	sixtyFour := func(i int) string { return "[2001:db8:1:" + itoa(i+1) + "::1]:1" } // 모두 2001:db8:1::/48 안의 다른 /64
+	// 대상 겹: 한 /48 의 /64 들이 대상 버킷을 비우고 몫을 두드린다. 버킷 + 망 하나의 몫만 지난다.
+	passed := 0
+	for i := 0; i < attemptTargetBurst+attemptTargetShareTotalBurst*2; i++ {
+		if try(sixtyFour(i), "boss") == http.StatusUnauthorized {
+			passed++
+		}
+	}
+	if passed != attemptTargetBurst+attemptTargetShareBurst {
+		t.Fatalf("한 /48 의 /64 들이 한 대상에 지난 수 %d - 버킷 %d + 망 하나의 몫 %d 여야 한다(/64 마다 몫이면 한 회선이 계정을 막는다)",
+			passed, attemptTargetBurst, attemptTargetShareBurst)
+	}
+	if c := try("[2001:db8:2::1]:1", "boss"); c != http.StatusUnauthorized {
+		t.Fatalf("한 /48 이 대상을 두드린 뒤 다른 망의 주인 %d - 회선 하나가 남의 계정을 막는다", c)
+	}
+	// IPv4 는 /24 가 망 하나다.
+	if c := try("192.0.2.1:1", "boss"); c != http.StatusUnauthorized {
+		t.Fatalf("새 IPv4 망의 첫 시도 %d", c)
+	}
+	for _, remote := range []string{"192.0.2.2:1", "192.0.2.3:1"} {
+		try(remote, "boss")
+	}
+	if c := try("192.0.2.4:1", "boss"); c != http.StatusTooManyRequests {
+		t.Fatalf("같은 /24 의 주소를 바꿔 몫을 넘긴 시도 %d - IPv4 몫이 주소마다다", c)
+	}
+}
+
+// TestAttemptGlobalShareNeedsManyNetworks 는 서버 전체 겹의 몫이 망마다라 회선 하나로는 몫 전체를 못 채운다는 것을 순수하게 잰다.
+// 막음: 주소(/64) 몫 전체 / 몫 개로 서버 전체 로그인을 1분 막았다. 이제 그 수의 망이 있어야 하고, 그 수는 몫 전체를 키워 늘렸다.
+func TestAttemptGlobalShareNeedsManyNetworks(t *testing.T) {
+	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	g := newAttemptGate(func() time.Time { return now })
+	for i := 0; i < attemptGlobalBurst; i++ {
+		if !g.allowTarget(rq("drain-"+itoa(i)), "") {
+			t.Fatalf("전역 예산 안 %d 번째가 막혔다", i)
+		}
+	}
+	// 한 망 안의 요청자 키(/64)를 몫 전체의 두 배만큼 바꿔도 망 하나의 몫만 지난다.
+	passed := 0
+	for i := 0; i < attemptReserveTotalBurst*2; i++ {
+		if g.allowTarget(requester{key: "2001:db8:1:" + itoa(i) + "::/64", net: "2001:db8:1::/48"}, "") {
+			passed++
+		}
+	}
+	if passed != attemptReserveBurst {
+		t.Fatalf("한 /48 의 /64 들이 바닥난 전역 예산에서 지난 수 %d - 망 하나의 몫 %d 여야 한다", passed, attemptReserveBurst)
+	}
+	if !g.allowTarget(requester{key: "2001:db8:2::/64", net: "2001:db8:2::/48"}, "") {
+		t.Fatal("한 /48 이 몫을 두드린 뒤 다른 망의 첫 로그인이 막혔다 - 회선 하나가 서버 전체 로그인을 막는다")
+	}
+	// 몫 전체를 채우는 데 드는 망 수가 이 겹을 막는 값이다 - 앞선 판(600/2 = 300)보다 크게 잡는다.
+	if n := attemptReserveTotalPerMinute / attemptReservePerMinute; n < 1000 {
+		t.Fatalf("서버 전체 로그인을 막는 데 드는 망 수 %d - 몫 전체를 다시 줄였다", n)
 	}
 }
 
@@ -544,33 +612,33 @@ func TestAttemptGateGlobalBudgetAndBuckets(t *testing.T) {
 	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	g := newAttemptGate(func() time.Time { return now })
 	for i := 0; i < attemptGlobalBurst; i++ {
-		if !g.allow("r"+itoa(i), "t"+itoa(i)) {
+		if !g.allow(rq("r"+itoa(i)), "t"+itoa(i)) {
 			t.Fatalf("전역 예산 안 %d 번째가 막혔다", i)
 		}
 	}
 	// 예산이 바닥나도 선착순으로 모두를 막지 않는다 - 처음 온 요청자는 몫(reserve)으로 통과하고, 몫을 다 쓴 요청자만 막힌다.
 	for i := 0; i < attemptReserveBurst; i++ {
-		if !g.allow("r-new", "t-new"+itoa(i)) {
+		if !g.allow(rq("r-new"), "t-new"+itoa(i)) {
 			t.Fatalf("예산이 바닥난 뒤 처음 온 요청자의 %d 번째 시도가 막혔다 - 쏟는 쪽이 남의 첫 로그인을 막는다", i)
 		}
 	}
-	if g.allow("r-new", "t-new-last") {
+	if g.allow(rq("r-new"), "t-new-last") {
 		t.Fatal("예산이 바닥났는데 몫을 다 쓴 요청자가 또 통했다")
 	}
-	if !g.allow("r-other", "t-other") {
+	if !g.allow(rq("r-other"), "t-other") {
 		t.Fatal("한 요청자가 몫을 다 쓴 것이 다른 요청자를 막았다")
 	}
 	// 몫도 서버 상한 안이다: 주소를 아주 많이 바꿔도 예산이 바닥난 뒤 통과는 몫 전체의 상한(reserveTotal)을 못 넘는다.
 	passed := attemptReserveBurst + 1 // 위에서 몫으로 지난 수
 	for i := 0; i < attemptReserveTotalBurst*2; i++ {
-		if g.allow("many-"+itoa(i), "t-many"+itoa(i)) {
+		if g.allow(rq("many-"+itoa(i)), "t-many"+itoa(i)) {
 			passed++
 		}
 	}
 	if passed != attemptReserveTotalBurst {
 		t.Fatalf("예산이 바닥난 뒤 몫으로 지난 수 %d - 몫 전체의 상한 %d 와 달라야 할 까닭이 없다(상한 없이 주소 수만큼 는다)", passed, attemptReserveTotalBurst)
 	}
-	if g.allow("late-newcomer", "t-late") {
+	if g.allow(rq("late-newcomer"), "t-late") {
 		t.Fatal("몫 전체가 바닥났는데 새 요청자가 또 통했다 - 서버 전체 조회에 상한이 없다")
 	}
 
@@ -633,25 +701,25 @@ func TestAttemptTargetShareKeepsTheOwnerIn(t *testing.T) {
 	g := newAttemptGate(func() time.Time { return now })
 	target := AttemptTarget("boss", "")
 	for i := 0; i < attemptTargetBurst; i++ {
-		if !g.allowTarget("attacker", target) {
+		if !g.allowTarget(rq("attacker"), target) {
 			t.Fatalf("대상 버킷 안 %d 번째가 막혔다", i)
 		}
 	}
-	if !g.allowTarget("owner", target) {
+	if !g.allowTarget(rq("owner"), target) {
 		t.Fatal("공격자가 대상 버킷을 비운 뒤 주인의 첫 시도가 막혔다 - 한 요청자가 남의 로그인을 막는다")
 	}
 	for i := 0; i < attemptTargetShareBurst; i++ {
-		if !g.allowTarget("attacker", target) {
+		if !g.allowTarget(rq("attacker"), target) {
 			t.Fatalf("대상 버킷이 바닥난 뒤 공격자의 몫 %d 번째가 막혔다", i)
 		}
 	}
-	if g.allowTarget("attacker", target) {
+	if g.allowTarget(rq("attacker"), target) {
 		t.Fatal("대상 버킷과 제 몫을 다 쓴 공격자가 또 통했다")
 	}
-	if !g.allowTarget("owner", target) {
+	if !g.allowTarget(rq("owner"), target) {
 		t.Fatal("공격자가 제 몫까지 다 쓴 뒤 주인의 두 번째 시도가 막혔다")
 	}
-	if !g.allowTarget("attacker", AttemptTarget("other", "")) {
+	if !g.allowTarget(rq("attacker"), AttemptTarget("other", "")) {
 		t.Fatal("한 대상의 몫이 다른 대상의 버킷을 깎았다")
 	}
 }
@@ -1023,18 +1091,18 @@ func TestAdminDisableNeedsAnExplicitValue(t *testing.T) {
 }
 
 // TestInviteLinkHasItsOwnAttemptLimit 는 같은 링크를 주소를 바꿔 가며 두드려도 링크마다 한도가 서는지 본다(LinkTarget). 대상 겹은
-// 선착순이 아니라 버킷이 바닥나면 주소마다 몫이 있다 - 링크 하나의 통과는 버킷 + 몫 전체를 못 넘는다.
+// 선착순이 아니라 버킷이 바닥나면 망마다 몫이 있다 - 링크 하나의 통과는 버킷 + 몫 전체를 못 넘는다.
 func TestInviteLinkHasItsOwnAttemptLimit(t *testing.T) {
 	e := newAccountEnv(t, stoppedClock)
 	tok := e.invite(auth.RoleMember)
 	refused, tries := 0, attemptTargetBurst+attemptTargetShareTotalBurst+1
 	for i := 0; i < tries; i++ {
-		if w := e.page("/invite/"+tok, "", withRemote("198.51.100."+itoa(i+1)+":4000")); w.Code == http.StatusTooManyRequests {
+		if w := e.page("/invite/"+tok, "", withRemote("198.51."+itoa(i+1)+".1:4000")); w.Code == http.StatusTooManyRequests {
 			refused++
 		}
 	}
 	if refused != 1 {
-		t.Fatalf("주소마다 다른 요청 %d 번 중 링크 한도에 막힌 것이 %d 번이다(기대 1)", tries, refused)
+		t.Fatalf("망마다 다른 요청 %d 번 중 링크 한도에 막힌 것이 %d 번이다(기대 1)", tries, refused)
 	}
 	if LinkTarget(tok) == "" || strings.Contains(LinkTarget(tok), tok[4:]) || LinkTarget("") != "" {
 		t.Fatalf("링크 대상 키 %q", LinkTarget(tok))

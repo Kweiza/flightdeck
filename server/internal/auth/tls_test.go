@@ -239,6 +239,24 @@ func TestRequesterKeyGroupsIPv6By64(t *testing.T) {
 	}
 }
 
+// TestRequesterNetGroupsIPv6By48AndIPv4By24 는 몫의 축(망)이 IPv6 /48 · IPv4 /24 로 묶인다는 것이다(막음: /64 마다 몫을 주어 회선
+// 하나가 가진 /64 수백 개로 몫 전체를 채웠다).
+func TestRequesterNetGroupsIPv6By48AndIPv4By24(t *testing.T) {
+	n := func(s string) string { return RequesterNet(netip.MustParseAddr(s), true) }
+	if n("2001:db8:1:2::1") != n("2001:db8:1:ff00::9") || n("2001:db8:1:2::1") != "2001:db8:1::/48" {
+		t.Fatalf("같은 /48 이 다른 망이다: %s %s", n("2001:db8:1:2::1"), n("2001:db8:1:ff00::9"))
+	}
+	if n("2001:db8:1::1") == n("2001:db8:2::1") {
+		t.Fatal("다른 /48 이 같은 망이다")
+	}
+	if n("192.0.2.7") != "192.0.2.0/24" || n("::ffff:192.0.2.200") != "192.0.2.0/24" || n("192.0.2.7") == n("192.0.3.7") {
+		t.Fatalf("IPv4 망 %s %s", n("192.0.2.7"), n("::ffff:192.0.2.200"))
+	}
+	if RequesterNet(netip.Addr{}, false) != "unknown" {
+		t.Fatal("못 읽은 주소의 망")
+	}
+}
+
 // TestJudgeAnonymousExposureOnlyAllowsPlainLoopbackWithoutProxy 는 무인증 transition 서버가 뜨는 자리를 잠근다: 루프백 bind ·
 // FD_TLS off · 신뢰 프록시 없음 셋이 다 맞을 때만이다(막음: 루프백에 묶고 리버스 프록시 · tailscale serve 가 밖으로 내보내는 배치가
 // bind 주소만 보는 판정을 통과해 무인증 관리자 서버가 밖에 열렸다). 표는 bind × TLS × 신뢰 프록시 × 토큰 × 단계 전부이고, 통과의

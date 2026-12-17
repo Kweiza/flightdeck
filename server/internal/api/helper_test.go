@@ -124,6 +124,10 @@ func newEnv(t *testing.T, tune func(*Options)) *env {
 type reqOpt func(*http.Request)
 
 func withHeader(k, v string) reqOpt { return func(r *http.Request) { r.Header.Set(k, v) } }
+
+// rq 는 키와 망이 같은 시험 요청자다(요청자마다 망 하나 - 순수 한도 시험에서 「다른 요청자」가 「다른 망」이게).
+func rq(s string) requester { return requester{key: s, net: s} }
+
 func withRemote(addr string) reqOpt { return func(r *http.Request) { r.RemoteAddr = addr } }
 func withKey(k string) reqOpt       { return withHeader("Idempotency-Key", k) }
 func bearer(tok string) reqOpt      { return withHeader("Authorization", "Bearer "+tok) }

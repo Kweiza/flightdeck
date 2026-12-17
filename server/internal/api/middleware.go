@@ -771,7 +771,9 @@ func (l *limiter) evictLocked(now time.Time) {
 }
 
 // fairPool 은 키마다의 버킷(pool)을 먼저 온 순서로 쓰되, 그것이 바닥나면 요청자마다 작은 몫(share)을 남기는 한도다. 몫은 그 키의 몫
-// 전체 상한(shareTotal) 안에서만 나간다.
+// 전체 상한(shareTotal) 안에서만 나간다. 몫의 「요청자」는 부르는 쪽이 정하는 몫 축이다 - 자격증명 이전 표면은 요청자의 망
+// (requester.net)을 준다. 몫 전체를 채우는 데 드는 축 수(shareTotal / share)가 곧 남을 다 막는 값이라, 축은 공격자가 싸게 늘리지 못하는
+// 굵기여야 한다.
 //
 // ★ 선착순 버킷 하나면 요청을 쏟는 쪽 하나가 그 키를 쓰는 모든 사람을 막는다(남의 로그인 · 폴링을 429 로). 몫이 있으면 쏟는 쪽이
 // 버킷을 다 비워도 다른 요청자의 첫 몇 번은 통과하고, 쏟는 쪽은 제 몫만큼으로 준다. 버킷이 남은 동안 쓴 요청은 몫을 안 깎는다 - 평소
@@ -797,12 +799,12 @@ func newFairPool(pool, share, shareTotal fairRate, max int, now func() time.Time
 	}
 }
 
-// allow 는 요청자 requester 의 key 요청 1건을 통과시킬지 본다(fairPool 의 ★).
-func (f *fairPool) allow(requester, key string) bool {
+// allow 는 몫 축 share 의 key 요청 1건을 통과시킬지 본다(fairPool 의 ★).
+func (f *fairPool) allow(share, key string) bool {
 	if f.pool.allow(key) {
 		return true
 	}
-	return f.share.allow(requester+"\x00"+key) && f.shareTotal.allow(key)
+	return f.share.allow(share+"\x00"+key) && f.shareTotal.allow(key)
 }
 
 func hostOf(remoteAddr string) string {

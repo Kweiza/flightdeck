@@ -109,7 +109,7 @@ func (s *server) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 	}
 	// ★ 본문을 읽기 전에 요청자 · 서버 전체 폴링 예산을 잰다(device_limit.go). 코드마다의 간격만으로는 서로 다른 미등록 코드를 쏟는
 	//   쪽이 요청마다 원장 조회를 돌린다.
-	if !s.devicePollBudget.allow(requesterKey(r, s.opt.TLS)) {
+	if !s.devicePollBudget.allow(requesterOf(r, s.opt.TLS)) {
 		s.slowDown(w, r)
 		return
 	}
