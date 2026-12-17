@@ -129,6 +129,8 @@ missing place (pgpass, dump place) and starts nothing. If you have a ledger from
 this way - follow "Upgrade: SQLite ledger to Postgres" below. `--build` builds the image from the
 version you fetched - the image name is a fixed name that does not carry the version (`flightdeck:local`), so without it the
 server starts from an old image built earlier.
+To run published images instead of building from source, first write the version into the settings file with the block in
+"Running from published images" below.
 The second line creates the server token (the shared token `FD_TOKEN`) once in `~/.flightdeck/token` (0600; kept if it exists, never
 printed). **The server does not start without a token** - the container listens on every interface, and a transition-mode server with an
 empty `FD_TOKEN` would be an unauthenticated admin anyone can reach (startup stops with that reason). Sessions on this machine get the same
@@ -3068,6 +3070,56 @@ fd migrate verify --from fd-copy.db --db <URL>
   nothing.
 - Refusals the pre-checks cannot see (a CHECK on the target, the index entry size of columns outside those limits, privileges) hit the dry run exactly
   as they hit the real import. The dry run also holds the migration locks as the real import does.
+
+### Running from published images
+
+The two server images (`flightdeck`, `flightdeck-pg`) can also be pulled from a registry instead of built from source. The repository
+workflow (`.github/workflows/image.yml`) pushes them, every time a new version lands on main, to
+`ghcr.io/<repository owner, lowercase>/flightdeck` and `…/flightdeck-pg` under one tag: that version (`version` in
+`.claude-plugin/plugin.json`, `X.Y.Z`), for linux/amd64 and linux/arm64. There is no floating tag (`latest`) - the server version is
+checked against the session-side plugin version, so whoever starts the server picks one version. A version tag that is already published
+is never pushed again.
+
+The overlay `compose.image.yaml` is how you pull them. Append that file to the `COMPOSE_FILE` line of the settings file and write two lines,
+`FD_IMAGE_REPO` (where the images live) and `FD_IMAGE_TAG` (the version), and all five services start from those images with no build
+step. Neither has a default: if one is missing or empty, compose stops while resolving the configuration and names this section (running
+containers keep running). Because the overlay removes the build step, every `up -d --build` in this README still works as written - it
+builds nothing and pulls only missing images. Without the overlay you get the source build (`flightdeck:local`) as before.
+
+After preparation steps 1-5, run this block in the checkout you fetched to write the settings file (`.off` if you left it switched off).
+The version is that checkout's version, and the place is the namespace of the GitHub repository owner the checkout came from - a fork's
+checkout gets the fork's images.
+
+```bash
+( set -eu
+  : '1. The fetched version and the image place. The settings file must have a COMPOSE_FILE line (preparation 4).'
+  v=$(sed -n 's/^ *"version": *"\([0-9]*\.[0-9]*\.[0-9]*\)".*/\1/p' .claude-plugin/plugin.json)
+  u=$(git remote get-url origin)
+  o=$(printf '%s\n' "$u" | sed -E 's#^.*[:/]([^/]+)/[^/]+$#\1#' | tr '[:upper:]' '[:lower:]')
+  f=/etc/flightdeck/compose.env
+  [ -e "$f" ] || f="$f.off"
+  [ -n "$v" ]
+  [ -n "$o" ]
+  grep -q '^COMPOSE_FILE=' "$f"
+  : '2. Append the overlay to the COMPOSE_FILE line (left alone if already there) and write the place and version lines fresh, replacing old ones. Written to a copy, then swapped in.'
+  t=$(mktemp "$f.XXXXXX")
+  { grep -Ev '^FD_IMAGE_(REPO|TAG)=' "$f" | sed '/^COMPOSE_FILE=/{/compose\.image\.yaml/!s/$/:compose.image.yaml/;}'
+    printf 'FD_IMAGE_REPO=ghcr.io/%s\nFD_IMAGE_TAG=%s\n' "$o" "$v"; } > "$t"
+  mv "$t" "$f"
+  grep -E '^(COMPOSE_FILE|FD_IMAGE_)' "$f"
+)
+```
+
+If you wrote the switched-off settings file (`.off`), switch it on and start with the start block of "Quick start" step 1. If the server is
+already switched on, restart it with `fdc up -d --build`.
+
+- **Upgrading uses the same block.** Run it again in the new version's checkout to change `FD_IMAGE_TAG`, then `fdc up -d --build`. The
+  schema upgrade is done by the new image's `migrate`, as with the source build. Upgrade the session-side plugin to the same version.
+- **`/fd-update` is the source-build path.** That skill does not change `FD_IMAGE_TAG` in the settings file, so on a server with the
+  overlay switched on it leaves the old image running next to the new plugin. Upgrade a server started from published images with the
+  block above.
+- If a freshly published package shows as private, the repository owner switches it to public in the package settings on GitHub (both
+  images). A private package cannot be pulled without `docker login ghcr.io`.
 
 ## Several repositories
 

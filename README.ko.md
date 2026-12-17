@@ -114,6 +114,7 @@ curl -s localhost:7420/healthz
 덤프 자리)를 대고 아무것도 띄우지 않는다. SQLite 판에서 쓰던 원장(`~/.flightdeck/fd.db`)이 있으면 이렇게 띄우지 말고 아래
 「업그레이드: SQLite 원장을 Postgres 로」를 따른다. `--build` 는 받은 판으로 이미지를 짓는다 -
 이미지 이름이 판을 안 타는 고정 이름(`flightdeck:local`)이라 빼면 앞서 지은 옛 이미지로 뜬다.
+소스로 짓지 않고 공개 이미지로 띄우려면 이 덩이 앞에 아래 「공개 이미지로 띄우기」의 덩이로 선택 파일에 판을 적는다.
 둘째 줄은 서버 토큰(공용 토큰 `FD_TOKEN`)을 `~/.flightdeck/token`(0600)에 한 번 만든다(있으면 그대로, 값은 화면에 안 낸다).
 **토큰 없이는 서버가 뜨지 않는다** - 컨테이너는 모든 인터페이스에서 들어서, 빈 `FD_TOKEN` 의 전환 단계 서버는 누구나 붙는 무인증
 관리자가 되기 때문이다(기동이 그 사유와 함께 선다). 이 머신의 세션은 `fd setup --token-file ~/.flightdeck/token`(또는 stdin 의 `--token -`)으로 같은 값을 갖는다.
@@ -2518,6 +2519,50 @@ fd migrate verify --from fd-copy.db --db <URL>
   사본이 아니다. 예행 · 거절 · 실패에서는 옮기지 않는다.
 - 사전 검사가 못 보는 거절(대상의 CHECK, 위 상한 밖 칸의 인덱스 항목 크기, 권한)은 예행이 본 실행과 똑같이 받는다. 예행은 실행기 잠금도
   본 실행처럼 쥔다.
+
+### 공개 이미지로 띄우기
+
+서버 이미지 두 벌(`flightdeck` · `flightdeck-pg`)은 소스로 짓지 않고 레지스트리에서 받아 띄울 수도 있다. 저장소의 워크플로
+(`.github/workflows/image.yml`)가 main 에 판이 오를 때마다 그 판(`.claude-plugin/plugin.json` 의 version, `X.Y.Z`) 하나의 태그로
+`ghcr.io/<저장소 주인, 소문자>/flightdeck` · `…/flightdeck-pg` 에 올린다(linux/amd64 · linux/arm64). 떠다니는 태그(`latest`)는 없다 -
+서버 판은 세션 쪽 플러그인 판과 맞대는 값이라 띄우는 사람이 판 하나를 고른다. 이미 올라간 판 태그는 다시 올리지 않는다.
+
+받는 길은 덮개 `compose.image.yaml` 이다. 선택 파일의 `COMPOSE_FILE` 줄 끝에 그 파일을 잇고 `FD_IMAGE_REPO`(이미지 자리) ·
+`FD_IMAGE_TAG`(판) 두 줄을 적으면 다섯 서비스가 짓는 길 없이 그 이미지로 뜬다. 둘 다 기본값이 없어서, 빠지거나 비면 compose 가 설정
+해석 단계에서 이 절을 대고 선다(떠 있던 컨테이너는 그대로 돈다). 덮개가 짓는 길을 지우므로 이 README 의 `up -d --build` 는 그대로
+쓰인다 - 짓지 않고, 없는 이미지만 받는다. 덮개를 빼면 소스 빌드(`flightdeck:local`) 그대로다.
+
+준비 1-5 를 마친 뒤, 받은 체크아웃에서 이 덩이로 선택 파일(꺼 두었으면 `.off`)에 적는다. 판은 그 체크아웃의 판이고, 자리는 그
+체크아웃을 받은 GitHub 저장소 주인의 이름공간이다 - 포크를 받았으면 포크의 이미지다.
+
+```bash
+( set -eu
+  : '1. 받은 판과 이미지 자리. 선택 파일이 COMPOSE_FILE 줄을 가져야 한다(준비 4).'
+  v=$(sed -n 's/^ *"version": *"\([0-9]*\.[0-9]*\.[0-9]*\)".*/\1/p' .claude-plugin/plugin.json)
+  u=$(git remote get-url origin)
+  o=$(printf '%s\n' "$u" | sed -E 's#^.*[:/]([^/]+)/[^/]+$#\1#' | tr '[:upper:]' '[:lower:]')
+  f=/etc/flightdeck/compose.env
+  [ -e "$f" ] || f="$f.off"
+  [ -n "$v" ]
+  [ -n "$o" ]
+  grep -q '^COMPOSE_FILE=' "$f"
+  : '2. COMPOSE_FILE 줄 끝에 덮개를 잇고(이미 있으면 그대로) 자리 · 판 두 줄을 새로 적는다(있던 두 줄은 바꾼다). 사본에 쓰고 바꿔 끼운다.'
+  t=$(mktemp "$f.XXXXXX")
+  { grep -Ev '^FD_IMAGE_(REPO|TAG)=' "$f" | sed '/^COMPOSE_FILE=/{/compose\.image\.yaml/!s/$/:compose.image.yaml/;}'
+    printf 'FD_IMAGE_REPO=ghcr.io/%s\nFD_IMAGE_TAG=%s\n' "$o" "$v"; } > "$t"
+  mv "$t" "$f"
+  grep -E '^(COMPOSE_FILE|FD_IMAGE_)' "$f"
+)
+```
+
+꺼 둔 선택 파일(`.off`)에 적었으면 「빠른 시작」 1 의 띄우기 덩이로 켜고 띄운다. 이미 켜진 서버면 `fdc up -d --build` 로 다시 띄운다.
+
+- **판을 올릴 때도 같은 덩이다.** 새 판 체크아웃에서 덩이를 다시 돌려 `FD_IMAGE_TAG` 를 바꾸고 `fdc up -d --build`. 스키마 판올림은
+  새 이미지의 `migrate` 가 한다(소스 빌드와 같다). 세션 쪽 플러그인도 같은 판으로 올린다.
+- **`/fd-update` 는 소스로 짓는 길이다.** 그 스킬은 선택 파일의 `FD_IMAGE_TAG` 를 고치지 않으므로, 덮개를 켠 서버에서 돌리면 새 판
+  플러그인 옆에 옛 판 이미지가 그대로 뜬다. 공개 이미지로 띄운 서버는 위 덩이로 올린다.
+- 처음 올린 패키지가 비공개로 보이면 그 저장소 주인이 GitHub 의 패키지 설정에서 공개로 바꾼다(두 벌 다). 비공개 패키지는
+  `docker login ghcr.io` 없이 받지 못한다.
 
 ## 여러 저장소
 

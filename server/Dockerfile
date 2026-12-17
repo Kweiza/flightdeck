@@ -12,7 +12,11 @@
 #   조정 계층의 절반이 없다. Postgres 원장의 도구(아래 postgresql17-client)가 같은 까닭으로
 #   두 번째로 접는다 - 판올림 전 덤프가 pg_dump 를 exec 로 부른다.
 
-FROM golang:1.25-alpine AS build
+# ★ 짓는 단은 **짓는 머신의 판**(BUILDPLATFORM)으로 돌고 대상 판(TARGETARCH)으로 교차 컴파일한다. 공개 이미지는 두 판
+#   (linux/amd64 · linux/arm64, .github/workflows/image.yml)으로 올라가는데, 짓는 단까지 대상 판으로 돌리면 Go 컴파일 전체가
+#   에뮬레이터 위에서 돈다. CGO 0 이라 교차 컴파일이 그대로 된다. 로컬 `--build`(BuildKit)에서는 두 값이 이 머신의 판이라 전과 같다.
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
+ARG TARGETARCH
 WORKDIR /src
 
 # 의존을 먼저 받는다. 소스만 바뀌었을 때 이 계층이 캐시된다.
@@ -38,7 +42,7 @@ RUN set -eu; \
     fp="$(find . -type f \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name '*.sql' -o -name '*.gohtml' \) \
           | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"; \
     at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath \
+    CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH" go build -trimpath \
       -ldflags="-s -w -X $pkg.injectedFingerprint=$fp -X $pkg.injectedTime=$at" \
       -o /out/fd ./cmd/fd
 

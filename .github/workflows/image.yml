@@ -1,0 +1,101 @@
+# 서버 이미지 두 벌(flightdeck · flightdeck-pg)을 GHCR 에 올린다 - README 「공개 이미지로 띄우기」, 덮개 compose.image.yaml.
+#
+# ★ 태그는 판 하나뿐이다: .claude-plugin/plugin.json 의 version(X.Y.Z). 떠다니는 태그(latest)는 없다 - 서버 판은 세션 쪽 플러그인 판과
+#   맞대는 값이라 띄우는 사람이 판을 골라 적는다(compose.image.yaml 의 FD_IMAGE_TAG).
+# ★ **이미 있는 판 태그는 다시 올리지 않는다.** main 에 push 될 때마다 돌지만 그 판의 태그가 레지스트리에 있으면 그 이미지는 건너뛴다 -
+#   판을 안 올린 push(문서 · 시험)가 같은 판 이름의 이미지를 바꾸지 않는다. 있는지 못 쟀으면(인증 · 망) 올리지 않고 실패한다.
+# ★ 비밀은 저장소의 GITHUB_TOKEN(packages: write) 하나다. 자리는 이 저장소 주인의 이름공간(ghcr.io/<주인, 소문자>)이라 포크는 제
+#   이름공간에 올린다.
+# ★ 빌드 자리는 compose.yaml 의 build 와 같다(server · deploy, 각 Dockerfile) - 시험 TestComposeImageOverlayFollowsTheBase 가 맞댄다.
+name: image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - "deploy/**"
+      - ".claude-plugin/plugin.json"
+      - ".github/workflows/image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: flightdeck, context: server }
+          - { image: flightdeck-pg, context: deploy }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 판과 자리
+        id: ref
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -eu
+          version=$(jq -r .version .claude-plugin/plugin.json)
+          if ! printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::.claude-plugin/plugin.json 의 version 이 X.Y.Z 가 아니다: $version"
+            exit 1
+          fi
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ref=ghcr.io/$owner/$IMAGE:$version" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: 이미 올라간 판인지
+        id: have
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+        run: |
+          set -u
+          if out=$(docker buildx imagetools inspect "$REF" 2>&1); then
+            echo "$REF 는 이미 있다 - 다시 올리지 않는다"
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          elif printf '%s' "$out" | grep -qi 'not found'; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::$REF 가 있는지 못 쟀다 - 올리지 않는다"
+            printf '%s\n' "$out" | tail -n 5
+            exit 1
+          fi
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: steps.have.outputs.push == 'true'
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: steps.have.outputs.push == 'true'
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.context }}/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.ref.outputs.ref }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.ref.outputs.version }}
+            org.opencontainers.image.licenses=MIT
