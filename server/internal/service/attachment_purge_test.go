@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -119,6 +120,9 @@ func TestPurgeRefusesWhenCountsChangedAfterConfirm(t *testing.T) {
 	}
 	if f.rows(t, sha) != 2 || f.refs(t, sha) != 3 || !f.onDisk(sha) || f.purgeEvents(t) != 0 {
 		t.Fatal("셈이 바뀐 지우기가 무언가를 지웠다")
+	}
+	if b, _ := os.ReadFile(filepath.Join(f.dir, "PURGED")); strings.Contains(string(b), sha) {
+		t.Fatal("거절된 지우기가 PURGED 표지를 남겼다")
 	}
 	// 새 셈으로 확인하면 지운다.
 	if got, err := f.att.Purge(adm, sha, "정리", &store.AttachmentPurgeCounts{Rows: 2, Refs: 3}); err != nil || !got.Purged {

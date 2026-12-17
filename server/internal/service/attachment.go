@@ -1147,20 +1147,24 @@ func (a *Attachments) Purge(ctx context.Context, sha, reason string, seen *store
 	if err != nil {
 		return AttachmentPurgeResult{}, err
 	}
-	// 원장 행을 지우기 전에 PURGED 에 적는다 - 덤프 뒤 첨부 사본이 이 sha 를 사본에서도 지운다(blob 의 purge.go 머리말). 못 적으면 아무것도
-	// 안 지운다. 적은 뒤 행 지우기가 서지 않아도 해가 없다: 사본은 원천 sha256/ 에 바이트가 남아 있는 sha 를 지우지 않는다.
-	if err := vol.MarkPurged(sha); err != nil {
-		if errors.Is(err, blob.ErrUnsafePlace) {
-			return AttachmentPurgeResult{}, unsafePlace()
-		}
-		return AttachmentPurgeResult{}, fmt.Errorf("첨부 지우기 표지(PURGED) 쓰기 실패: %w", err)
-	}
 	// 잠금을 잡은 뒤의 일은 요청 문맥과 뗀다 - 커밋한 뒤 연결이 끊겨도 바이트 지우기까지 간다.
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attachSettleBudget)
 	defer cancel()
 	purged, uncertain, err := a.st.PurgeAttachment(sctx, store.AttachmentPurge{SHA: sha, Seen: *seen, Reason: strings.TrimSpace(reason),
 		Bytes: map[string]any{"placed": out.Bytes.Placed, "orphans": out.Bytes.Orphans, "held": out.Bytes.Held}},
-		store.Actor{Principal: principalOf(ctx), Permit: auth.RequireProjectAdmin})
+		store.Actor{Principal: principalOf(ctx), Permit: auth.RequireProjectAdmin},
+		// PURGED 표지는 주체 재판정 · 셈 대조를 지난 뒤, 행을 지우기 직전에 같은 잠금 아래에서 적는다 - 덤프 뒤 첨부 사본이 이 sha 를
+		// 사본에서도 지운다(blob 의 purge.go 머리말). 거절된 지우기는 표지를 남기지 않고, 못 적으면 아무것도 안 지운다. 적은 뒤 커밋이
+		// 서지 않아도 해가 없다: 사본은 원천 sha256/ 에 바이트가 남아 있는 sha 를 지우지 않는다.
+		func() error {
+			if err := vol.MarkPurged(sha); err != nil {
+				if errors.Is(err, blob.ErrUnsafePlace) {
+					return unsafePlace()
+				}
+				return fmt.Errorf("첨부 지우기 표지(PURGED) 쓰기 실패: %w", err)
+			}
+			return nil
+		})
 	var changed *store.AttachmentPurgeChangedError
 	switch {
 	case errors.As(err, &changed):

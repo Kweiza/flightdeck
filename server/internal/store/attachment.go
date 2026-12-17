@@ -628,7 +628,10 @@ type AttachmentPurge struct {
 //
 // ★ 참조 INSERT(fillAttachmentRefs)도 전역 쓰기 잠금 안에서 첨부 행을 다시 읽으므로, 이 Tx 뒤에 같은 sha 의 참조가 다시 서는 길은 그 바이트를
 // 누군가 다시 올리는 것뿐이다(UseRef 는 첨부 행을 요구한다).
-func (s *Store) PurgeAttachment(ctx context.Context, req AttachmentPurge, by Actor) (purged AttachmentPurgeCounts, uncertain bool, err error) {
+//
+// mark 는 주체 재판정과 셈 대조를 지난 뒤, 행을 지우기 직전에 같은 잠금 아래에서 부른다(PURGED 표지 쓰기). 거절된 지우기는 표지를 남기지
+// 않는다. mark 가 실패하면 아무것도 지우지 않고 되감는다. nil 이면 건너뛴다.
+func (s *Store) PurgeAttachment(ctx context.Context, req AttachmentPurge, by Actor, mark func() error) (purged AttachmentPurgeCounts, uncertain bool, err error) {
 	done, err := s.txRun(ctx, func(t *Tx) error {
 		now, err := t.RequireActor(by, time.Now().UTC())
 		if err != nil {
@@ -640,6 +643,11 @@ func (s *Store) PurgeAttachment(ctx context.Context, req AttachmentPurge, by Act
 		}
 		if !c.SameRows(req.Seen) {
 			return &AttachmentPurgeChangedError{Counts: c}
+		}
+		if mark != nil {
+			if err := mark(); err != nil {
+				return err
+			}
 		}
 		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM attachment_ref WHERE sha256 = ?`, req.SHA); err != nil {
 			return fmt.Errorf("첨부 참조 지우기 실패: %w", err)
