@@ -147,6 +147,9 @@ var stepConversationWindow string
 //go:embed 047_actor_not_null.sql
 var stepActorNotNull string
 
+//go:embed 048_project_repo.sql
+var stepProjectRepo string
+
 // Step 은 기준선 위 증분 하나다. 이전 실행기(store 의 pgMigrations)와 시험 원판(Latest)이 같은 목록을 싣는다.
 type Step struct {
 	To   int    // 적용 뒤의 판
@@ -185,6 +188,7 @@ var Steps = []Step{
 	{To: 45, Name: "세션 카드의 대화 표지를 세션으로, 채팅 답 엇갈림을 항목으로 찾는다", SQL: stepSessionMarksAnswerConflict},
 	{To: 46, Name: "대화 창의 증표 · 방문 세대 · 끝 표지, 살아 있는 선점을 세션으로 찾는다", SQL: stepConversationWindow},
 	{To: 47, Name: "계정 단계 원장의 빈 행위자 칸을 소유자에게 귀속하고 NOT NULL 로 잠근다", SQL: stepActorNotNull},
+	{To: 48, Name: "프로젝트 저장소 지문", SQL: stepProjectRepo},
 }
 
 // IndexOnly 는 증분 SQL 이 인덱스를 더하기만 하는가와, 그렇다면 더한 인덱스의 이름(적힌 순서)이다. 순수 함수다. 판 범위의 아래쪽

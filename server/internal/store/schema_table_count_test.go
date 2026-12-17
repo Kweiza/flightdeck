@@ -111,6 +111,7 @@ var wantTables = []string{
 	"pick_eval",
 	"project",
 	"project_member",              // SQLite 증분 014 — 루트가 멤버 프로젝트 명부를 갖는다
+	"project_repo",                // 증분 048 - 프로젝트 키의 저장소 지문(루트 커밋 · 정규화한 원격 주소)
 	"project_subproject",          // 증분 024 - 서브 프로젝트 정의(지금값)
 	"project_subproject_revision", // 증분 024 - 서브 프로젝트 개정(추가 전용)
 	"ref_state",

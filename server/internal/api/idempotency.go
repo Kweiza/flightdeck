@@ -388,6 +388,8 @@ var notReadyCodes = map[string]bool{
 	store.CodeRekeyHoldsWork: true,
 	// 레인 · 줄 행을 든 카드의 비었을 때만 닫기 거절(409 session_holds_work)도 같다: 아무것도 안 쓴 거절이고 보유물이 풀리면 같은 요청이 선다.
 	store.CodeSessionHoldsWork: true,
+	// 미등록 프로젝트의 세션 열기 거절(409 project_unregistered)도 같다: 쓰기 0 의 거절이고 `fd project register` 뒤 같은 요청이 선다.
+	service.CodeProjectUnregistered: true,
 }
 
 // IsNotReadyCode 는 code 가 「아직 준비 안 됨」 거절(notReadyCodes)인가다. 순수 함수다. CLI 의 다시 태우기가 같은 표를 읽는다 - 이

@@ -23,6 +23,43 @@ func (s *server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, map[string]any{"projects": list})
 }
 
+// handleRegisterProject 는 프로젝트 키를 저장소 지문에 묶는다(`fd project register`). 없는 키면 만들고, 있는 키면 지문을 대조해 다른
+// 저장소면 409 fingerprint_mismatch 다. 판정 · 쓰기는 service.RegisterProject 하나다(주체 403 register_forbidden 도 그 안).
+// remote_url 은 원문으로 받아 서비스가 정규화한다 - 자격증명(user:token@)은 원장에 안 남는다.
+func (s *server) handleRegisterProject(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Key           string   `json:"key"`
+		Fingerprint   []string `json:"fingerprint"`
+		RemoteURL     string   `json:"remote_url"`
+		DefaultBranch string   `json:"default_branch"`
+	}
+	if !s.decode(w, r, &req) {
+		return
+	}
+	res, err := s.svc.RegisterProject(r.Context(), service.RegisterProjectInput{
+		Key: req.Key, Roots: req.Fingerprint, RemoteURL: req.RemoteURL, DefaultBranch: req.DefaultBranch,
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	status := http.StatusOK
+	if res.Created {
+		status = http.StatusCreated
+	}
+	s.writeJSON(w, r, status, res)
+}
+
+// handleGetProject 는 등록된 프로젝트 하나와 그 지문을 낸다(없으면 404). 읽기만 한다 - 읽을 자격은 게이트가 판정했다(목록과 같다).
+func (s *server) handleGetProject(w http.ResponseWriter, r *http.Request) {
+	res, err := s.svc.ProjectRegistrationOf(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, res)
+}
+
 // handleRemoveProject 는 프로젝트를 지운다. **되돌릴 수 없다.** 사유가 필수고, confirm 이
 // 없으면 세기만 한다 — 그 두 안전판은 service.RemoveProject 가 지킨다(여기서 다시 판정하지
 // 않는다. 두 벌이 되면 반드시 표류한다).

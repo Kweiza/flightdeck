@@ -1251,7 +1251,9 @@ compose up 처럼 `FD_AUTH` 를 안 넘기는 길이 조용히 전환 단계로(
 read -rs L; printf '%s\n' "$L" | fd login --invite -; unset L
 ```
 
-프로젝트 등록 단계 전에는 소유자 밖 계정의 기기가 세션을 못 연다(409 `owner_devices_only`) - 화면 · `fd whoami` 까지다.
+소유자 밖 계정의 기기는 서버에 **등록된** 프로젝트에만 세션을 연다 - 미등록이면 409 `project_unregistered` 다(등록은
+`POST /api/v1/projects`, 그 CLI 는 다음 판에 온다). 세션 열기의 자동 등록은 소유자 기기 · 공용 토큰만 하고, 서버 환경 `FD_AUTO_REGISTER=off`
+로 끈다(기본 켬).
 
 **되돌리기.** accounts → transition 은 명시적으로만 한다: 선택 파일의 줄을 `FD_AUTH=transition` 으로 고치고(지우면 빈 값이라
 기동이 선다) 6 과 같은 줄로 다시 띄운다. 컨테이너 밖이면 기동 명령에 `FD_AUTH=transition` 을 준다. 이 기동이 표지를

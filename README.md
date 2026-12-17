@@ -1515,8 +1515,9 @@ board. The recipient, on their own device:
 read -rs L; printf '%s\n' "$L" | fd login --invite -; unset L
 ```
 
-Until the project registration stage, devices of accounts other than the owner's cannot open sessions (409 `owner_devices_only`): they
-get as far as the screens and `fd whoami`.
+Devices of accounts other than the owner's open sessions only in projects **registered** on the server; an unregistered one gets 409
+`project_unregistered` (registration is `POST /api/v1/projects`; its CLI comes in the next release). Auto-registration on session open is done
+only for owner devices and the shared token, and the server environment `FD_AUTO_REGISTER=off` turns it off (on by default).
 
 **Rolling back.** accounts → transition is explicit only: change the line in the selection file to `FD_AUTH=transition` (deleting it
 leaves an empty value, and start-up stops) and restart with the same line as in step 6. Outside a container, pass `FD_AUTH=transition`

@@ -50,28 +50,49 @@ func TestCanActOnSession(t *testing.T) {
 	}
 }
 
-func TestJudgeOpenBeforeRegistration(t *testing.T) {
+func TestJudgeSessionOpener(t *testing.T) {
 	cases := []struct {
-		name  string
-		p     auth.Principal
-		owner string
-		ok    bool
+		name      string
+		p         auth.Principal
+		owner     string
+		ok, owned bool
 	}{
-		{"소유자 계정의 기기", auth.Principal{Kind: auth.KindDevice, AccountID: "owner", MachineID: "m"}, "owner", true},
-		{"다른 계정의 기기", auth.Principal{Kind: auth.KindDevice, AccountID: "kim", MachineID: "m"}, "owner", false},
-		{"계정이 있는데 소유자를 모른다", auth.Principal{Kind: auth.KindDevice, AccountID: "kim", MachineID: "m"}, "", false},
-		{"공용 토큰", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, "owner", true},
-		{"무인증", auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin}, "", true},
-		{"서버 안 호출", auth.Principal{}, "owner", true},
-		// 계정 id 만 견주던 판이 지나보내던 갈래다: 소유자의 화면 세션 · 계정이 빈 부트스트랩 · 모르는 갈래 · 계정 빈 기기.
-		{"소유자의 화면 세션", auth.Principal{Kind: auth.KindWeb, AccountID: "owner", Role: auth.RoleAdmin, WebSession: "h"}, "owner", false},
-		{"부트스트랩", auth.Principal{Kind: auth.KindBootstrap}, "owner", false},
-		{"부트스트랩(소유자 모름)", auth.Principal{Kind: auth.KindBootstrap}, "", false},
-		{"모르는 갈래(소유자 계정)", auth.Principal{Kind: "oidc", AccountID: "owner"}, "owner", false},
-		{"계정 빈 기기 · 소유자 모름", auth.Principal{Kind: auth.KindDevice, MachineID: "m"}, "", false},
+		{"소유자 계정의 기기", auth.Principal{Kind: auth.KindDevice, AccountID: "owner", MachineID: "m"}, "owner", true, true},
+		// 등록 단계가 소유자 밖 기기의 세션 열기 막기를 풀었다 - 열되 마운트 주인 길이 아니다(경로 읽기 · 자동 등록 없음).
+		{"다른 계정의 기기", auth.Principal{Kind: auth.KindDevice, AccountID: "kim", MachineID: "m"}, "owner", true, false},
+		{"계정이 있는데 소유자를 모른다", auth.Principal{Kind: auth.KindDevice, AccountID: "kim", MachineID: "m"}, "", true, false},
+		{"계정 빈 기기 · 소유자 모름", auth.Principal{Kind: auth.KindDevice, MachineID: "m"}, "", true, false},
+		{"공용 토큰", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, "owner", true, true},
+		{"무인증", auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin}, "", true, true},
+		{"서버 안 호출", auth.Principal{}, "owner", true, true},
+		// 세션은 기기가 연다: 소유자의 화면 세션 · 계정이 빈 부트스트랩 · 모르는 갈래는 거절이다.
+		{"소유자의 화면 세션", auth.Principal{Kind: auth.KindWeb, AccountID: "owner", Role: auth.RoleAdmin, WebSession: "h"}, "owner", false, false},
+		{"부트스트랩", auth.Principal{Kind: auth.KindBootstrap}, "owner", false, false},
+		{"모르는 갈래(소유자 계정)", auth.Principal{Kind: "oidc", AccountID: "owner"}, "owner", false, false},
 	}
 	for _, c := range cases {
-		if v := JudgeOpenBeforeRegistration(c.p, c.owner); v.OK != c.ok || v.Reason == "" {
+		if v := JudgeSessionOpener(c.p, c.owner); v.OK != c.ok || v.OwnerPath != c.owned || v.Reason == "" {
+			t.Errorf("%s: %+v - OK=%v OwnerPath=%v 여야 한다", c.name, v, c.ok, c.owned)
+		}
+	}
+}
+
+func TestCanRegisterProject(t *testing.T) {
+	cases := []struct {
+		name string
+		p    auth.Principal
+		ok   bool
+	}{
+		{"계정의 기기", auth.Principal{Kind: auth.KindDevice, AccountID: "kim", MachineID: "m"}, true},
+		{"공용 토큰", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, true},
+		{"무인증", auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin}, true},
+		{"서버 안 호출", auth.Principal{}, true},
+		{"계정 빈 기기", auth.Principal{Kind: auth.KindDevice, MachineID: "m"}, false},
+		{"화면 세션", auth.Principal{Kind: auth.KindWeb, AccountID: "owner", Role: auth.RoleAdmin, WebSession: "h", Screen: true}, false},
+		{"부트스트랩", auth.Principal{Kind: auth.KindBootstrap}, false},
+	}
+	for _, c := range cases {
+		if v := CanRegisterProject(c.p); v.OK != c.ok || v.Reason == "" {
 			t.Errorf("%s: %+v - %v 여야 한다", c.name, v, c.ok)
 		}
 	}
@@ -194,9 +215,9 @@ func TestOpenSessionRefusesNonDevicePrincipalsBeforeRegistration(t *testing.T) {
 		"부트스트랩":      {Kind: auth.KindBootstrap},
 	} {
 		_, err := svc.OpenSession(auth.WithPrincipal(ctx, p), in)
-		var refused *OwnerDevicesOnlyError
+		var refused *SessionOpenerError
 		if !errors.As(err, &refused) {
-			t.Errorf("%s 의 세션 열기가 %v - OwnerDevicesOnlyError 여야 한다", name, err)
+			t.Errorf("%s 의 세션 열기가 %v - SessionOpenerError 여야 한다", name, err)
 		}
 	}
 	var after int
@@ -261,7 +282,7 @@ func TestActOnSessionRefusesBeforeAnyWrite(t *testing.T) {
 // 증명(judge.AsksProof - 세션 행이 그 기기 토큰의 것 · 지금 cc) · 물은 대화 관문을 차례로 잰다(그 밖의 일을 안 한다). deliveryOfMine 은
 // 보드 답 전달 보고의 인가 진입점 하나다 - 같은 대화 증명(proveConversation)과 그 대화가 그 전달 줄의 받을 대화인가(judge.DeliveryMine)를
 // 잰다(그 밖의 일을 안 한다 - 판정의 대상인 전달 줄을 읽을 뿐이다).
-var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeRegistration", "AuthorizeReclaim", "CanActOnSession",
+var authzGuards = []string{"actOnSession", "authorizeSessionState", "sessionOpener", "AuthorizeReclaim", "CanActOnSession",
 	"authorizeHumanAct", "authorizeHumanActTx", "accountWriteGate", "subprojectWriteGate", "setParentGate", "deliveryOfMine"}
 
 // sessionWriteRoots 는 세션을 받는 store 쓰기에 닿는 서비스 공개 메서드 전부다 - 손으로 고른 것이 아니라 소스에서 낸 목록을 잠근

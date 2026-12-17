@@ -286,55 +286,108 @@ func reclaimVerdict(p auth.Principal, holder string, ownerOf func() (string, err
 	return CanReclaim(p, owner, target), nil
 }
 
-// OwnerDevicesOnlyError 는 등록 단계(U-REG) 전에 소유자 계정 밖 기기가 세션을 열려 한 것이다(409).
-type OwnerDevicesOnlyError struct{ Reason string }
+// SessionOpenerError 는 세션을 열 수 없는 주체(화면 세션 · 부트스트랩 · 모르는 갈래)가 세션을 열려 한 것이다(403).
+type SessionOpenerError struct{ Reason string }
 
-func (e *OwnerDevicesOnlyError) Error() string { return "session open 거절: " + e.Reason }
+func (e *SessionOpenerError) Error() string { return "session open 거절: " + e.Reason }
 
-// JudgeOpenBeforeRegistration 은 등록 단계 전에 이 주체가 세션을 열어도 되는가다. 순수 함수다. owner 는 소유자 계정 id 다
-// (store.OwnerAccount - 비면 소유자를 확정한 기록이 없다).
-//
-// ★ 왜 막나: 등록 단계 전에는 세션 열기가 클라이언트가 준 project_path 로 처음 보는 프로젝트를 등록하고, 서버가 소유자 홈 마운트 안의
-// 그 경로를 git 으로 읽어 파생 사실을 보드에 올린다(OpenSession). 소유자 아닌 계정의 기기가 그 길을 쓰면 남의 마운트를 읽힌다.
-// 등록 단계의 서버 쪽(자동 등록을 빼는 일)이 이 막기를 푼다.
-//
-// ★ 통과는 **명시한 갈래만**이다. 계정 id 만 견주면 소유자의 화면 세션(기기가 없어 본문의 기기값으로 세션을 연다)과 계정이 빈 부트스트랩
-// 주체까지 지난다:
-//   - 전환 단계 주체(공용 토큰 · 무인증)와 게이트를 안 지난 서버 안 호출: 통과 - 지금 배포가 그 길로 돈다.
-//   - 기기 토큰: 소유자 계정의 기기일 때만.
-//   - 그 밖(화면 세션 · 부트스트랩 · 모르는 갈래): 거절 - 세션은 기기가 연다.
-func JudgeOpenBeforeRegistration(p auth.Principal, owner string) SessionAuthz {
-	switch p.Kind {
-	case auth.KindShared, auth.KindAnonymous:
-		return SessionAuthz{OK: true, Reason: "전환 단계 주체다(공용 토큰 · 무인증) - 옛 동작"}
-	case "":
-		return SessionAuthz{OK: true, Reason: "게이트를 안 지난 서버 안 호출이다"}
-	case auth.KindDevice:
-		if owner != "" && p.AccountID == owner {
-			return SessionAuthz{OK: true, Reason: "소유자 계정의 기기다"}
-		}
-		return SessionAuthz{Reason: "등록 단계 전에는 소유자 기기만 세션을 연다 - 세션 열기가 아직 프로젝트를 자동 등록하고 서버 마운트의 " +
-			"저장소를 읽기 때문이다(프로젝트 등록 단계가 이 막기를 푼다)"}
-	}
-	return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 세션을 열 수 없다 - 세션은 기기 토큰으로 연다", clip(string(p.Kind), 32))}
+// CodeProjectUnregistered 는 미등록 프로젝트의 세션 열기 거절(409)의 코드다 - 분류와 멱등 저장 판정(「아직 준비 안 됨」)이 이 하나를 쓴다.
+const CodeProjectUnregistered = "project_unregistered"
+
+// UnregisteredProjectError 는 원장에 없는 프로젝트 키로 세션을 열려 했는데 이 열기가 자동 등록할 수 없는 것이다(409). 등록
+// (POST /api/v1/projects - `fd project register`)이 끝나면 같은 요청이 선다(멱등 저장에서 빠지는 「아직 준비 안 됨」 거절).
+type UnregisteredProjectError struct{ Project string }
+
+func (e *UnregisteredProjectError) Error() string {
+	return fmt.Sprintf("session open 거절: 프로젝트 %q 가 등록되지 않았다", clip(e.Project, 64))
 }
 
-// openBeforeRegistration 은 OpenSession 이 맨 앞에서 부르는 등록 단계 전 막기다.
-func (s *Service) openBeforeRegistration(ctx context.Context) error {
-	p := principalOf(ctx)
-	owner := ""
-	if p.Kind == auth.KindDevice { // 소유자를 견주는 갈래만 원장을 읽는다
-		var err error
-		if owner, err = s.st.OwnerAccount(ctx); err != nil {
-			return err
+// OpenerVerdict 는 세션 열기 주체의 판정이다. OK 면 세션을 연다. OwnerPath 는 그 주체가 **서버 마운트의 주인 길**인가다 - 클라이언트가
+// 준 project_path 를 서버 git 이 읽어도 되고, 자동 등록(깃발이 켜졌을 때)을 해도 된다.
+type OpenerVerdict struct {
+	OK        bool
+	OwnerPath bool
+	Reason    string
+}
+
+// JudgeSessionOpener 는 이 주체가 세션을 열어도 되는가와 마운트 주인 길인가다. 순수 함수다. owner 는 소유자 계정 id 다
+// (store.OwnerAccount - 비면 소유자를 확정한 기록이 없다).
+//
+// ★ 등록 단계(U-REG) 전에는 소유자 밖 계정의 기기가 세션을 아예 못 열었다 - 세션 열기가 클라이언트가 준 project_path 로 처음 보는
+// 프로젝트를 등록하고 서버가 소유자 홈 마운트 안의 그 경로를 git 으로 읽었기 때문이다. 이제 그 길(경로 읽기 · 자동 등록)만 주인 길에 남기고
+// 세션 열기 자체는 기기 누구에게나 연다. 소유자 밖 기기는 **등록된** 프로젝트에만 세션을 열고(미등록은 409 project_unregistered), 서버는
+// 그 기기가 실어 온 경로를 읽지 않는다(OpenSession).
+//   - 전환 단계 주체(공용 토큰 · 무인증)와 게이트를 안 지난 서버 안 호출: 열고, 주인 길이다 - 지금 배포가 그 길로 돈다.
+//   - 기기 토큰: 연다. 소유자 계정의 기기일 때만 주인 길이다.
+//   - 그 밖(화면 세션 · 부트스트랩 · 모르는 갈래): 거절 - 세션은 기기가 연다. 계정 id 만 견주면 소유자의 화면 세션(기기가 없어 본문의
+//     기기값으로 세션을 연다)과 계정이 빈 부트스트랩 주체까지 지난다.
+func JudgeSessionOpener(p auth.Principal, owner string) OpenerVerdict {
+	switch p.Kind {
+	case auth.KindShared, auth.KindAnonymous:
+		return OpenerVerdict{OK: true, OwnerPath: true, Reason: "전환 단계 주체다(공용 토큰 · 무인증) - 옛 동작"}
+	case "":
+		return OpenerVerdict{OK: true, OwnerPath: true, Reason: "게이트를 안 지난 서버 안 호출이다"}
+	case auth.KindDevice:
+		if owner != "" && p.AccountID == owner {
+			return OpenerVerdict{OK: true, OwnerPath: true, Reason: "소유자 계정의 기기다"}
 		}
+		return OpenerVerdict{OK: true, Reason: "소유자 밖 계정의 기기다 - 등록된 프로젝트에만 열고 서버 마운트를 이 기기의 경로로 읽지 않는다"}
 	}
-	if v := JudgeOpenBeforeRegistration(p, owner); !v.OK {
-		s.log.WarnContext(ctx, "소유자 밖 기기의 세션 열기를 거절했다(등록 단계 전)", "principal", p.Label())
-		return &OwnerDevicesOnlyError{Reason: v.Reason}
+	return OpenerVerdict{Reason: fmt.Sprintf("%s 주체는 세션을 열 수 없다 - 세션은 기기 토큰으로 연다", clip(string(p.Kind), 32))}
+}
+
+// sessionOpener 는 OpenSession 이 맨 앞에서 부르는 인가다(거절이면 *SessionOpenerError). 주인 길인가는 openerVerdict 가 같은 판정으로
+// 다시 낸다 - 인가 감사(authzaudit)가 첫 문장의 인가를 `if err := …; err != nil` 꼴로만 받기 때문이고, 소유자 계정은 한 번 확정한 기록이라
+// 두 읽기 사이에 바뀌지 않는다.
+func (s *Service) sessionOpener(ctx context.Context) error {
+	v, err := s.openerVerdict(ctx)
+	if err != nil {
+		return err
+	}
+	if !v.OK {
+		s.log.WarnContext(ctx, "세션을 열 수 없는 주체의 세션 열기를 거절했다", "principal", principalOf(ctx).Label())
+		return &SessionOpenerError{Reason: v.Reason}
 	}
 	return nil
 }
+
+// openerVerdict 는 지금 주체의 JudgeSessionOpener 다 - 소유자를 견주는 갈래(기기 토큰)만 원장을 읽는다.
+func (s *Service) openerVerdict(ctx context.Context) (OpenerVerdict, error) {
+	p := principalOf(ctx)
+	owner := ""
+	if p.Kind == auth.KindDevice {
+		var err error
+		if owner, err = s.st.OwnerAccount(ctx); err != nil {
+			return OpenerVerdict{}, err
+		}
+	}
+	return JudgeSessionOpener(p, owner), nil
+}
+
+// CanRegisterProject 는 주체 p 가 프로젝트를 등록해도 되는가다(POST /api/v1/projects). 순수 함수다. 만드는 권한은 구성원 누구나다
+// (보관 · 지우기는 관리자 - JudgeProjectAdmin). 지문은 기기의 git 에서 오므로 등록은 기기가 한다:
+//   - 계정의 기기 토큰: 통과.
+//   - 전환 단계 주체(공용 토큰 · 무인증)와 서버 안 호출: 통과 - 그 주체는 지금도 세션 열기의 자동 등록으로 프로젝트를 만든다.
+//   - 그 밖(화면 세션 · 부트스트랩 · 계정 빈 기기 · 모르는 갈래): 거절.
+func CanRegisterProject(p auth.Principal) SessionAuthz {
+	switch p.Kind {
+	case auth.KindShared, auth.KindAnonymous:
+		return SessionAuthz{OK: true, Reason: "전환 단계 주체다(공용 토큰 · 무인증) - 세션 열기의 자동 등록과 같은 문"}
+	case "":
+		return SessionAuthz{OK: true, Reason: "게이트를 안 지난 서버 안 호출이다"}
+	case auth.KindDevice:
+		if p.AccountID != "" && p.MachineID != "" {
+			return SessionAuthz{OK: true, Reason: "계정의 기기 토큰이다"}
+		}
+	}
+	return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 프로젝트를 등록할 수 없다 - 등록은 저장소가 있는 기기의 토큰으로 한다(`fd project register`)",
+		clip(p.Label(), 32))}
+}
+
+// RegisterForbiddenError 는 등록할 수 없는 주체의 등록이다(403).
+type RegisterForbiddenError struct{ Reason string }
+
+func (e *RegisterForbiddenError) Error() string { return "project register 거절: " + e.Reason }
 
 // DefaultAssignee 는 담당자가 빈 카드를 사람 차례(status:human)로 만드는 주체 p 가 채울 담당자다. 순수 함수다. owner 는 서버
 // 소유자 계정이다(없으면 빈 글).

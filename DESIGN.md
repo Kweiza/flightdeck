@@ -2727,6 +2727,7 @@ POST   /landing/rows/{id}/release   (물린 줄 행을 사람이 회수 — 남�
 GET    /landing/queue               (줄 전체의 읽기 전용 조회 — 취득 판정은 여전히 POST 하나다)
 POST   /judgments                   GET    /judgments?q=
 POST   /counters/{name}/next        GET|PUT /snapshots/{key}
+POST   /projects                    GET    /projects/{id}  (등록 · 지문 대조 {key, fingerprint[루트 sha], remote_url, default_branch} - 없는 키 201 · 있는 키 200 matched_by root · remote · adopted, 다른 저장소 409 fingerprint_mismatch, 꼴 400, 기기 토큰 · 전환 단계 주체만(그 밖 403 register_forbidden). 읽기는 그 키와 지문. 아래 §8 「저장소 지문과 등록」)
 GET    /projects                    POST   /projects/{id}/remove  (잔해 지우기 — `--yes` 없이는 세기만 한다. 머리 전용이라 늘 거절이다: 관리자의 기기 토큰은 403 `admin_browser_only`, 공용 토큰 · 무인증은 403 `admin_account_required` - 지우기는 관리 화면)
 GET    /projects/{id}/subprojects?history&limit  (서브 프로젝트 정의 · 개정 머리 · 명부 · 요청하면 최근 개정 - 한 읽기 스냅숏, 쓰지 않는다)
 POST   /projects/{id}/subprojects   (서브 프로젝트 정의 쓰기 set · rm · ack · revert - 개정 하나를 추가 전용으로 남긴다(revert 는 그 개정 앞 값으로 지은 set · rm). 멱등은 개정 행이 정본이다)
@@ -3089,10 +3090,13 @@ Host 이름(모드와 상관없이 비었으면 「적은 이름 없음」) · �
 대기」 로 표시하고(`fd doctor` · `fd status`) 나머지 401 은 다시 켜지면 보낸다.
 목록은 감사 시험이 잠근다: 서비스 쪽은 인자 이름이 아니라 **store 의 원장 쓰기 호출**에서 거꾸로 따라가 그 쓰기에 닿는 공개 메서드
 전부(비공개 함수 · 원장에 쓰는 GET 포함)가 인가를 먼저 지나는지 보고, REST 쪽은 경로 전수와 403 표(화면 쿠키 주체 포함)다.
-**프로젝트 등록 단계 전에는 소유자 계정의 기기만 세션을 연다**(409 `owner_devices_only`). 세션 열기가 아직 처음 보는 프로젝트를
-자동 등록하고 서버 마운트의 그 저장소를 git 으로 읽기 때문이다. 소유자 계정은 이관 원장의 `owner`, 빈 원장에서 시작한 서버면 첫
-부트스트랩 이벤트가 만든 계정이다(`store.OwnerAccount` - 만든 시각 · 역할로 고르지 않는다). 예외는 전환 단계 주체(공용 토큰 ·
-무인증)와 서버 안 호출뿐이고, 화면 세션 · 부트스트랩 등 다른 주체는 세션을 열지 못한다.
+**세션 열기의 경로 읽기 · 자동 등록은 마운트 주인 길만이다**(`JudgeSessionOpener`). 주인 길은 소유자 계정의 기기 · 전환 단계 주체(공용 토큰 ·
+무인증) · 서버 안 호출이고, 그 열기만 클라이언트가 실은 `project_path` 를 서버 git 이 읽고 원장에 없는 프로젝트를 그 경로로 만든다
+(깃발 `FD_AUTO_REGISTER`, 기본 켬). 소유자 밖 계정의 기기는 **등록된** 프로젝트에만 세션을 열고(미등록은 409 `project_unregistered`), 서버는
+그 기기의 경로를 읽지 않는다 - 그 기기가 소유자 홈 마운트 안의 아무 저장소나 읽히지 않게. 화면 세션 · 부트스트랩 등 다른 주체는 세션을 열지
+못한다(403 `session_opener_forbidden`). 소유자 계정은 이관 원장의 `owner`, 빈 원장에서 시작한 서버면 첫 부트스트랩 이벤트가 만든 계정이다
+(`store.OwnerAccount` - 만든 시각 · 역할로 고르지 않는다). 등록 단계 전에는 소유자 밖 기기의 세션 열기를 통째로 막았다(409
+`owner_devices_only`) - 등록(§8 「저장소 지문과 등록」)이 그 막기를 풀었다.
 `POST /admin/bootstrap` 도 멱등 표에 안 들어간다(`JudgeSecretResponse`). 응답이 로그인 코드라 표에 담으면 원값이 원장에
 남는다. 재시도는 409 「관리자가 이미 있다」를 받고, 코드를 잃었으면 `fd admin recover` 가 새로 낸다.
 
@@ -5269,10 +5273,10 @@ UID/GID)에서 불러, 도는 컨테이너의 `docker inspect` 와 다음 기동
 `help` · `version` 도 목록 밖이다(쓰는 법 · API 판만 낸다). 이 목록은 `cmd/fd/main.go` 의 `run` 분기와 같아야 한다 -
 `TestDesignCLIListMatchesMain` 이 둘을 맞댄다.
 
-**`fd project ls|rm` 은 사람의 표면이다**(`claim release` 와 같은 갈래). 세션이 프로젝트를
-만드는 것은 자동 등록이라(`internal/service/session.go` 의 `OpenSession` — 등록 안 된
-프로젝트를 처음 여는 세션이 `UpsertProject` 로 즉석에서 만든다) 여기 없고, 여기 있는 것은
-등록된 것을 보고 죽은 것을 치우는 길뿐이다.
+**`fd project ls|rm` 은 사람의 표면이다**(`claim release` 와 같은 갈래). 프로젝트를 만드는 길은 등록(`POST /projects` - §8 「저장소
+지문과 등록」)과 마운트 주인 길의 자동 등록(`internal/service/session.go` 의 `OpenSession` — 깃발 `FD_AUTO_REGISTER` 가 켜졌을 때 등록 안
+된 프로젝트를 처음 여는 소유자 기기 · 공용 토큰의 세션이 `UpsertProject` 로 즉석에서 만든다)이라 여기 없고, 여기 있는 것은 등록된 것을
+보고 죽은 것을 치우는 길뿐이다.
 
 **진짜 삭제는 화면에 없다.** 되돌릴 수 없는 일을 클릭 하나에 두지 않는다. 그리고 지울 수
 있는 것에 한계가 **넷** 있다.
@@ -5870,6 +5874,32 @@ compose 두 번째 서비스) 중 **티커**를 골랐다. `selfwatch` 가 정�
 ---
 
 ## 8. 프로젝트 등록
+
+### 저장소 지문과 등록
+
+프로젝트 키(`project.id`)는 서버 안의 이름이고, 그 키가 **어느 저장소인가**는 지문이 말한다(`project_repo`, 증분 048): 루트 커밋 sha(부모
+없는 커밋 - 같은 저장소의 클론이면 겹친다)와 정규화한 원격 주소(`judge.NormalizeRemote` - 스킴 · 사용자 정보 · 포트 · `.git` 꼬리를 뗀 소문자
+`host/경로`, 망 주소가 아닌 로컬 경로는 뺀다). 원격 주소의 자격증명(`user:token@`)은 정규화가 떼므로 원장에 안 남는다.
+
+등록은 `POST /projects {key, fingerprint, remote_url, default_branch}` 하나다(`service.RegisterProject`). 판정은 순수 함수
+`judge.JudgeProjectRegistration` 하나이고, 쓰기와 같은 트랜잭션에서 다시 읽은 지문으로 한다:
+
+- 지문(루트 · 망 원격 주소)이 하나도 없으면 400 `fingerprint_missing` - 무엇과도 맞댈 수 없는 등록은 남의 키를 그냥 묶는다.
+- 없는 키면 프로젝트와 지문을 만든다(201 `new`). 서버 마운트 경로는 빈 글이다 - 마운트 리더가 도는 동안은 그 키로 세션을 여는 주인 길의
+  열기가 실어 온 경로를 단다(`store.Tx.AdoptProjectPath`, 경로가 이미 있으면 안 바꾼다).
+- 지문이 없는 옛 프로젝트(자동 등록으로 생긴 것)는 첫 등록의 지문을 받는다(`adopted`).
+- 양쪽에 루트가 있으면 루트로만 잰다: 하나라도 겹치면 받고 새 루트 · 원격을 더한다(`root`), 하나도 안 겹치면 409 `fingerprint_mismatch`
+  (다른 저장소 - 원격 주소가 같아도). 한쪽에 루트가 없으면(얕은 클론) 정규화한 원격 주소로 맞대고 받으면 응답에 `matched_by: remote` 와 그
+  사실을 적는다.
+- 있는 키의 기본 브랜치는 안 바꾼다(응답이 저장된 값을 낸다). 만드는 권한은 계정의 기기 토큰 누구나와 전환 단계 주체(그 주체는 지금도
+  자동 등록으로 만든다)이고, 화면 세션 · 부트스트랩 · 계정 빈 기기는 403 `register_forbidden` 이다(지문은 기기의 git 에서 온다). 보관 ·
+  지우기는 관리자만이다(아래).
+
+**섞인 판.** 등록 클라이언트(`fd project register`)가 나가기 전의 옛 클라이언트는 세션 열기의 자동 등록에 기댄다. 그래서 자동 등록은 깃발
+`FD_AUTO_REGISTER` 뒤에 남는다: 비거나 `on` 이면 켬(기본 - 주인 길의 열기만), `off` 면 끔(모든 미등록 키가 409 `project_unregistered`), 그 밖의
+값은 끔 + 경고(끄려다 틀린 글자가 자동 등록을 남기지 않게). 이미 원장에 있는 프로젝트는 깃발과 무관하게 지금처럼 열린다. 미등록 거절은 쓰기 0
+이고(시도 이벤트 · 실패 이벤트도 안 남긴다 - 등록 전 기기의 훅은 프롬프트마다 다시 연다), 「아직 준비 안 됨」이라 멱등 기록에 안 남는다 - 등록
+뒤 같은 키의 재시도가 선다.
 
 정본은 레포 안의 커밋된 `.flightdeck.yaml` 이고 서버 DB 는 캐시다. 서버가 저장하는 것은
 `path`·`remote_url`·`default_branch`·시크릿의 호스트 경로뿐이며, 나머지는 **대상 ref 의 파일에서 읽는다**(로컬 사본을 믿지 않는다).

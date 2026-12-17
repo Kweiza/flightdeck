@@ -191,6 +191,10 @@ type Service struct {
 	git    GitFactory
 	window time.Duration
 	getenv func(string) (string, bool)
+	// noAutoRegister 는 세션 열기의 자동 등록을 끈 서버다(WithAutoRegister(false) - fd serve 의 FD_AUTO_REGISTER=off). 영값이 켬이다 - 등록
+	// 클라이언트(`fd project register`)가 나가기 전의 옛 클라이언트가 새 저장소에서 세션을 열 수 있게. 켜져 있어도 자동 등록은 마운트
+	// 주인 길(JudgeSessionOpener 의 OwnerPath)의 열기만 한다.
+	noAutoRegister bool
 
 	// seen 은 아직 원장에 안 쓴 자격증명 마지막 본 시각 모음이다(credential_hygiene.go).
 	seen *seenLog
@@ -298,6 +302,12 @@ func (s *Service) DeriveStats() DeriveStats {
 
 // Option 은 Service 의 선택 설정이다.
 type Option func(*Service)
+
+// WithAutoRegister 는 세션 열기의 자동 등록(마운트 주인 길의 열기가 원장에 없는 프로젝트를 실어 온 경로로 만든다)을 켜고 끈다. 기본은
+// 켬이다. 끄면 원장에 없는 키의 세션 열기는 주체와 무관하게 409 project_unregistered 다.
+func WithAutoRegister(on bool) Option {
+	return func(s *Service) { s.noAutoRegister = !on }
+}
 
 // WithClock 은 시계를 바꾼다. 시험이 시간을 고정할 때 쓴다. nil 은 무시한다.
 func WithClock(f func() time.Time) Option {

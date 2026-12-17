@@ -58,13 +58,13 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 		"device_report", "device_session", "notification_attempt", "attachment", "attachment_ref",
 		"observation_repo", "observation_worktree", "observation_want", "observation_answer", "server_secret",
 		"conversation_seen", "conversation_launch", "answer_delivery",
-		"conversation_clock", "conversation_window", "conversation_visit", "conversation_end"}
+		"conversation_clock", "conversation_window", "conversation_visit", "conversation_end", "project_repo"}
 	wantLocked := []string{"47 machine.account_id", "47 session.account_id", "47 item.created_by", "47 judgment.author", "47 judgment.via",
 		"47 item_revision.author"}
-	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47}) || !slices.Equal(index, wantIdx) ||
+	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48}) || !slices.Equal(index, wantIdx) ||
 		!slices.Equal(tables, wantTables) || !slices.Equal(cols, wantCols) || !slices.Equal(retired, []string{"38 session_inbox"}) ||
-		!slices.Equal(locked, wantLocked) || SchemaVersion != 47 {
-		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 폐기 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47] · %v · "+
+		!slices.Equal(locked, wantLocked) || SchemaVersion != 48 {
+		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 폐기 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48] · %v · "+
 			"%v · [38 session_inbox], 잠금 %v / 기대 %v) - 내림 · 이관 판 범위가 바뀐다", downable, index, tables, cols, retired, SchemaVersion, wantIdx, wantCols,
 			locked, wantLocked)
 	}

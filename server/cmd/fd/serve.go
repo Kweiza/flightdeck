@@ -578,6 +578,7 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	liveSvc, livePlan := service.LiveTestSeams(env)
 	svcOpts := append([]service.Option{service.WithScreenSnapshots(service.ScreenRefreshAfter, service.ScreenMaxAge,
 		service.ScreenWait)}, liveSvc...)
+	svcOpts = append(svcOpts, autoRegisterOption(env, log))
 	svc := service.New(st, log, append(svcOpts, obsShadowOptions(env, log)...)...)
 	// ★ 원장 초인종 계획기 - 커밋 뒤 계정 계획 신호를 받아 (알림, 계정) 쌍마다 다음 시도를 고른다. 신호는 리스너를 열기 전부터 받고(쌓인
 	// 계정은 Run 이 처음 돌 때 비운다), 도는 것은 서버 잠금 아래뿐이다(아래 serveUnderLock).
@@ -852,6 +853,22 @@ func envOr(env func(string) (string, bool), key, def string) string {
 		return strings.TrimSpace(v)
 	}
 	return def
+}
+
+// autoRegisterOption 은 세션 열기의 자동 등록 깃발(FD_AUTO_REGISTER)을 읽는다. 비거나 on 이면 켬(기본 - 등록 클라이언트가 나가기 전의
+// 옛 클라이언트가 새 저장소에서 세션을 연다, 마운트 주인 길만), off 면 끔(원장에 없는 키는 409 project_unregistered - `fd project register`
+// 가 먼저다). 그 밖의 값은 끔 + 경고다 - 끄려다 틀린 글자가 자동 등록을 남기는 쪽으로 넘어지지 않게.
+func autoRegisterOption(env func(string) (string, bool), log *slog.Logger) service.Option {
+	v, _ := env("FD_AUTO_REGISTER")
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "on":
+		return service.WithAutoRegister(true)
+	case "off":
+		log.Info("세션 열기의 자동 등록을 껐다 - 미등록 프로젝트는 `fd project register` 가 먼저다", "reason", "auto_register_off")
+		return service.WithAutoRegister(false)
+	}
+	log.Warn("FD_AUTO_REGISTER 를 못 읽어 세션 열기의 자동 등록을 끈다(on · off 만 받는다)", "reason", "bad_auto_register")
+	return service.WithAutoRegister(false)
 }
 
 // obsShadowOptions 는 관측 그림자 설정(FD_OBS_SHADOW = 마운트와 같은 저장소를 보는 기기의 id, 인증된 fd whoami 값)을 읽는다. 비면 꺼짐이다.

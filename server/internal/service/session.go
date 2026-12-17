@@ -184,8 +184,12 @@ func PickDefaultBranch(declared string, refs []model.RefState, headBranch string
 //
 // 같은 3중키면 **같은 세션**이다. 그 판정은 store 가 하고 여기서는 흉내 내지 않는다.
 func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (SessionResult, error) {
-	// ★ 등록 단계 전 막기가 맨 앞이다 - 아래 자동 등록 · git 파생이 모두 그 뒤에 있다(authz.go).
-	if err := s.openBeforeRegistration(ctx); err != nil {
+	// ★ 주체 판정이 맨 앞이다 - 아래 경로 읽기 · 자동 등록이 그 판정의 주인 길(OwnerPath)에 기댄다(authz.go 의 JudgeSessionOpener).
+	if err := s.sessionOpener(ctx); err != nil {
+		return SessionResult{}, err
+	}
+	opener, err := s.openerVerdict(ctx)
+	if err != nil {
 		return SessionResult{}, err
 	}
 	var res SessionResult
@@ -236,7 +240,12 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 
 	// ① git 파생 — 트랜잭션 **밖에서** 먼저 한다. 실패해도 세션 등록은 진행한다.
 	//    조정(누가 살아 있나)이 파생 실패로 죽으면 이 도구의 존재 이유가 사라진다.
-	repo := strings.TrimSpace(in.ProjectPath)
+	//    ★ 클라이언트가 실은 project_path 는 마운트 주인 길의 열기만 읽는다. 소유자 밖 기기의 경로를 서버 git 이 읽으면 그 기기가 소유자 홈
+	//      마운트 안의 아무 저장소나 읽힌다 - 그 기기는 원장에 등록된 프로젝트의 경로만 쓴다.
+	repo := ""
+	if opener.OwnerPath {
+		repo = strings.TrimSpace(in.ProjectPath)
+	}
 	if repo == "" {
 		if p, err := s.st.GetProject(ctx, in.Project); err == nil {
 			repo = p.Path
@@ -264,7 +273,7 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	var proj model.Project
 	var divergences []Divergence
 	var entry store.WindowEntry
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
+	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// 시도를 먼저 예약한다 — 롤백돼도 남는다.
 		opened := map[string]any{
 			"worktree": clip(in.Worktree, 200), "machine": clip(in.MachineID, 64),
@@ -278,6 +287,17 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 		switch {
 		case err == nil:
 			proj = p
+			// 등록(POST /api/v1/projects)으로 만든 프로젝트는 서버 마운트 경로가 없다. 마운트 리더가 도는 동안(관측 리더 전) 주인 길의 열기가
+			// 실어 온 경로를 단다 - 그래야 등록을 먼저 한 소유자 저장소의 파생이 지금처럼 돈다. 경로가 이미 있으면 안 바꾼다.
+			if opener.OwnerPath && proj.Path == "" && repo != "" {
+				adopted, aerr := t.AdoptProjectPath(proj.ID, repo)
+				if aerr != nil {
+					return aerr
+				}
+				if adopted {
+					proj.Path = repo
+				}
+			}
 		case errors.Is(err, store.ErrNotFound):
 			// ★ **자동 등록 전에 3중키 세션을 본다.** 이 순서가 이 소절의 전부다.
 			//
@@ -357,6 +377,12 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 				proj = existing
 				in.Project = prior.Project // 아래 OpenSession·Divergent 가 같은 좌표를 쓰게
 				break
+			}
+			// ★ 자동 등록은 마운트 주인 길의 열기만, 깃발이 켜졌을 때만 한다(WithAutoRegister). 그 밖은 등록을 먼저 하라는 409 다 - 쓰기 전의
+			//   거절이라 예약한 시도 이벤트도 버린다(원장 변화 0).
+			if !opener.OwnerPath || s.noAutoRegister {
+				t.DiscardReserved()
+				return &UnregisteredProjectError{Project: in.Project}
 			}
 			if repo == "" {
 				return &RefusedError{What: "session open",
@@ -445,6 +471,13 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 		return nil
 	})
 	if err != nil {
+		var unregistered *UnregisteredProjectError
+		if errors.As(err, &unregistered) {
+			// 미등록 거절은 원장에 실패 이벤트를 안 남긴다 - 등록 전 기기의 훅은 프롬프트마다 열기를 되풀이하고 이벤트는 지울 수 없다.
+			// 쓰기 전의 거절이라 원장 변화가 0 이다(시도 이벤트도 트랜잭션 안에서 버렸다).
+			s.log.InfoContext(ctx, "미등록 프로젝트의 세션 열기를 거절했다", "project", clip(in.Project, 64), "owner_path", opener.OwnerPath)
+			return res, err
+		}
 		s.logFail(ctx, "session.open", in.Project, "", err, failAbout{})
 		s.log.ErrorContext(ctx, "세션 열기 실패",
 			"project", clip(in.Project, 64), "worktree", clip(in.Worktree, 200), "error", err.Error())

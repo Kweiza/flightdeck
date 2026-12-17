@@ -91,6 +91,8 @@ func TestProjectRefTablesOrdersSessionAfterItsNonCascadingReferers(t *testing.T)
 // ("project" 자기 자신은 여기 없다 — project.id 를 project 컬럼처럼 세는 것 자체가
 // 의미가 없어서 애초에 후보에서 뺀다. 아래 시험이 그 자리를 따로 처리한다.)
 var knownProjectRefTables = map[string]string{
+	"project_repo": "프로젝트 저장소 지문(증분 048)은 프로젝트의 설정이라 지우기를 막지 않고 셀 것도 없다 - project(id) 를 " +
+		"ON DELETE CASCADE 로 참조해 RemoveProject 가 프로젝트 행을 지울 때 함께 사라진다.",
 	"event": "ProjectRefCounts 가 별도 질의로 여전히 센다(project.go 의 그 자리) — " +
 		"projectRefTables 밖이라고 안 세는 것이 아니다. FK 가 아니라 컬럼이라 이 목록 " +
 		"(삭제 순서)에는 안 두지만, 셈에서는 안 빠진다.",

@@ -377,15 +377,32 @@ func ClassifyError(err error) Classified {
 		return c
 	}
 
-	// 등록 단계 전에 소유자 계정 밖 기기가 세션을 열려 했다(service.JudgeOpenBeforeRegistration).
-	var ownerOnly *service.OwnerDevicesOnlyError
-	if errors.As(err, &ownerOnly) {
-		return Classified{
-			Status:   http.StatusConflict,
-			Code:     "owner_devices_only",
-			Message:  ownerOnly.Error(),
-			Guidance: "프로젝트 등록 단계가 오기 전에는 서버 소유자 계정의 기기만 세션을 연다.",
+	// 세션을 열 수 없는 주체(화면 세션 · 부트스트랩 · 모르는 갈래)의 세션 열기다(service.JudgeSessionOpener).
+	var opener *service.SessionOpenerError
+	if errors.As(err, &opener) {
+		return Classified{Status: http.StatusForbidden, Code: "session_opener_forbidden", Message: opener.Error(),
+			Guidance: "세션은 기기 토큰(`fd login`)으로 연다."}
+	}
+	// 미등록 프로젝트의 세션 열기다(자동 등록은 마운트 주인 길 · 깃발일 때만). 등록하면 같은 요청이 선다(notReadyCodes).
+	var unregistered *service.UnregisteredProjectError
+	if errors.As(err, &unregistered) {
+		return Classified{Status: http.StatusConflict, Code: service.CodeProjectUnregistered, Message: unregistered.Error(),
+			Guidance: "저장소 안에서 `fd project register` 로 이 저장소를 서버에 등록한 뒤 다시 연다."}
+	}
+	// 프로젝트 등록의 거절 - 주체(403)와 업무(지문이 다른 저장소 409, 꼴 400).
+	var regForbidden *service.RegisterForbiddenError
+	if errors.As(err, &regForbidden) {
+		return Classified{Status: http.StatusForbidden, Code: "register_forbidden", Message: regForbidden.Error(),
+			Guidance: "등록은 저장소가 있는 기기의 토큰(`fd login`)으로 한다."}
+	}
+	var regRefused *service.ProjectRegisterError
+	if errors.As(err, &regRefused) {
+		c := Classified{Status: http.StatusBadRequest, Code: regRefused.Code, Message: regRefused.Error()}
+		if regRefused.Code == judge.RegCodeFingerprintMismatch {
+			c.Status = http.StatusConflict
+			c.Guidance = "같은 키가 다른 저장소에 묶여 있다 - `fd project register --as <다른 키>` 로 다른 키를 쓴다."
 		}
+		return c
 	}
 
 	// 부모 관계 판정의 업무 거절(judge.PlanParent · PlanMoveParents · 자식 있는 항목 지우기 · 부모를 선행으로 거는 추가)과 부모 쓰기의

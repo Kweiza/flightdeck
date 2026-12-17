@@ -819,6 +819,82 @@ func removalFKMessage(project, tbl string, err error) *RemovalBlockedError {
 	}
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// project_repo - 저장소 지문(증분 048)
+// ─────────────────────────────────────────────────────────────────────────────
+
+// 지문 갈래(project_repo.kind)다.
+const (
+	RepoKindRoot   = "root"
+	RepoKindRemote = "remote"
+)
+
+// projectFingerprintSQL 은 프로젝트 하나의 지문 전부다(갈래 · 값 순 - 정렬된 집합으로 읽는다).
+const projectFingerprintSQL = `SELECT kind, value FROM project_repo WHERE project = ? ORDER BY kind, value`
+
+// ProjectFingerprint 는 프로젝트 id 의 지문이다. 행이 없으면 빈 지문이다(프로젝트가 있는지는 재지 않는다 - GetProject 가 잰다).
+func (s *Store) ProjectFingerprint(ctx context.Context, id string) (model.RepoFingerprint, error) {
+	return projectFingerprint(ctx, s.db, id)
+}
+
+// ProjectFingerprint 는 트랜잭션 안에서 읽는다 - 등록의 대조가 쓰기와 같은 잠금 아래에서 다시 읽는다(RegisterProject).
+func (t *Tx) ProjectFingerprint(id string) (model.RepoFingerprint, error) {
+	return projectFingerprint(t.ctx, t.tx, id)
+}
+
+func projectFingerprint(ctx context.Context, q Reader, id string) (model.RepoFingerprint, error) {
+	var f model.RepoFingerprint
+	err := eachRow(ctx, q, projectFingerprintSQL, []any{id}, "프로젝트 지문", func(r *rowSet) error {
+		var kind, value string
+		if err := r.Scan(&kind, &value); err != nil {
+			return err
+		}
+		switch kind {
+		case RepoKindRoot:
+			f.Roots = append(f.Roots, value)
+		case RepoKindRemote:
+			f.Remotes = append(f.Remotes, value)
+		default:
+			return fmt.Errorf("모르는 지문 갈래 %q", clip(kind, 16))
+		}
+		return nil
+	})
+	return f, err
+}
+
+// AddProjectFingerprint 는 지문 f 의 값을 프로젝트 id 에 더한다(이미 있는 값은 그대로 둔다 - 집합이다). 값의 꼴은 부르는 쪽이
+// judge.CanonicalFingerprint 로 이미 잰 것이다(표의 CHECK 가 마지막 방벽이다).
+func (t *Tx) AddProjectFingerprint(id string, f model.RepoFingerprint, at time.Time) error {
+	add := func(kind string, values []string) error {
+		for _, v := range values {
+			if _, err := t.tx.ExecContext(t.ctx,
+				`INSERT INTO project_repo(project, kind, value, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+				id, kind, v, fmtTime(at)); err != nil {
+				return fmt.Errorf("프로젝트 지문 쓰기 실패(id=%q): %w", clip(id, 64), err)
+			}
+		}
+		return nil
+	}
+	if err := add(RepoKindRoot, f.Roots); err != nil {
+		return err
+	}
+	return add(RepoKindRemote, f.Remotes)
+}
+
+// AdoptProjectPath 는 경로가 빈 프로젝트(등록으로 만든 것 - 서버 마운트 경로가 없다)에 마운트 경로를 단다. 경로가 이미 있으면 안
+// 바꾼다(거짓). 전환 기간의 세션 열기만 부른다 - 소유자 길의 열기가 실어 온 경로로 마운트 리더가 그 프로젝트를 읽게(OpenSession).
+func (t *Tx) AdoptProjectPath(id, path string) (bool, error) {
+	res, err := t.tx.ExecContext(t.ctx, `UPDATE project SET path = ? WHERE id = ? AND path = ''`, path, id)
+	if err != nil {
+		return false, fmt.Errorf("프로젝트 경로 달기 실패(id=%q): %w", clip(id, 64), err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("프로젝트 경로 달기 결과 읽기 실패(id=%q): %w", clip(id, 64), err)
+	}
+	return n > 0, nil
+}
+
 // nullTime 은 제로값을 NULL 로 낸다.
 func nullTime(t time.Time) any {
 	if t.IsZero() {

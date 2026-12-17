@@ -139,6 +139,16 @@ type Project struct {
 	ArchivedAt time.Time
 }
 
+// RepoFingerprint 는 프로젝트 키가 가리키는 저장소의 지문이다(project_repo, 증분 048). Roots 는 루트 커밋 sha(소문자 hex) 집합,
+// Remotes 는 정규화한 원격 주소(judge.NormalizeRemote) 집합이다. 둘 다 정렬 · 중복 없음이다(judge.CanonicalFingerprint).
+type RepoFingerprint struct {
+	Roots   []string `json:"roots"`
+	Remotes []string `json:"remotes"`
+}
+
+// Empty 는 지문이 하나도 없는가다 - 세션 열기의 자동 등록으로 생긴 옛 프로젝트가 그렇다.
+func (f RepoFingerprint) Empty() bool { return len(f.Roots) == 0 && len(f.Remotes) == 0 }
+
 // WorkspaceMember 는 루트 프로젝트가 선언한 멤버 레포 하나다(증분 014).
 //
 // ★ 이 타입이 model 에 사는 이유는 **세 계층이 같은 값을 나르기 때문**이다:

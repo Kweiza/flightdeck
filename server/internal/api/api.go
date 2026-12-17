@@ -533,6 +533,9 @@ func (s *server) routes() *http.ServeMux {
 
 	// 프로젝트 축. 화면 없이(fd project ls) 등록된 프로젝트와 그 실적을 보는 유일한 길이다.
 	mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
+	// 등록 · 지문 대조(`fd project register`) - 프로젝트 키를 저장소의 루트 커밋 · 원격 주소에 묶는다. 등록된 키라야 소유자 밖 기기가 세션을 연다.
+	mux.HandleFunc("POST /api/v1/projects", s.handleRegisterProject)
+	mux.HandleFunc("GET /api/v1/projects/{id}", s.handleGetProject)
 	// 잔해 삭제 — 이 계획에서 유일하게 되돌릴 수 없는 표면이다. 안전판은 service 가 쥔다.
 	mux.HandleFunc("POST /api/v1/projects/{id}/remove", s.handleRemoveProject)
 	// 서브 프로젝트 정의(프로젝트 안의 이름 붙은 경로 범위)와 그 개정 이력. 쓰기는 개정을 하나 남긴다(추가 전용).

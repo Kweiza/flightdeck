@@ -388,25 +388,44 @@ func TestSessionWriteRoutesAreAllInTheOwnershipTable(t *testing.T) {
 	}
 }
 
-// TestOpenSessionIsOwnerDevicesOnlyBeforeRegistration 은 등록 단계 전 막기다: 소유자 계정 밖 기기의 세션 열기는 409 이고 원장이 안
-// 바뀐다(자동 등록 · 기기 행 · 세션 행 0). 소유자 계정의 기기 · 공용 토큰(전환 단계)은 지금처럼 연다.
-func TestOpenSessionIsOwnerDevicesOnlyBeforeRegistration(t *testing.T) {
+// TestOpenSessionOfUnregisteredProjectIsOwnerPathOnly 는 등록 단계의 세션 열기다: 소유자 밖 계정 기기의 미등록 프로젝트 열기는 409
+// project_unregistered 이고 원장이 안 바뀐다(자동 등록 · 기기 행 · 세션 행 · 실패 이벤트 0). 소유자 계정의 기기 · 공용 토큰(전환 단계)은
+// 지금처럼 자동 등록으로 연다(깃발 기본 켬). 등록 뒤에는 같은 요청이 선다 - 「소유자 밖 세션 열기 막기」가 풀렸다.
+func TestOpenSessionOfUnregisteredProjectIsOwnerPathOnly(t *testing.T) {
 	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
 	owner := e.bootstrapOn("admin").AccountID
 	e.member("kim")
 	kim := bearer(e.device("m-kim", "kim"))
 	before := e.ledgerPrint()
-	w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
-		"project": "kims-repo", "project_path": e.repo, "worktree": e.repo, "cc_session_id": "cc-kim",
-	}, kim)
-	if w.Code != http.StatusConflict || errorOf(t, w)["code"] != "owner_devices_only" {
-		t.Fatalf("다른 계정 기기의 세션 열기가 %d %s 다 - 409 owner_devices_only 여야 한다", w.Code, w.Body.String())
+	open := map[string]any{"project": "kims-repo", "project_path": e.repo, "worktree": e.repo, "cc_session_id": "cc-kim"}
+	w := e.write(http.MethodPost, "/api/v1/sessions", open, kim)
+	if w.Code != http.StatusConflict || errorOf(t, w)["code"] != "project_unregistered" {
+		t.Fatalf("다른 계정 기기의 미등록 프로젝트 열기가 %d %s 다 - 409 project_unregistered 여야 한다", w.Code, w.Body.String())
 	}
 	if ch := changedTables(before, e.ledgerPrint()); len(ch) > 0 {
 		t.Fatalf("거절된 세션 열기가 원장 표 %v 를 바꿨다", ch)
 	}
+	// 같은 멱등 키의 재시도가 옛 409 를 재생하지 않는다(「아직 준비 안 됨」) - 등록 뒤 같은 키로 다시 연다.
+	key := withKey("open-after-register")
+	if w := e.do(http.MethodPost, "/api/v1/sessions", open, key, kim); w.Code != http.StatusConflict {
+		t.Fatalf("등록 전 열기가 %d %s 다", w.Code, w.Body.String())
+	}
+	reg := e.write(http.MethodPost, "/api/v1/projects", map[string]any{"key": "kims-repo", "fingerprint": []string{strings.Repeat("a", 40)}}, kim)
+	if reg.Code != http.StatusCreated {
+		t.Fatalf("등록이 %d %s 다 - 201 이어야 한다", reg.Code, reg.Body.String())
+	}
+	if w := e.do(http.MethodPost, "/api/v1/sessions", open, key, kim); w.Code != http.StatusCreated && w.Code != http.StatusOK {
+		t.Fatalf("등록 뒤 같은 키의 열기가 %d %s 다 - 옛 409 를 재생하면 안 된다", w.Code, w.Body.String())
+	}
+	var path string
+	if err := e.st.DB().QueryRow(`SELECT path FROM project WHERE id = 'kims-repo'`).Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	if path != "" {
+		t.Fatalf("소유자 밖 기기의 열기가 그 기기의 경로 %q 를 프로젝트에 달았다", path)
+	}
 	e.openSessionWith("cc-owner", nil, bearer(e.device("m-owner", owner)))
-	e.openSessionWith("cc-shared", nil, bearer(sharedToken))
+	e.openSessionWith("cc-shared", map[string]any{"project": "shared-repo"}, bearer(sharedToken))
 }
 
 // TestTransitionPrincipalsStillActOnAnySession 은 기존 배포 비파괴다: 전환 단계의 공용 토큰과 무인증(FD_TOKEN 이 빈 서버)은 기기를
