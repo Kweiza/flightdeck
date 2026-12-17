@@ -210,6 +210,11 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 	// 따로 파싱하면 한 곳만 고칠 때 조용히 어긋난다(DESIGN 「14. 하네스 축」 ②).
 	harness, args := SplitHarnessFlag(args)
 	human = args[0] != "mcp" && args[0] != "hook" || isWorkerReplay(args)
+	// ★ 주 트리 막기는 편집마다 동기로 도는 훅이라 newApp(저장소 git · 기기 id · 클라이언트 초기화) **전에** 갈린다 - 판정은 설정 파일과
+	// 파일시스템만 읽는다(hook_main_tree.go).
+	if len(args) >= 2 && args[0] == "hook" && args[1] == "main-tree-guard" {
+		return runMainTreeGuard(env, stdin, stdout, log)
+	}
 
 	cwd, cwdErr := os.Getwd()
 	if cwdErr != nil {

@@ -3112,10 +3112,10 @@ Host 이름(모드와 상관없이 비었으면 「적은 이름 없음」) · �
 `refused`·`failed` 둘뿐이다. `stalled` 는 **보고는 있는데 지금 실행 파일을 못 잰다**는 별개 사실이라
 `outcome` 으로 접지 않는다. 접으면 지워진 바이너리를 감시하는 서버가 화면에서 정상으로 보인다.
 
-### 훅 8종 — 전부 `${CLAUDE_PLUGIN_ROOT}/bin/fd` 절대경로, 막는 것은 worker-card 하나
+### 훅 8종 — 전부 `${CLAUDE_PLUGIN_ROOT}/bin/fd` 절대경로, 막는 것은 worker-card · main-tree-guard 둘
 
-이벤트 8종에 그룹 10개 · 훅 명령 9개다 - 질문 도구 훅(`fd hook ask-tool`) 하나가 `PreToolUse` · `PostToolUse` 의 둘째 그룹(matcher
-`AskUserQuestion`)이다(matcher · async 가 첫 그룹과 달라 한 그룹에 못 합친다). 아래 표는 그룹마다 한 줄이고, 그 수 · 줄과 제목의 이벤트 수를
+이벤트 8종에 그룹 11개 · 훅 명령 10개다 - 질문 도구 훅(`fd hook ask-tool`) 하나가 `PreToolUse` · `PostToolUse` 의 둘째 그룹(matcher
+`AskUserQuestion`)이다(matcher · async 가 첫 그룹과 달라 한 그룹에 못 합친다). 주 트리 막기(`fd hook main-tree-guard`)가 `PreToolUse` 의 셋째 그룹이다. 아래 표는 그룹마다 한 줄이고, 그 수 · 줄과 제목의 이벤트 수를
 `cmd/fd/plugin_test.go` 의 `TestDesignHookTableMatchesHooksJSON` 이 `hooks.json` 과 맞댄다(줄이 「하네스 제한 N초」를 말하면 그 N 이 그 그룹의
 `timeout` 인지도 - 하는 일 산문은 안 잠근다). `docs/reference` 한 · 영의 「플러그인이 붙이는 것」 표도 같은 시험이 그룹마다 한 줄인지 잰다.
 
@@ -3126,18 +3126,22 @@ Host 이름(모드와 상관없이 비었으면 「적은 이름 없음」) · �
 | `PostToolUse` | `Edit\|Write\|NotebookEdit` | `async` `fd beat --kind tool --path <file>` — **미커밋 발자국의 유일한 원천** |
 | `PostToolUse` | `AskUserQuestion` | `fd hook ask-tool` → 도구가 준 답을 **가리기 전** 원문으로 보기와 맞대 고른 순번을 로컬 기록에 더하고, 분리 자식(`--askq`)이 `/act`(via chat · interp tool)로 적는다 - 같은 Tx 에서 카드가 닫힌다. Pre 기록이 없으면 이 payload 의 `tool_input` 으로 카드를 열고 답한다. 출력 0바이트(아래 「채팅 답」의 「질문 도구」) |
 | `PreCompact` | — | `async` `fd note --draft` — 압축으로 판단이 날아가는 것만 막는다 |
-| `Stop` | — | `fd hook stop` → 재진입 · 대기 가드 **앞**에서 채팅 답 몫(직전 응답의 제시 기록 · 묻기 꼴 - 결정 꼴이면 분리 자식이 카드를 열고, 예/아니오 · 산문 고르는 질문은 질문 표지. 출력 · 네트워크 0) → 처방(발화 5조건, 전이 1회) 주입 + 라이프사이클 단계면 decision:block(대화 단위 판정 · 방벽은 stop_hook_active). 보통 사람 턴의 산문 고르는 질문은 접수 하나에 한 번 decision:block(「[fd 질문 꼴]」 - 아래 「채팅 답」). **fail-open, 하네스 제한 5초** |
+| `Stop` | — | `fd hook stop` → 재진입 · 대기 가드 **앞**에서 채팅 답 몫(직전 응답의 제시 기록 · 묻기 꼴 - 결정 꼴이면 분리 자식이 카드를 열고, 예/아니오 · 산문 고르는 질문은 질문 표지. 출력 · 네트워크 0) → 처방(발화 7조건, 전이 1회) 주입 + 라이프사이클 단계면 decision:block(대화 단위 판정 · 방벽은 stop_hook_active). 보통 사람 턴의 산문 고르는 질문은 접수 하나에 한 번 decision:block(「[fd 질문 꼴]」 - 아래 「채팅 답」). **fail-open, 하네스 제한 5초** |
 | `SessionEnd` | — | `async` `fd hook session-end` → 로컬 받는 곳을 끝 사유와 무관하게 끝 표지로 닫는다(늦은 프롬프트가 되살리지 못하게). 같은 폭으로 이 창의 방문 끝을 서버에 한 번 알린다(`POST /conversations/ended` - 표시 · 계측 전용, 「끝은 표시다」). 사유가 `clear` 일 때만 떠나는 대화의 카드를 닫는다(코드가 거른다). **선점이 있으면 안 닫는다** |
-| `PreToolUse` | `Agent` | `fd hook worker-card` → 작업자 지시에 `fd:<id>`(또는 `fd:none`)가 없거나 카드 기록 · 꼬리표를 못 달면 **거절**(permissionDecision deny), 있으면 `status:running` + 닫는 줄 꼬리글(updatedInput). **유일하게 막는 훅**이다 |
+| `PreToolUse` | `Agent` | `fd hook worker-card` → 작업자 지시에 `fd:<id>`(또는 `fd:none`)가 없거나 카드 기록 · 꼬리표를 못 달면 **거절**(permissionDecision deny), 있으면 `status:running` + 닫는 줄 꼬리글(updatedInput). 막는 훅 둘 중 하나다 |
 | `PreToolUse` | `AskUserQuestion` | `fd hook ask-tool` → 질문을 로컬 기록(가린 질문 · 보기 · 설명 · 여럿 고름)으로 남기고 분리 자식(`--askq`)이 질문마다 결정 카드(`src:ask-tool`)를 연다. 막지 않는다 - 출력 0바이트, 서버가 꺼져도 질문은 뜬다. 동기인 까닭: 도구 화면이 뜨기 전에 기록이 디스크에 있어야 Post 가 오지 않는 취소에도 카드가 선다 |
+| `PreToolUse` | `Edit\|Write\|NotebookEdit` | `fd hook main-tree-guard` → 고칠 파일이 이 기기에 묶인(`fd project register`) 저장소의 **주 워크트리** 안이고 `git check-ignore` 가 무시하지 않으면 **거절**(permissionDecision deny)하고 `pick` 으로 선점한 워크트리에서 고치라고 낸다(스펙 「등록 프로젝트의 주 트리 편집 막기」). 판정은 네트워크 없이 설정 파일 · 파일시스템 · git 하나로 하고(묶기가 없으면 git 도 안 띄운다), `newApp` 전에 갈린다. 링크된 워크트리 · 하위 저장소 · `.git` 안 · 무시 파일은 지난다. 판정 실패(설정 · git · 패닉)는 **허용**(fail-open) - git 실패는 systemMessage 로 알린다. `FD_MAIN_TREE_GUARD=off` 가 끈다. Bash 편집은 못 막는다 - Stop 처방의 `main-dirty` · `stray-branch` 가 알린다 |
 | `SubagentStop` | — | `fd hook worker-close` → 작업자 마지막 말의 `FD_FINISH`·`FD_OWNER`·`FD_BLOCKED` 로 finish · 꼬리표 · 막힘 판단, 그 작업자를 띄운 호출에 이 세션이 기록한 카드만. 결과는 systemMessage + 설정 폴더 로그. 줄 규약은 board/README 「작업자 카드 훅」 |
 
 SessionStart(배너 뒤) · PostToolUse(beat 뒤) · Stop(좌표를 확인한 갈래)은 끝에 기기 관측 찌르기를 한다 - 파일만 읽고 분리 자식
 (`fd observe --background`, 유닉스만)을 띄우며 기다리지 않는다(위 「기기 관측」의 「보내는 쪽」). `hooks.json` 은 그대로다.
 
-**`Stop` 의 "발화 5조건"은 `judge.Prescribe` 가 부르는 생성기 다섯이다** —
-`lane-turn` · `overlap` · `outside` · `unclaimed` · `silent`(`judge/prescribe.go` 의 상수 다섯).
-넷에서 다섯이 된 것은 랜딩 레인의 **차례 통지**(`lane-turn`)가 들어오면서다.
+**`Stop` 의 "발화 7조건"은 `judge.Prescribe` 가 부르는 생성기 일곱이다** —
+`lane-turn` · `overlap` · `outside` · `unclaimed` · `silent` · `main-dirty` · `stray-branch`(`judge/prescribe.go` 의 상수 일곱).
+넷에서 다섯이 된 것은 랜딩 레인의 **차례 통지**(`lane-turn`)가 들어오면서다. 다섯에서 일곱이 된 것은 주 트리 막기가 못 잡는 Bash 편집 몫이다:
+서버는 저장소를 안 읽고 그 세션 기기가 올린 지금 자격 관측(위 「기기 관측」)에서 주 워크트리의 미커밋 경로와, 브랜치가 있고 `ahead > 0` 인 워크트리의 브랜치를 뽑는다(`judge.TreeAxesOf`).
+앞선 브랜치 가운데 프로젝트의 산 선점 항목 id 가 아닌 것이 「선점 없는 브랜치」다(브랜치 이름이 항목 id 다). 둘 다 세션 × 키 1회이고(`main-dirty` · `stray-branch:<브랜치>`) 축 순서의 맨 뒤다.
+관측이 없거나 선점을 못 읽으면 그 축만 꺼진다.
 ★ **이 수를 잠그는 시험은 없다.** 도구 수(`mcpsrv/protocol_test.go` 의 `TestToolTableIsTen`)나
 테이블 수(`store/schema_table_count_test.go` 의 `TestDeclaredTablesMatchDesign`)와 달리,
 여섯째 조건을 더하는 사람에게 빨간불이 날 자리가 한 군데도 없다 — 그래서 이 숫자는

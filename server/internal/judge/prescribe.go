@@ -19,6 +19,9 @@ const (
 	PrescribeOutside   = "outside"   // outside:<경로>
 	PrescribeSilent    = "silent"    // 대상 없음
 	PrescribeUnclaimed = "unclaimed" // 대상 없음
+	// 주 트리 막기(스펙 4.2.5)가 못 잡는 Bash 편집 몫 - 사실은 클라이언트 Stop 훅이 이 기기에서 재어 싣는다(서버는 저장소를 안 읽는다).
+	PrescribeMainDirty   = "main-dirty"   // 대상 없음
+	PrescribeStrayBranch = "stray-branch" // stray-branch:<브랜치>
 )
 
 // AckedByLand 는 이 처방 키가 **land 경로로만 닫히는가**다. 순수 함수다.
@@ -256,6 +259,14 @@ type PrescribeInput struct {
 	// ★ 판정 자체(맨 앞이 나인가 · 레인을 쥔 사람이 없는가)는 호출자 몫이다. 이 패키지는
 	// 저장층을 모르고, 순서 집행이 걸리는 자리는 하나여야 한다.
 	LaneTurnRow int64
+	// MainDirty 는 이 세션 기기가 올린 관측에서 그 저장소 주 워크트리의 미커밋 경로다(스펙 4.2.5 - TreeAxesOf). 비면 main-dirty 축이
+	// 꺼진다(관측 없음 · 깨끗함).
+	MainDirty []string
+	// AheadBranches 는 같은 관측에서 기본 브랜치보다 앞선(ahead > 0) 워크트리의 브랜치다. LiveClaimItems 는 프로젝트의 지금 선점 항목
+	// id 다 - 브랜치 이름이 항목 id 라(pick 의 워크트리 명령) 그 안에 없는 앞선 브랜치가 「선점 없는 브랜치」다. 선점을 못 읽었으면
+	// 호출자가 AheadBranches 를 비운다(빈 선점 목록으로 읽으면 모든 브랜치가 걸린다).
+	AheadBranches  []string
+	LiveClaimItems []string
 	// Emitted 는 이미 낸 키 → 낸 시각이다.
 	//
 	// ★ 불리언이 아니라 시각인 이유: 억제 해제 규칙(silent 은 판단 뒤 다시 뜬다)이
@@ -283,7 +294,7 @@ func (p Prescription) Keys() []string {
 
 // Prescribe 는 지금 내야 할 처방 전부를 낸다. 표시 상한은 FoldPrescriptions 가 건다.
 //
-// 순서는 고정이다: lane-turn → overlap → outside → unclaimed → silent.
+// 순서는 고정이다: lane-turn → overlap → outside → unclaimed → silent → main-dirty → stray-branch(뒤의 둘은 기기 상태 - 맨 뒤).
 // 앞의 둘이 앞인 이유는 **그 둘만이 남에게 걸리는 사건**이기 때문이다.
 // 뒤의 셋은 이 세션의 규율 축이라 접혀도 남이 지금 보는 화면이 바로 틀리지는 않는다
 // — 다만 outside 는 남이 보는 겹침 판정의 **입력**을 낡은 채로 둔다(아래 대가 문단).
@@ -347,7 +358,86 @@ func Prescribe(in PrescribeInput) []Prescription {
 	if p, ok := silentPrescription(in); ok {
 		out = append(out, p)
 	}
+	if p, ok := mainDirtyPrescription(in); ok {
+		out = append(out, p)
+	}
+	if p, ok := strayBranchPrescription(in); ok {
+		out = append(out, p)
+	}
 	return out
+}
+
+// ⑥ 등록 저장소의 주 트리에 미커밋 파일이 있다(스펙 4.2.5). 그 경로는 그 트리에 뿌리를 둔 모든 세션의 미커밋 발자국에 잡혀 가짜 겹침을
+// 만든다. 세션 × 키 1회다 - 조건이 남아 있어도 다시 안 찌른다(상시 점등 금지). 축 순서의 맨 뒤다: 이 세션의 규율이 아니라 기기 상태라
+// 접혀도 다음 턴에 올라온다.
+func mainDirtyPrescription(in PrescribeInput) (Prescription, bool) {
+	n := len(in.MainDirty)
+	if n == 0 || suppressed(in, PrescribeMainDirty) {
+		return Prescription{}, false
+	}
+	sx := syntaxFor(in.Harness)
+	return Prescription{
+		Key:    PrescribeMainDirty,
+		Reason: fmt.Sprintf("등록 저장소 주 트리에 미커밋 경로 %d개", n),
+		Text: fmt.Sprintf("등록 저장소의 주 트리에 미커밋 파일 %d개가 있다(%s) — 그 경로가 모든 세션의 겹침 판정에 잡힌다.\n"+
+			"  → 그 일이면 "+sx.Pick+" 로 항목을 선점해 그 워크트리로 옮기고, 버릴 것이면 지워라. 주 트리는 고치지 않는다.",
+			n, strings.Join(clipList(in.MainDirty, 3), ", ")),
+	}, true
+}
+
+// ⑦ 선점 없이 기본 브랜치보다 앞선 브랜치가 있다(스펙 4.2.5). 큐에도 카드에도 그 일이 없다. 브랜치마다 키가 있고(stray-branch:<이름>)
+// 표시는 칸 하나로 묶는다(outside 와 같은 꼴 - Also). 이미 낸 브랜치는 빠진다.
+func strayBranchPrescription(in PrescribeInput) (Prescription, bool) {
+	claimed := make(map[string]bool, len(in.LiveClaimItems))
+	for _, id := range in.LiveClaimItems {
+		claimed[strings.TrimSpace(id)] = true
+	}
+	seen := map[string]bool{}
+	var stray []string
+	for _, b := range in.AheadBranches {
+		b = strings.TrimSpace(b)
+		if b == "" || claimed[b] || seen[b] || suppressed(in, PrescribeStrayBranch+":"+b) {
+			continue
+		}
+		seen[b] = true
+		stray = append(stray, b)
+	}
+	if len(stray) == 0 {
+		return Prescription{}, false
+	}
+	sort.Strings(stray)
+	keys := make([]string, len(stray))
+	for i, b := range stray {
+		keys[i] = PrescribeStrayBranch + ":" + b
+	}
+	sx := syntaxFor(in.Harness)
+	return Prescription{
+		Key:    keys[0],
+		Also:   keys[1:],
+		Reason: fmt.Sprintf("선점 없는 브랜치 %d개가 기본 브랜치보다 앞섰다", len(stray)),
+		Text: fmt.Sprintf("선점 없이 기본 브랜치보다 앞선 브랜치가 있다: %s — 큐에도 카드에도 그 일이 없다.\n"+
+			"  → 이어 할 일이면 그 항목을 "+sx.Pick+" 로 선점하고, 끝난 일이면 랜딩하거나 브랜치를 정리해라.",
+			strings.Join(clipList(stray, 3), ", ")),
+	}, true
+}
+
+// TreeAxesOf 는 기기 관측 워크트리에서 main-dirty · stray-branch 의 재료를 뽑는다: 주 워크트리의 미커밋 경로(축을 못 읽었으면 없음)와,
+// 브랜치가 있고 ahead > 0 인 워크트리의 브랜치(정렬 · 겹침 없음). 순수 함수다.
+func TreeAxesOf(ws []ObsWorktree) (mainDirty, ahead []string) {
+	seen := map[string]bool{}
+	for _, w := range ws {
+		if w.IsMain {
+			if a, ok := DecodeObsAxis(w.Uncommitted); ok {
+				mainDirty = append(mainDirty, a.Paths...)
+			}
+		}
+		if w.Branch != nil && w.Ahead != nil && *w.Ahead > 0 && !w.Detached && !seen[*w.Branch] {
+			seen[*w.Branch] = true
+			ahead = append(ahead, *w.Branch)
+		}
+	}
+	sort.Strings(ahead)
+	return mainDirty, ahead
 }
 
 // FoldPrescriptions 는 표시분과 접힌 수를 가른다. 순서는 Prescribe 가 정한 그대로다.

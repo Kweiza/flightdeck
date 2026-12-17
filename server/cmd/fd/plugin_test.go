@@ -72,7 +72,9 @@ func TestHooksJSONIsWiredAsDesigned(t *testing.T) {
 	// extra 는 이벤트의 둘째 그룹이다(질문 도구 훅 - matcher 와 async 가 첫 그룹과 달라 한 그룹에 못 합친다, hook_askq.go).
 	// ★ 동기다: Pre 의 질문 기록이 도구 화면이 뜨기 전에 디스크에 남아야 Post 가 오지 않는 취소에도 카드가 선다.
 	askTool := groupSpec{"AskUserQuestion", false}
-	extra := map[string]groupSpec{"PreToolUse": askTool, "PostToolUse": askTool}
+	// ★ 주 트리 막기(PreToolUse 셋째 그룹)는 동기다 - 출력(deny)이 곧 막기다(hook_main_tree.go).
+	mainTreeGuard := groupSpec{"Edit|Write|NotebookEdit", false}
+	extra := map[string][]groupSpec{"PreToolUse": {askTool, mainTreeGuard}, "PostToolUse": {askTool}}
 	want := map[string]groupSpec{
 		// ★ `fork` 는 2.1.240 실측으로 들어왔다 — 그 전 판(2.1.221·2.1.222)에는 이 값이 없었고,
 		//   빠진 채로는 /fork 로 갈라진 대화에서 이 훅이 안 돌아 **카드가 갈린다**(rekey 를 못 탄다).
@@ -122,9 +124,7 @@ func TestHooksJSONIsWiredAsDesigned(t *testing.T) {
 			t.Fatalf("%s 훅이 없다", ev)
 		}
 		specs := []groupSpec{w0}
-		if x, ok := extra[ev]; ok {
-			specs = append(specs, x)
-		}
+		specs = append(specs, extra[ev]...)
 		if len(groups) != len(specs) {
 			t.Fatalf("%s 그룹이 %d개다 — %d개여야 한다", ev, len(groups), len(specs))
 		}

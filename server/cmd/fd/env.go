@@ -730,6 +730,12 @@ var gitOutTimeout = 3 * time.Second
 func gitOut(dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitOutTimeout)
 	defer cancel()
+	return gitOutCtx(ctx, dir, args...)
+}
+
+// gitOutCtx 는 부르는 쪽 기한(ctx) 안의 gitOut 이다 - 여러 줄을 한 예산에 묶는 훅(주 트리 막기 · Stop 의 트리 사실)이 쓴다. 오류는
+// *exec.ExitError 를 감싼다(종료 코드로 답을 가르는 check-ignore 가 errors.As 로 읽는다).
+func gitOutCtx(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	var errb strings.Builder

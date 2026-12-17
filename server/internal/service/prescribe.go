@@ -329,6 +329,9 @@ func (s *Service) Prescriptions(ctx context.Context, sessionID string) (Prescrib
 	// 랜딩 줄의 차례. 0 이면 차례가 아니고, 그 판정을 하는 자리는 아래 하나다.
 	in.LaneTurnRow = s.laneTurnRow(ctx, sess.Project, sessionID)
 
+	// 그 세션 기기의 관측에서 주 트리 미커밋 · 선점 없이 앞선 브랜치(스펙 4.2.5 - 주 트리 막기 훅이 못 잡는 Bash 편집 몫).
+	s.treeAxes(ctx, sess, &in)
+
 	all := judge.Prescribe(in)
 	shown, folded := judge.FoldPrescriptions(all)
 
@@ -650,4 +653,35 @@ func (s *Service) lastJudgmentAt(ctx context.Context, sessionID string, openedAt
 		}
 	}
 	return out, nil
+}
+
+// treeAxes 는 세션 기기(sess.MachineID)가 올린 지금 자격 관측에서 main-dirty · stray-branch 의 재료를 채운다. 서버는 저장소를 안 읽는다.
+// 관측 · 선점을 못 읽으면 그 축만 끈다(처방 전체를 잃지 않는다). 앞선 브랜치는 산 선점과 맞대야 「선점 없음」이 서므로, 선점을 못 읽으면
+// 비운다(빈 선점으로 읽으면 모든 브랜치가 걸린다).
+func (s *Service) treeAxes(ctx context.Context, sess model.Session, in *judge.PrescribeInput) {
+	// 관측 리더와 같은 읽기(store.ObsShadowView - 그 기기 몫 · 지금 자격의 행만)다. 프로젝트의 모든 기기 관측을 읽지 않는다.
+	var ws []judge.ObsWorktree
+	err := s.st.ReadTx(ctx, func(r store.Reader) error {
+		v, err := store.ObsShadowView(ctx, r, sess.Project, []string{sess.MachineID})
+		ws = v.Repos[sess.MachineID].Worktrees
+		return err
+	})
+	if err != nil {
+		s.log.WarnContext(ctx, "처방: 기기 관측을 못 읽어 주 트리 축을 끈다", "project", clip(sess.Project, 64), "error", err.Error())
+		return
+	}
+	dirty, ahead := judge.TreeAxesOf(ws)
+	in.MainDirty = dirty
+	if len(ahead) == 0 {
+		return
+	}
+	live, err := s.st.ListLiveClaims(ctx, sess.Project)
+	if err != nil {
+		s.log.WarnContext(ctx, "처방: 산 선점을 못 읽어 선점 없는 브랜치 축을 끈다", "project", clip(sess.Project, 64), "error", err.Error())
+		return
+	}
+	in.AheadBranches = ahead
+	for _, c := range live {
+		in.LiveClaimItems = append(in.LiveClaimItems, c.ItemID)
+	}
 }
