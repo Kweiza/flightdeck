@@ -125,6 +125,9 @@ func (s *server) handleLand(w http.ResponseWriter, r *http.Request) {
 // 취득을 판정하면 배타가 우회된다는 원판정은 그대로다.
 func (s *server) handleLandingQueue(w http.ResponseWriter, r *http.Request) {
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
+	if !s.viewable(w, r, project) {
+		return
+	}
 	view, err := s.svc.LandingLane(r.Context(), project)
 	if err != nil {
 		s.fail(w, r, err)

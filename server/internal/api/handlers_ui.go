@@ -14,6 +14,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -415,7 +416,7 @@ func (s *server) handleUIReviseSubprojects(w http.ResponseWriter, r *http.Reques
 // handleUISubprojects 는 갈래 관리 화면 한 장이다(?project=<id>) - service.SubprojectsBoard 그대로(열린 수 · 낡음 · 조정 세션은 서버가 정해
 // 싣는다).
 func (s *server) handleUISubprojects(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 갈래인지 없이는 좌표가 없다.")
+	project, ok := s.viewQuery(w, r, "어느 프로젝트의 갈래인지 없이는 좌표가 없다.")
 	if !ok {
 		return
 	}
@@ -429,7 +430,7 @@ func (s *server) handleUISubprojects(w http.ResponseWriter, r *http.Request) {
 
 // handleUIProgress 는 진행 화면 한 장이다(?project=<id>) - service.Progress 그대로(묶음 · 판정은 서버가 정해 싣는다).
 func (s *server) handleUIProgress(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 진행인지 없이는 좌표가 없다.")
+	project, ok := s.viewQuery(w, r, "어느 프로젝트의 진행인지 없이는 좌표가 없다.")
 	if !ok {
 		return
 	}
@@ -443,7 +444,7 @@ func (s *server) handleUIProgress(w http.ResponseWriter, r *http.Request) {
 
 // handleUIJudgments 는 판단 최근 · 검색이다(?project=<id>&q=<검색어> - 검색어가 없으면 최근 handoff · decision).
 func (s *server) handleUIJudgments(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 판단인지 없이는 좌표가 없다.")
+	project, ok := s.viewQuery(w, r, "어느 프로젝트의 판단인지 없이는 좌표가 없다.")
 	if !ok {
 		return
 	}
@@ -470,7 +471,7 @@ func (s *server) handleUIDecisions(w http.ResponseWriter, r *http.Request) {
 			"값을 퍼센트 인코딩해 다시 보내라. 해석 못 한 거르기를 빼고 읽지 않는다 - 거르기가 빠진 전체 목록이 된다."))
 		return
 	}
-	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 결정인지 없이는 좌표가 없다.")
+	project, ok := s.viewQuery(w, r, "어느 프로젝트의 결정인지 없이는 좌표가 없다.")
 	if !ok {
 		return
 	}
@@ -535,6 +536,7 @@ func (s *server) handleUIProjects(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	list = visibleOnly(r, list, func(p model.Project) string { return p.ID })
 	out := make([]uiProject, 0, len(list))
 	for _, p := range list {
 		out = append(out, uiProject{ID: p.ID, Pinned: !p.PinnedAt.IsZero(), Archived: !p.ArchivedAt.IsZero()})
@@ -624,7 +626,7 @@ func (s *server) boardRawQuery(w http.ResponseWriter, r *http.Request, what stri
 			"값을 퍼센트 인코딩해 다시 보내라. 해석 못 한 거르기를 빼고 읽지 않는다 - 거르기가 빠진 전체 카드가 된다."))
 		return nil, false
 	}
-	if _, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 "+what+"인지 없이는 좌표가 없다."); !ok {
+	if _, ok := s.viewQuery(w, r, "어느 프로젝트의 "+what+"인지 없이는 좌표가 없다."); !ok {
 		return nil, false
 	}
 	return query, true
@@ -740,7 +742,7 @@ func timelinePeriodValue(query url.Values, key string) (string, bool, error) {
 
 // handleUIItem 은 카드 상세다(?project=<id>&id=<항목 id> - 항목 id 에 / 가 들 수 있어 경로가 아니라 질의로 받는다).
 func (s *server) handleUIItem(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 카드인지 없이는 좌표가 없다.")
+	project, ok := s.viewQuery(w, r, "어느 프로젝트의 카드인지 없이는 좌표가 없다.")
 	if !ok {
 		return
 	}

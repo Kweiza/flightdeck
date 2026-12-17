@@ -407,6 +407,9 @@ func (s *server) handleGetObsShadow(w http.ResponseWriter, r *http.Request) {
 		}
 		in.Until = t
 	}
+	if !s.viewable(w, r, in.Project) {
+		return
+	}
 	if s.st == nil {
 		s.writeError(w, r, noLedger)
 		return

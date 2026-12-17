@@ -13,7 +13,8 @@ import (
 )
 
 // TestAttachmentVisibilityHasOneJudge 는 호출 그래프 감사다(스펙 4.6.2 「판정은 CanView 한 함수」):
-//   - auth.CanView 를 부르는 자리는 AttachmentAccess 하나다 - 첨부 표면이 열람을 따로 재면 프로젝트별 열람이 생길 때 그 자리가 빠진다.
+//   - auth.CanView 를 부르는 자리는 AttachmentAccess 와 REST · 보드 읽기의 관문 둘(api 의 viewableAs · visibleOnly - 그쪽 감사
+//     TestReadRoutesPassViewGate 가 GET 마다 잰다)뿐이다 - 첨부 표면이 열람을 따로 재면 프로젝트별 열람이 생길 때 그 자리가 빠진다.
 //   - AttachmentAccess 를 부르는 자리는 세 쓰임의 세 자리(참조 채우기 · HEAD · GET)이고, 그 결과를 버리지 않는다(문장으로 부르거나 `_` 에
 //     담으면 판정이 없는 것과 같다).
 func TestAttachmentVisibilityHasOneJudge(t *testing.T) {
@@ -68,8 +69,8 @@ func TestAttachmentVisibilityHasOneJudge(t *testing.T) {
 	if files < 100 {
 		t.Fatalf("훑은 파일이 %d 개다 - 훑기가 무너졌다", files)
 	}
-	if got := sortedNames(canView); !slices.Equal(got, []string{"judge.AttachmentAccess"}) {
-		t.Errorf("auth.CanView 를 부르는 자리 %v - AttachmentAccess 하나여야 한다", got)
+	if got, want := sortedNames(canView), []string{"api.(*server).viewableAs", "api.visibleOnly", "judge.AttachmentAccess"}; !slices.Equal(got, want) {
+		t.Errorf("auth.CanView 를 부르는 자리 %v, want %v", got, want)
 	}
 	want := []string{"service.(*Attachments).Head", "service.(*Attachments).Open", "store.(*Tx).fillAttachmentRefs"}
 	if got := sortedNames(access); !slices.Equal(got, want) {

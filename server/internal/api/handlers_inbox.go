@@ -70,6 +70,9 @@ func (s *server) handleInbox(w http.ResponseWriter, r *http.Request) {
 			"프로젝트 id 를 그대로 한 번 적어라. 수신함은 값을 다듬지 않는다."))
 		return
 	}
+	if !s.viewable(w, r, projects[0]) {
+		return
+	}
 	in := service.InboxQuery{Project: projects[0]}
 	if query.Has("for_cc") {
 		// ★ 부른 대화(for_cc)는 원값 그대로다 - 두 번 · 빈 값 · 앞뒤 공백은 400(다듬으면 다른 대화의 몫을 읽는다). 기계는 토큰의 기계다.

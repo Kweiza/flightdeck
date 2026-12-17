@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/kweiza/flightdeck/internal/service"
 )
 
 // 옛 대화 몫 물음(GET /api/v1/asks?for_cc=<옛 cc>) - SessionStart(clear) 훅이 「이 창의 /clear 전 대화가 물은 카드」를 세는 읽기다
@@ -35,5 +37,6 @@ func (s *server) handlePastAsks(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	out.Projects = visibleOnly(r, out.Projects, func(p service.PastAskProject) string { return p.Project })
 	s.writeJSON(w, r, http.StatusOK, out)
 }

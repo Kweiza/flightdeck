@@ -71,11 +71,15 @@ func (s *server) handleSearchJudgments(w http.ResponseWriter, r *http.Request) {
 		limit = 20
 	}
 	project := strings.TrimSpace(r.URL.Query().Get("project")) // 비면 전 프로젝트
+	if !s.viewable(w, r, project) {
+		return
+	}
 	js, err := s.st.SearchJudgments(r.Context(), project, q, limit)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	js = visibleOnly(r, js, func(j model.Judgment) string { return j.Project })
 	s.writeJSON(w, r, http.StatusOK, map[string]any{
 		"query": q, "project": project, "count": len(js), "judgments": js,
 	})
@@ -111,7 +115,7 @@ func (s *server) handleCounter(w http.ResponseWriter, r *http.Request) {
 // "낡음" 판정은 여기서 하지 않는다 — input_digest 를 현재 트리와 대조하는 것은
 // git 을 읽는 계층의 몫이고, 표면이 그 판정을 흉내 내면 두 벌이 된다.
 func (s *server) handleGetSnapshot(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.requireQuery(w, r, "project", "스냅숏 키는 프로젝트 안에서만 유일하다.")
+	project, ok := s.viewQuery(w, r, "스냅숏 키는 프로젝트 안에서만 유일하다.")
 	if !ok {
 		return
 	}

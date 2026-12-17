@@ -61,7 +61,7 @@ func toLinks(in []linkInput) []model.JudgmentLink {
 // 집으려면 POST /items/{id}/claim 이다.
 func (s *server) handleNextItem(w http.ResponseWriter, r *http.Request) {
 	clientDeadline := clientDeadlineOf(r)
-	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 큐인지 없이는 후보 집합이 없다.")
+	project, ok := s.viewQuery(w, r, "어느 프로젝트의 큐인지 없이는 후보 집합이 없다.")
 	if !ok {
 		return
 	}
@@ -102,8 +102,7 @@ func (s *server) handleNextItem(w http.ResponseWriter, r *http.Request) {
 // ★ 자르지 않는다. REST 는 정본이고 예산은 표시 계층(mcpsrv.RenderShow)이 건다 —
 // 여기서 자르면 잘렸다는 사실을 아는 계층이 화면 하나로 줄어든다.
 func (s *server) handleShowItem(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.requireQuery(w, r, "project",
-		"항목 id 는 프로젝트마다 독립이라 어느 프로젝트인지 없이는 좌표가 없다.")
+	project, ok := s.viewQuery(w, r, "항목 id 는 프로젝트마다 독립이라 어느 프로젝트인지 없이는 좌표가 없다.")
 	if !ok {
 		return
 	}
@@ -132,8 +131,7 @@ func (s *server) handleShowItem(w http.ResponseWriter, r *http.Request) {
 // 목록이 두 표면에서 갈린다. 모르는 값은 조용히 기본값으로 접지 않고 거절한다 — 오타가
 // "끝난 것이 없다"로 읽히면 안 된다.
 func (s *server) handleListClosedItems(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.requireQuery(w, r, "project",
-		"항목 id 는 프로젝트마다 독립이라 어느 프로젝트의 목록인지 없이는 좌표가 없다.")
+	project, ok := s.viewQuery(w, r, "항목 id 는 프로젝트마다 독립이라 어느 프로젝트의 목록인지 없이는 좌표가 없다.")
 	if !ok {
 		return
 	}

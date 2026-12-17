@@ -66,6 +66,9 @@ func (s *server) serveReceivers(w http.ResponseWriter, r *http.Request) {
 		}
 		args[i] = vals[0]
 	}
+	if !s.viewable(w, r, args[0]) {
+		return
+	}
 	view, err := s.svc.Receivers(r.Context(), args[0], args[1])
 	if err != nil {
 		s.fail(w, r, err)

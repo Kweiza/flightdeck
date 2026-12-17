@@ -4408,12 +4408,20 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   길은 `POST /api/v1/attachments/refs`(저장된 본문으로 채우기만 다시 - `denied_name` 은 같은 판정이라 안 풀린다, 거절 전부를 JSON `{added, refused[]}` 로 낸다 - 볼륨이 멈췄으면
   채우지 않고 503). 고친 본문에서 줄이 빠져도 옛 참조는 남는다(개정 이력이 옛 본문을 보인다). 감사 `store.TestBodyWritersFillAttachmentRefs`:
   카드 · 판단 본문을 쓰는 함수는 모두 부른다(판단 원장 되쓰기만 명시 예외, 이관 import 는 첨부 이전 판이다).
-- **열람 판정은 하나다.** `auth.CanView(주체, 프로젝트)`(지금은 계정 주체면 참 - 서버 하나 = 팀 하나, 위 「서버 보드」의 열람 범위)를
-  부르는 자리는 `judge.AttachmentAccess` 하나이고, 그것을 부르는 자리는 참조 채우기 · HEAD · GET 셋이다(`judge.TestAttachmentVisibilityHasOneJudge`
+- **열람 판정은 하나다.** `auth.CanView(주체, 프로젝트)`(지금은 인증된 주체 - 계정 주체와 계정 없는 단계의 공용 토큰 · 무인증 - 면 참,
+  부트스트랩 · 영값은 거짓 - 서버 하나 = 팀 하나, 위 「서버 보드」의 열람 범위)를 부르는 자리는 `judge.AttachmentAccess` 와 REST · 보드 읽기의
+  관문 둘(api 의 `viewableAs` · `visibleOnly`)뿐이다(아래 「읽기 관문」). `judge.AttachmentAccess` 를 부르는 자리는 참조 채우기 · HEAD · GET 셋이다(`judge.TestAttachmentVisibilityHasOneJudge`
   가 호출 그래프로 잰다 - 결과를 버려도 빨강). HEAD = 바이트 있음 ∧ (내가 올림 ∨ 보이는 참조), GET = 보이는 참조(올린 사람이어도 참조가
   없으면 404). HEAD 의 판정 · 존재 확인 · 짚기는 그 sha 잠금 아래다(잠금 대기 상한을 넘으면 503 `attachment_busy` - sha 를 아는 쪽만
   겪는, PUT 과 같은 노출). 없음 · 남의 것 · 바이트 없음은 한 답 404 다. 계정 없는 주체(전환 단계의 공용 토큰 · 무인증)는 PUT · HEAD 403, GET 401 이다
-  (`auth.AccountPrincipal` - 누구인지 아는가이지 무엇을 보는가가 아니다). 프로젝트별 열람이 생기면 `CanView` 한 함수가 바뀐다.
+  (`auth.AccountPrincipal` - 누구인지 아는가이지 무엇을 보는가가 아니다, 열람 판정 앞에 따로 건다). 프로젝트별 열람이 생기면 `CanView` 한 함수가 바뀐다.
+- **읽기 관문.** 원장 내용을 내는 GET(REST `/api/v1/*` · 보드 `/ui/*.json` · `/events` · 기기 스트림)은 모두 api 의 관문을 지난다: 읽기 전에
+  그 프로젝트를 재는 `viewable`(질의 인자 project 는 `viewQuery`, id 로 찾은 세션 · 알림은 읽은 행의 프로젝트로 `viewableAs`)과, 여러 프로젝트를
+  걸친 줄(프로젝트 목록 · 전 프로젝트 판단 검색 · 옛 대화 몫 물음 수)을 거르는 `visibleOnly`. 프로젝트를 고르지 않은 읽기(빈 project)는 빈 글로
+  잰다. 거절은 「없음」과 같은 404 다(프로젝트면 없는 프로젝트를 물은 답과 같은 글, 세션 · 알림은 그 대상의 없음) - 볼 수 없는 것이 있는지를
+  거절의 꼴로 알리지 않는다. 관문 밖 GET(운영 상태 · 지표, 주체 · 계정 · 기기 자기 몫, 첨부 한도, 첨부 내려받기 - 위 판정, 세션 이전 · 계정 화면)은
+  `api.viewExemptGets` 에 사유와 함께 적는다. `api.TestReadRoutesPassViewGate` 가 라우트 표의 GET 마다 관문에 닿는지(결과를 버리면 빨강)를 호출
+  그래프로 재고, 화면 라우터의 GET 은 원장을 안 읽는다(`web.TestScreenGetsReadNoLedger`).
 - **내려받기**(`GET /att/{sha}`). 화면 경로(`screenPathPrefixes`)라 쿠키와 Bearer 를 둘 다 받는다. 게이트가 무로그인 · 끈 계정 · 모르는
   토큰(다른 서버의 것)을 401 로 내고, 판정이 ETag · Range 보다 먼저다(철회 뒤의 조건부 요청도 304 가 아니라 401). 형식은 저장한 형식을
   닫힌 표(`blob.InlineType`)로 다시 골라 그림(png · jpeg · gif · webp) · 영상(mp4 · webm · quicktime)만 인라인이다. 글은

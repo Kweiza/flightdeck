@@ -286,7 +286,8 @@ func (s *server) streamRead(ctx context.Context, fn func(context.Context, store.
 // 먼저인 까닭: 재판정 뒤 · 등록 앞에 커밋된 철회는 등록 안 된 스트림을 못 고른다. H 를 승격 뒤에 읽는 까닭: 승격 뒤 커밋된 알림은 깨움이,
 // 앞의 것은 초기 재생(≤ H)이 맡아 빠짐 · 겹침이 없다.
 func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
-	if !s.requireNotifications(w, r) || s.refusedStreamBody(w, r) {
+	// 기기 스트림은 계정의 알림 원장(여러 프로젝트)을 민다 - 프로젝트를 고르지 않은 읽기의 입구로 잰다.
+	if !s.requireNotifications(w, r) || s.refusedStreamBody(w, r) || !s.viewable(w, r, "") {
 		return
 	}
 	last, hasLast, ok := ParseLastEventID(r.Header.Values("Last-Event-ID"))

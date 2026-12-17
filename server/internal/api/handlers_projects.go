@@ -19,6 +19,7 @@ func (s *server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	list = visibleOnly(r, list, func(p service.ProjectSummary) string { return p.ID })
 	s.writeJSON(w, r, http.StatusOK, map[string]any{"projects": list})
 }
 
@@ -58,6 +59,9 @@ func (s *server) handleRemoveProject(w http.ResponseWriter, r *http.Request) {
 // 상한 store.SubprojectHistoryMax)과 복원한 이력을 싣는다 - 이력 줄이 바이트 상한(service.SubprojectHistoryMaxBytes)에 닿으면 거기서
 // 끊고 history_more 를 켠다. ack 줄의 최상위 이름(base_top)은 `base_top=1` 일 때만 싣는다(크다). 읽기만 한다(세션 · 이벤트도 안 쓴다).
 func (s *server) handleListSubprojects(w http.ResponseWriter, r *http.Request) {
+	if !s.viewable(w, r, r.PathValue("id")) {
+		return
+	}
 	history, err := queryBool(r, "history", false)
 	if err != nil {
 		s.writeError(w, r, badRequest("bad_history", "history 가 참 · 거짓이 아니다", "예: history=1"))

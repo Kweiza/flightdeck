@@ -368,7 +368,7 @@ func (s *server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 // 읽기 전용이다. 파생물에 손을 대는 표면을 열면 대시보드가 다시 손 기재 저장소가 되고,
 // 그 순간 이 제품이 없애려던 병목 1위가 부활한다(설계 §6).
 func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 화면인지 없이는 좌표가 없다.")
+	project, ok := s.viewQuery(w, r, "어느 프로젝트의 화면인지 없이는 좌표가 없다.")
 	if !ok {
 		return
 	}
@@ -429,7 +429,7 @@ func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 // "무엇을 부르는가"가 여전히 화면 표면이라 /metrics 의 라우트 라벨에서 두 트래픽이
 // 계속 한 덩어리로 남는다 — 표면을 가르면 그 라벨이 그대로 계측 축이 된다.
 func (s *server) handleNotices(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.requireQuery(w, r, "project", "알림은 프로젝트 안에서만 좌표가 있다.")
+	project, ok := s.viewQuery(w, r, "알림은 프로젝트 안에서만 좌표가 있다.")
 	if !ok {
 		return
 	}
@@ -503,6 +503,9 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
+	if !s.viewable(w, r, project) {
+		return
+	}
 	rc := s.deadlineHandle(w, r)
 	if rc == nil {
 		return

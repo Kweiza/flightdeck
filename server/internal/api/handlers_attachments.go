@@ -353,7 +353,7 @@ func AttachmentHeaders(sha, mime string) map[string]string {
 // 로컬 경로 줄이 남은 것의 한 쪽 - 본문 · 본문 해시(조건부 개정의 기대값) · 본문을 쓴 주체(fd attach --backfill 의 대상 고르기). after 는
 // 앞 쪽의 next 다(안정 커서, 비면 처음부터). 읽기다. 마디 둘이라 HEAD /api/v1/attachments/{sha}(마디 하나)와 겹치지 않는다.
 func (s *server) handleLegacyItems(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 항목인지 없이는 좌표가 없다.")
+	project, ok := s.viewQuery(w, r, "어느 프로젝트의 항목인지 없이는 좌표가 없다.")
 	if !ok {
 		return
 	}

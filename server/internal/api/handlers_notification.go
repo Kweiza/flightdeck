@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 알림 원장의 REST 표면(service 의 notify.go). 셋 다 계정 기기 토큰만 받는다(service.CanUseNotifications - 403 notification_forbidden).
@@ -75,6 +76,9 @@ func (s *server) handleListNotifications(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	in := service.NotifyListQuery{Project: q.Get("project"), State: q.Get("state")}
+	if !s.viewable(w, r, in.Project) {
+		return
+	}
 	limit, ok := s.intQuery(w, r, q, "limit")
 	if !ok {
 		return
@@ -129,6 +133,9 @@ func (s *server) handleGetNotification(w http.ResponseWriter, r *http.Request) {
 	n, err := s.svc.GetNotification(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if !s.viewableAs(w, r, n.Project, &store.NotFoundError{Kind: store.NFNotification, ID: strconv.FormatInt(id, 10)}) {
 		return
 	}
 	s.writeJSON(w, r, http.StatusOK, map[string]any{"notification": n})

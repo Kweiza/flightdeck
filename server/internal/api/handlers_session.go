@@ -146,6 +146,9 @@ func (s *server) handleFindSession(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, err) // 없으면 notFound 가 404 로 나간다
 			return
 		}
+		if !s.viewableAs(w, r, sess.Project, &store.NotFoundError{Kind: store.NFSession, ID: id}) {
+			return
+		}
 		infoFrom(r.Context()).setSession(sess.ID)
 		// ★ claims 에 omitempty 를 **안 붙인다.** 붙이면 "선점 0건"과 "이 서버는 선점을
 		// 안 센다"가 같은 응답이 되고, 그 둘을 구분 못 하는 클라이언트는 낡은 서버를 만난 날
@@ -162,6 +165,9 @@ func (s *server) handleFindSession(w http.ResponseWriter, r *http.Request) {
 		strings.TrimSpace(q.Get("cc")))
 	if err != nil {
 		s.fail(w, r, err) // 없으면 notFound 가 404 로 나간다
+		return
+	}
+	if !s.viewableAs(w, r, sess.Project, &store.NotFoundError{Kind: store.NFSession, Note: "3중키에 해당하는"}) {
 		return
 	}
 	infoFrom(r.Context()).setSession(sess.ID)

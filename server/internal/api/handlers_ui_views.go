@@ -14,7 +14,7 @@ import (
 
 // handleUIViews 는 보기 목록이다(?project=<id> - 공용 + 내 개인, 탭 순서).
 func (s *server) handleUIViews(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 보기인지 없이는 좌표가 없다.")
+	project, ok := s.viewQuery(w, r, "어느 프로젝트의 보기인지 없이는 좌표가 없다.")
 	if !ok {
 		return
 	}
