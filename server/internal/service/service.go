@@ -192,6 +192,9 @@ type Service struct {
 	window time.Duration
 	getenv func(string) (string, bool)
 
+	// seen 은 아직 원장에 안 쓴 자격증명 마지막 본 시각 모음이다(credential_hygiene.go).
+	seen *seenLog
+
 	// outsideSummarizer 는 창 밖 세션을 세는 질의다. nil 이면 s.st.SummarizeOutside 를 그대로 쓴다.
 	//
 	// ★ 카드용 질의(sessionCards 가 부르는 s.st.ListLive)와 **표가 같다**.
@@ -380,6 +383,7 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Service {
 		now:    func() time.Time { return time.Now().UTC() },
 		window: DefaultLiveWindow,
 		getenv: lookupEnv,
+		seen:   newSeenLog(),
 		git: func(repo string) GitReader {
 			return gitreader.New(repo, gitreader.WithLogger(log))
 		},

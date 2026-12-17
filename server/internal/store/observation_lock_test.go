@@ -585,6 +585,16 @@ func all(t *Tx, lk credLock, a string) error {
 	}
 	return nil
 }`, 0},
+		{"조건에서만 자격 칸을 맞댄다", `
+func (s *Store) seen(t *Tx, id, tok string) error {
+	_, err := t.tx.ExecContext(t.ctx, "UPDATE machine SET last_seen = ? WHERE id = ? AND token_hash = ?", "x", id, tok)
+	return err
+}`, 0},
+		{"조건 앞 SET 에서 자격 칸을 바꾼다", `
+func (s *Store) direct(t *Tx, id string) error {
+	_, err := t.tx.ExecContext(t.ctx, "UPDATE machine SET last_seen = ?, revoked_at = ? WHERE id = ?", "x", "y", id)
+	return err
+}`, 1},
 		{"한 분기에서만 잡는다", `
 func (s *Store) direct(t *Tx, id string, c bool) error {
 	if c {
@@ -712,6 +722,13 @@ func orphan(t *Tx, lk credLock, m string) error {
 // 바꾸기 전에 그 계정 행을 잡는지도 같은 규칙으로 잰다.
 var credWrite = regexp.MustCompile(`(?s)UPDATE\s+(?:(machine)\s+SET\b.*\b(?:token_hash|revoked_at)\s*=|(account)\s+SET\b.*\b(?:disabled_at|password_hash)\s*=)`)
 
+// credWhere 는 갱신 문장의 WHERE 부터 끝까지다. 조건에 자격 칸을 맞대는 문장(마지막 본 시각 TouchSeen 의 `token_hash = ?`)은 그 칸을
+// 바꾸지 않는다 - credWrite 는 SET 절만 잰다(credSetClause).
+var credWhere = regexp.MustCompile(`(?is)\bWHERE\b.*$`)
+
+// credSetClause 는 문장에서 WHERE 앞까지다.
+func credSetClause(q string) string { return credWhere.ReplaceAllString(q, "") }
+
 // credLockAlt 는 잠금 하나의 꼴이다: 표 상수 이름(credMachine · credAccount)과 id 식의 글.
 type credLockAlt struct{ kind, id string }
 
@@ -827,7 +844,7 @@ func credLockViolations(fset *token.FileSet, files []*ast.File) (int, []string) 
 						continue
 					}
 					v, err := strconv.Unquote(lit.Value)
-					m := credWrite.FindStringSubmatch(v)
+					m := credWrite.FindStringSubmatch(credSetClause(v))
 					if err != nil || m == nil {
 						continue
 					}

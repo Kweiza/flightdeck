@@ -515,3 +515,83 @@ func (s *Store) SetAccountDisabled(ctx context.Context, accountID string, disabl
 	r.StreamsCut = t.streamsCut
 	return r, err
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 마지막 본 시각 · 끝난 화면 세션 치우기
+// ─────────────────────────────────────────────────────────────────────────────
+
+// SeenKind 는 마지막 본 시각을 고칠 자격증명 갈래다.
+type SeenKind string
+
+const (
+	SeenMachine    SeenKind = "machine"     // 기기 토큰 - machine.last_seen
+	SeenWebSession SeenKind = "web_session" // 화면 세션 쿠키 - web_session.last_seen_at
+)
+
+// SeenMark 는 자격증명 하나를 마지막으로 본 시각이다. ID 는 기기 id 또는 세션 지문이고, Token 은 기기 토큰의 지문이다(화면 세션은 비운다).
+// 원값은 실리지 않는다.
+type SeenMark struct {
+	Kind      SeenKind
+	ID, Token string
+	At        time.Time
+}
+
+// TouchSeen 은 자격증명들의 마지막 본 시각을 한 쓰기 트랜잭션에 고친다. 고친 행 수를 돌려준다.
+//
+// ★ 값은 큰 쪽으로만 간다(`칸 < 그 시각`) - 늦게 도착한 모음이 더 새 시각을 되돌리지 않는다. 행을 만들지 않는다: 그새 로그아웃 · 지워진
+// 세션 · 토큰이 갈린 기기는 영향 행 0 이다(그 기기의 지금 토큰이 본 토큰일 때만 고친다 - 남의 행을 서버 관측만으로 바꾸지 않는다).
+// ★ 이 쓰기는 판정의 재료가 아니라 「언제 마지막으로 왔나」의 표시다. 그래서 요청마다가 아니라 모아서(service 의 자격증명 위생) 쓴다 -
+// 전역 쓰기 잠금을 요청마다 잡지 않는다.
+func (s *Store) TouchSeen(ctx context.Context, marks []SeenMark) (int64, error) {
+	if len(marks) == 0 {
+		return 0, nil
+	}
+	var touched int64
+	err := s.Tx(ctx, func(t *Tx) error {
+		touched = 0
+		for _, m := range marks {
+			at := fmtTime(atStamp(m.At))
+			var res sql.Result
+			var err error
+			switch m.Kind {
+			case SeenMachine:
+				res, err = t.tx.ExecContext(t.ctx, `UPDATE machine SET last_seen = ? WHERE id = ? AND token_hash = ? AND last_seen < ?`,
+					at, m.ID, m.Token, at)
+			case SeenWebSession:
+				res, err = t.tx.ExecContext(t.ctx, `UPDATE web_session SET last_seen_at = ? WHERE id_hash = ? AND last_seen_at < ?`,
+					at, m.ID, at)
+			default:
+				return fmt.Errorf("모르는 자격증명 갈래 %q - 마지막 본 시각을 못 고친다", clip(string(m.Kind), 32))
+			}
+			if err != nil {
+				return fmt.Errorf("마지막 본 시각 고치기 실패(%s): %w", m.Kind, err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("마지막 본 시각 고친 행 수 못 읽음(%s): %w", m.Kind, err)
+			}
+			touched += n
+		}
+		return nil
+	})
+	return touched, err
+}
+
+// SweepExpiredWebSessions 는 끝난 web_session 행(만료된 화면 세션 · 안 쓰고 만료된 로그인 코드)을 지운다. 지운 행 수를 돌려준다.
+//
+// ★ 끝난 행은 이미 아무것도 통과시키지 않는다(judgeSession · liveLoginCode · ActorNow 가 만료를 잰다) - 지워도 판정이 안 바뀌고, 그 세션의
+// 열린 스트림은 만료 시각에 스스로 닫혔다(Principal.ExpiresAt). 지우는 술어는 그 판정들과 같은 경계다(`expires_at <= 지금` 이 끝남).
+func (s *Store) SweepExpiredWebSessions(ctx context.Context, clock Clock) (int64, error) {
+	var n int64
+	err := s.Tx(ctx, func(t *Tx) error {
+		res, err := t.tx.ExecContext(t.ctx, `DELETE FROM web_session WHERE expires_at <= ?`, fmtTime(atStamp(clock())))
+		if err != nil {
+			return fmt.Errorf("끝난 화면 세션 치우기 실패: %w", err)
+		}
+		if n, err = res.RowsAffected(); err != nil {
+			return fmt.Errorf("치운 화면 세션 수 못 읽음: %w", err)
+		}
+		return nil
+	})
+	return n, err
+}

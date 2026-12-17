@@ -27,8 +27,10 @@ const (
 	// 끊어(api 「안 들리는 기기」) 「지금 붙어 있음」 재료가 바뀌었다 - 앞단 프록시 뒤에서 잠든 기기는 4 에서 연결이 닫힐 때까지 slow_cadence ·
 	// stale 이던 것이 5 에서는 quiet 일 수 있고, REST 만 막힌 살아 있는 기기도 끊긴 뒤 다시 붙기 전에는 quiet 다. 허브의 붙은 시각은 승격을
 	// 확정한 순간의 찍기 시계 최대(큰 값으로만 오른다)이고 받은 시각과 같으면 모름이다(HubStreams.Seen). 판정식(ObsDeviceState)은 그대로다.
-	// pick 작업 결과에 cancelled(종료 때 접수했지만 안 돈 작업)가 있다. 판이 다른 줄은 합산 · 덮음에서 빠진다.
-	ShadowVersion = 5
+	// pick 작업 결과에 cancelled(종료 때 접수했지만 안 돈 작업)가 있다. 6: 기기 몫 「마지막 관측 뒤 말했나」의 재료(machine.last_seen)가
+	// 세션 열기 때만이 아니라 게이트를 지난 기기 토큰 요청마다(최대 service.SeenFlushEvery 늦게, 값은 인증 시각) 오른다 - 5 에서 스트림이 끊긴
+	// 뒤 REST 만 치던 기기가 quiet 이던 것이 6 에서는 stale · slow_cadence 다. 판이 다른 줄은 합산 · 덮음에서 빠진다.
+	ShadowVersion = 6
 
 	ShadowSlot          = 120 * time.Second // 추출 칸: 열쇠마다 이 칸의 첫 커밋 관측이 예정이다
 	ShadowJobDeadline   = 20 * time.Second  // 관측 쌍 · pick 작업 하나의 기한

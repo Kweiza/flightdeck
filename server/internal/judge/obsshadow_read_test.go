@@ -152,10 +152,11 @@ func TestShadowSummaryDedupAndVersions(t *testing.T) {
 // 재료로 셌다 - 같은 칸을 지금 판과 더하면 S5 의 미확인이 부푼다.
 //   - 3판은 관측 뒤 떨어진 스트림도 허브가 봤음으로 세어 quiet 가 늘 0 이었다(정지 구간이 slow_cadence · stale 로 갔다).
 //   - 4판은 허브가 안 들리는 기기의 스트림을 안 끊어, 앞단 프록시 뒤에서 잠든 기기가 끊길 때까지 「지금 붙어 있음」 - slow_cadence · stale 였다.
+//   - 5판은 machine.last_seen 이 세션 열기 때만 올라, 스트림이 끊긴 뒤 REST 만 치던 기기가 quiet 였다.
 //
 // 판 번호는 옛 판의 번호 그대로다(ShadowVersion 에서 빼서 지으면 판을 안 올린 변이가 산다).
 func TestShadowSummaryKeepsRetiredVersionsOut(t *testing.T) {
-	for _, v := range []int{3, 4} {
+	for _, v := range []int{3, 4, 5} {
 		f := goodFixture(ShadowLabProject)
 		old := NewShadowTally()
 		o := old.PickOf("other", "idle")

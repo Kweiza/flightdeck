@@ -201,6 +201,8 @@ func (s *server) withAuth(next http.Handler) http.Handler {
 		s.met.incPrincipal(d.Principal.Kind)
 		// 기기의 맥박 - 그 기기 토큰으로 입구를 지난 요청이 기기 스트림을 살린다(Hub.noteHeard 가 계정 기기 토큰만 센다). 부르는 자리는 여기 하나다.
 		s.hub.noteHeard(d.Principal)
+		// 자격증명의 마지막 본 시각 - 모음에만 남기고 원장에는 자격증명 위생이 간격마다 모아서 쓴다(service.NoteSeen). 부르는 자리는 여기 하나다.
+		s.svc.NoteSeen(d.Principal)
 		next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), d.Principal)))
 	})
 }
