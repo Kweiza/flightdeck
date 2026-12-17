@@ -1085,11 +1085,18 @@ test("서랍 결정: 보기 번호 · 추천 · 짝 없는 보기 · 고르기 �
   const b = detail();
   assert.equal(one(b.$("detail-head"), ".dslot .slot").textContent, "고를 것");
   assert.equal(b.$("detail-title").textContent, "고를 카드");
+  assert.equal(b.$("detail-head").querySelector(".sub"), null, "열 이름 줄은 없다 - 상태 칸이 말한다");
   const os = opts(b);
   assert.deepEqual(os.map((o) => o.firstChild.textContent), ["1", "2", ""]);
   assert.ok(os[0].classList.contains("rec"));
   assert.deepEqual(texts(os[0], ".oname .chip"), ["추천"]);
   assert.equal(one(os[0], ".why").textContent, "가가 낫다");
+  // 서버가 지은 추천 절의 첫 줄 「→ 추천 이름」은 추천 보기 카드 안에서 다시 안 쓴다(이름 · 추천 칩이 말한다)
+  b.S.detail.card.decision.recommendation = "→ 가 안\n가가 낫다";
+  b.D("renderDetail")(b.S.detail);
+  assert.equal(one(opts(b)[0], ".why").textContent, "가가 낫다");
+  b.S.detail.card.decision.recommendation = "가가 낫다";
+  b.D("renderDetail")(b.S.detail);
   assert.equal(one(os[2], ".hint").textContent, "고를 수 없음 - 선택: 줄에 이 이름이 없다");
   assert.equal(os[2].querySelector("[data-write]"), null);
   assert.equal(one(os[1], '[data-write="choose"]').getAttribute("data-choice"), "나");

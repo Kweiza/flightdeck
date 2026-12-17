@@ -1838,6 +1838,9 @@ test("보낸 쪽 칩: 서버가 접은 상태 하나를 글 칩으로, 머리는
   assert.equal(P.sentHead(sent), "보낸 알림: 안 읽힘 1장 · 전달 대기 2장");
   assert.equal(P.sentHead({ ...sent, clipped: true }), "보낸 알림: 안 읽힘 1장 · 전달 대기 2장 (최근 것만 셈)");
   assert.equal(P.sentHead({ unread: 0, waiting: 0, cards: { b: "unknown" } }), "");
+  // 0 인 갈래는 안 적는다
+  assert.equal(P.sentHead({ unread: 0, waiting: 1, cards: {} }), "보낸 알림: 전달 대기 1장");
+  assert.equal(P.sentHead({ unread: 3, waiting: 0, cards: {} }), "보낸 알림: 안 읽힘 3장");
   assert.equal(P.sentHead(null), "");
 });
 
@@ -2326,7 +2329,8 @@ test("칸 값: 없음(사실)과 미확인(못 읽음)을 가른다 - 담당자 
   const old = tc("a");
   delete old.last_judgment;
   assert.equal(r(old, "last_judgment"), 2);
-  assert.equal(v(tc("a", { last_judgment: { id: "j", kind: "handoff", line: "넘김", at: "2026-01-01T10:00:00Z" } }), "last_judgment").t, "[handoff] 넘김");
+  assert.equal(v(tc("a", { last_judgment: { id: "j", kind: "handoff", line: "넘김", at: "2026-01-01T10:00:00Z" } }), "last_judgment").t, "넘김 · 넘김"); // 원장 철자 [handoff] 가 아니라 화면 이름
+  assert.equal(v(tc("a", { last_judgment: { id: "j", kind: "decision", line: "가격 셋", at: "2026-01-01T10:00:00Z" } }), "last_judgment").t, "결정 · 가격 셋");
   // 작업자 칸: 작업 중 세션이 없으면 없음, 세션은 있는데 기기 칸이 비었으면 미확인
   assert.equal(r(tc("a"), "machine"), 1);
   assert.equal(r(tc("a", { people: { ...tc("a").people, worker: { machine: "", branch: "b", signal_at: NOW } } }), "machine"), 2);
@@ -4029,6 +4033,14 @@ test("후보가 낡았으면(candidate_stale) 표지가 같아도 다시 읽고,
   assert.deepEqual(J(P.chooseSay({ outcome: "corrected", view: { chosen: "B" } }, "B", "ok")), { text: "「B」 로 정정했다 - 새 차례로 다시 확정됐다.", bad: false });
 });
 
+test("recWhy: 추천 보기 카드 안의 추천 까닭은 서버가 지은 첫 줄 「→ 이름」을 뺀다(이름 · 추천 칩이 이미 말한다), 다른 꼴은 그대로", () => {
+  assert.equal(P.recWhy("→ 2,500원\n되돌리기 쉬운 쪽이다.", "2,500원"), "되돌리기 쉬운 쪽이다.");
+  assert.equal(P.recWhy("→ 2,500원", "2,500원"), "");
+  assert.equal(P.recWhy("→ 3,900원\n까닭", "2,500원"), "→ 3,900원\n까닭"); // 다른 이름이면 건드리지 않는다
+  assert.equal(P.recWhy("그냥 까닭", "2,500원"), "그냥 까닭");
+  assert.equal(P.recWhy(null, "a"), "");
+});
+
 (async () => {
   for (const [name, f] of tests) {
     try {
@@ -4040,3 +4052,4 @@ test("후보가 낡았으면(candidate_stale) 표지가 같아도 다시 읽고,
   }
   console.log("OK " + tests.length);
 })();
+

@@ -681,7 +681,6 @@ func TestBoardDetailOrder(t *testing.T) {
 		{"actEl", `wbtn("했어", function () { act(v, "done", {}, "했어를 남겼다 - 조정자 차례로 돌아갔다."); }`, "했어 단추가 done 을 보내지 않는다"},
 		{"actEl", `btn("link", "댓글 쓰기", function () { if (S.commentBox) { S.commentBox.ta.scrollIntoView({ block: "center" }); S.commentBox.ta.focus(); } })`, "댓글 쓰기가 댓글 칸으로 초점을 옮기지 않는다"},
 		{"cardJudgmentsEl", `el("span", "", j.author ? P.personLabel(j.author) : unknown())`, "판단 쓴 사람을 모를 때 「미확인」이 아니라 아무것도 안 그린다"},
-		{"drawDetail", `el("span", "", COLS[c.column] || c.column), c.state === "dropped" ? el("span", "", STATES[c.state]) : null]));`, "끝난 카드 머리의 상태 글이 버림일 때만이 아니다(「끝남 끝남」)"},
 		{"drawDetail", `if (v.body_rest) add(body, section("본문", md(v.body_rest)));`, "본문 절이 규약 줄 · 결정 묶음을 뺀 나머지(서버 body_rest)가 아니라 원문을 또 그린다"},
 		{"drawDetail", `P.quickLinks(c, location.href).filter(function (q) { return q.kind !== "commit"; })`, "상세 머리 바로 가기에 커밋이 남아 「자세히」 커밋과 두 번 나온다"},
 		{"moreEls", `var t = P.shortSha(x.sha), a = h ? extA(h, t) : el("span", "", t);`, "「자세히」 커밋이 7자 짧은 sha 가 아니다"},
@@ -766,7 +765,7 @@ func TestBoardDecisionDrawer(t *testing.T) {
 		{"confirmEl", `act(v, "choose", { choice: choice }`, "확정이 고르기를 보내지 않는다"},
 		{"optEl", `n ? null : el("div", "hint", "고를 수 없음`, "짝 없는 보기가 왜 단추가 없는지 말하지 않는다"},
 		{"optEl", `if (n) add(opt, slot("choose", { "data-choice": o.choice }));`, "짝 없는 보기에 고르기가 붙거나 짝 있는 보기에 안 붙는다"},
-		{"decisionEl", `o.recommended && d.recommendation ? el("div", "why", md(d.recommendation)) : null`, "추천 까닭이 추천 보기 안에 없다"},
+		{"decisionEl", `o.recommended && P.recWhy(d.recommendation, o.name) ? el("div", "why", md(P.recWhy(d.recommendation, o.name))) : null`, "추천 까닭이 추천 보기 안에 없다(첫 줄 「→ 이름」은 뺀다)"},
 		{"decisionEl", `section("판정자" + (split ? " · " + split : ""), dl)`, "판정자 절 머리가 갈림을 말하지 않는다"},
 	}
 	for _, x := range sites {

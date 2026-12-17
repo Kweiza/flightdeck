@@ -335,6 +335,7 @@ textarea { font: inherit; color: inherit; background: var(--slot); border: 1px s
 .confirm { border: 1px solid var(--amber); border-radius: 6px; padding: var(--sp-2) var(--sp-3); margin-top: var(--sp-2); display: flex; flex-wrap: wrap;
            gap: var(--sp-2); align-items: center; }
 .hint { font-size: var(--fs-sub); color: var(--ink-2); }
+details.hint > summary { cursor: pointer; width: fit-content; text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 4px; }
 .panel { margin: var(--sp-2) var(--edge-x); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line-2); border-radius: var(--r-card); background: var(--panel);
          display: flex; flex-direction: column; gap: var(--sp-2); max-width: 760px; }
 .panel[hidden] { display: none; }
@@ -1470,6 +1471,13 @@ var FDPure = (function () {
   // pickedText 는 고르기 칸 p(pickedOf · 보드 고르기의 { choice })를 알림에 쓸 한 글로 잇는다(원장이 잇는 꼴과 같다).
   function pickedText(p) { return !p ? "" : p.choices ? p.choices.join(CHOICE_SEP) : String(p.choice == null ? "" : p.choice); }
 
+  // recWhy 는 추천 보기 카드 안에 그릴 추천 까닭이다. 서버가 지은 추천 절은 첫 줄이 「→ <추천 이름>」(board.composeDecision)인데, 그 이름은 이미
+  // 보기 카드의 이름과 「추천」 칩이 말하므로 그 줄만 뺀다. 첫 줄이 다른 이름이거나 화살표 꼴이 아니면 글 그대로다.
+  function recWhy(rec, name) {
+    var t = String(rec == null ? "" : rec), nl = t.indexOf("\n"), first = nl < 0 ? t : t.slice(0, nl);
+    return first.trim() === "→ " + name ? (nl < 0 ? "" : t.slice(nl + 1)).trim() : t;
+  }
+
   // choicesOf 는 고르기 단추를 달 보기 값이다. 결정 묶음이면 선택: 줄과 짝지은 보기(o.choice)만 - 짝 없는 보기의 이름은 서버가
   // bad_choice 로 거절한다(글로만 그린다). 결정 묶음이 없으면 선택: 줄의 보기 그대로다(Python 보드와 같다).
   function choicesOf(c) {
@@ -2065,7 +2073,10 @@ var FDPure = (function () {
   }
   function sentHead(sent) {
     if (!sent || (!sent.unread && !sent.waiting)) return "";
-    return "보낸 알림: 안 읽힘 " + (sent.unread || 0) + "장 · 전달 대기 " + (sent.waiting || 0) + "장" + (sent.clipped ? " (최근 것만 셈)" : "");
+    var parts = []; // 0 인 갈래는 안 적는다(「안 읽힘 0장」은 볼 것이 없다)
+    if (sent.unread) parts.push(nOf("안 읽힘 N장", sent.unread));
+    if (sent.waiting) parts.push(nOf("전달 대기 N장", sent.waiting));
+    return "보낸 알림: " + parts.join(" · ") + (sent.clipped ? " (최근 것만 셈)" : "");
   }
   // holderEndText 는 선점 줄(사람 회수 화면)의 쥔 대화 끝 관측 보조 줄 {t, bad} 다 - 서버 judge.EndLine 과 같은 갈래다(최신 방문만 · 표시 전용, 끝이
   // 보여도 선점은 그대로고 회수 판정은 사람이 한다). 칸이 없으면(이 화면이 회수할 수 없는 카드 · 못 읽음 · 옛 서버) null 이다. 모르는 갈래도 null
@@ -2761,7 +2772,7 @@ var FDPure = (function () {
   function judgmentVal(c, x) {
     var j = c.last_judgment;
     if (!j) return x.failed.last_judgment || c.last_judgment === undefined ? UNK : NONE;
-    return timeVal(j.at, "[" + j.kind + "] " + j.line);
+    return timeVal(j.at, kindText(j.kind) + " · " + j.line); // 판단 종류는 원장 철자(decision · handoff) 대신 화면 이름(kindText)
   }
   // labelVals 는 꼬리표 묶기 값이다(카드가 꼬리표마다 한 번 - 원장에 같은 꼬리표가 둘이어도 한 번).
   function labelVals(c) {
@@ -3898,7 +3909,7 @@ var FDPure = (function () {
            DASH_EVENT_GAP: DASH_EVENT_GAP,
            observeText: observeText, signalText: signalText, closeDeclText: closeDeclText, holderEndText: holderEndText,
            PREVIEW_WHY: PREVIEW_WHY, mountOfPath: mountOfPath, cookieScopeOf: cookieScopeOf, cookiePathMatch: cookiePathMatch, previewPlan: previewPlan, previewNotes: previewNotes, previewHint: previewHint,
-           previewMissingText: previewMissingText, quickLinks: quickLinks, dayAt: dayAt,
+           previewMissingText: previewMissingText, quickLinks: quickLinks, dayAt: dayAt, recWhy: recWhy,
            decisionFilter: decisionFilter, decisionParams: decisionParams, decisionFolded: decisionFolded, decisionUnfolded: decisionUnfolded, decisionCheck: decisionCheck,
            judgmentSlot: judgmentSlot, judgmentView: judgmentView, linkedCards: linkedCards, stopRows: stopRows,
            opsShown: opsShown, healthParts: healthParts, outsideSessionsLine: outsideSessionsLine, decisionURL: decisionURL,
@@ -5610,8 +5621,7 @@ var FDPure = (function () {
     title.id = "detail-title"; // 서랍(role=dialog)의 이름 · 열 때 초점이 가는 자리
     title.tabIndex = -1;
     add(head, el("div", "dslot", slotEl(P.slotOf(c)))); // 상태 칸 - 왜 내가 이 카드를 여는가(고를 것 · 할 일 · 읽을 것 …)
-    add(head, title);
-    add(head, el("div", "sub", [el("span", "", COLS[c.column] || c.column), c.state === "dropped" ? el("span", "", STATES[c.state]) : null])); // 끝남 열의 끝남은 열 이름이 이미 말한다
+    add(head, title); // 열 이름 줄은 두지 않는다 - 상태 칸(P.slotOf)이 열 · 버림을 이미 말한다
 
     var picks = P.choicesOf(c), chosen = view.chosen || (c.decision && c.decision.chosen), bar = pickBar(v, picks);
     if (c.decision) add(top, section("결정", decisionEl(c.decision, chosen, picks, bar)));
@@ -5797,7 +5807,7 @@ var FDPure = (function () {
   // ★ 틀은 사람이 [여기서 열기]를 누른 뒤에만 짓는다(첫 미리보기도, 다시 지은 자리도). 주소는 카드를 쓸 수 있는 누구나 고른다 - 저절로 실으면
   //   카드를 여는 것만으로 열람자 브라우저가 그 주소로 쿠키 실린 요청을 보내고(그 서버의 쿠키 - 보드 로그인 쿠키는 previewPlan 이 거른다), 주소 줄 없는 틀에
   //   보드처럼 보이는 화면이 뜬다. frameEl 을 부르는 자리는 아래 click 처리기 하나다(시험이 잰다). 줄 머리와 연 틀 위에 「바깥 내용 · 호스트」.
-  // 틀이 막혔는지는 브라우저 안에서 알 수 없으므로(막힌 교차 출처 틀도 load 를 낸다) 새 탭 링크와 안내 한 줄(P.previewHint)을 늘 둔다.
+  // 틀이 막혔는지는 브라우저 안에서 알 수 없으므로(막힌 교차 출처 틀도 load 를 낸다) 새 탭 링크와 접힌 안내(「열리지 않을 때」 - P.previewHint)를 늘 둔다.
   function drawPreview(v) {
     var c = v.card, sig = JSON.stringify([v.project, c.id, c.previews || [], c.preview_missing || []]);
     if (sig === S.previewSig) return;
@@ -5818,7 +5828,7 @@ var FDPure = (function () {
         plan.frame ? null : el("div", "hint", P.PREVIEW_WHY[plan.why])]);
       add(box, row);
     });
-    if (frames) add(box, el("div", "hint", P.previewHint(!!self.crossOriginIsolated)));
+    if (frames) add(box, el("details", "hint", [el("summary", "", "열리지 않을 때"), el("div", "", P.previewHint(!!self.crossOriginIsolated))])); // 안내 문단은 접어 둔다 - 열린 미리보기 밑을 늘 덮지 않게
     (c.preview_missing || []).forEach(function (raw) {
       add(box, el("div", "empty", ["「", el("span", "mono", raw), "」 - " + P.previewMissingText(raw)]));
     });
@@ -5844,7 +5854,7 @@ var FDPure = (function () {
     add(box, optsHead(bar));
     d.options.forEach(function (o) {
       var n = picks.indexOf(o.choice) + 1; // 선택: 짝 없는 보기(o.choice 빈 것)는 0 - 번호 · 고르기 없이 글만(P.choicesOf)
-      add(box, optEl(o, n, chosen, bar, o.recommended && d.recommendation ? el("div", "why", md(d.recommendation)) : null));
+      add(box, optEl(o, n, chosen, bar, o.recommended && P.recWhy(d.recommendation, o.name) ? el("div", "why", md(P.recWhy(d.recommendation, o.name))) : null));
     });
     if (d.recommendation && !d.options.some(function (o) { return o.recommended; })) add(box, section("추천", el("div", "why", md(d.recommendation))));
     if (d.judges && d.judges.length) {
