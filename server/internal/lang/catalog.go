@@ -478,6 +478,12 @@ var catalog = [][2]string{
 	{"  전송 거절 수  못 읽었다 - {$}", "  transport refusals  could not read - {1}"},
 	{"  전송 거절 수  서버가 안 낸다(옛 판)", "  transport refusals  not reported by the server (older build)"},
 	{"  전송 거절 수  {}  (서버가 뜬 뒤 - peer_outside 가 0 이 아니면 범위 밖에서 이 포트에 닿았다)", "  transport refusals  {1}  (since the server started - a nonzero peer_outside means something outside the range reached this port)"},
+	// fd doctor 의 서버 git 읽기 줄(RenderHealth 의 gitReaderLine). 값은 ASCII 깃발 글자다.
+	{"    git 읽기: mount - 서버가 저장소 마운트를 읽는다(소유자 밖 기기는 그 기기의 관측만)", "    git read: mount - the server reads the repository mount (devices outside the owner's account: only their own observations)"},
+	{"    git 읽기: observed - 기기 관측이 있으면 관측, 없으면 저장소 마운트", "    git read: observed - a device's observation when there is one, otherwise the repository mount"},
+	{"    git 읽기: observed-only - 서버는 저장소 마운트를 안 읽는다(git 0). 관측이 없거나 낡은 기기 몫은 미확인이다", "    git read: observed-only - the server does not read the repository mount (no git). A device's share without a fresh observation is unconfirmed"},
+	{"    git 읽기: 미확인(이 칸을 안 내는 옛 서버)", "    git read: unknown (an older server that does not report it)"},
+	{"    git 읽기: {a}(모르는 값)", "    git read: {1} (unknown value)"},
 	{"전송 모드", "Transport mode"},
 	{"전송 거절", "Transport refusals"},
 

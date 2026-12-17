@@ -513,7 +513,8 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 	//   위 카드 파생이 이미 읽은 보관본을 다시 꺼낸다 — 캐시 sha 와 같으면 git 을 더 안 친다
 	//   (rosterHealth 의 머리말). 기본 브랜치를 못 읽었거나 파일 읽기가 자리를 못 잡고 끝나면
 	//   (ctx 종료) **아무 말도 안 한다** — 모르는 것을 «낡았다»로 내지 않는다.
-	if strings.TrimSpace(proj.Path) != "" {
+	// 명부 파일은 커밋된 파일 읽기(FileAt)라 관측이 아직 안 나른다 - 서버 마운트로 읽을 때만 잰다(observed-only 면 말하지 않는다).
+	if s.mountOn(proj.Path) {
 		rs := s.dc.refState(ctx, s.git(proj.Path), proj.Path, rosterRef(proj), readScreen, s.now,
 			func(ctx context.Context, r model.RefState) { s.rememberRef(ctx, proj.ID, r) })
 		if rs.err == nil {
@@ -688,9 +689,24 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 	var roots []string
 	var wl worktreeList // ok=false 가 0값이다 — git 을 안 불렀으면 부재를 말할 근거도 없다
 	var mainSHA string  // 기본 브랜치 tip. 커밋 쌍 기억의 키 한쪽이다(못 읽으면 비고, 기억도 안 한다)
-	if strings.TrimSpace(proj.Path) == "" {
-		d.note("project-path", "프로젝트 경로가 비어 있다 — git 파생을 아예 시도하지 않았다")
-	} else {
+	switch {
+	case !s.mountOn(proj.Path):
+		// 서버 마운트로 안 읽는다(경로 없음 · observed-only). 갈림 탐지의 워크트리 루트는 프로젝트 관측(모든 기기 관측의 합)에서 온다 -
+		// 카드의 git 몫은 기기마다 그 기기의 관측이 진다(위 routes).
+		if obs := s.projectObs(ctx, proj); obs != nil {
+			if list, err := obs.Worktrees(ctx); err == nil {
+				roots = make([]string, 0, len(list))
+				for _, w := range list {
+					roots = append(roots, filepath.Clean(w.Path))
+				}
+				sort.Strings(roots)
+			}
+		} else if strings.TrimSpace(proj.Path) == "" {
+			d.note("project-path", "프로젝트 경로가 비어 있다 — git 파생을 아예 시도하지 않았다")
+		} else {
+			d.note("project-path", "서버 마운트를 안 읽고(FD_GIT_READER=observed-only) 이 프로젝트의 기기 관측도 아직 없다 — git 파생을 아예 시도하지 않았다")
+		}
+	default:
 		g = s.git(proj.Path)
 		ls := s.dc.worktreeList(gctx, g, proj.Path, mode, s.now)
 		ls.err = cutBy(ls.err)

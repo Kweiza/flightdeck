@@ -169,6 +169,7 @@ func RenderHealth(h healthzResponse, reachable bool, url string) string {
 	// 통하는지(계정 단계) 모른다. 옛 서버는 단계 칸을 안 내므로 「?」, 전송 칸은 「미확인」이다(transportModeLine).
 	fmt.Fprintf(&b, "\n    인증: 단계 %s · 토큰 설정 %v", orUnknown(h.AuthMode), h.Auth.TokenSet)
 	fmt.Fprintf(&b, "\n    %s", transportModeLine(h.TLS))
+	fmt.Fprintf(&b, "\n    %s", gitReaderLine(h.GitReader))
 	if h.Auth.Notice != "" {
 		fmt.Fprintf(&b, "\n    %s", clip(h.Auth.Notice, 300))
 	}
@@ -393,4 +394,20 @@ func attachmentsLine(h healthzResponse) string {
 	default:
 		return "첨부  **멈췄다** - " + clip(a.Code, 60) + " · 서버 로그의 ERROR 한 줄과 README 「첨부」 절을 본다"
 	}
+}
+
+// gitReaderLine 은 서버 git 읽기 방식 한 줄이다(/healthz 의 git_reader - 설계 「마운트 제거」). 순수 함수다. 옛 서버는 칸이 없어 「미확인」이다 -
+// 「mount」로 지어내지 않는다.
+func gitReaderLine(mode string) string {
+	switch mode {
+	case "mount":
+		return "git 읽기: mount - 서버가 저장소 마운트를 읽는다(소유자 밖 기기는 그 기기의 관측만)"
+	case "observed":
+		return "git 읽기: observed - 기기 관측이 있으면 관측, 없으면 저장소 마운트"
+	case "observed-only":
+		return "git 읽기: observed-only - 서버는 저장소 마운트를 안 읽는다(git 0). 관측이 없거나 낡은 기기 몫은 미확인이다"
+	case "":
+		return "git 읽기: 미확인(이 칸을 안 내는 옛 서버)"
+	}
+	return "git 읽기: " + clip(mode, 40) + "(모르는 값)"
 }

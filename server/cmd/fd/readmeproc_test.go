@@ -123,7 +123,7 @@ func loadReadmeProcs(t *testing.T, readme string) readmeProcs {
 // 그때의 FDT_HASH 로 적는다, 기본 h1). `config --hash` 는 지금의 FDT_HASH 를 낸다. FDT_UP_CREATE_ONLY 가 있으면 up 은 컨테이너를
 // 만들기만 하고 실패한다(db · migrate 에서 섰다). FDT_MOUNTS 가 있으면 서버의 저장소 마운트는 그 줄들이다(기본 /repos/one ·
 // /repos/two). 서버 env(`-f` 조회)는 FD_DB(FDT_FD_DB) · FD_TOKEN(FDT_FD_TOKEN, 기본 token-of-the-running-server) · FD_AUTH(FDT_FD_AUTH
-// 가 있을 때만)다. FDT_TRACK_TOKEN 이 있으면 up 이 받은 FD_TOKEN 을 적어 두고 서버 env 가 그 값을 낸다(띄운 서버의 토큰). 부를 때의
+// 가 있을 때만) · FD_GIT_READER(FDT_FD_GIT_READER 가 있을 때만)다. FDT_TRACK_TOKEN 이 있으면 up 이 받은 FD_TOKEN 을 적어 두고 서버 env 가 그 값을 낸다(띄운 서버의 토큰). 부를 때의
 // FD_TOKEN · FD_AUTH 는 FDT_LOG.auth 에, FD_UID · FD_GID 는 FDT_LOG.uid 에 따로 적는다. FDT_NAMES 는 다른 프로젝트에 남은 컨테이너 이름이다.
 // FDT_NAMES_LATER 는 down 뒤 두 번째 이름 조회부터 나오는 컨테이너 이름이다(내린 뒤 누가 다시 만들었다). FDT_NO_NET 이 있으면 compose 의
 // run · up 이 망(<배포 이름>-net)이 없다며 선다. FDT_STATE/pgrows 가
@@ -257,7 +257,8 @@ inspect)
   *Mounts*) if [ -n "${FDT_MOUNTS+x}" ]; then printf '%s\n' "$FDT_MOUNTS"; else printf '%s\n' /repos/one /repos/two; fi ;;
   *Config.Env*) echo "FD_DB=${FDT_FD_DB:-/data/fd.db}"
     if [ -n "${FDT_TRACK_TOKEN-}" ] && [ -e "$st/token" ]; then echo "FD_TOKEN=$(cat "$st/token")"; else echo "FD_TOKEN=${FDT_FD_TOKEN-token-of-the-running-server}"; fi
-    [ -z "${FDT_FD_AUTH+x}" ] || echo "FD_AUTH=$FDT_FD_AUTH" ;;
+    [ -z "${FDT_FD_AUTH+x}" ] || echo "FD_AUTH=$FDT_FD_AUTH"
+    [ -z "${FDT_FD_GIT_READER+x}" ] || echo "FD_GIT_READER=$FDT_FD_GIT_READER" ;;
   esac
   exit 0 ;;
 ps)
@@ -1603,6 +1604,20 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
 		if c := called(calls, "up -d --build"); rc != "0" || !strings.Contains(c, " REPOS=/repos/team one,/repos/two,, ") {
 			t.Fatalf("공백 경로가 8 의 up 에 한 경로로 안 넘어갔다(rc=%s): %q\n%s", rc, c, out)
+		}
+	})
+	// 저장소 마운트를 뗀 서버(FD_GIT_READER=observed-only - compose.observed.yaml)는 마운트가 0 이어도 fdrepos 가 서지 않고 빈 슬롯을 둔다.
+	// 깃발 없는 서버의 마운트 0 은 그대로 선다(못 읽은 것과 가를 수 없다).
+	procRun(t, "마운트를 뗀 서버에서만 저장소 마운트 0 을 받는다", func(t *testing.T) {
+		r := upgradeRig(t, shell, procs)
+		r.env["FDT_MOUNTS"] = ""
+		script := r.sub(r.procs.defs) + "\nfdrepos; echo \"BLOCK_RC=$? REPOS=[${FD_REPOS-unset}]\""
+		if rc, _, out := r.exec(r.work, script); rc == "0" {
+			t.Fatalf("깃발 없는 서버의 마운트 0 에 fdrepos 가 안 섰다:\n%s", out)
+		}
+		r.env["FDT_FD_GIT_READER"] = "observed-only"
+		if rc, _, out := r.exec(r.work, script); rc != "0" || !strings.Contains(out, "REPOS=[]") {
+			t.Fatalf("마운트를 뗀 서버에서 fdrepos 가 섰다(rc=%s):\n%s", rc, out)
 		}
 	})
 	procRun(t, "저장소 마운트가 넷을 넘으면 1 이 서고 아무것도 안 부른다", func(t *testing.T) {

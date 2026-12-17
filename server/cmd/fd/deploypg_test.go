@@ -1434,3 +1434,45 @@ func TestComposeTLSFilesOverlay(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// TestComposeObservedDropsOnlyTheRepoSlots 는 저장소 마운트 떼기 덮개(compose.observed.yaml)가 서버의 저장소 슬롯(FD_REPOS…FD_REPOS4)만
+// 떼고 FD_GIT_READER=observed-only 를 싣는다는 것이다: 덮개를 얹은 렌더의 서버 볼륨은 기본 렌더의 볼륨에서 원본 = 대상인 읽기 전용 bind
+// (저장소 슬롯 꼴)를 뺀 것과 같고, 다른 서비스 · 다른 칸은 그대로다. 기본 렌더(덮개 없음)는 저장소 슬롯을 지금처럼 붙이고 깃발은 빈 값이다
+// - 지금 운영과 갱신 사슬의 마운트 맞대기가 안 바뀐다. compose.yaml 에 서버 볼륨을 더하고 덮개에 안 더하면 여기서 선다(덮개는 목록을
+// 통째로 덮는다).
+func TestComposeObservedDropsOnlyTheRepoSlots(t *testing.T) {
+	env := pgLayerEnv()
+	env["FD_REPOS"], env["FD_REPOS2"] = "/srv/fdtest/repos-a", "/srv/fdtest/repos-b"
+	base := mustRender(t, env, nil, "compose.yaml", "compose.postgres.yaml")
+	over := mustRender(t, env, nil, "compose.yaml", "compose.postgres.yaml", "compose.observed.yaml")
+	type vol struct{ src, dst string }
+	var want, got []vol
+	repos := 0
+	for _, v := range base.Services["flightdeck"].Volumes {
+		if v.Type == "bind" && v.Source == v.Target && v.ReadOnly {
+			repos++
+			continue
+		}
+		want = append(want, vol{v.Source, v.Target})
+	}
+	for _, v := range over.Services["flightdeck"].Volumes {
+		got = append(got, vol{v.Source, v.Target})
+	}
+	if repos < 2 || !slices.Equal(got, want) {
+		t.Fatalf("덮개의 서버 볼륨 %v - 기본 렌더(%v)에서 저장소 슬롯 %d개만 뺀 것이어야 한다", got, want, repos)
+	}
+	if v, _ := over.Services["flightdeck"].env("FD_GIT_READER"); v != "observed-only" {
+		t.Fatalf("덮개의 FD_GIT_READER = %q - observed-only 여야 한다", v)
+	}
+	if v, _ := base.Services["flightdeck"].env("FD_GIT_READER"); v != "" {
+		t.Fatalf("기본 렌더의 FD_GIT_READER = %q - 빈 값(mount)이어야 한다", v)
+	}
+	fdBase, fdOver := base.Services["flightdeck"], over.Services["flightdeck"]
+	fdBase.Volumes, fdOver.Volumes = nil, nil
+	delete(fdBase.Environment, "FD_GIT_READER")
+	delete(fdOver.Environment, "FD_GIT_READER")
+	base.Services["flightdeck"], over.Services["flightdeck"] = fdBase, fdOver
+	if !reflect.DeepEqual(base, over) {
+		t.Fatalf("덮개가 저장소 슬롯 · 깃발 밖의 칸도 바꿨다:\n%+v\n%+v", base, over)
+	}
+}

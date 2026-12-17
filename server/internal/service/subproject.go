@@ -366,10 +366,13 @@ type SubprojectPinnedView struct {
 // ★ ack 의 기준은 완전한 불변 답(TreeFacts.Immutable - 마운트 리더 · 안 잘림)만이다. 관측 리더의 답 · 잘린 목록을 기준으로 남기면 잘린
 // 뒤 이름이 다음 읽기에서 모두 「새 최상위」가 된다 - 그런 답이면 최상위를 모름(nil)으로 내어 409 subproject_base_unknown 이다.
 func (s *Service) subprojectBase(ctx context.Context, proj model.Project, op string) (string, []string) {
-	if proj.Path == "" || proj.DefaultBranch == "" {
+	if proj.DefaultBranch == "" {
 		return "", nil
 	}
-	g := s.gitIn(proj.Path, readNow)
+	g := s.projectGit(ctx, proj, readNow)
+	if g == nil {
+		return "", nil
+	}
 	sha, err := defaultTip(ctx, g, proj)
 	if err != nil {
 		s.log.WarnContext(ctx, "서브 프로젝트 기준(기본 브랜치 머리)을 못 읽었다", "project", clip(proj.ID, 64),

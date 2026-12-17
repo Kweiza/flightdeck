@@ -346,7 +346,7 @@ func TestObserveHeadsCapsAndCountsUnseen(t *testing.T) {
 		return f, nil
 	}}}
 	s := memoSvc(g)
-	h := s.observeHeads(ctx(), readSession, "/r", heads, []string{"board"})
+	h := s.observeHeads(ctx(), s.gitIn("/r", readSession), readSession, model.Project{Path: "/r"}, heads, []string{"board"})
 	// 경로 순 앞 16 개: /bare · /nowhere · /w/00 · /w/00/sub … /w/06 · /w/06/sub. 나머지 20 개는 Capped 다. 워크트리 하위 디렉토리를 쥔
 	// 세션(…/sub)은 못 찾음이다 - 품는 항목으로 대응하지 않는다(정확 일치). Unread = 빈 워크트리 1 + /nowhere + /bare(HEAD 없음) + sub 7.
 	if len(h.Seen) != 7 || h.Capped != 2*(judge.DriftHeadsMax+1)+2-judge.DriftHeadsMax || h.Unread != 1+1+1+7 || h.Err != "" ||
@@ -355,7 +355,7 @@ func TestObserveHeadsCapsAndCountsUnseen(t *testing.T) {
 	}
 	g.err = errors.New("목록 실패")
 	s = memoSvc(g)
-	if h := s.observeHeads(ctx(), readSession, "/r", heads, []string{"board"}); h.Err != model.TreeErrGit || len(h.Seen) != 0 {
+	if h := s.observeHeads(ctx(), s.gitIn("/r", readSession), readSession, model.Project{Path: "/r"}, heads, []string{"board"}); h.Err != model.TreeErrGit || len(h.Seen) != 0 {
 		t.Fatalf("목록 실패: %+v", h)
 	}
 }

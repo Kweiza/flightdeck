@@ -860,7 +860,9 @@ type healthzResponse struct {
 	// 빈 글로 온다 - 그 침묵은 Build.Known 이 이미 알리는 "판이 낡았다"와 같은 갈래다.
 	AuthMode string `json:"auth_mode"`
 	TLS      string `json:"tls"`
-	Auth     struct {
+	// GitReader 는 서버 git 읽기 방식이다(mount · observed · observed-only). 옛 서버는 칸이 없어 빈 글이다(gitReaderLine 이 「미확인」).
+	GitReader string `json:"git_reader"`
+	Auth      struct {
 		TokenSet bool   `json:"token_set"`
 		Notice   string `json:"notice"`
 	} `json:"auth"`

@@ -336,7 +336,11 @@ func TestOutsideDeviceNeverReadsTheOwnerMount(t *testing.T) {
 // 지금 운영(깃발 끔)의 소유자 카드는 관측이 있어도 마운트로 읽는다. 깃발을 켜면 관측이 있을 때 관측이다.
 func TestOwnerCardsFollowTheFlag(t *testing.T) {
 	for _, on := range []bool{false, true} {
-		f := newObsFix(t, WithObservedReader(on))
+		mode := GitReadMount
+		if on {
+			mode = GitReadObserved
+		}
+		f := newObsFix(t, WithGitReadMode(mode))
 		owner := accountDevice(t, f.st, "m1", store.OwnerAccountID, auth.RoleAdmin)
 		me, err := f.s.OpenSession(owner, OpenSessionInput{Project: "p", ProjectPath: f.repo, MachineID: "m1", Worktree: f.wt,
 			CCSessionID: "cc-me", Label: "나"})

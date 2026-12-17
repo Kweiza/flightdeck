@@ -871,20 +871,22 @@ func autoRegisterOption(env func(string) (string, bool), log *slog.Logger) servi
 	return service.WithAutoRegister(false)
 }
 
-// gitReaderOption 은 관측 리더 깃발(FD_GIT_READER)을 읽는다. 비거나 mount 면 끔(기본 - 마운트 주인 길의 기기는 지금처럼 서버 마운트로
-// 읽는다), observed 면 켬(그 기기의 관측이 있으면 관측, 없으면 마운트). 그 밖의 값은 끔 + 경고다 - 틀린 글자가 지금 운영의 읽는 길을
-// 바꾸지 않게. 소유자 밖 계정의 기기는 깃발과 무관하게 그 기기의 관측만 읽는다(service.JudgeGitRoute).
+// gitReaderOption 은 서버 git 읽기 방식(FD_GIT_READER)을 읽는다(service.ParseGitReadMode). 비거나 mount 면 지금 운영 그대로(마운트 주인 길의
+// 기기와 프로젝트 단위 읽기는 서버 마운트), observed 면 관측이 있으면 관측 · 없으면 마운트, observed-only 면 관측만(서버는 git 을 안 부른다 -
+// 저장소 마운트를 뗀 배치, compose.observed.yaml). 그 밖의 값은 mount + 경고다 - 틀린 글자가 지금 운영의 읽는 길을 바꾸지 않게. 소유자 밖
+// 계정의 기기는 값과 무관하게 그 기기의 관측만 읽는다(service.JudgeGitRoute).
 func gitReaderOption(env func(string) (string, bool), log *slog.Logger) service.Option {
 	v, _ := env("FD_GIT_READER")
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "", "mount":
-		return service.WithObservedReader(false)
-	case "observed":
-		log.Info("관측 리더를 켰다 - 마운트 주인 길의 기기도 관측이 있으면 관측으로 읽는다", "reason", "git_reader_observed")
-		return service.WithObservedReader(true)
+	mode, ok := service.ParseGitReadMode(v)
+	switch {
+	case !ok:
+		log.Warn("FD_GIT_READER 를 못 읽어 마운트 리더로 둔다(mount · observed · observed-only 만 받는다)", "reason", "bad_git_reader")
+	case mode == service.GitReadObserved:
+		log.Info("관측 리더를 켰다 - 관측이 있으면 관측, 없으면 서버 마운트로 읽는다", "reason", "git_reader_observed")
+	case mode == service.GitReadObservedOnly:
+		log.Info("서버 마운트를 안 읽는다 - 모든 git 사실은 기기 관측에서 온다", "reason", "git_reader_observed_only")
 	}
-	log.Warn("FD_GIT_READER 를 못 읽어 마운트 리더로 둔다(mount · observed 만 받는다)", "reason", "bad_git_reader")
-	return service.WithObservedReader(false)
+	return service.WithGitReadMode(mode)
 }
 
 // obsShadowOptions 는 관측 그림자 설정(FD_OBS_SHADOW = 마운트와 같은 저장소를 보는 기기의 id, 인증된 fd whoami 값)을 읽는다. 비면 꺼짐이다.

@@ -81,11 +81,11 @@ func TestObserveHeadsStaleScreenListIsUnread(t *testing.T) {
 	s.now = func() time.Time { return now }
 	s.dc.maxAge, s.dc.refreshAfter = time.Hour, ScreenRefreshAfter
 	heads := []store.HealthHead{{Worktree: wx}}
-	if h := s.observeHeads(ctx(), readScreen, "/r", heads, []string{"board"}); len(h.Seen) != 1 || h.Unread != 0 {
+	if h := s.observeHeads(ctx(), s.gitIn("/r", readScreen), readScreen, model.Project{Path: "/r"}, heads, []string{"board"}); len(h.Seen) != 1 || h.Unread != 0 {
 		t.Fatalf("새 목록: %+v", h)
 	}
 	now = now.Add(healthListMaxAge + time.Second)
-	stale := s.observeHeads(ctx(), readScreen, "/r", heads, []string{"board"})
+	stale := s.observeHeads(ctx(), s.gitIn("/r", readScreen), readScreen, model.Project{Path: "/r"}, heads, []string{"board"})
 	s.dc.bg.Wait() // 화면이 띄운 뒤의 새로 읽기
 	if len(stale.Seen) != 0 || stale.Unread != 1 {
 		t.Fatalf("묵은 목록을 증거로 썼다: %+v", stale)
@@ -100,7 +100,7 @@ func TestObserveHeadsStaleScreenListIsUnread(t *testing.T) {
 	if !slices.Equal(got, []string{"tree_unknown:unknown:heads_unread"}) {
 		t.Fatalf("묵은 목록의 판정: %q", got)
 	}
-	if h := s.observeHeads(ctx(), readSession, "/r", heads, []string{"board"}); len(h.Seen) != 1 || h.Unread != 0 {
+	if h := s.observeHeads(ctx(), s.gitIn("/r", readSession), readSession, model.Project{Path: "/r"}, heads, []string{"board"}); len(h.Seen) != 1 || h.Unread != 0 {
 		t.Fatalf("진단 자리는 새로 읽는다: %+v", h)
 	}
 }
@@ -115,7 +115,8 @@ func TestObserveHeadsDetachedHeadIsShortSHA(t *testing.T) {
 			f.Present["board"] = true
 			return f, nil
 		}}}
-	h := memoSvc(g).observeHeads(ctx(), readSession, "/r", []store.HealthHead{{Worktree: wd}}, []string{"board"})
+	ms := memoSvc(g)
+	h := ms.observeHeads(ctx(), ms.gitIn("/r", readSession), readSession, model.Project{Path: "/r"}, []store.HealthHead{{Worktree: wd}}, []string{"board"})
 	if len(h.Seen) != 1 || h.Seen[0].Branch != shortSHA(head) {
 		t.Fatalf("%+v", h)
 	}
@@ -419,7 +420,7 @@ func TestPickHeadsResolvesTheRawPathBeforeCleaning(t *testing.T) {
 	if unread != 0 || len(picked) != 1 || picked[0].HEAD != headB {
 		t.Fatalf("링크/..: 고름 %+v 미확인 %d - wb 여야 한다", picked, unread)
 	}
-	if w, ok := worktreeOf(ctx(), list, dotdot); !ok || w.HEAD != headB {
+	if w, ok := worktreeOf(ctx(), list, dotdot, realPath); !ok || w.HEAD != headB {
 		t.Fatalf("꼬리 링크/..: %+v %v", w, ok)
 	}
 	// 못 푸는 경로(없는 자리)는 정리하면 wa 로 읽히지만 미확인이다.
@@ -428,7 +429,7 @@ func TestPickHeadsResolvesTheRawPathBeforeCleaning(t *testing.T) {
 	if unread != 1 || len(picked) != 0 {
 		t.Fatalf("못 푸는 경로: 고름 %+v 미확인 %d", picked, unread)
 	}
-	if w, ok := worktreeOf(ctx(), list, gone); ok {
+	if w, ok := worktreeOf(ctx(), list, gone, realPath); ok {
 		t.Fatalf("꼬리 못 푸는 경로가 %+v 를 찾았다", w)
 	}
 }

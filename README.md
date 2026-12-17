@@ -1534,6 +1534,15 @@ unconfirmed". Owner devices are read from the mount as before; with the server e
 when there is one and the mount otherwise (default `mount`). Sessions read from observations show `observed 12s ago`, `quiet: … as the basis`
 or `unconfirmed: …` on their board row.
 
+**Removing the repository mount.** Once every device's sessions are read from observations (`observed Ns ago` on each board row), the
+server's repository mount can go. Append `compose.observed.yaml` to the `COMPOSE_FILE` line of the selection file
+(`COMPOSE_FILE=compose.yaml:compose.postgres.yaml:compose.observed.yaml`). That overlay starts the server without the repository slots
+(`FD_REPOS`…) and with `FD_GIT_READER=observed-only` - the server never runs git, and a device's share without a fresh observation is
+"unconfirmed". Roster (`.flightdeck.yaml`) health is not reported in this layout. After that, the `/fd-update` comparison lets the first update
+that drops the mount through with one warning line and updates a mount-less server as is. The "git read" line of `fd doctor` (with `FD_LANG=en`) says what the
+server reads from. **Rolling back**: remove the overlay from that line, write the old mount values (`FD_REPOS=…`) into the selection file and
+start by hand - `/fd-update` stops an update that re-adds a mount as "mount differs" (a person decides what to mount).
+
 **Rolling back.** accounts → transition is explicit only: change the line in the selection file to `FD_AUTH=transition` (deleting it
 leaves an empty value, and start-up stops) and restart with the same line as in step 6. Outside a container, pass `FD_AUTH=transition`
 to the start command. That start writes the marker back to `transition`, after which an empty `FD_AUTH` starts in the transition stage
@@ -2133,7 +2142,7 @@ fdc() {
 }
 fdrepos() {
   unset FD_REPOS FD_REPOS2 FD_REPOS3 FD_REPOS4
-  mounts=$(docker inspect flightdeck --format '{{range .Mounts}}{{if eq .Source .Destination}}{{println .Source}}{{end}}{{end}}') && nmounts=$(printf '%s\n' "$mounts" | grep -c .) && if [ "$nmounts" -gt 4 ]; then echo "도는 서버의 저장소 마운트가 $nmounts 개다 - 슬롯(FD_REPOS…FD_REPOS4)은 넷이라 다섯째부터 빠진다: 멈추고 묻는다" >&2; false; fi &&
+  mounts=$(docker inspect flightdeck --format '{{range .Mounts}}{{if eq .Source .Destination}}{{println .Source}}{{end}}{{end}}') && { nmounts=$(printf '%s\n' "$mounts" | grep -c .) || docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}' | grep -qx 'FD_GIT_READER=observed-only'; } && if [ "$nmounts" -gt 4 ]; then echo "도는 서버의 저장소 마운트가 $nmounts 개다 - 슬롯(FD_REPOS…FD_REPOS4)은 넷이라 다섯째부터 빠진다: 멈추고 묻는다" >&2; false; fi &&
     export FD_REPOS="$(printf '%s\n' "$mounts" | sed -n 1p)" FD_REPOS2="$(printf '%s\n' "$mounts" | sed -n 2p)" FD_REPOS3="$(printf '%s\n' "$mounts" | sed -n 3p)" FD_REPOS4="$(printf '%s\n' "$mounts" | sed -n 4p)" &&
     echo "repository mounts (give again in a new shell): export FD_REPOS='$FD_REPOS' FD_REPOS2='$FD_REPOS2' FD_REPOS3='$FD_REPOS3' FD_REPOS4='$FD_REPOS4'"
 }

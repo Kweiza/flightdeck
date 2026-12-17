@@ -1267,6 +1267,14 @@ read -rs L; printf '%s\n' "$L" | fd login --invite -; unset L
 `FD_GIT_READER=observed` 면 관측이 있을 때 관측, 없을 때 마운트로 읽는다(기본 `mount`). 관측으로 읽은 세션은 보드 줄에 `관측 12초 전` ·
 `조용함: … 기준` · `미확인: …` 을 함께 낸다.
 
+**저장소 마운트 떼기.** 모든 기기의 세션이 관측으로 읽히면(보드 줄마다 `관측 N초 전`) 서버의 저장소 마운트를 뗄 수 있다. 선택 파일의
+`COMPOSE_FILE` 줄 끝에 `compose.observed.yaml` 을 더한다(`COMPOSE_FILE=compose.yaml:compose.postgres.yaml:compose.observed.yaml`). 그 덮개는
+서버를 저장소 슬롯(`FD_REPOS`…) 없이 `FD_GIT_READER=observed-only` 로 띄운다 - 서버는 git 을 한 번도 안 부르고, 관측이 없거나 낡은 기기 몫은
+「미확인」이다. 명부(`.flightdeck.yaml`)의 건강은 이 배치에서 말하지 않는다. 그 뒤 `/fd-update` 의 맞대기는 마운트를 떼는 첫 갱신을 경고 한
+줄로 지나고, 마운트가 없는 서버를 그대로 갱신한다. `fd doctor` 의 「git 읽기」 줄이 서버가 무엇으로 읽는지 말한다. **되돌리기**: 그 줄에서
+덮개를 빼고 옛 마운트 값(`FD_REPOS=…`)을 선택 파일에 적은 뒤 손으로 다시 띄운다 - `/fd-update` 는 마운트를 다시 붙이는 갱신을 「마운트가
+다르다」로 세운다(붙일 범위는 사람이 정한다).
+
 **되돌리기.** accounts → transition 은 명시적으로만 한다: 선택 파일의 줄을 `FD_AUTH=transition` 으로 고치고(지우면 빈 값이라
 기동이 선다) 6 과 같은 줄로 다시 띄운다. 컨테이너 밖이면 기동 명령에 `FD_AUTH=transition` 을 준다. 이 기동이 표지를
 `transition` 으로 다시 적어, 그 뒤 빈 `FD_AUTH` 는 지금처럼 전환 단계로 뜬다. 기기 토큰은 그대로 통하고, 7 에서 바꿨으면 공용
@@ -1774,7 +1782,7 @@ fdc() {
 }
 fdrepos() {
   unset FD_REPOS FD_REPOS2 FD_REPOS3 FD_REPOS4
-  mounts=$(docker inspect flightdeck --format '{{range .Mounts}}{{if eq .Source .Destination}}{{println .Source}}{{end}}{{end}}') && nmounts=$(printf '%s\n' "$mounts" | grep -c .) && if [ "$nmounts" -gt 4 ]; then echo "도는 서버의 저장소 마운트가 $nmounts 개다 - 슬롯(FD_REPOS…FD_REPOS4)은 넷이라 다섯째부터 빠진다: 멈추고 묻는다" >&2; false; fi &&
+  mounts=$(docker inspect flightdeck --format '{{range .Mounts}}{{if eq .Source .Destination}}{{println .Source}}{{end}}{{end}}') && { nmounts=$(printf '%s\n' "$mounts" | grep -c .) || docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}' | grep -qx 'FD_GIT_READER=observed-only'; } && if [ "$nmounts" -gt 4 ]; then echo "도는 서버의 저장소 마운트가 $nmounts 개다 - 슬롯(FD_REPOS…FD_REPOS4)은 넷이라 다섯째부터 빠진다: 멈추고 묻는다" >&2; false; fi &&
     export FD_REPOS="$(printf '%s\n' "$mounts" | sed -n 1p)" FD_REPOS2="$(printf '%s\n' "$mounts" | sed -n 2p)" FD_REPOS3="$(printf '%s\n' "$mounts" | sed -n 3p)" FD_REPOS4="$(printf '%s\n' "$mounts" | sed -n 4p)" &&
     echo "저장소 마운트(새 셸에서 다시 줄 값): export FD_REPOS='$FD_REPOS' FD_REPOS2='$FD_REPOS2' FD_REPOS3='$FD_REPOS3' FD_REPOS4='$FD_REPOS4'"
 }

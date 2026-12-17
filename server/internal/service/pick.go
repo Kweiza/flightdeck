@@ -1744,10 +1744,7 @@ func (s *Service) afterFacts(ctx context.Context, proj model.Project, cands []ju
 		JobStates:   map[string]string{},
 		SHAAncestry: map[string]judge.AncestryResult{},
 	}
-	var g GitReader
-	if strings.TrimSpace(proj.Path) != "" {
-		g = s.gitIn(proj.Path, readNow) // 판정이 기대는 조상 판정이다, 판정 자리에 선다
-	}
+	g := s.projectGit(ctx, proj, readNow) // 판정이 기대는 조상 판정이다, 판정 자리에 선다(관측 리더는 아직 조상 판정을 「모름」으로 답한다)
 	for _, c := range cands {
 		for _, a := range c.Item.After {
 			switch {

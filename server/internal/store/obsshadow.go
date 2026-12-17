@@ -109,6 +109,22 @@ func ObsShadowView(ctx context.Context, q Reader, project string, machines []str
 	return out, err
 }
 
+// ObsProjectMachines 는 프로젝트 project 의 지금 자격 관측 행(obsLiveJoin)이 있는 기기들이다(기기 id 순). 서버 마운트 없이 읽는 프로젝트 단위
+// 사실(기본 브랜치 끝 · 워크트리 목록 · 나무 사실 - service 의 projectGit)이 누구의 관측을 읽을지 고르는 재료다. ReadTx 안에서 부른다.
+func ObsProjectMachines(ctx context.Context, q Reader, project string) ([]string, error) {
+	var out []string
+	err := eachRow(ctx, q, `SELECT r.machine_id FROM observation_repo r`+obsLiveJoin+`WHERE r.project = ? ORDER BY r.machine_id`,
+		[]any{project}, "프로젝트 관측 기기", func(rs *rowSet) error {
+			var m string
+			if err := rs.Scan(&m); err != nil {
+				return err
+			}
+			out = append(out, m)
+			return nil
+		})
+	return out, err
+}
+
 // EventLine 은 배치 쓰기의 한 줄이다.
 type EventLine struct {
 	Kind, Project string

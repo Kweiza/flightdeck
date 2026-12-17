@@ -72,6 +72,10 @@ EXPOSE 7420
 #   선다(SQLite 기본 자리로 떨어지지 않는다).
 ENV FD_ADDR=":7420"
 
+# ★ 아래 git 환경(GIT_OPTIONAL_LOCKS · GIT_CONFIG_*)은 **마운트 리더 몫**이다(FD_GIT_READER 가 mount · observed). observed-only
+#   배치(compose.observed.yaml - 저장소 마운트 없음)의 서버는 git 을 한 번도 안 부르므로 이 값들은 아무것도 안 한다. 이미지는 두 배치가
+#   같은 하나라 여기 남긴다 - 마운트 리더를 지우는 뒤늦은 작업이 이 줄들도 함께 지운다.
+#
 # 저장소는 읽기 전용으로 마운트된다. `status` 는 인덱스를 갱신하려 락을 잡는데,
 # 그 자리가 못 쓰면 관측이 통째로 실패한다 — 갱신을 아예 포기시킨다(읽기만 한다).
 ENV GIT_OPTIONAL_LOCKS="0"

@@ -734,7 +734,7 @@ func (s *Service) workspaceAxes(ctx context.Context, projects []model.Project) [
 			// ① 실재하는 저장소인가
 			if r, err := s.gitIn(ax.Path, readSession).Ref(ctx, "HEAD"); err != nil {
 				notes = append(notes, "HEAD 를 못 읽었다: "+clip(err.Error(), 200))
-				if judge.OutsideRoot(m.Path) {
+				if judge.OutsideRoot(m.Path) && s.mountOn(ax.Path) {
 					notes = append(notes, "루트 밖 멤버다 — 서버가 컨테이너면 그 자리도 마운트돼야 한다")
 				}
 			} else {

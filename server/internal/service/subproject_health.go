@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -76,12 +77,15 @@ func (s *Service) subprojectHealth(ctx context.Context, mode readMode, by time.T
 		ctx, cancel := context.WithDeadline(ctx, by)
 		defer cancel()
 		proj := src.Read.Project
-		g := s.gitIn(proj.Path, mode)
-		live := livePaths(src.Project, in)
-		var tipFacts model.TreeFacts
-		h.Tip, in.Tip, tipFacts, h.At = s.observeTip(ctx, g, mode, proj, live)
-		if in.Tip.Err == "" {
-			s.observeGone(ctx, g, mode, src, &in, h.Tip, tipFacts, live, moves)
+		if g := s.projectGit(ctx, proj, mode); g == nil {
+			in.Tip.Err = judge.DriftWhyNoRepo // 마운트도 관측도 없다
+		} else {
+			live := livePaths(src.Project, in)
+			var tipFacts model.TreeFacts
+			h.Tip, in.Tip, tipFacts, h.At = s.observeTip(ctx, g, mode, proj, live)
+			if in.Tip.Err == "" {
+				s.observeGone(ctx, g, mode, src, &in, h.Tip, tipFacts, live, moves)
+			}
 		}
 	}
 	h.Items = judge.SubprojectDrift(in)
@@ -150,7 +154,7 @@ func (s *Service) observeGone(ctx context.Context, g GitReader, mode readMode, s
 		return
 	}
 	repo := src.Read.Project.Path
-	in.Heads = s.observeHeads(ctx, mode, repo, src.Read.Heads, gone)
+	in.Heads = s.observeHeads(ctx, g, mode, src.Read.Project, src.Read.Heads, gone)
 	if moves && src.Read.Stage == "" {
 		in.Moves = s.driftMoves(ctx, g, mode, repo, src, tip, tipFacts)
 	}
@@ -170,13 +174,13 @@ func absentPaths(f model.TreeFacts, paths []string) []string {
 // observeHeads 는 살아 있는 선점의 워크트리 HEAD 마다 끝에 없는 경로 gone 의 있음을 읽는다. 워크트리는 서버 저장소의 `worktree list`
 // 에서 찾는다(세션이 댄 경로를 git 에 열지 않는다 - pickHeads). 화면 자리에서 목록 보관본이 healthListMaxAge 보다 묵었으면 모든 선점이
 // Unread 다. 분리된 HEAD 의 워크트리는 브랜치 이름 대신 짧은 sha 로 낸다.
-func (s *Service) observeHeads(ctx context.Context, mode readMode, repo string, heads []store.HealthHead, gone []string) judge.HeadsObs {
+func (s *Service) observeHeads(ctx context.Context, g GitReader, mode readMode, proj model.Project, heads []store.HealthHead, gone []string) judge.HeadsObs {
 	var out judge.HeadsObs
 	if len(heads) == 0 {
 		return out
 	}
-	// 목록은 파생 보관소의 읽기를 쓴다 - 그 함수가 자리를 스스로 잡으므로 자리 잡는 리더(gitIn)를 넘기지 않는다(한 자리를 두 번 잡지 않게).
-	ls := s.dc.driftWorktreeList(ctx, s.git(repo), repo, mode, s.now)
+	repo := proj.Path
+	ls, resolve := s.driftList(ctx, g, proj, mode)
 	if ls.err != nil {
 		out.Err = model.TreeErrCode(ls.err)
 		return out
@@ -186,8 +190,7 @@ func (s *Service) observeHeads(ctx context.Context, mode readMode, repo string, 
 		return out
 	}
 	var picked []gitreader.Worktree
-	picked, out.Unread, out.Capped = pickHeads(ctx, ls.wts, heads, realPath)
-	g := s.gitIn(repo, mode)
+	picked, out.Unread, out.Capped = pickHeads(ctx, ls.wts, heads, resolve)
 	for _, w := range picked {
 		o := judge.HeadObs{Branch: w.ShortBranch()}
 		if o.Branch == "" {
@@ -303,15 +306,41 @@ func (ix realWorktrees) lookup(real string) (gitreader.Worktree, bool) {
 }
 
 // worktreeOf 는 세션 워크트리 wt 하나를 목록에서 찾는다(land · finish 꼬리 - pickHeads 와 같은 풀이 · 같은 색인 · 같은 「하나뿐」 규칙).
-func worktreeOf(ctx context.Context, list []gitreader.Worktree, wt string) (gitreader.Worktree, bool) {
+// resolve 는 경로 풀이다(마운트 목록이면 realPath, 관측 목록이면 samePath - driftList).
+func worktreeOf(ctx context.Context, list []gitreader.Worktree, wt string, resolve func(string) (string, bool)) (gitreader.Worktree, bool) {
 	if strings.TrimSpace(wt) == "" {
 		return gitreader.Worktree{}, false
 	}
-	real, ok := realPath(wt)
+	real, ok := resolve(wt)
 	if !ok {
 		return gitreader.Worktree{}, false
 	}
-	return indexRealWorktrees(ctx, list, realPath).lookup(real)
+	return indexRealWorktrees(ctx, list, resolve).lookup(real)
+}
+
+// driftList 는 서브 프로젝트 낡음이 읽는 워크트리 목록과 그 경로 풀이다. g 는 projectGit 이 낸 리더다:
+//   - 마운트(slotGit): 파생 보관소의 목록 읽기(그 함수가 자리를 스스로 잡으므로 자리 잡는 리더를 넘기지 않는다 - 한 자리를 두 번 잡지
+//     않게)와 서버 파일 시스템의 실경로 풀이(realPath).
+//   - 관측(*obsReader): 관측 목록과 경로 정리 맞대기(samePath) - 마운트가 없는 서버에서 실경로를 풀면 모든 경로가 못 풀린다.
+//   - 관측 먼저(fallbackReader): 관측이 목록을 답하면 관측 갈래, 관측 없음이면 마운트 갈래다.
+func (s *Service) driftList(ctx context.Context, g GitReader, proj model.Project, mode readMode) (listSnap, func(string) (string, bool)) {
+	obsList := func(r GitReader) (listSnap, bool) {
+		wts, err := r.BoundedWorktrees(ctx)
+		if errors.Is(err, model.ErrNotObserved) && s.mountOn(proj.Path) {
+			return listSnap{}, false
+		}
+		return listSnap{wts: wts, err: err, at: s.now()}, true
+	}
+	switch r := g.(type) {
+	case *obsReader:
+		ls, _ := obsList(r)
+		return ls, samePath
+	case fallbackReader:
+		if ls, ok := obsList(r.obs); ok {
+			return ls, samePath
+		}
+	}
+	return s.dc.driftWorktreeList(ctx, s.git(proj.Path), proj.Path, mode, s.now), realPath
 }
 
 // realPath 는 원문 경로 p 의 심볼릭 링크를 푼 실경로다 - 풀기 전에 정리(Clean)하지 않는다(EvalSymlinks 가 `..` 를 앞서 푼 실경로 위에서

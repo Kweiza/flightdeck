@@ -87,6 +87,9 @@ func deployDiffWith(args []string, stdin io.Reader, out io.Writer, gateway gatew
 	if nextTLS != nil {
 		peer, warn = deployProxyPeerGate(running, *nextTLS, gateway)
 	}
+	if n := retiredMounts(running, next); n > 0 && !peerOnly {
+		warn = append(warn, fmt.Sprintf("flightdeck: 저장소 마운트 %d개를 뗀다(FD_GIT_READER=observed-only - 서버는 기기 관측만 읽는다, 관측 없는 기기 몫은 미확인)", n))
+	}
 	if len(warn) > 0 {
 		fmt.Fprintln(out, "deploy-diff: 경고 - 내림은 막지 않는다(값은 잰 망 게이트웨이만 낸다):")
 		for _, w := range warn {
@@ -555,6 +558,33 @@ func mountIntroduced(svc, target string, inRunning bool, will deployShape, peer 
 	return ok && want == src
 }
 
+// mountRetired 는 도는 서버의 저장소 마운트 target 을 다음 렌더가 떼는 모양(덮개 compose.observed.yaml - 설계 「마운트 제거」)으로 내리는가다.
+// 순수 함수다. 서버(flightdeck)만이고, 도는 쪽이 **원본과 대상이 같은 읽기 전용 bind**(compose.yaml 의 저장소 슬롯 꼴 - 고정 대상
+// /data · /ledger · 시크릿은 원본과 대상이 다르다)이며, 다음 렌더에 그 대상이 없고, 다음 렌더의 FD_GIT_READER 가 observed-only(서버가
+// 마운트를 안 읽는다)일 때만 같다고 친다. 그 밖(다른 서비스 · 쓰기 가능 · 대상이 바뀜 · 깃발 없음 - 마운트만 떼고 서버는 마운트로 읽으려
+// 듦)은 그대로 맞댄다. 거꾸로(마운트를 다시 붙임)는 들이지 않는다 - 붙일 범위는 사람이 정한다(README 「저장소 마운트 떼기」의 되돌리기).
+func mountRetired(svc, target string, was, will deployShape) bool {
+	src, inWas := was.mounts[target]
+	_, inWill := will.mounts[target]
+	return svc == "flightdeck" && inWas && !inWill && src == "bind:"+target && was.readOnly[target] && will.gitReader == "observed-only"
+}
+
+// retiredMounts 는 다음 기동이 떼는 저장소 마운트 수다(mountRetired - 맞대기를 지나는 줄을 경고로 알린다).
+func retiredMounts(running []inspectedContainer, next renderedDeploy) int {
+	got := byService(running)["flightdeck"]
+	if len(got) != 1 {
+		return 0
+	}
+	was, will := runningShape(got[0]), renderedShape(next, "flightdeck")
+	n := 0
+	for target := range was.mounts {
+		if mountRetired("flightdeck", target, was, will) {
+			n++
+		}
+	}
+	return n
+}
+
 // envIntroduced 는 도는 쪽에 없는 키 k 를 다음 렌더가 처음 싣는 고정값(b)으로 들이는가다. 순수 함수다.
 func envIntroduced(svc, k string, inRunning bool, next string) bool {
 	want, ok := deployEnvIntroduced[svc][k]
@@ -585,6 +615,7 @@ type inspectedContainer struct {
 		Name        string `json:"Name"`
 		Source      string `json:"Source"`
 		Destination string `json:"Destination"`
+		RW          bool   `json:"RW"`
 	} `json:"Mounts"`
 }
 
@@ -619,14 +650,16 @@ type renderedDeploy struct {
 }
 
 // deployShape 는 서비스 하나의 맞댈 모양이다: 게시 포트 집합, 마운트(대상 → 원본), 원장 환경(키 → 값, 없으면 키가 없다), 그리고
-// 서버(flightdeck)면 기동 명령의 --db(FD_DB 보다 먼저인 원장, 없으면 빈 값). readOnly 는 렌더 쪽만 채운다(읽기 전용 마운트 대상 -
-// 처음 붙는 마운트의 판정 mountIntroduced 몫이다. 맞대기 자체는 원본 · 대상만 본다).
+// 서버(flightdeck)면 기동 명령의 --db(FD_DB 보다 먼저인 원장, 없으면 빈 값). 맞대기 자체는 원본 · 대상만 본다.
 type deployShape struct {
-	ports    map[string]bool
-	mounts   map[string]string
-	readOnly map[string]bool
-	env      map[string]string
-	db       string
+	ports  map[string]bool
+	mounts map[string]string
+	env    map[string]string
+	db     string
+	// readOnly 는 읽기 전용으로 붙은 마운트 대상이다(도는 쪽은 bind 만 - mountRetired 의 근거, 렌더 쪽은 처음 붙는 마운트의 판정
+	// mountIntroduced 몫도 진다). gitReader 는 서버(flightdeck)의 FD_GIT_READER 값이다(mountRetired 의 근거).
+	readOnly  map[string]bool
+	gitReader string
 }
 
 // anonVolume 은 이미지의 VOLUME 이 만든 이름 없는 볼륨이다(64자 16진). 렌더에는 없다 - 맞대지 않는다.
@@ -644,7 +677,7 @@ func inspectedEnv(c inspectedContainer) map[string]*string {
 }
 
 func runningShape(c inspectedContainer) deployShape {
-	s := deployShape{ports: map[string]bool{}, mounts: map[string]string{}, env: map[string]string{}}
+	s := deployShape{ports: map[string]bool{}, mounts: map[string]string{}, env: map[string]string{}, readOnly: map[string]bool{}}
 	for port, binds := range c.HostConfig.PortBindings {
 		for _, b := range binds {
 			s.ports[b.HostIP+"|"+b.HostPort+"|"+port] = true
@@ -657,10 +690,14 @@ func runningShape(c inspectedContainer) deployShape {
 			s.mounts[m.Destination] = "volume:" + m.Name
 		default:
 			s.mounts[m.Destination] = m.Type + ":" + m.Source
+			s.readOnly[m.Destination] = m.Type == "bind" && !m.RW
 		}
 	}
 	svc := c.Config.Labels["com.docker.compose.service"]
 	all := inspectedEnv(c)
+	if v, ok := all["FD_GIT_READER"]; ok && svc == "flightdeck" {
+		s.gitReader = *v
+	}
 	for _, k := range deployLedgerEnv[svc] {
 		if v, ok := all[k]; ok {
 			s.env[k] = *v
@@ -700,6 +737,9 @@ func renderedShape(d renderedDeploy, svc string) deployShape {
 		if v.ReadOnly {
 			s.readOnly[v.Target] = true
 		}
+	}
+	if v, ok := r.Environment["FD_GIT_READER"]; ok && v != nil && svc == "flightdeck" {
+		s.gitReader = *v
 	}
 	// compose(스웜 밖)는 파일 시크릿을 /run/secrets/<대상> 에 bind 로 붙인다 - 도는 컨테이너의 inspect 에는 bind 마운트로 보인다.
 	for _, sec := range r.Secrets {
@@ -746,7 +786,7 @@ func deployDiff(running []inspectedContainer, next renderedDeploy) []string {
 		peer := func(other string) deployShape { return renderedShape(next, other) }
 		for _, target := range unionKeys(was.mounts, will.mounts) {
 			_, inA := was.mounts[target]
-			if was.mounts[target] != will.mounts[target] && !mountIntroduced(svc, target, inA, will, peer) {
+			if was.mounts[target] != will.mounts[target] && !mountIntroduced(svc, target, inA, will, peer) && !mountRetired(svc, target, was, will) {
 				diffs = append(diffs, svc+": 마운트 "+target)
 			}
 		}

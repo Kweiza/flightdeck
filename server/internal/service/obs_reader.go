@@ -21,7 +21,8 @@ import (
 //   - 소유자 밖 계정의 기기: **그 기기의 관측만**. 서버 마운트는 소유자 홈의 저장소라, 소유자 밖 기기의 세션을 그것으로 읽으면 소유자의
 //     워크트리 · HEAD 가 남의 카드에 실린다. 관측이 없으면 미확인이지 마운트로 물러나지 않는다.
 //   - 마운트 주인 길(소유자 계정의 기기 · 계정 없는 옛 머신): 깃발(FD_GIT_READER=observed)이 켜졌으면 관측이 있을 때 관측, 없으면 마운트.
-//     깃발이 꺼졌으면(기본) 지금처럼 마운트다 - 마운트가 없는 프로젝트(등록으로 만든 것)는 관측으로 읽는다(안 읽던 자리다).
+//     깃발이 mount(기본)면 지금처럼 마운트다 - 마운트가 없는 프로젝트(등록으로 만든 것)는 관측으로 읽는다(안 읽던 자리다).
+//     observed-only 면 마운트가 없는 것과 같다(project_reader.go 의 mountOn) - 관측만 읽는다.
 //
 // 관측이 낡았으면(120초 넘음) 기기 몫 상태(judge.ObsDeviceState)로 가른다: 조용함(그 뒤 그 기기 활동 0)은 마지막 관측을 기준으로 쓰고
 // 그 기준을 함께 말하며(Derived.ObsDevices), 그 밖은 미확인 - 낡은 사실을 지금 사실로 쓰지 않는다.
@@ -57,12 +58,6 @@ func JudgeGitRoute(observedOn, ownerPath, hasMount, hasObs bool) GitRoute {
 		return RouteObserved
 	}
 	return RouteNone
-}
-
-// WithObservedReader 는 마운트 주인 길의 기기도 관측이 있으면 관측으로 읽게 한다(fd serve 의 FD_GIT_READER=observed). 기본은 끔 - 마운트
-// 주인 길은 지금처럼 마운트로 읽는다. 소유자 밖 기기는 깃발과 무관하게 관측만 읽는다(JudgeGitRoute).
-func WithObservedReader(on bool) Option {
-	return func(s *Service) { s.observedReader = on }
 }
 
 // ObsNotObservedError 는 관측 리더가 물음에 답할 관측이 없다는 것이다(errors.Is(err, model.ErrNotObserved)). 화면 · 꼬리는 기기와 나이를
@@ -501,7 +496,8 @@ func (s *Service) routeMachines(ctx context.Context, proj model.Project, machine
 	if len(machines) == 0 {
 		return out
 	}
-	hasMount := proj.Path != ""
+	hasMount := s.mountOn(proj.Path)
+	observedOn := s.gitMode != GitReadMount
 	// 기기의 계정을 먼저 읽고, 계정 있는 기기가 있을 때만 소유자를 읽는다 - 계정 없는 옛 머신뿐인 원장(전환 단계)은 소유자 기록을 안 읽는다.
 	accounts := map[string]string{}
 	readable := map[string]bool{}
@@ -533,7 +529,7 @@ func (s *Service) routeMachines(ctx context.Context, proj model.Project, machine
 		// 못 읽은 것은 주인 길이 아니다 - 마운트로 물러나지 않는 쪽으로 넘어진다.
 		op := readable[m] && (acct == "" || ownerKnown) && machineOwnerPath(acct, owner)
 		ownerPath[m] = op
-		if !op || s.observedReader || !hasMount {
+		if !op || observedOn || !hasMount {
 			want = append(want, m)
 		}
 	}
@@ -551,29 +547,53 @@ func (s *Service) routeMachines(ctx context.Context, proj model.Project, machine
 	now := s.now()
 	for m, op := range ownerPath {
 		row, has := data.Repos[m]
-		rt := JudgeGitRoute(s.observedReader, op, hasMount, has)
+		rt := JudgeGitRoute(observedOn, op, hasMount, has)
 		out.route[m] = rt
 		switch rt {
 		case RouteObserved:
 			out.obs[m] = newObsReader(m, proj.DefaultBranch, row, true, now)
 		case RouteNone:
 			// 마운트 주인 길의 없음(프로젝트 경로도 관측도 없다)은 옛 갈래 그대로 「프로젝트 경로 없음」이다(project-path 축이 이미 센다).
-			if !op {
+			// observed-only 서버의 주인 길은 경로가 있어도 마운트를 안 읽으니 소유자 밖 기기와 같이 관측 없음이다.
+			switch {
+			case !op:
 				out.noneWhy[m] = "관측 없음 - 소유자 밖 기기라 서버 마운트로 안 읽고, 그 기기의 관측이 아직 없다(그 기기의 미커밋 · 변경 경로는 겹침 판정에 안 들어간다)"
+			case s.gitMode == GitReadObservedOnly:
+				out.noneWhy[m] = "관측 없음 - 서버가 마운트를 안 읽고(FD_GIT_READER=observed-only) 그 기기의 관측이 아직 없다(그 기기의 미커밋 · 변경 경로는 겹침 판정에 안 들어간다)"
 			}
 		}
 	}
 	return out
 }
 
+// machineGit 은 프로젝트 proj 에서 기기 machine 하나의 리더다(routeMachines 의 그 기기 길 - mode 의 자리에 선다). 읽을 곳이 없으면
+// nil 이고 사유를 d 에 남긴다. 세션 하나의 워크트리 사실(finish 선행 후보)이 프로젝트 마운트나 남의 기기 관측이 아니라 그 세션 기기의
+// 길로 읽게 한다.
+func (s *Service) machineGit(ctx context.Context, proj model.Project, machine string, mode readMode, d *derive) GitReader {
+	routes := s.routeMachines(ctx, proj, []string{machine}, d)
+	switch routes.of(machine) {
+	case RouteMount:
+		return s.gitIn(proj.Path, mode)
+	case RouteObserved:
+		return routes.obs[machine]
+	}
+	why := routes.noneWhy[machine]
+	if why == "" {
+		why = "프로젝트 경로를 모르고 그 기기의 관측도 없다"
+	}
+	d.note("project-path", why)
+	return nil
+}
+
 // sessionReader 는 세션 열기 하나(기기 machine · 프로젝트 proj)의 리더다. 마운트 주인 길이면 repo(클라이언트가 실은 경로 또는 프로젝트
 // 경로)가 마운트다. 소유자 밖 기기(ownerPath 거짓)는 그 기기의 관측만이다 - 관측이 없으면 모든 물음이 관측 없음이다(nil 이 아니다).
 // nil 이면 읽을 곳이 아예 없다(마운트 주인 길인데 경로도 관측도 없다).
 func (s *Service) sessionReader(ctx context.Context, proj model.Project, machine, repo string, ownerPath bool, d *derive) GitReader {
-	hasMount := ownerPath && repo != ""
+	hasMount := ownerPath && s.mountOn(repo)
+	observedOn := s.gitMode != GitReadMount
 	var row store.ObsShadowRepo
 	has := false
-	if !ownerPath || s.observedReader || !hasMount {
+	if !ownerPath || observedOn || !hasMount {
 		if proj.ID != "" {
 			var data store.ObsShadowData
 			if err := s.st.ReadTx(ctx, func(q store.Reader) error {
@@ -592,7 +612,7 @@ func (s *Service) sessionReader(ctx context.Context, proj model.Project, machine
 		defBranch = row.DefaultName
 	}
 	obs := newObsReader(machine, defBranch, row, has, s.now())
-	switch JudgeGitRoute(s.observedReader, ownerPath, hasMount, has) {
+	switch JudgeGitRoute(observedOn, ownerPath, hasMount, has) {
 	case RouteObserved:
 		if hasMount {
 			return fallbackReader{obs: obs, mount: s.gitIn(repo, readSession)}
@@ -601,7 +621,7 @@ func (s *Service) sessionReader(ctx context.Context, proj model.Project, machine
 	case RouteMount:
 		return s.gitIn(repo, readSession)
 	}
-	if !ownerPath {
+	if !ownerPath || s.gitMode == GitReadObservedOnly {
 		return obs // 관측 없음 - 물음마다 그 사실을 말한다(마운트로 안 간다)
 	}
 	return nil

@@ -65,6 +65,9 @@ type HealthzBody struct {
 	LedgerBackup LedgerBackupStatus `json:"ledger_backup"`
 	// Attachments 는 첨부가 도는가와, 멈췄으면 그 까닭 코드다(attachments_off · attachment_store_* - 수 · 경로는 안 싣는다).
 	Attachments service.AttachmentHealth `json:"attachments"`
+	// GitReader 는 서버 git 읽기 방식이다(FD_GIT_READER: mount · observed · observed-only - 설계 「마운트 제거」). observed-only 면 서버는
+	// 저장소 마운트를 안 읽는다(git 0). 배치의 성질이라 전송 정책(tls)처럼 무인증 응답에 싣는다 - 경로 · 수는 안 싣는다. 옛 서버는 칸이 없다.
+	GitReader string `json:"git_reader,omitempty"`
 	// CardFields 는 이 서버가 카드 칸(decision · lines)의 전용 경로(/items/card · /amend/card · /finish/card)를 받는가다. 판 능력 표지일 뿐이다 -
 	// 클라이언트는 쓰기를 전용 경로로 보내 확인과 쓰기를 한 요청으로 합친다(옛 서버는 404 no_route = 쓰기 0). 이 칸은 안내 문구의 근거다.
 	CardFields bool `json:"card_fields"`
@@ -332,6 +335,7 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	}
 	body := HealthzOf(h, s.opt.Token != "", s.opt.AuthMode, s.opt.TLS.Mode, buildinfo.Self(), su, lb)
 	body.Attachments = s.attachments().Health()
+	body.GitReader = s.svc.GitReadMode().String()
 	body.CardFields = true
 	status := http.StatusOK
 	if !body.OK {

@@ -757,3 +757,46 @@ func TestDeployDiffProxyPeerOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestDeployDiffAdmitsRetiringTheRepoMounts 는 저장소 마운트를 떼는 갱신(덮개 compose.observed.yaml)이 맞대기에서 서지 않는다는 것이다:
+// 도는 서버의 원본 = 대상인 읽기 전용 bind 가 다음 렌더에 없고 다음 렌더의 FD_GIT_READER 가 observed-only 일 때만 같다고 치고 경고 한 줄을
+// 낸다. 깃발 없이 마운트만 빠지거나(서버가 마운트로 읽으려 든다) 도는 마운트가 쓰기 가능이면 그대로 다르다. 기본 렌더(마운트 그대로)는
+// 지금처럼 같다.
+func TestDeployDiffAdmitsRetiringTheRepoMounts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	repoVols := `,
+    {"type":"bind","source":"/repos/one","target":"/repos/one","read_only":true},{"type":"bind","source":"/repos/one","target":"/repos/one","read_only":true}]`
+	if !strings.Contains(deployRender(nil), repoVols) {
+		t.Fatal("시험 렌더의 저장소 슬롯 꼴이 바뀌었다")
+	}
+	retire := func(flag string) string {
+		r := strings.Replace(deployRender(nil), repoVols, "]", 1)
+		if flag != "" {
+			r = strings.Replace(r, `"FD_LEDGER":"/ledger",`, `"FD_LEDGER":"/ledger","FD_GIT_READER":"`+flag+`",`, 1)
+		}
+		return r
+	}
+	rwRunning := strings.Replace(deployRunning, `"Destination":"/repos/one"}`, `"Destination":"/repos/one","RW":true}`, 1)
+	for _, tc := range []struct {
+		name, running, render string
+		rc                    int
+		say                   string
+	}{
+		{"기본 렌더는 그대로 같다", deployRunning, deployRender(nil), 0, "같다"},
+		{"observed-only 로 떼면 경고하고 지난다", deployRunning, retire("observed-only"), 0, "저장소 마운트 1개를 뗀다"},
+		{"깃발 없이 떼면 다르다", deployRunning, retire(""), 1, "flightdeck: 마운트 /repos/one"},
+		{"observed 로 떼면 다르다(마운트로 물러난다)", deployRunning, retire("observed"), 1, "flightdeck: 마운트 /repos/one"},
+		{"쓰기 가능 마운트는 다르다", rwRunning, retire("observed-only"), 1, "flightdeck: 마운트 /repos/one"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			rc := runDeployDiff(nil, strings.NewReader(tc.running+"\n"+tc.render+"\n"), &out)
+			if rc != tc.rc || !strings.Contains(out.String(), tc.say) {
+				t.Fatalf("rc=%d(기대 %d), %q 가 없다:\n%s", rc, tc.rc, tc.say, out.String())
+			}
+			if strings.Contains(out.String(), "/repos/one") && tc.rc == 0 {
+				t.Fatalf("경고가 마운트 경로(값)를 냈다:\n%s", out.String())
+			}
+		})
+	}
+}

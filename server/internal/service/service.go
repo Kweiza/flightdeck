@@ -195,9 +195,9 @@ type Service struct {
 	// 클라이언트(`fd project register`)가 나가기 전의 옛 클라이언트가 새 저장소에서 세션을 열 수 있게. 켜져 있어도 자동 등록은 마운트
 	// 주인 길(JudgeSessionOpener 의 OwnerPath)의 열기만 한다.
 	noAutoRegister bool
-	// observedReader 는 마운트 주인 길의 기기도 관측이 있으면 관측으로 읽는 서버다(WithObservedReader - fd serve 의 FD_GIT_READER=observed).
+	// gitMode 는 서버 git 읽기 방식이다(WithGitReadMode - fd serve 의 FD_GIT_READER, project_reader.go). 영값이 지금 운영(mount)이다.
 	// 소유자 밖 기기는 이 값과 무관하게 관측만 읽는다(obs_reader.go 의 JudgeGitRoute).
-	observedReader bool
+	gitMode GitReadMode
 	// streams 는 기기 스트림 허브의 스냅숏 함수다(AttachObsShadowStream - api 가 허브를 만든 뒤 건다). 관측 리더가 「조용함」을 확인하는
 	// 재료다(없으면 모름 - 조용함을 확인 못 해 낡은 관측은 미확인이다).
 	streams atomic.Pointer[ShadowStreamSnap]
@@ -409,6 +409,15 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Service {
 	}
 	for _, o := range opts {
 		o(s)
+	}
+	// observed-only 서버는 git 을 한 번도 안 부른다: 마운트 리더 팩토리를 관측 없음으로 답하는 자리로 바꾸고(옵션 차례와 무관하게 - 팩토리 ·
+	// 시간 상한 옵션이 뒤에 와도), 마운트와 관측을 맞대는 그림자도 끈다.
+	if s.gitMode == GitReadObservedOnly {
+		s.git = func(string) GitReader { return mountOffReader{} }
+		if s.shadow != nil {
+			log.Warn("FD_GIT_READER=observed-only 라 관측 그림자를 끈다 - 그림자는 서버 마운트와 관측을 맞대는 장치다", "reason", "obs_shadow_needs_mount")
+			s.shadow = nil
+		}
 	}
 	if s.shadow != nil {
 		s.shadow.start(s)

@@ -545,8 +545,9 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	//   그 레포의 전 세션을 못 열게 만든다.
 	// 명부는 마운트 주인 길이면 지금처럼 프로젝트 마운트에서, 소유자 밖 기기면 그 기기의 리더(관측 - 커밋된 파일은 아직 관측 없음이라 명부를
 	// 안 바꾼다)에서 읽는다 - 소유자 밖 열기가 소유자 마운트를 읽지 않게. 소유자 밖 기기의 sessionReader 는 nil 을 안 낸다.
+	// observed-only 서버는 주인 길도 그 기기의 관측 리더다(마운트를 안 읽는다 - 명부를 안 바꾼다).
 	wsGit := sessGit
-	if opener.OwnerPath {
+	if opener.OwnerPath && s.mountOn(proj.Path) {
 		wsGit = s.gitIn(proj.Path, readSession)
 	}
 	_, wsDetail := s.refreshWorkspace(ctx, proj, wsGit, refSHA(refs, proj.DefaultBranch))

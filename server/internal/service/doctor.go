@@ -101,8 +101,10 @@ type DoctorAxis struct {
 
 // ProjectAxis 는 프로젝트 하나의 git 도달성이다.
 type ProjectAxis struct {
-	Project   string `json:"project"`
-	Path      string `json:"path"`
+	Project string `json:"project"`
+	Path    string `json:"path"`
+	// Source 는 무엇으로 읽었나다: mount(서버 마운트) · observed(기기 관측) · mount+observed(관측 먼저, 없으면 마운트). 못 읽을 곳이면 비었다.
+	Source    string `json:"source,omitempty"`
 	Readable  bool   `json:"readable"`
 	HeadSHA   string `json:"head_sha,omitempty"`
 	Worktrees int    `json:"worktrees"`
@@ -128,10 +130,12 @@ type WorkspaceAxis struct {
 
 // DoctorReport 는 진단 한 벌이다.
 type DoctorReport struct {
-	At       time.Time     `json:"at"`
-	Health   Health        `json:"health"`
-	Platform []DoctorAxis  `json:"platform"`
-	Projects []ProjectAxis `json:"projects"`
+	At time.Time `json:"at"`
+	// GitReader 는 서버 git 읽기 방식이다(FD_GIT_READER: mount · observed · observed-only - project_reader.go).
+	GitReader string        `json:"git_reader"`
+	Health    Health        `json:"health"`
+	Platform  []DoctorAxis  `json:"platform"`
+	Projects  []ProjectAxis `json:"projects"`
 	// Workspaces 는 명부가 선언한 멤버들이다. 워크스페이스가 없으면 비어 있고,
 	// 그 부재는 결함이 아니라 「단일 레포 프로젝트뿐이다」라는 답이다.
 	Workspaces []WorkspaceAxis `json:"workspaces,omitempty"`
@@ -202,9 +206,10 @@ func (s *Service) Doctor(ctx context.Context) DoctorReport {
 	now := s.now()
 	cwd, cwdErr := os.Getwd()
 	rep := DoctorReport{
-		At:       now,
-		Health:   s.Health(ctx),
-		Platform: ProbePlatform(s.getenv, cwd, cwdErr),
+		At:        now,
+		GitReader: s.gitMode.String(),
+		Health:    s.Health(ctx),
+		Platform:  ProbePlatform(s.getenv, cwd, cwdErr),
 	}
 
 	projects, err := s.st.ListProjects(ctx)
@@ -217,12 +222,18 @@ func (s *Service) Doctor(ctx context.Context) DoctorReport {
 	}
 	for _, p := range projects {
 		axis := ProjectAxis{Project: p.ID, Path: p.Path}
-		if strings.TrimSpace(p.Path) == "" {
-			axis.Detail = "경로가 비어 있다 — git 파생이 통째로 죽는다"
+		g := s.projectGit(ctx, p, readSession) // 진단은 세션 자리에 선다(sessionParallel)
+		switch {
+		case g == nil && strings.TrimSpace(p.Path) == "":
+			axis.Detail = "경로가 비어 있고 기기 관측도 없다 — git 파생이 통째로 죽는다"
+			rep.Projects = append(rep.Projects, axis)
+			continue
+		case g == nil:
+			axis.Detail = "서버 마운트를 안 읽고(FD_GIT_READER=observed-only) 기기 관측도 아직 없다 — git 파생이 통째로 죽는다"
 			rep.Projects = append(rep.Projects, axis)
 			continue
 		}
-		g := s.gitIn(p.Path, readSession) // 진단은 세션 자리에 선다(sessionParallel)
+		axis.Source = gitSourceOf(g)
 		if r, err := g.Ref(ctx, "HEAD"); err != nil {
 			axis.Detail = "HEAD 를 못 읽었다: " + clip(err.Error(), 400)
 		} else {
@@ -235,6 +246,9 @@ func (s *Service) Doctor(ctx context.Context) DoctorReport {
 			axis.Worktrees = len(wts)
 		}
 		rep.Projects = append(rep.Projects, axis)
+		if axis.Source == gitSourceObserved {
+			continue // 명부는 커밋된 파일 읽기라 관측이 아직 안 나른다(보드의 명부 건강과 같은 규칙)
+		}
 		// ★ 캐시가 아니라 **커밋된 명부**를 캐시와 맞대 본다. 캐시만 읽으면 명부를 통째로 못
 		//   읽어 얼어붙은 캐시가 정상으로 보인다(RosterHealth 의 사유). 읽기만 한다.
 		if r, err := g.Ref(ctx, rosterRef(p)); err == nil {

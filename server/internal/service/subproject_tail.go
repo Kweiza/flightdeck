@@ -141,16 +141,19 @@ func (s *Service) judgeTail(ctx context.Context, site driftSite, src healthSourc
 		return judge.SubprojectDrift(in)
 	}
 	proj := src.Read.Project
-	g := s.gitIn(proj.Path, readNow)
+	g := s.projectGit(ctx, proj, readNow)
+	if g == nil {
+		in.Tip.Err = judge.DriftWhyNoRepo // 마운트도 관측도 없다
+		return judge.SubprojectDrift(in)
+	}
 	live := livePaths(src.Project, in)
 	var tipFacts model.TreeFacts
 	out.Tip, in.Tip, tipFacts, out.At = s.observeTip(ctx, g, readNow, proj, live)
 	if in.Tip.Err != "" {
 		return judge.SubprojectDrift(in)
 	}
-	// 목록은 파생 보관소의 읽기를 쓴다 - 그 함수가 자리를 스스로 잡으므로 자리 잡는 리더(gitIn)를 넘기지 않는다(한 자리를 두 번 잡지 않게).
-	ls := s.dc.driftWorktreeList(ctx, s.git(proj.Path), proj.Path, readNow, s.now)
-	w, found := worktreeOf(ctx, ls.wts, worktree)
+	ls, resolve := s.driftList(ctx, g, proj, readNow)
+	w, found := worktreeOf(ctx, ls.wts, worktree, resolve)
 	switch {
 	case ls.err != nil:
 		in.Branch.Head.Err = model.TreeErrCode(ls.err)
