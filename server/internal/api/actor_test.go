@@ -388,3 +388,54 @@ func TestEveryWriteRouteSitsBehindTheGate(t *testing.T) {
 		t.Errorf("GET /items/next 뒤 pick_eval 이 %d → %d 다 - 원장에 쓰는 GET 표가 낡았다", before, after)
 	}
 }
+
+// TestAccountsModeWritesLeaveNoActorNull 은 계정 단계(FD_AUTH=accounts)의 쓰기가 행위자 칸을 하나도 안 비우는지 잰다 - 증분 047 이 그
+// 단계의 원장을 NOT NULL 로 잠그므로, 여기서 빈 칸을 남기는 쓰기 길이 있으면 잠근 원장에서 그 쓰기가 선다. 쓰기 길: 세션 열기 · 항목 ·
+// 세션 있는 판단 · 세션 없는 판단 · 개정 · 선점 · 선점 회수(서버가 쓰는 판단). 표마다 행이 있는지(없는 행과 NULL 인 행을 가른다)와 빈 칸
+// 수를 함께 본다.
+func TestAccountsModeWritesLeaveNoActorNull(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken; o.AuthMode = auth.ModeAccounts })
+	owner := e.bootstrapOn("admin").AccountID
+	dev := bearer(e.device("m-owner", owner))
+	w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
+		"project": testProject, "project_path": e.repo, "machine_id": "m-owner", "hostname": "h",
+		"worktree": e.repo, "cc_session_id": "cc-acc",
+	}, dev)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("세션 열기 %d %s", w.Code, w.Body.String())
+	}
+	sess := decodeBody(t, w)["session"].(map[string]any)["ID"].(string)
+	e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
+		"project": testProject, "session_id": sess, "id": "acc-1", "title": "t", "body": "b",
+	}, dev), "항목")
+	for _, req := range []map[string]any{
+		{"project": testProject, "session_id": sess, "kind": "decision", "title": "with-session", "body": "b", "item_id": "acc-1"},
+		{"project": testProject, "kind": "decision", "title": "[fdboard] 세션 없음", "body": "b", "item_id": "acc-1"},
+	} {
+		if w := e.write(http.MethodPost, "/api/v1/judgments", req, dev); w.Code != http.StatusCreated && w.Code != http.StatusOK {
+			t.Fatalf("판단 %v: %d %s", req["title"], w.Code, w.Body.String())
+		}
+	}
+	e.okBody(t, e.write(http.MethodPost, "/api/v1/items/acc-1/amend", map[string]any{
+		"project": testProject, "session_id": sess, "title": "고친 제목", "reason": "오타",
+	}, dev), "개정")
+	e.okBody(t, e.write(http.MethodPost, "/api/v1/items/acc-1/claim",
+		map[string]any{"project": testProject, "session_id": sess}, dev), "선점")
+	e.okBody(t, e.write(http.MethodPost, "/api/v1/items/acc-1/claim/release", map[string]any{
+		"project": testProject, "reason": "시험 회수",
+	}, dev), "회수")
+
+	for _, c := range []struct{ table, column string }{
+		{"machine", "account_id"}, {"session", "account_id"}, {"item", "created_by"},
+		{"judgment", "author"}, {"judgment", "via"}, {"item_revision", "author"},
+	} {
+		rows := e.rawCell("SELECT count(*) FROM " + c.table)
+		empty := e.rawCell("SELECT count(*) FROM " + c.table + " WHERE " + c.column + " IS NULL")
+		if rows == "0" || empty != "0" {
+			t.Errorf("%s.%s: 행 %s개 가운데 빈 칸 %s개 - 계정 단계 쓰기는 행이 있고 빈 칸이 0 이어야 한다", c.table, c.column, rows, empty)
+		}
+	}
+	if n := e.rawCell("SELECT count(*) FROM judgment"); n != "3" {
+		t.Errorf("판단이 %s개다 - 둘 + 회수 판단 하나여야 한다", n)
+	}
+}

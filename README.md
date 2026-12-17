@@ -1514,6 +1514,11 @@ get as far as the screens and `fd whoami`.
 leaves an empty value, and start-up stops) and restart with the same line as in step 6. Outside a container, pass `FD_AUTH=transition`
 to the start command. That start writes the marker back to `transition`, after which an empty `FD_AUTH` starts in the transition stage
 as it does today. Device tokens keep working, and if you rotated in step 7 only the new value works as the shared principal.
+But a ledger that was raised to version 47 or later while in the accounts stage had that upgrade (step 047) attribute the empty actor
+columns of transition-stage writes (the account columns of sessions, items, judgments, revisions and machines) to the owner account and
+lock them NOT NULL - after rolling back, shared-token writes are refused because they carry no account (writes from device tokens and
+screen logins are unaffected). To bring shared-token writes back on that ledger, go down to a version 46 image
+(`fd migrate --to 46` - it only lifts the lock and keeps the filled values, so no record is lost).
 
 **Failure rehearsal (do it once on a deployment's first move).** Deliberately leave one window unreopened, stop the server
 (`(fdwhere && cd "$w" && fdc -p "$p" stop flightdeck)`) and leave one judgment from that window: it is queued in the outbox with the shared token.
@@ -2393,7 +2398,9 @@ fdwhere
        the accounts and the place of the ledger stay as they are - the migrate that runs before db-roles would raise the
        mismatched ledger to this version and change the accounts (above the import version it only adds indexes, empty
        tables outside the import and NULL columns on existing tables, so 7 still compares the raised ledger with the copy - the
-       new tables are only checked to exist and be empty, the new columns to keep their shape and be all NULL), and without the marker in the place of the ledger that migrate sees the
+       new tables are only checked to exist and be empty, the new columns to keep their shape and be all NULL; step 047 fills the
+       empty actor columns with the owner only when the copy carries both an accounts-stage marker and empty actor columns, and then 7
+       shows those rows as mismatches), and without the marker in the place of the ledger that migrate sees the
        fd.db left there as a ledger that was never moved and stops.'
     export FDC_ENV="$off"; [ -f "$FDC_ENV" ]
     fdc build

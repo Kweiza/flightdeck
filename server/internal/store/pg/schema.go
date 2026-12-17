@@ -11,7 +11,7 @@
 //     증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과
 //     정의 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸, 027 - 항목의 부모 칸, 028 - 서버 보드의 저장된 보기 · 탭 순서 표 둘, 029 - 알림 · 알림 대상 표 둘, 030 - 세션의 띄움 기록 칸,
 //     031 - 원장 초인종의 기기 점유 · 기기 세션 관측 · 시도 원장 표 셋, 032 - 첨부 · 첨부 참조 표 둘, 033 - 기기 관측 표 넷, 034 - 서버 비밀 표 하나, 035 - 물은 대화의 묶음 칸 셋, 036 - 대화 관측 보존 표 하나,
-//     037 - 세션을 대화로 찾는 인덱스, 038 - 옛 보드의 세션 받는 곳 표 session_inbox 를 걷는다, 039 - 넘기기 기록을 항목으로 찾는 인덱스, 040 - 카드를 만든 대화 · 후속이 물려받은 띄운 대화 칸, 041 - 대화의 띄움 관측 표 하나, 042 - 채팅 답 후보 기록을 항목으로 찾는 인덱스, 043 - 보드 답의 전달 상태 표 하나, 044 - 채팅 답 재확인 기록을 항목으로 찾는 인덱스, 045 - 세션 카드의 대화 표지 · 끝난 대화의 미확인 표지 · 채팅 답 엇갈림을 찾는 인덱스 셋, 046 - 대화 창의 증표 · 방문 · 순번 · 끝 표지 표 넷과 살아 있는 선점의 세션 색인)은
+//     037 - 세션을 대화로 찾는 인덱스, 038 - 옛 보드의 세션 받는 곳 표 session_inbox 를 걷는다, 039 - 넘기기 기록을 항목으로 찾는 인덱스, 040 - 카드를 만든 대화 · 후속이 물려받은 띄운 대화 칸, 041 - 대화의 띄움 관측 표 하나, 042 - 채팅 답 후보 기록을 항목으로 찾는 인덱스, 043 - 보드 답의 전달 상태 표 하나, 044 - 채팅 답 재확인 기록을 항목으로 찾는 인덱스, 045 - 세션 카드의 대화 표지 · 끝난 대화의 미확인 표지 · 채팅 답 엇갈림을 찾는 인덱스 셋, 046 - 대화 창의 증표 · 방문 · 순번 · 끝 표지 표 넷과 살아 있는 선점의 세션 색인, 047 - 계정 단계로 좁힌 원장에서 전환 단계 쓰기의 빈 행위자 칸을 소유자에게 귀속하고 NOT NULL 로 잠그기)은
 //     Postgres 에만 오른다.
 //     인덱스만 더한 증분(IndexOnly)은 이관 판 범위(ImportFloor · ImportCeiling)와 기록을 잃지 않는 내림의 바탕이다. 이관 밖의
 //     새 표만 더한 증분(NewTablesOnly)과 기존 표에 NULL 칸만 더한 증분(NewColumnsOnly)은 판 범위의 위쪽(ImportCeiling)과, 그 표가
@@ -144,6 +144,9 @@ var stepSessionMarksAnswerConflict string
 //go:embed 046_conversation_window.sql
 var stepConversationWindow string
 
+//go:embed 047_actor_not_null.sql
+var stepActorNotNull string
+
 // Step 은 기준선 위 증분 하나다. 이전 실행기(store 의 pgMigrations)와 시험 원판(Latest)이 같은 목록을 싣는다.
 type Step struct {
 	To   int    // 적용 뒤의 판
@@ -181,6 +184,7 @@ var Steps = []Step{
 	{To: 44, Name: "채팅 답 재확인 기록을 항목으로 찾는다", SQL: stepAnswerReaffirmByItem},
 	{To: 45, Name: "세션 카드의 대화 표지를 세션으로, 채팅 답 엇갈림을 항목으로 찾는다", SQL: stepSessionMarksAnswerConflict},
 	{To: 46, Name: "대화 창의 증표 · 방문 세대 · 끝 표지, 살아 있는 선점을 세션으로 찾는다", SQL: stepConversationWindow},
+	{To: 47, Name: "계정 단계 원장의 빈 행위자 칸을 소유자에게 귀속하고 NOT NULL 로 잠근다", SQL: stepActorNotNull},
 }
 
 // IndexOnly 는 증분 SQL 이 인덱스를 더하기만 하는가와, 그렇다면 더한 인덱스의 이름(적힌 순서)이다. 순수 함수다. 판 범위의 아래쪽
@@ -494,15 +498,53 @@ func RetiredOf(st Step) (string, bool) {
 // dropTable 은 RetiredOf 가 받는 문장 하나의 꼴이다. 이름 뒤에 아무것도 없어야 한다 - CASCADE · RESTRICT · 둘째 표가 붙으면 어긋난다.
 var dropTable = regexp.MustCompile(`^DROP\s+TABLE\s+([a-z_][a-z0-9_]*)$`)
 
-// Shape 는 판 범위의 위쪽과 store 의 내림이 받는 증분 하나의 꼴이다: 더하기만 한 것(Addition - 인덱스 · 이관 밖 새 표 · NULL 칸) 또는
-// 명시 폐기 규칙의 옮기는 표 하나를 지운 것(Retired). 둘은 함께 차지 않는다.
-type Shape struct {
-	Addition
-	// Retired 는 지운 옮기는 표다(RetiredOf). 비면 더하기 갈래다.
-	Retired string
+// LockedColumn 은 명시 잠금 규칙(LockOf)이 NOT NULL 로 잠그는 기존 칸 하나다.
+type LockedColumn struct{ Table, Column string }
+
+// locks 는 명시 잠금 규칙이다: 판 하나와 그 증분이 NOT NULL 로 잠그는 기존 칸들. 판단이라 판 번호로 적는다(retirements 와 같은 결 -
+// 「빈 원장에서 아무것도 안 바꾸고, 채운 값은 아래 판도 받는다」는 SQL 꼴로 못 읽는다).
+//
+// ★ 047 은 원장의 인증 단계 표지가 「올렸다」일 때만 빈 행위자 칸을 소유자로 채우고 이 여섯 칸을 잠근다(047 머리말). 그래서 (1) 이관 대상(빈
+// 원장 - 표지가 없다)에서는 아무것도 안 바꿔 판 범위의 위쪽이 건너고, (2) 내림은 NOT NULL 만 걷으면 판 46 의 모양이다 - 채운 값은 판 46
+// 도 받는 값이고 잃을 기록이 아니다(store 의 downBody).
+var locks = []struct {
+	To      int
+	Columns []LockedColumn
+}{
+	{47, []LockedColumn{{"machine", "account_id"}, {"session", "account_id"}, {"item", "created_by"},
+		{"judgment", "author"}, {"judgment", "via"}, {"item_revision", "author"}}},
 }
 
-// ShapeOf 는 증분 st 의 꼴이다(AdditionOf 또는 RetiredOf). 둘 다 아니면 거짓이다. 순수 함수다. 판 범위의 위쪽(ceilingOf)과 store 의 내림
+// LockOf 는 증분 st 가 명시 잠금 규칙(locks)의 판이고 그 칸마다 `ALTER TABLE <표> ALTER COLUMN <칸> SET NOT NULL;` 줄을 싣는가와, 그렇다면
+// 잠그는 칸이다. 순수 함수다. 판 범위의 위쪽(ceilingOf)과 store 의 내림은 ShapeOf 를 거쳐 이것을 본다.
+//
+// ★ 판만 맞고 줄이 하나라도 없으면 아니다 - 규칙과 증분이 다른 칸을 가리키면 내림이 잠그지 않은 칸을 걷거나 잠근 칸을 남긴다.
+func LockOf(st Step) ([]LockedColumn, bool) {
+	for _, r := range locks {
+		if r.To != st.To {
+			continue
+		}
+		for _, c := range r.Columns {
+			if !strings.Contains(st.SQL, "ALTER TABLE "+c.Table+" ALTER COLUMN "+c.Column+" SET NOT NULL;") {
+				return nil, false
+			}
+		}
+		return slices.Clone(r.Columns), true
+	}
+	return nil, false
+}
+
+// Shape 는 판 범위의 위쪽과 store 의 내림이 받는 증분 하나의 꼴이다: 더하기만 한 것(Addition - 인덱스 · 이관 밖 새 표 · NULL 칸),
+// 명시 폐기 규칙의 옮기는 표 하나를 지운 것(Retired), 명시 잠금 규칙의 칸을 잠근 것(Locked). 셋은 함께 차지 않는다.
+type Shape struct {
+	Addition
+	// Retired 는 지운 옮기는 표다(RetiredOf). 비면 더하기 · 잠금 갈래다.
+	Retired string
+	// Locked 는 NOT NULL 로 잠근 칸이다(LockOf). 비면 더하기 · 폐기 갈래다.
+	Locked []LockedColumn
+}
+
+// ShapeOf 는 증분 st 의 꼴이다(AdditionOf · RetiredOf · LockOf). 셋 다 아니면 거짓이다. 순수 함수다. 판 범위의 위쪽(ceilingOf)과 store 의 내림
 // (DownSteps · downBody)이 **이 하나로** 고른다 - 갈래를 고르는 자리가 둘이면 한쪽만 새 갈래를 알아 「범위에는 드는데 못 내리는」 판이
 // 생긴다.
 func ShapeOf(st Step) (Shape, bool) {
@@ -511,6 +553,9 @@ func ShapeOf(st Step) (Shape, bool) {
 	}
 	if t, ok := RetiredOf(st); ok {
 		return Shape{Retired: t}, true
+	}
+	if cols, ok := LockOf(st); ok {
+		return Shape{Locked: cols}, true
 	}
 	return Shape{}, false
 }

@@ -36,7 +36,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 46
+const SchemaVersion = 47
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -1295,7 +1295,7 @@ func upgradePreflight(ctx context.Context, q dbtx, plan MigrationPlan, dbVersion
 // 판보다 낮다)의 판정이다.
 //
 // ★ 더하기만 한 증분(pg.AdditionOf - 인덱스만 · 이관 판 위의 새 표만 · 이관 판 위의 기존 표에 NULL 칸만)과 명시 폐기 규칙의 표 하나를
-// 지운 증분(pg.RetiredOf)만 내린다 - 고르는 자리는 pg.ShapeOf 하나다(downShape). 인덱스를 지우고 판 행을 지우면 표 · 칸 · 행이 그대로라
+// 지운 증분(pg.RetiredOf)과 명시 잠금 규칙의 칸을 잠근 증분(pg.LockOf - NOT NULL 만 걷는다)만 내린다 - 고르는 자리는 pg.ShapeOf 하나다(downShape). 인덱스를 지우고 판 행을 지우면 표 · 칸 · 행이 그대로라
 // 기록을 하나도 잃지 않는다 - 판올림 전 사본으로 덮는 `fd migrate --rollback` 이 그 사본 뒤의 기록을 잃는 것과 다르다. 새 표는 **그 표가
 // 모두 비었을 때만**, 새 칸은 **그 칸이 모두 NULL 이고 그 증분이 만들지 않은 것이 칸에 걸려 있지 않을 때만** 지운다. 폐기한 표는 **원장
 // 스키마에 그 이름이 없을 때만** 기준선 꼴 그대로 빈 채로 되살린다(올림이 버린 행은 덧없는 관측이라 돌려놓을 것이 없다). 그 판정은 내림
@@ -1408,6 +1408,9 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 		for _, c := range add.Columns {
 			locks = append(locks, c.Table)
 		}
+		for _, c := range add.Locked {
+			locks = append(locks, c.Table)
+		}
 		for _, name := range add.Indexes {
 			if ix, ok := pg.AddedIndexOf(name); ok {
 				locks = append(locks, ix.Table) // 그 인덱스의 정의를 잰 뒤 지울 때까지 남이 바꾸지 못하게
@@ -1478,6 +1481,13 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 		}
 		if err := restoreRetired(ctx, tx, d.add.Retired); err != nil {
 			return err
+		}
+		// 잠금 증분(pg.LockOf)은 NOT NULL 만 걷는다 - 채운 값은 아래 판도 받는 값이라 그대로 둔다. 칸이 이미 NULL 을 받으면(표지가 안
+		// 선 원장에서 그 증분이 아무것도 안 바꿨다) 그대로 지나간다.
+		for _, c := range d.add.Locked {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE "+inLedger(c.Table)+" ALTER COLUMN "+c.Column+" DROP NOT NULL"); err != nil {
+				return fmt.Errorf("증분 %d 이 잠근 칸 %s.%s 의 NOT NULL 을 걷지 못했다: %w", d.m.To, c.Table, c.Column, err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+tx.dialect().versionTable()+` WHERE version = ?`, d.m.To); err != nil {
 			return fmt.Errorf("판 %d 기록을 지우지 못했다: %w", d.m.To, err)

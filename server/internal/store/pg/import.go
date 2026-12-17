@@ -34,7 +34,8 @@ import (
 // 아니라 범위다(Transferable - 아래로 ImportFloor, 대상은 위로 ImportCeiling).
 //
 // ★ SQLite 판은 이 판에서 멈췄다. 그 위로 Postgres 에만 오른 증분은 더하기만 한 것(AdditionOf - 인덱스만 · 이관 밖의 새 표만 ·
-// 기존 표에 NULL 칸만)이거나 명시 폐기 규칙의 옮기는 표 하나를 지운 것(RetiredOf)이어야 한다(ShapeOf) - 그래야 판이 오른 Postgres
+// 기존 표에 NULL 칸만)이거나 명시 폐기 규칙의 옮기는 표 하나를 지운 것(RetiredOf)이거나 명시 잠금 규칙의 칸을 잠근 것(LockOf -
+// 빈 대상에서는 아무것도 안 바꾼다)이어야 한다(ShapeOf) - 그래야 판이 오른 Postgres
 // 원장도 옮긴 모양이 같거나(더하기) 그 표 하나만 빠져(폐기 - TablesAt · RetiredAt) 사본과 맞댄다(ImportCeiling, README 업그레이드 덩이
 // 7 의 재대조). import_test.go 의 TestSchemaVersionAboveImportIsAdditive 가 store.SchemaVersion 이 ImportCeiling 인지 잰다. 그 밖의
 // 증분(기존 표 · 칸 · 행을 바꾼다)을 더하면 거기서 서고, 그때는 이 판 · 카탈로그(Tables) · 판 범위 · README 업그레이드 덩이의 재대조
@@ -76,7 +77,7 @@ func floorOf(steps []Step, top, base int) int {
 // 따라 닿는 판이다(ShapeOf) - SQLite 판이 멈춘 뒤 Postgres 에만 오른 증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 ·
 // 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과 정의 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸,
 // 027 - 항목의 부모 칸, 028 · 029 · 031 · 032 · 033 · 034 · 036 - 이관 밖 새 표, 030 · 035 · 040 - 기존 표의 NULL 칸, 037 - 인덱스, 038 - 옛 보드의
-// 받는 곳 표를 걷는다, 039 · 042 · 044 · 045 - 인덱스, 041 · 043 - 이관 밖 새 표, 046 - 이관 밖 새 표와 기존 표 claim 의 색인)이 그것이다.
+// 받는 곳 표를 걷는다, 039 · 042 · 044 · 045 - 인덱스, 041 · 043 - 이관 밖 새 표, 046 - 이관 밖 새 표와 기존 표 claim 의 색인, 047 - 행위자 칸 여섯의 명시 잠금 - 빈 대상에서는 아무것도 안 바꾼다)이 그것이다.
 //
 // ★ ImportFloor 와 같은 규칙의 위쪽이다: 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 판의 원장도 옮길 것(Tables)이 같다.
 // 새 표만 더한 증분도 기존 표 · 칸 · 행을 안 바꾸고, 그 표는 SQLite 원본에 없어 옮기지 않는다(PGOnlyTables). 기본값 없는 NULL 칸만

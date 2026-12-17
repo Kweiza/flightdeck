@@ -314,6 +314,19 @@ var destructiveExempt = map[int]exemption{
 			"하나다(SQLite). DROP TABLE 은 채울 소유자 · 셈 · 대조를 담은 TEMP 표 셋을 같은 트랜잭션 끝에서 지우는 것뿐이고 영구 표는 하나도 " +
 			"안 지운다. 판올림 전 백업도 뜨고 `fd migrate --rollback` 이 되돌린다. 근거 전문은 022 머리말에 있다.",
 	},
+	// 047 · 계정 단계로 좁힌 원장에서 전환 단계 쓰기의 빈 행위자 칸을 소유자에게 귀속하고 NOT NULL 로 잠근다.
+	47: {
+		ops: []op{opUpdateSet},
+		only: map[op][]string{
+			opUpdateSet: {"machine.account_id", "machine.name", "session.account_id", "item.created_by", "judgment.author",
+				"judgment.via", "item_revision.author"},
+		},
+		why: "UPDATE 는 행위자 칸(020 이 더한 칸)이 **빈 행에만**, 빈 칸만 채운다(WHERE … IS NULL · coalesce) - 이미 값이 있는 칸은 " +
+			"읽기만 한다. 원장의 마지막 인증 단계 표지가 「올렸다」일 때만 돌고, 빈 원장(이관 대상)에서는 아무것도 안 바꾼다. 채운 값은 판 46 " +
+			"도 받는 값이라 내림(`fd migrate --to 46`)은 NOT NULL 만 걷고(명시 잠금 규칙 pg.LockOf), 빈 칸으로까지 되돌리려면 판올림 전 " +
+			"덤프로 `fd migrate --rollback` 이다. 추가 전용 트리거 둘은 같은 트랜잭션에서 껐다 켠다 - 되감기면 함께 되돌아온다. 근거 전문은 " +
+			"047 머리말에 있다.",
+	},
 	// 038 · 옛 보드의 세션 받는 곳 표를 걷는다.
 	38: {
 		ops:  []op{opDropTable},

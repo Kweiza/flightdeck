@@ -29,6 +29,7 @@ import (
 // 인지만 잰다), 명시 폐기 규칙의 옮기는 표 하나만 지우거나(RetiredOf - 그 판부터 TablesAt 이 그 표를 빼고 대조는 의도적 누락으로 적는다).
 // 그래야 옮긴 뒤 fd migrate 로 오른 원장도 README 업그레이드 덩이 7 의 재대조가 사본과 맞댄다(ImportCeiling). 기존 표 · 칸 · 행을 바꾸는
 // 증분을 그 위에 얹으면 여기서 선다 - 그때는 이관 카탈로그 · 판 범위 · SQLite 원본 고정본 · README 7 의 재대조 순서를 함께 고친다.
+// 명시 잠금 규칙의 증분(pg.LockOf - 047)은 빈 대상에서 아무것도 안 바꾼다(store 의 TestLockStepsLeaveAnEmptyLedger 가 잰다).
 func TestSchemaVersionAboveImportIsAdditive(t *testing.T) {
 	if pg.ImportVersion != 22 {
 		t.Fatalf("이관 판 pg.ImportVersion 이 %d 다 - SQLite 판은 22 에서 멈췄다(원본 고정본 storetest.SQLiteV22)", pg.ImportVersion)
@@ -1216,12 +1217,12 @@ func TestIndexOnly(t *testing.T) {
 // 부모) 더했고, 028 · 029 는 이관 밖 새 표만(서버 보드 저장된 보기, 알림 원장), 030 은 NULL 칸만(세션의 띄움 기록), 031 · 032 · 033 ·
 // 034 · 036 은 이관 밖 새 표만(기기 점유 · 기기 세션 관측 · 알림 시도, 첨부, 기기 관측, 서버 비밀, 대화 관측), 035 는 NULL 칸만(물은
 // 대화의 묶음), 037 은 인덱스만(대화로 세션 찾기) 더했고, 038 은 명시 폐기 표 하나(session_inbox)만 지웠고, 039 는 인덱스만(넘기기 기록을 항목으로
-// 찾기) 더했고, 040 은 NULL 칸만(카드를 만든 대화), 041 은 이관 밖 새 표만(대화의 띄움 관측), 042 는 인덱스만(채팅 답 후보 기록을 항목으로 찾기), 043 은 이관 밖 새 표만(보드 답의 전달 상태), 044 는 인덱스만(채팅 답 재확인 기록을 항목으로 찾기), 045 는 인덱스만(세션 카드의 대화 표지 · 채팅 답 엇갈림 찾기), 046 은 이관 밖 새 표와 기존 표 claim 의 색인(대화 창의 증표 · 방문, 살아 있는 선점의 세션 색인)만 더했으므로 대상의 꼭대기는 46 이다.
+// 찾기) 더했고, 040 은 NULL 칸만(카드를 만든 대화), 041 은 이관 밖 새 표만(대화의 띄움 관측), 042 는 인덱스만(채팅 답 후보 기록을 항목으로 찾기), 043 은 이관 밖 새 표만(보드 답의 전달 상태), 044 는 인덱스만(채팅 답 재확인 기록을 항목으로 찾기), 045 는 인덱스만(세션 카드의 대화 표지 · 채팅 답 엇갈림 찾기), 046 은 이관 밖 새 표와 기존 표 claim 의 색인(대화 창의 증표 · 방문, 살아 있는 선점의 세션 색인)만 더했고, 047 은 명시 잠금 규칙의 칸만 잠그고 빈 대상에서는 아무것도 안 바꾸므로(pg.LockOf) 대상의 꼭대기는 47 이다.
 // 아래쪽은 새 표 증분을 건너지 않는다.
 func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	top := pg.Steps[len(pg.Steps)-1].To
-	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 46 || pg.BaselineVersion != 18 {
-		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 46 이어야 한다",
+	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 47 || pg.BaselineVersion != 18 {
+		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 47 이어야 한다",
 			got, pg.ImportCeiling(), pg.BaselineVersion, pg.ImportVersion, top)
 	}
 	for _, c := range []struct {

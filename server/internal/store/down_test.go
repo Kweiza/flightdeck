@@ -24,10 +24,11 @@ import (
 // 되살린다)이다. 그 사이 020(계정 · 귀속)은 표 · 칸을 더하고 옛 행에 값을 쓰며, 021(암호 재설정 링크)은 표를 더하지만
 // 이관 판 아래라 옮기는 표이고, 022(담당자 · 띄운 세션)는 칸을 더하지만 이관 판 아래라 옮기는 칸이므로 내리지 않는다 - 판 20
 // 원장은 19 로, 판 21 원장은 20 으로, 판 22 원장은 21 로 못 내린다. 판 31 원장은 22 까지만 내린다(그 아래는 증분 022 에서 선다).
-// 기준선은 증분이 아니라 내리지 않는다.
+// 기준선은 증분이 아니라 내리지 않는다. 047(계정 단계 원장의 빈 행위자 칸 귀속 · NOT NULL 잠금)은 명시 잠금 규칙이라 NOT NULL 만 걷고
+// 내린다(채운 값은 판 46 도 받는다).
 func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 	var downable []int
-	var index, tables, cols, retired []string
+	var index, tables, cols, retired, locked []string
 	for _, m := range pgMigrations {
 		add, ok := downShape(m)
 		if !ok {
@@ -36,6 +37,9 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 		downable = append(downable, m.To)
 		if add.Retired != "" {
 			retired = append(retired, fmt.Sprintf("%d %s", m.To, add.Retired))
+		}
+		for _, c := range add.Locked {
+			locked = append(locked, fmt.Sprintf("%d %s.%s", m.To, c.Table, c.Column))
 		}
 		index = append(index, add.Indexes...)
 		tables = append(tables, add.Tables...)
@@ -55,11 +59,14 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 		"observation_repo", "observation_worktree", "observation_want", "observation_answer", "server_secret",
 		"conversation_seen", "conversation_launch", "answer_delivery",
 		"conversation_clock", "conversation_window", "conversation_visit", "conversation_end"}
-	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46}) || !slices.Equal(index, wantIdx) ||
+	wantLocked := []string{"47 machine.account_id", "47 session.account_id", "47 item.created_by", "47 judgment.author", "47 judgment.via",
+		"47 item_revision.author"}
+	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47}) || !slices.Equal(index, wantIdx) ||
 		!slices.Equal(tables, wantTables) || !slices.Equal(cols, wantCols) || !slices.Equal(retired, []string{"38 session_inbox"}) ||
-		SchemaVersion != 46 {
-		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 폐기 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46] · %v · "+
-			"%v · [38 session_inbox]) - 내림 · 이관 판 범위가 바뀐다", downable, index, tables, cols, retired, SchemaVersion, wantIdx, wantCols)
+		!slices.Equal(locked, wantLocked) || SchemaVersion != 47 {
+		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 폐기 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47] · %v · "+
+			"%v · [38 session_inbox], 잠금 %v / 기대 %v) - 내림 · 이관 판 범위가 바뀐다", downable, index, tables, cols, retired, SchemaVersion, wantIdx, wantCols,
+			locked, wantLocked)
 	}
 
 	for _, v := range downable {
