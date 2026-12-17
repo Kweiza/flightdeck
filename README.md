@@ -1058,6 +1058,7 @@ The server reads environment variables through compose; sessions read `~/.flight
 | `FD_TOKEN` | server · session | The shared token. In the transition stage (`transition`) it works alongside device tokens; in the accounts stage (`accounts`) it only creates the first admin while there are none. Empty, with `FD_AUTH` other than `accounts`, a server listening beyond loopback refuses to start - only a loopback-bound server runs unauthenticated, and `/healthz` says so. On the session side the environment value wins over a stored device token |
 | `FD_AUTH` | server | The auth stage. Empty or `transition` accepts the shared token together with device tokens and screen logins; `accounts` accepts only device tokens and screen logins. A ledger once started in `accounts` no longer starts with an empty value - the only way back is an explicit `transition` (see "Moving to the accounts stage" below) |
 | `FD_TLS` | server | Transport. Empty is plain text (meant for loopback); with `files` the server listens with TLS itself using `FD_TLS_CERT` and `FD_TLS_KEY` (paths inside the container); with `proxy` a proxy in front terminates TLS and the server accepts only connections from `FD_TRUSTED_PROXY` (a CIDR list) and loopback. `plaintext-private` is plain text on a private network without a certificate: it starts only with `FD_AUTH=accounts` and takes only direct connections from private addresses, without forwarding headers, for an accepted Host ("Self-hosting without a certificate" below). Listening beyond loopback with an empty value refuses to start in `accounts`. An unknown value or a case variant is a start-up error |
+| `FD_TLS_HOST` | server | Host directory holding the certificate and key for `FD_TLS=files`. Used only when the overlay `compose.tls.yaml` is added (append it to `COMPOSE_FILE` in the selection file) - it is mounted read-only at `/tls` in the container, and `FD_TLS_CERT` and `FD_TLS_KEY` are paths under it (`/tls/cert.pem` and so on). With the overlay added and this empty, `up` stops. A missing directory is not created (no empty folder gets mounted - creating the container stops). Give an absolute path **outside the server mounts** ("Moving to the accounts stage" step 1 below) |
 | `FD_ALLOWED_HOSTS` | server | Host names accepted under `FD_TLS=plaintext-private` (a comma or space list, e.g. `nas.local`). Names only - an IP, a port or a name whose last label is all digits is a start-up error. Private IP literals and `localhost` are accepted without listing. In any other mode it is a start-up error. Do not list a public name |
 | `FD_PUBLISH_ADDR` | server | The host address and port compose publishes the server port on (`<address>:<port>`, e.g. `127.0.0.1:7420`). Empty keeps today's 7420 on every interface. With `FD_TLS=proxy` bind it to loopback (step 1 of "Moving to the accounts stage" below). Write it in the selection file, not the shell - an empty shell value wins over the selection file and goes back to every interface |
 | `FD_REPOS` | server | Where your repositories live (default `$HOME`). Everything derived comes from here — **keep it across upgrades** |
@@ -1273,8 +1274,30 @@ After it is up, run the publish check above again and look for `1: the publish i
 again from another device and look for `the direct path is closed`. **On 401, stop** - a direct plain request got through the gate
 (the publish is open beyond loopback).
 
-For the server to listen with TLS itself use `FD_TLS=files` (`FD_TLS_CERT` and `FD_TLS_KEY` are paths inside the container, so they
-need their own mount): after that restart the plain address no longer answers, so drain each device's outbox first (`fd status` and
+For the server to listen with TLS itself use `FD_TLS=files`. `FD_TLS_CERT` and `FD_TLS_KEY` are paths inside the container, so the
+certificate directory is mounted by the overlay `compose.tls.yaml` - make a directory holding only the certificate and the key **outside
+the server mounts** (owner `FD_UID`, directory `0700`, key `0600`) and write it in the selection file that is on (`.off` if it is off).
+Do not pass it from the shell - `/fd-update` must render with the same selection file so its before-stop comparison sees the same mount.
+Change the overlay line by appending `:compose.tls.yaml` (do not add a second line) and write the four below:
+
+```
+COMPOSE_FILE=compose.yaml:compose.postgres.yaml:compose.tls.yaml
+FD_TLS=files
+FD_TLS_HOST=/etc/flightdeck/tls
+FD_TLS_CERT=/tls/cert.pem
+FD_TLS_KEY=/tls/key.pem
+```
+
+- The container side is fixed at `/tls`. It is not mounted at the same path like the repository mounts because `fdrepos` and
+  `/fd-update` read every "source = destination" mount as a repository slot.
+- A missing directory is not created: creating the container stops with `bind source path does not exist`. **macOS** (Docker Desktop,
+  OrbStack) shares only some Mac locations with the VM - a location that is not shared (such as `/etc` under OrbStack) is read on the VM
+  side and stops for the same reason or mounts something else. On a Mac put it under the shared `/Users`, narrow `FD_REPOS` (default:
+  the whole home) to your repository trees and keep the directory outside them (e.g. `~/.flightdeck-tls`).
+- The server reads the files once at start - restart it after renewing the certificate. A symbolic link pointing outside this directory
+  breaks inside the container (certbot's `live/` points at `../../archive`) - copy the files themselves.
+
+After restarting with `files` the plain address no longer answers, so drain each device's outbox first (`fd status` and
 `fd doctor` of step 5) and move the addresses after the restart. Where the direct path cannot be closed for sure (the proxy runs on
 another host, so the publish cannot be bound to loopback), `files` is the safer choice. A server started outside a container with
 `fd serve --addr 127.0.0.1:7420` is plain loopback and skips this step. To use it only on a private network without a certificate, skip

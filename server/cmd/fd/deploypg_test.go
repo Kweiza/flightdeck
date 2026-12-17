@@ -63,6 +63,9 @@ type composeSvc struct {
 		Source   string `json:"source"`
 		Target   string `json:"target"`
 		ReadOnly bool   `json:"read_only"`
+		Bind     struct {
+			CreateHostPath *bool `json:"create_host_path"`
+		} `json:"bind"`
 	} `json:"volumes"`
 	Secrets []struct {
 		Source string `json:"source"`
@@ -1308,6 +1311,74 @@ func TestComposePublishAddr(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// TestComposeTLSFilesOverlay 는 FD_TLS=files 의 인증서 자리(덮개 compose.tls.yaml)를 렌더로 잰다: 서버 하나에만 /tls 를 읽기 전용으로
+// 붙이고, 없는 원천을 만들지 않으며(create_host_path: false - 맥의 VM 이 공유 안 된 자리에 빈 폴더를 붙이지 않게), 원본과 대상이
+// 달라 fdrepos · /fd-update 가 저장소 슬롯으로 읽지 않는다. 덮개를 얹고 FD_TLS_HOST 를 비우면 그 이름을 대고 선다. 덮개 말고는
+// 렌더가 그대로다 - 안 얹은 배포는 TestComposeRenderMatchesTheFrozenOldLayers 가 옛 판과 같다고 잰다.
+// README 두 판이 같은 덮개 줄을 적는지도 본다(선택 파일에 적어야 /fd-update 의 렌더가 같은 마운트를 본다).
+func TestComposeTLSFilesOverlay(t *testing.T) {
+	const host = "/srv/fdtest/tls"
+	files := []string{"compose.yaml", "compose.postgres.yaml"}
+	withTLS := append(slices.Clone(files), "compose.tls.yaml")
+	env := pgLayerEnv()
+	env["FD_TLS_HOST"] = host
+	base := mustRender(t, env, nil, files...)
+	got := mustRender(t, env, nil, withTLS...)
+	for _, name := range got.serviceNames() {
+		want := base.Services[name].Volumes
+		have := got.Services[name].Volumes
+		if name != "flightdeck" {
+			if !reflect.DeepEqual(want, have) {
+				t.Errorf("덮개가 %s 의 마운트를 바꾼다 - 인증서 자리는 서버에만 붙는다", name)
+			}
+			continue
+		}
+		if len(have) != len(want)+1 {
+			t.Fatalf("덮개를 얹은 서버의 마운트가 %d 개다 - 원래 %d 개에 /tls 하나만 더해야 한다", len(have), len(want))
+		}
+		for _, v := range want {
+			if s, ro, ok := got.Services[name].mount(v.Target); !ok || s != v.Source || ro != v.ReadOnly {
+				t.Errorf("덮개가 서버의 %s 마운트를 바꾼다(%q ro=%v)", v.Target, s, ro)
+			}
+		}
+	}
+	var tlsMount bool
+	for _, v := range got.Services["flightdeck"].Volumes {
+		if v.Target != "/tls" {
+			continue
+		}
+		tlsMount = true
+		if v.Type != "bind" || v.Source != host || !v.ReadOnly {
+			t.Errorf("/tls 가 %s %q ro=%v 다 - FD_TLS_HOST 를 읽기 전용 bind 로 붙여야 한다", v.Type, v.Source, v.ReadOnly)
+		}
+		if v.Bind.CreateHostPath == nil || *v.Bind.CreateHostPath {
+			t.Errorf("/tls 의 create_host_path 가 %v 다 - false 여야 없는 원천에 빈 폴더가 붙지 않는다", v.Bind.CreateHostPath)
+		}
+		if v.Source == v.Target {
+			t.Errorf("/tls 의 원본과 대상이 같다 - fdrepos · /fd-update 가 저장소 슬롯으로 읽는다")
+		}
+	}
+	if !tlsMount {
+		t.Fatal("덮개를 얹은 서버에 /tls 마운트가 없다")
+	}
+	delete(env, "FD_TLS_HOST")
+	if _, stderr, err := renderCompose(t, env, nil, withTLS...); err == nil || !strings.Contains(stderr, "FD_TLS_HOST") {
+		t.Errorf("FD_TLS_HOST 없이 덮개가 렌더됐거나(%v) 오류가 그 이름을 안 댄다:\n%s", err, stderr)
+	}
+	root := pluginRoot(t)
+	for _, readme := range []string{"README.ko.md", "README.md"} {
+		raw, err := os.ReadFile(filepath.Join(root, readme))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ln := range []string{"COMPOSE_FILE=" + strings.Join(withTLS, ":"), "FD_TLS=files", "FD_TLS_HOST=/", "FD_TLS_CERT=/tls/", "FD_TLS_KEY=/tls/"} {
+			if !strings.Contains(string(raw), "\n"+ln) {
+				t.Errorf("%s 가 선택 파일 줄 %q 를 적지 않는다", readme, ln)
+			}
 		}
 	}
 }

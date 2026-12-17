@@ -1,0 +1,37 @@
+# flightdeck - FD_TLS=files 의 인증서 자리(덮개). 서버가 직접 TLS 로 들을 때만 얹는다(README 「계정 단계로 옮기기」 1).
+#
+# 얹는 법: 선택 파일(/etc/flightdeck/compose.env)의 덮개 줄 끝에 이 파일을 더하고, 같은 파일에 자리 · 경로를 적는다:
+#
+#     COMPOSE_FILE=compose.yaml:compose.postgres.yaml:compose.tls.yaml
+#     FD_TLS=files
+#     FD_TLS_HOST=/etc/flightdeck/tls
+#     FD_TLS_CERT=/tls/cert.pem
+#     FD_TLS_KEY=/tls/key.pem
+#
+# ★ **덮개로 둔 까닭.** compose.yaml 에 마운트를 두면 안 쓰는 배포에도 자리가 생긴다 - 기본값이 없으니 빈 자리를 무엇으로든
+#   채워야 하고, 그 마운트가 렌더에 새로 서면 갱신 사슬의 내리기 전 맞대기(fd deploy-diff)가 도는 서버와 다르다고 내려 갱신이
+#   선다. 덮개면 안 얹은 배포의 렌더는 한 글자도 안 바뀐다(TestComposeRenderMatchesTheFrozenOldLayers).
+# ★ **컨테이너 쪽은 /tls 하나로 고정한다.** 저장소 마운트처럼 같은 경로로 붙이면 README 의 fdrepos · /fd-update 가 도는 서버의
+#   「원본 = 대상」 마운트를 저장소 슬롯으로 읽어 인증서 자리를 FD_REPOS2 로 옮겨 적는다. FD_TLS_CERT · FD_TLS_KEY 는 이 자리
+#   아래 컨테이너 경로다.
+# ★ **원천이 없으면 만들지 않는다**(create_host_path: false). 짧은 꼴의 bind 는 없는 원천을 빈 폴더로 만들어 붙인다 - macOS 의
+#   Docker Desktop · OrbStack 에서 VM 에 공유되지 않는 자리(OrbStack 의 /etc 따위)는 VM 안에 빈 폴더가 생긴다. 이 꼴이면
+#   컨테이너를 만들 때 `bind source path does not exist` 로 선다(갱신 사슬은 같은 마운트로 뜨는 deploy-diff 일회 컨테이너에서,
+#   곧 내리기 전에 선다).
+# ★ **서버 마운트 밖에 둔다.** 저장소 마운트(FD_REPOS, 기본 홈 전체) · /data(~/.flightdeck) 안이면 같은 키가 그 마운트로도 보이고,
+#   그 마운트를 좁히거나 옮길 때 무엇이 보이는지가 두 곳에서 갈린다. 맥은 VM 에 공유되는 자리(/Users 아래)여야 하므로 FD_REPOS 를
+#   저장소 트리로 좁히고 그 밖(예 ~/.flightdeck-tls)에 둔다. 읽기 전용이다 - 서버는 인증서를 읽기만 한다.
+# ★ 서버는 FD_UID 로 돈다 - 키 파일은 그 uid 가 읽을 수 있어야 한다(주인 FD_UID, 0600). 기동 때 한 번 읽으므로 인증서를 바꾸면
+#   서버를 다시 띄운다. 심볼릭 링크는 이 자리 밖을 가리키면 컨테이너에서 끊긴다(certbot 의 live/ 는 ../../archive 를 가리킨다) -
+#   파일째 복사해 둔다.
+# ★ 자리는 절대 경로로, 콜론 없이 적는다. 상대 경로는 compose 를 부르는 판 디렉토리 아래로 풀린다
+#   (TestComposeServicesDoNotBindThePluginDirectory 의 까닭).
+services:
+  flightdeck:
+    volumes:
+      - type: bind
+        source: ${FD_TLS_HOST:?인증서 자리 - 서버 마운트 밖에 미리 만든 디렉토리의 절대 경로(README 「계정 단계로 옮기기」 1)}
+        target: /tls
+        read_only: true
+        bind:
+          create_host_path: false

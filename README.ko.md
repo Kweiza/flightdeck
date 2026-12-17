@@ -847,6 +847,7 @@ codex                      # 한 번은 TUI 로 띄워 "Hooks need review" 를 �
 | `FD_TOKEN` | 서버 · 세션 | 공용 토큰. 전환 단계(`transition`)에서는 기기 토큰과 함께 통하고, 계정 단계(`accounts`)에서는 관리자가 0명일 때 첫 관리자를 만드는 데만 통한다. 비었고 `FD_AUTH` 가 `accounts` 가 아니면 루프백 밖에서 듣는 서버는 기동을 거절한다 - 루프백에 묶은 서버만 인증 없이 뜨고 `/healthz` 가 그 사실을 알린다. 세션 쪽 환경 값은 저장한 기기 토큰보다 먼저다 |
 | `FD_AUTH` | 서버 | 인증 단계. 비거나 `transition` 이면 공용 토큰과 기기 토큰 · 화면 로그인을 함께 받고, `accounts` 면 기기 토큰 · 화면 로그인만 받는다. 한 번 `accounts` 로 띄운 원장은 그 뒤 빈 값으로 뜨지 않는다 - 되돌리기는 명시적인 `transition` 뿐이다(아래 「계정 단계로 옮기기」) |
 | `FD_TLS` | 서버 | 전송. 비면 평문(루프백 전용 뜻), `files` 는 서버가 `FD_TLS_CERT` · `FD_TLS_KEY`(컨테이너 안 경로)로 직접 TLS 로 듣고, `proxy` 는 앞의 프록시가 TLS 를 끝내며 서버는 `FD_TRUSTED_PROXY`(CIDR 목록)와 루프백에서 온 연결만 받는다. `plaintext-private` 는 인증서 없는 사설망 평문이다 - `FD_AUTH=accounts` 에서만 뜨고, 사설 주소에서 곧장 온 연결 · 전달 머리 없는 요청 · 받는 Host 만 받는다(아래 「자체 구축(인증서 없이)」). 빈 값으로 루프백 밖에서 들으면 `accounts` 에서 기동을 거절한다. 모르는 값 · 대소문자 변형은 기동 오류다 |
+| `FD_TLS_HOST` | 서버 | `FD_TLS=files` 의 인증서 · 키가 있는 호스트 디렉토리. 덮개 `compose.tls.yaml` 을 얹을 때만 쓴다(선택 파일의 `COMPOSE_FILE` 끝에 더한다) - 컨테이너의 `/tls` 에 읽기 전용으로 붙고, `FD_TLS_CERT` · `FD_TLS_KEY` 는 그 아래 경로(`/tls/cert.pem` 따위)다. 덮개를 얹고 비우면 `up` 이 선다. 없는 디렉토리를 만들지 않는다(빈 폴더가 붙지 않고 컨테이너를 만들 때 선다). 절대 경로로, **서버 마운트 밖에** 둔다(아래 「계정 단계로 옮기기」 1) |
 | `FD_ALLOWED_HOSTS` | 서버 | `FD_TLS=plaintext-private` 에서 받는 Host 이름(쉼표 · 공백 목록, 예 `nas.local`). 이름만 적는다 - IP · 포트 · 마지막 마디가 숫자뿐인 이름은 기동 오류다. 사설 IP 리터럴과 `localhost` 는 적지 않아도 받는다. 다른 모드에 있으면 기동 오류다. 공인 이름을 적지 않는다 |
 | `FD_PUBLISH_ADDR` | 서버 | compose 가 서버 포트를 게시할 호스트 주소 · 포트(`<주소>:<포트>`, 예 `127.0.0.1:7420`). 비면 지금처럼 모든 인터페이스의 7420 이다. `FD_TLS=proxy` 면 루프백에 묶는다(아래 「계정 단계로 옮기기」 1). 선택 파일에 적고 셸로 넘기지 않는다 - 셸의 빈 값이 선택 파일을 이겨 모든 인터페이스로 돌아간다 |
 | `FD_REPOS` | 서버 | 저장소가 있는 자리(기본 `$HOME`). 파생의 전부가 여기서 나온다 — **갱신할 때 잃지 마라** |
@@ -1035,8 +1036,28 @@ read -rs T; printf '%s\n' "$T" | fd setup --url https://fd.example.internal:7420
 띄운 뒤 위 게시 재기 줄을 다시 돌려 `1: 게시가 루프백뿐이다` 를 보고, 다른 기기에서 위 직행 재기 줄을 다시 돌려
 `직행 길이 닫혔다` 를 본다. **401 이면 멈춘다** - 직행 평문이 관문을 지났다(게시가 루프백 밖에도 열렸다).
 
-서버가 직접 TLS 로 들으려면 `FD_TLS=files`(`FD_TLS_CERT` · `FD_TLS_KEY` 는 컨테이너 안 경로라 마운트가 따로 있어야 한다)다 - 그
-재기동 뒤에는 평문 주소가 안 닿으므로, 먼저 각 기기의 아웃박스를 비우고(5 의 `fd status` · `fd doctor`) 재기동 뒤에 주소를 옮긴다.
+서버가 직접 TLS 로 들으려면 `FD_TLS=files` 다. `FD_TLS_CERT` · `FD_TLS_KEY` 는 컨테이너 안 경로라 인증서 자리를 덮개
+`compose.tls.yaml` 로 붙인다 - 인증서 · 키 두 파일만 든 디렉토리를 **서버 마운트 밖에** 만들고(주인 `FD_UID`, 디렉토리 `0700` · 키
+`0600`), 켜 둔 선택 파일(꺼 두었으면 `.off`)에 적는다. 셸로 넘기지 않는다 - `/fd-update` 가 같은 선택 파일로 렌더해야 내리기 전
+맞대기가 같은 마운트를 본다. 덮개 줄은 끝에 `:compose.tls.yaml` 을 더해 고치고(새 줄을 덧붙이지 않는다), 아래 넷을 적는다:
+
+```
+COMPOSE_FILE=compose.yaml:compose.postgres.yaml:compose.tls.yaml
+FD_TLS=files
+FD_TLS_HOST=/etc/flightdeck/tls
+FD_TLS_CERT=/tls/cert.pem
+FD_TLS_KEY=/tls/key.pem
+```
+
+- 컨테이너 쪽은 `/tls` 로 고정이다. 저장소 마운트처럼 같은 경로로 붙이지 않는 것은 `fdrepos` · `/fd-update` 가 「원본 = 대상」
+  마운트를 저장소 슬롯으로 읽기 때문이다.
+- 디렉토리가 없으면 만들지 않고 컨테이너를 만들 때 `bind source path does not exist` 로 선다. **macOS**(Docker Desktop · OrbStack)는
+  맥의 일부 자리만 VM 에 공유한다 - 공유되지 않는 자리(OrbStack 의 `/etc` 따위)는 VM 쪽에서 읽혀 같은 사유로 서거나 다른 내용이
+  붙는다. 맥에서는 공유되는 `/Users` 아래에 두고, `FD_REPOS`(기본 홈 전체)를 저장소 트리로 좁혀 그 밖(예 `~/.flightdeck-tls`)에 둔다.
+- 서버는 기동 때 한 번 읽는다 - 인증서를 갱신하면 서버를 다시 띄운다. 심볼릭 링크는 이 디렉토리 밖을 가리키면 컨테이너에서
+  끊긴다(certbot 의 `live/` 는 `../../archive` 를 가리킨다) - 파일째 복사해 둔다.
+
+`files` 로 다시 띄운 뒤에는 평문 주소가 안 닿으므로, 먼저 각 기기의 아웃박스를 비우고(5 의 `fd status` · `fd doctor`) 재기동 뒤에 주소를 옮긴다.
 직행 길을 확실히 닫을 수 없는 배치(프록시가 다른 호스트에 있어 루프백에 묶을 수 없다)면 `files` 가 더 안전하다.
 컨테이너 밖에서 `fd serve --addr 127.0.0.1:7420` 으로 띄운 서버는 루프백 평문이라 이 단계가 없다. 인증서 없이 사설망에서만 쓰면
 이 1 을 건너뛰고 6 에서 `FD_AUTH=accounts` 와 함께 `FD_TLS=plaintext-private` 를 적는다(전환 단계와는 같이 못 뜬다 - 아래
