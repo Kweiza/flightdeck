@@ -24,15 +24,16 @@ func branchScope(project string, src store.BranchSource) judge.SubprojectScope {
 }
 
 // launchPlaceBudget 은 세션 열기 응답의 배너 갈래 읽기(launchPlace) 하나의 상한이다. 요청 기한 · 클라이언트 기한이 있으면 각각
-// 남은 몫의 절반보다도 작게 쓴다(launchReadBudget) - 본 응답(이미 커밋한 세션 열기)을 돌려줄 시간을 남긴다.
+// 남은 몫의 절반보다도 작게 쓴다(subReadBudget) - 본 응답(이미 커밋한 세션 열기)을 돌려줄 시간을 남긴다.
 const launchPlaceBudget = time.Second
 
-// launchReadBudget 은 배너 갈래 읽기의 하위 기한이다. 순수 함수다: limit 과, 기한마다(제로값은 모름이라 건너뛴다) now 에서 남은 몫의
+// subReadBudget 은 본 응답을 클라이언트 기한 안에 돌려주려고 곁 읽기에 거는 하위 기한이다(배너 갈래 읽기 launchPlace · 판정 자리 git
+// judgeGitBy). 순수 함수다: limit 과, 기한마다(제로값은 모름이라 건너뛴다) now 에서 남은 몫의
 // 절반 중 가장 작은 것. 남은 몫이 없으면 0 이하다(읽기는 바로 끊기고 배너만 생략된다).
 //
 // ★ 클라이언트 기한(FD_TIMEOUT - 짧게 둔 훅)이 1초보다 짧으면 고정 1초로는 갈래 읽기가 클라이언트 기한을 넘겨, 세션은 열려도 훅이 성공
 // 응답을 못 받고 뒤의 받는 곳 적기(소켓 등록)를 건너뛴다. 서버의 요청 ctx 는 클라이언트 기한을 모르므로 따로 받는다.
-func launchReadBudget(limit time.Duration, now time.Time, deadlines ...time.Time) time.Duration {
+func subReadBudget(limit time.Duration, now time.Time, deadlines ...time.Time) time.Duration {
 	budget := limit
 	for _, dl := range deadlines {
 		if dl.IsZero() {
@@ -49,12 +50,12 @@ func launchReadBudget(limit time.Duration, now time.Time, deadlines ...time.Time
 // rel 이 프로젝트 project(실제로 연 세션 행의 프로젝트)의 어느 갈래에 드는가다(judge.LaunchBranch). 갈래 재료(정의 · 명부)는 세션
 // 등록 커밋 **뒤** 읽기 스냅숏 하나에서 읽는다 - 이 읽기가 실패해도 세션은 열려 있고(곁가지 읽기가 등록을 깨지 않는다), 그때는 nil 이다.
 //
-// ★ 부가 표시용 조회라 짧은 하위 기한(launchReadBudget - s.launchBudget, 요청 ctx 와 클라이언트 기한 clientDeadline 각각 남은 몫의
+// ★ 부가 표시용 조회라 짧은 하위 기한(subReadBudget - s.launchBudget, 요청 ctx 와 클라이언트 기한 clientDeadline 각각 남은 몫의
 // 절반 이하)으로 읽는다. 정의 표 잠금 · 연결 풀 대기로 넘으면 배너만 생략하고 본 응답을 돌려준다 - 클라이언트 기한을 다 쓰면
 // 클라이언트는 열린 세션의 성공 응답을 못 받고 뒤의 받는 곳 적기도 건너뛴다.
 func (s *Service) launchPlace(ctx context.Context, project string, rel *string, clientDeadline time.Time) *LaunchPlace {
 	reqDeadline, _ := ctx.Deadline()
-	rctx, cancel := context.WithTimeout(ctx, launchReadBudget(s.launchBudget, time.Now(), reqDeadline, clientDeadline))
+	rctx, cancel := context.WithTimeout(ctx, subReadBudget(s.launchBudget, time.Now(), reqDeadline, clientDeadline))
 	defer cancel()
 	var src store.BranchSource
 	if err := s.st.ReadTx(rctx, func(q store.Reader) error {

@@ -116,8 +116,8 @@ func TestLaunchReadBudget(t *testing.T) {
 		{"클라이언트가 더 짧다", []time.Time{at(800 * time.Millisecond), at(200 * time.Millisecond)}, 100 * time.Millisecond},
 		{"지난 기한", []time.Time{{}, at(-time.Second)}, -500 * time.Millisecond},
 	} {
-		if got := launchReadBudget(time.Second, now, c.dls...); got != c.want {
-			t.Errorf("%s: launchReadBudget = %v, 기대 %v", c.name, got, c.want)
+		if got := subReadBudget(time.Second, now, c.dls...); got != c.want {
+			t.Errorf("%s: subReadBudget = %v, 기대 %v", c.name, got, c.want)
 		}
 	}
 }

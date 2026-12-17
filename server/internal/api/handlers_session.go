@@ -47,7 +47,8 @@ type openSessionRequest struct {
 }
 
 // ClientTimeoutHeader 는 클라이언트가 이 요청에 건 HTTP 기한(밀리초 정수)을 싣는 요청 머리다. fd CLI 가 모든 요청에 싣고, 서버는
-// 세션 열기의 부가 표시(배너 갈래) 하위 기한에만 쓴다(ParseClientTimeout) - 본 응답이 클라이언트 기한 안에 돌아가게.
+// 세션 열기의 부가 표시(배너 갈래)와 pick(추천 · 선점)의 판정 자리 git 하위 기한에만 쓴다(clientDeadlineOf) - 본 응답이 클라이언트 기한
+// 안에 돌아가게.
 const ClientTimeoutHeader = "FD-Client-Timeout-Ms"
 
 // ReporterCCHeader 는 이 요청을 보낸 실행의 대화(cc)를 싣는 요청 머리다. fd 정산 자식이 전달 보고 · 채팅 답 · 대화 표지에 싣는다(그 자식을
@@ -82,13 +83,18 @@ func ParseClientTimeout(v string) (time.Duration, bool) {
 	return time.Duration(ms) * time.Millisecond, true
 }
 
+// clientDeadlineOf 는 요청의 클라이언트 기한이다(ClientTimeoutHeader - 없거나 꼴이 틀리면 0값, 모름). 요청이 핸들러에 닿은 때부터 잰다:
+// 핸들러 첫머리에서 부른다(본문 풀기 · 서비스 호출에 쓴 시간도 그 기한을 먹는다).
+func clientDeadlineOf(r *http.Request) time.Time {
+	if d, ok := ParseClientTimeout(r.Header.Get(ClientTimeoutHeader)); ok {
+		return time.Now().Add(d)
+	}
+	return time.Time{}
+}
+
 // handleOpenSession 은 세션을 열거나(신규) 그대로 돌려준다(재개).
 func (s *server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
-	// 클라이언트 기한은 요청이 핸들러에 닿은 때부터 잰다(본문 풀기 · 세션 열기에 쓴 시간도 그 기한을 먹는다).
-	var clientDeadline time.Time
-	if d, ok := ParseClientTimeout(r.Header.Get(ClientTimeoutHeader)); ok {
-		clientDeadline = time.Now().Add(d)
-	}
+	clientDeadline := clientDeadlineOf(r)
 	var req openSessionRequest
 	if !s.decode(w, r, &req) {
 		return

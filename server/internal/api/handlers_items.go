@@ -60,6 +60,7 @@ func toLinks(in []linkInput) []model.JudgmentLink {
 // "인자 없으면 추천, 인자 있으면 선점"이고, 응답의 Reason 이 그 사실을 문장으로 말한다.
 // 집으려면 POST /items/{id}/claim 이다.
 func (s *server) handleNextItem(w http.ResponseWriter, r *http.Request) {
+	clientDeadline := clientDeadlineOf(r)
 	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 큐인지 없이는 후보 집합이 없다.")
 	if !ok {
 		return
@@ -82,7 +83,7 @@ func (s *server) handleNextItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.svc.Pick(r.Context(), service.PickInput{
-		Project: project, SessionID: sessionID, SessionCC: sessionCC, Workspace: workspace,
+		Project: project, SessionID: sessionID, SessionCC: sessionCC, Workspace: workspace, ClientDeadline: clientDeadline,
 	})
 	if err != nil {
 		s.fail(w, r, err)
@@ -278,6 +279,7 @@ type claimRequest struct {
 // 이미 자기 선점이면 거절이 아니다 — 컨텍스트가 날아가 같은 워크트리로 돌아온 세션이
 // 가장 절실하게 맥락을 부르는 순간이라, 거기서 거절하면 되찾을 길이 없다.
 func (s *server) handleClaimItem(w http.ResponseWriter, r *http.Request) {
+	clientDeadline := clientDeadlineOf(r)
 	var req claimRequest
 	if !s.decode(w, r, &req) {
 		return
@@ -320,6 +322,7 @@ func (s *server) handleClaimItem(w http.ResponseWriter, r *http.Request) {
 		in = service.PickInput{Project: req.Project, SessionID: req.SessionID, SessionCC: req.SessionCC, ItemIDs: req.ItemIDs}
 	}
 	in.Window, in.Visit = store.LaunchWindow{Window: req.Window, Cred: req.WindowCred}, req.Visit
+	in.ClientDeadline = clientDeadline
 	// 거절 구성원이 있는 묶음의 200 은 서비스가 이 키 · 지문으로 영속 공통 표에 남긴다(service.sealPartialClaim) - 미들웨어는 이 라우트를
 	// 메모리 표에만 남기므로(JudgePersistIdempotency), 재기동 뒤 같은 키는 그 기록을 영속 조회로 찾아 재생한다.
 	key, fp := idemTxCallOf(r.Context())

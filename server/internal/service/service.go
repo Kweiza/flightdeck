@@ -452,6 +452,9 @@ type derive struct {
 	// shadow 는 관측 그림자가 이 pick 의 판정 재료를 붙잡는 자리다(shadow.go - 자리를 잡은 pick 만, 그 밖은 nil). sessionCardsAndRoots(readNow)
 	// 가 카드 git 몫의 참조를 남긴다.
 	shadow *pickCapture
+	// gitBy 는 판정 자리(readNow) 카드 파생 git 의 기한이다(judgeGitBy - 0값이면 기한 없음, 옛 동작). 넘긴 읽기는 끊고 그 축을
+	// errJudgeBudget 으로 고백한다 - 본 응답이 클라이언트 기한 안에 돌아가게(sessionCardsAndRoots).
+	gitBy time.Time
 }
 
 // observed 는 보관본 하나의 관측 시각을 센다.

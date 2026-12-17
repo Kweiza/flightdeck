@@ -58,6 +58,9 @@ type PickInput struct {
 	// Visit 는 요청이 실은 이 창의 지금 방문 순번이다(창 증표 파일에서 읽은 그 대화의 방문 - judge.TakeFacts.RequestVisit). Window 와 같은 표시
 	// 전용이고, 비면 넘겨받기 한 줄이 서지 않는다.
 	Visit int64
+	// ClientDeadline 은 클라이언트가 이 요청에 건 기한이다(api 가 FD-Client-Timeout-Ms 머리로 받는다 - 0값은 모름). 판정 자리 카드 파생
+	// git 이 그 남은 몫의 절반 안에서 끊긴다(judgeGitBy) - 큰 저장소의 git 이 클라이언트 기한을 넘겨 선점이 500 으로 끝나지 않게.
+	ClientDeadline time.Time
 	// bundleMember 는 묶음 pick 의 구성원(선두 말고) 선점이다(pickBundle 만 세운다). 구성원 거절은 rejectionOf 가 오류 글(Error) 한 줄로 접으므로
 	// 응답 전용 칸(쥔 대화의 끝 관측 · 넘겨받기 한 줄)을 읽지 않는다 - 읽고 버리지 않게.
 	bundleMember bool
@@ -367,6 +370,8 @@ func (s *Service) Pick(ctx context.Context, in PickInput) (PickResult, error) {
 	}
 	// 관측 그림자의 자리(켜져 있을 때만 - 못 잡으면 busy 만 세고 아무것도 안 붙잡는다). 붙잡는 것은 참조뿐이고 응답은 안 바뀐다. 성공한
 	// pick 이 끝난 뒤 배경 작업으로 넘기고, 실패면 자리만 돌려준다.
+	reqDeadline, _ := ctx.Deadline()
+	d.gitBy = judgeGitBy(time.Now(), reqDeadline, in.ClientDeadline)
 	d.shadow = s.shadow.tryPick(proj.ID)
 	picked := false
 	defer func() { s.shadow.endPick(d.shadow, picked) }()

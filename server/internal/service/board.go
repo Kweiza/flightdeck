@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -658,6 +659,16 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 	}
 	s.deriveCards.Add(uint64(len(live)))
 
+	// 판정 자리의 git 은 기한(d.gitBy) 안에서만 읽는다 - DB 읽기(ListLive · 판단 조회)는 요청 ctx 그대로다. 넘긴 축은 cutBy 가 그 사유로
+	// 고쳐 써 못 읽은 축으로 고백한다(겹침 판정에 안 들어간 축이 화면에 남는다).
+	gctx := ctx
+	if mode == readNow && !d.gitBy.IsZero() {
+		var cancel context.CancelFunc
+		gctx, cancel = context.WithDeadlineCause(ctx, d.gitBy, errJudgeBudget)
+		defer cancel()
+	}
+	cutBy := judgeCut(ctx, gctx)
+
 	var g GitReader
 	var wts map[string]string // 워크트리 경로 → 브랜치
 	var heads map[string]string
@@ -668,7 +679,9 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 		d.note("project-path", "프로젝트 경로가 비어 있다 — git 파생을 아예 시도하지 않았다")
 	} else {
 		g = s.git(proj.Path)
-		wts, heads, wl = worktreeIndex(s.dc.worktreeList(ctx, g, proj.Path, mode, s.now), d)
+		ls := s.dc.worktreeList(gctx, g, proj.Path, mode, s.now)
+		ls.err = cutBy(ls.err)
+		wts, heads, wl = worktreeIndex(ls, d)
 		roots = make([]string, 0, len(wts))
 		for wt := range wts {
 			roots = append(roots, wt)
@@ -677,9 +690,9 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 		// 기본 브랜치의 tip 은 신선도·ref_state 용으로만 읽는다. 변경집합의 base 로는 안 쓴다 —
 		// 그 자리는 갈래 지점이다(아래 MergeBase 참조).
 		// 화면이면 보관본일 수 있다. ref_state 보관은 git 에서 새로 읽었을 때만 한다.
-		rs := s.dc.refState(ctx, g, proj.Path, proj.DefaultBranch, mode, s.now,
+		rs := s.dc.refState(gctx, g, proj.Path, proj.DefaultBranch, mode, s.now,
 			func(ctx context.Context, r model.RefState) { s.rememberRef(ctx, proj.ID, r) })
-		if rs.err != nil {
+		if rs.err = cutBy(rs.err); rs.err != nil {
 			d.fail("ref:"+proj.DefaultBranch, rs.err)
 		} else {
 			d.ok()
@@ -735,7 +748,15 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 				wtsToRead = append(wtsToRead, wt)
 			}
 		}
-		facts, states = s.readCardFacts(ctx, g, proj, mainSHA, bks, wtsToRead, mode)
+		facts, states = s.readCardFacts(gctx, g, proj, mainSHA, bks, wtsToRead, mode)
+		for k, f := range facts {
+			f.forkErr, f.pathsErr, f.aheadErr = cutBy(f.forkErr), cutBy(f.pathsErr), cutBy(f.aheadErr)
+			facts[k] = f
+		}
+		for k, sn := range states {
+			sn.pathsErr, sn.deltaErr = cutBy(sn.pathsErr), cutBy(sn.deltaErr)
+			states[k] = sn
+		}
 	}
 
 	// ── 3. 조립, 카드 순서대로, 축마다 성공·실패를 센다(읽기가 함께 돌아도 기록 순서는 그대로다) ──
@@ -853,6 +874,34 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 		card.DeriveError = strings.Join(fails, " · ")
 	}
 	return cards, roots, nil
+}
+
+// errJudgeBudget 은 판정 자리 git 이 기한(derive.gitBy)을 넘겨 끊긴 사유다. 그 축은 겹침 판정에 안 들어갔다.
+var errJudgeBudget = errors.New("판정 git 기한을 넘겨 끊었다(클라이언트 기한 안에 응답하려고 남은 몫의 절반까지만 읽는다) - 이 축은 겹침 판정에 안 들어갔다")
+
+// judgeGitBy 는 판정 자리 카드 파생 git 의 기한(derive.gitBy)이다. 순수 함수다: 기한마다(제로값은 모름이라 건너뛴다) now 에서 남은 몫의
+// 절반 중 가장 이른 시각(subReadBudget), 기한을 하나도 모르면 0값(기한 없음 - 옛 동작)이다.
+//
+// ★ 왜 절반인가. 큰 저장소(워크트리가 많다)의 git 파생이 클라이언트 기한(fd 기본 5초)을 넘기면 클라이언트가 먼저 끊고, 서버는 그다음 DB
+// 호출에서 취소를 보고 500 을 낸다 - 선점은 안 됐는데 세션은 이유를 모른다. 남은 반은 선점 트랜잭션 · 판단 조회 · 응답 몫이다.
+func judgeGitBy(now time.Time, deadlines ...time.Time) time.Time {
+	for _, dl := range deadlines {
+		if !dl.IsZero() {
+			return now.Add(subReadBudget(time.Duration(math.MaxInt64), now, deadlines...))
+		}
+	}
+	return time.Time{}
+}
+
+// judgeCut 은 판정 git 기한(errJudgeBudget)에 끊긴 읽기의 실패를 그 사유로 감싼다(원 오류는 뒤에 남긴다). 요청 자체가 끊겼거나
+// 기한이 안 걸렸으면 그대로 둔다.
+func judgeCut(req, gctx context.Context) func(error) error {
+	return func(err error) error {
+		if err == nil || req.Err() != nil || errors.Is(err, errJudgeBudget) || !errors.Is(context.Cause(gctx), errJudgeBudget) {
+			return err
+		}
+		return fmt.Errorf("%w: %v", errJudgeBudget, err)
+	}
 }
 
 // sessionCards 는 루트가 필요 없는 호출부를 위한 껍데기다(finish.go · pick.go).
