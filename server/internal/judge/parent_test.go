@@ -122,6 +122,26 @@ func TestParentCodesHaveStatus(t *testing.T) {
 	}
 }
 
+// 옮길 카드 자신의 선행은 이동 뒤에도 같은 좌표를 가리키고, 저장 꼴은 대상 프로젝트 기준 정규 표기다.
+func TestOwnAfterOnMove(t *testing.T) {
+	moved := model.ItemRef{Project: "a", Item: "x"}
+	for _, c := range []struct {
+		name    string
+		in, out model.After
+	}{
+		{"같은 프로젝트 남은 옛 프로젝트를 명시", model.After{Item: "n"}, model.After{Item: "n", Project: "a"}},
+		{"자기 참조는 따라간다", model.After{Item: "x"}, model.After{Item: "x"}},
+		{"대상 프로젝트 명시는 정규 표기로 빈다", model.After{Item: "n", Project: "b"}, model.After{Item: "n"}},
+		{"다른 프로젝트 명시는 그대로", model.After{Item: "n", Project: "c"}, model.After{Item: "n", Project: "c"}},
+		{"sha 선행은 그대로", model.After{SHA: "abc"}, model.After{SHA: "abc"}},
+		{"job 선행은 그대로", model.After{Job: "j"}, model.After{Job: "j"}},
+	} {
+		if got := OwnAfterOnMove(c.in, moved, "b"); got != c.out {
+			t.Errorf("%s: %+v → %+v (%+v 기대)", c.name, c.in, got, c.out)
+		}
+	}
+}
+
 func moveBase() MoveFacts {
 	return MoveFacts{Item: model.ItemRef{Project: "a", Item: "x"}, To: "b",
 		Rosters: map[string]Roster{"b": {Root: "b", Members: map[string]string{"a": "a", "c": "c"}},
@@ -157,10 +177,14 @@ func TestPlanMoveParentsTable(t *testing.T) {
 			f.Children = []MoveChild{c}
 		}, CodeMoveDepth},
 		{"부모 없는 카드에 낡은 참조가 붙음", func(f *MoveFacts) { f.Children = []MoveChild{kid("b", "o", true)} }, ""},
-		// 꼴 ①: a/x 의 부모 b/r, 선행 r(같은 프로젝트 - a/r). 옮기면 선행이 b/r = 부모가 된다.
+		// 꼴 ①: a/x 의 부모 b/r, 선행 b/r(대상 프로젝트 명시). 옮기면 같은 프로젝트 선행이 되어 그대로 부모를 가리킨다.
 		{"옮길 카드의 선행이 이동 뒤 부모", func(f *MoveFacts) {
-			f.Parent, f.ItemAfter = ref("b", "r"), []model.After{{Item: "r"}}
+			f.Parent, f.ItemAfter = ref("b", "r"), []model.After{{Item: "r", Project: "b"}}
 		}, CodeChildAfterParent},
+		// 같은 프로젝트 선행 r(= a/r)은 옮겨도 a/r 을 가리킨다 - 부모 b/r 와 다른 좌표다.
+		{"옮길 카드의 같은 프로젝트 선행은 옛 좌표 그대로", func(f *MoveFacts) {
+			f.Parent, f.ItemAfter = ref("b", "r"), []model.After{{Item: "r"}}
+		}, ""},
 		{"옮길 카드의 선행이 옛 프로젝트 명시(남)", func(f *MoveFacts) {
 			f.Parent, f.ItemAfter = ref("b", "r"), []model.After{{Item: "r", Project: "a"}}
 		}, ""},

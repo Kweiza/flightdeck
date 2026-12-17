@@ -215,7 +215,7 @@ type MoveFacts struct {
 	Item   model.ItemRef  // 옮기기 전 좌표
 	To     string         // 대상 프로젝트
 	Parent *model.ItemRef // 이 카드의 부모(전체 좌표), 없으면 nil
-	// ItemAfter 는 이 카드의 선행이다(원장 꼴 - 행은 이동과 함께 대상 프로젝트로 따라가 Project 가 비면 To 로 읽힌다).
+	// ItemAfter 는 이 카드의 선행이다(옮기기 전 원장 꼴 - Project 가 비면 옛 프로젝트). 이동 뒤 꼴은 OwnAfterOnMove 가 낸다.
 	ItemAfter []model.After
 	// Children 은 이동 뒤 (To, Item) 을 부모로 가리킬 항목 전부다: 이 카드를 가리키던 자식(따라옴 - 상태 무관)과 대상 좌표를 이미
 	// 가리키던 낡은 참조(붙음). 둘은 범위 · 깊이 · 선행 판정을 똑같이 받는다. 정렬은 따라옴 먼저, 각각 프로젝트 · id 순이다.
@@ -279,11 +279,27 @@ func MoveRewrites(f MoveFacts) MovePlan {
 
 // AfterOnMove 는 항목 moved 를 프로젝트 to 로 옮긴 **뒤** 프로젝트 owner 의 항목(옮긴 카드 아님)에 걸린 선행 a 를 원장 꼴로 낸다.
 // 이동은 옛 프로젝트에서 그 카드를 같은 프로젝트(dep_project NULL)로 가리키던 선행을 새 프로젝트로 다시 쓴다(store.RewriteDepProject
-// 와 같은 규칙) - 그 밖의 선행은 저장값 그대로다. 옮긴 카드 자신의 선행은 행이 따라가 Project 가 비면 to 로 읽히므로 이 함수가
-// 필요 없다(AfterHitsParent 에 owner = to 로 넣는다).
+// 와 같은 규칙) - 그 밖의 선행은 저장값 그대로다. 옮긴 카드 자신의 선행은 OwnAfterOnMove 다.
 func AfterOnMove(owner string, a model.After, moved model.ItemRef, to string) model.After {
 	if a.Project == "" && owner == moved.Project && a.Item == moved.Item {
 		a.Project = to
+	}
+	return a
+}
+
+// OwnAfterOnMove 는 항목 moved 를 프로젝트 to 로 옮긴 **뒤** 그 카드 자신에 걸린 선행 a 를 원장 꼴(owner = to)로 낸다. 행은 카드와 함께
+// to 로 따라가지만 가리키는 좌표는 그대로다(store.MoveItem 의 pinMovedAfterDeps 와 같은 규칙):
+//   - 같은 프로젝트(Project 빔)의 남은 옛 프로젝트 좌표를 명시한다 - 비워 두면 행이 to 로 따라가 to 의 같은 id(대개 없는 항목)를 가리킨다.
+//   - 자기 자신(Project 빔 · Item = 옮긴 카드)은 카드와 함께 따라가므로 그대로 빈다.
+//   - to 를 명시한 선행은 이제 같은 프로젝트라 정규 표기(빔)로 바꾼다 - 같은 사실을 두 표기로 안 적는다(store.addAfter).
+//   - 그 밖(다른 프로젝트 명시 · 항목 축이 아닌 선행)은 저장값 그대로다.
+func OwnAfterOnMove(a model.After, moved model.ItemRef, to string) model.After {
+	switch {
+	case a.Item == "":
+	case a.Project == "" && a.Item != moved.Item:
+		a.Project = moved.Project
+	case a.Project == to:
+		a.Project = ""
 	}
 	return a
 }
@@ -295,7 +311,7 @@ func AfterOnMove(owner string, a model.After, moved model.ItemRef, to string) mo
 //   - 이동 뒤 (To, Item) 을 가리킬 항목(따라오는 자식 · 붙는 낡은 참조 - 어느 프로젝트든, 닫힌 것도): 새 좌표가 그 항목 쪽
 //     워크스페이스 밖이면 move_child_outside.
 //   - 깊이: 이 카드에게 부모가 있으면서 자식이 생기거나, 붙는 참조에게 자식이 있으면 move_depth.
-//   - 선행(결정 3): 이 카드의 선행을 이동 뒤 해석(Project 가 비면 To)한 것이 이 카드의 부모를, 또는 자식의 선행을 이동 뒤
+//   - 선행(결정 3): 이 카드의 선행을 이동 뒤 해석(OwnAfterOnMove)한 것이 이 카드의 부모를, 또는 자식의 선행을 이동 뒤
 //     해석(AfterOnMove)한 것이 (To, Item) 을 가리키면 child_after_parent - 판정 술어는 AfterHitsParent 하나다.
 func PlanMoveParents(f MoveFacts) (MovePlan, *ParentRefusal) {
 	at := model.ItemRef{Project: f.To, Item: f.Item.Item}
@@ -338,7 +354,7 @@ func PlanMoveParents(f MoveFacts) (MovePlan, *ParentRefusal) {
 	}
 	if f.Parent != nil {
 		for _, a := range f.ItemAfter {
-			if AfterHitsParent(f.To, a, *f.Parent) {
+			if AfterHitsParent(f.To, OwnAfterOnMove(a, f.Item, f.To), *f.Parent) {
 				return MovePlan{}, moveAfterRefusal(f, at, *f.Parent)
 			}
 		}

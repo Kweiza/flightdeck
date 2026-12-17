@@ -220,6 +220,53 @@ func TestMoveItemDefersForeignKeys(t *testing.T) {
 	})
 }
 
+// TestMoveItemKeepsOwnAfterCoordinates 는 옮긴 카드 자신의 선행이 이동 전과 **같은 좌표**를 가리키는지 잰다(행 수가 아니라 최종 좌표).
+//
+// ★ dep_project NULL 은 「행과 같은 프로젝트」라 행만 옮기면 from/it 이 기다리던 from/next 가 to/next(없는 항목)로 바뀌었다. 같은
+// 프로젝트 선행은 from 을 명시하고, to 를 명시하던 선행은 정규 표기(NULL)로, 자기 참조 · 다른 프로젝트 명시 · sha 는 그대로다.
+func TestMoveItemKeepsOwnAfterCoordinates(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		seed(t, s, "from")
+		seed(t, s, "to")
+		mustItem(t, s, "from", "it")
+		mustItem(t, s, "from", "next")
+		mustItem(t, s, "to", "there")
+		sha := strings.Repeat("c", 40)
+		for _, r := range []struct{ item, sha, project any }{
+			{"next", nil, nil}, {"it", nil, nil}, {"there", nil, "to"}, {"far", nil, "other"}, {nil, sha, nil},
+		} {
+			pgExec(t, s, `INSERT INTO item_after(project, item_id, dep_item, dep_sha, dep_project) VALUES ('from', 'it', ?, ?, ?)`,
+				r.item, r.sha, r.project)
+		}
+		if _, err := s.MoveItem(ctx, MoveWrite{Project: "from", ItemID: "it", To: "to"}); err != nil {
+			t.Fatalf("이동 실패: %v", err)
+		}
+		var got []string
+		if err := eachRow(ctx, s.db, `SELECT project || '|' || item_id || '|' || COALESCE(dep_item, '') || '|' || COALESCE(dep_sha, '') || '|' ||
+			COALESCE(dep_project, '-') FROM item_after ORDER BY seq`, nil, "선행 행", func(r *rowSet) error {
+			var line string
+			if err := r.Scan(&line); err != nil {
+				return err
+			}
+			got = append(got, line)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"to|it|next||from",     // 같은 프로젝트 선행 → 옛 프로젝트 명시(from/next 그대로)
+			"to|it|it||-",          // 자기 참조는 따라간다
+			"to|it|there||-",       // 대상 명시 → 같은 프로젝트라 정규 표기
+			"to|it|far||other",     // 다른 프로젝트 명시는 그대로
+			"to|it||" + sha + "|-", // sha 선행은 그대로
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("옮긴 카드의 선행 좌표:\n got  %q\n want %q", got, want)
+		}
+	})
+}
+
 // TestConversationLifecycle 는 대화 라이프사이클의 줄 이력 · done 항목 판독을 잰다.
 //
 // ★ 줄 이력(EXISTS)은 Postgres 에서 불리언이라 정수로 읽으면 Scan 이 실패했다. done 항목은 원장 payload 판독기

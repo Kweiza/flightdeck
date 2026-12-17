@@ -191,6 +191,9 @@ func (t *Tx) MoveItem(w MoveWrite) error {
 	if err := affectedOne(res, NFItem, project, itemID); err != nil {
 		return err
 	}
+	if err := t.pinMovedAfterDeps(project, itemID, toProject); err != nil {
+		return err
+	}
 	for _, tbl := range itemKeyedTables {
 		if _, err := t.tx.ExecContext(t.ctx, itemKeyedMove(tbl), toProject, project, itemID); err != nil {
 			return fmt.Errorf("딸린 행 이동 실패(table=%s project=%q id=%q): %w",
@@ -234,6 +237,33 @@ func (t *Tx) MoveItem(w MoveWrite) error {
 	}
 	t.LogEvent("item.move", toProject, sessionID, payload)
 
+	return nil
+}
+
+// pinMovedAfterDeps 는 옮길 카드 자신의 선행 행이 가리키는 좌표를 이동 전 그대로 두도록 dep_project 를 고친다(judge.OwnAfterOnMove 와
+// 같은 규칙 - 판정이 이동 뒤 선행을 그 함수로 재고, 여기가 같은 꼴로 쓴다). 딸린 행 이동(itemKeyedMove) **앞에** 부른다 - 행이 아직 옛
+// 프로젝트에 있어야 project = from 으로 고른다.
+//
+// ★ dep_project NULL 은 「행과 같은 프로젝트」라, 행만 to 로 옮기면 from/it 이 기다리던 from/next 가 to/next(대개 없는 항목)로 바뀐다.
+// 자기 참조가 아닌 같은 프로젝트 선행은 from 을 명시하고, to 를 명시하던 선행은 이제 같은 프로젝트라 NULL(정규 표기)로 비운다. 자기 참조는
+// 카드와 함께 따라가므로 NULL 그대로, 항목 축이 아닌 선행(sha · job)과 다른 프로젝트 명시는 손대지 않는다.
+func (t *Tx) pinMovedAfterDeps(fromProject, itemID, toProject string) error {
+	for _, st := range []struct {
+		sql  string
+		args []any
+	}{
+		{`UPDATE item_after SET dep_project = ?
+		   WHERE project = ? AND item_id = ? AND dep_item IS NOT NULL AND dep_project IS NULL AND dep_item <> ?`,
+			[]any{fromProject, fromProject, itemID, itemID}},
+		{`UPDATE item_after SET dep_project = NULL
+		   WHERE project = ? AND item_id = ? AND dep_item IS NOT NULL AND dep_project = ?`,
+			[]any{fromProject, itemID, toProject}},
+	} {
+		if _, err := t.tx.ExecContext(t.ctx, st.sql, st.args...); err != nil {
+			return fmt.Errorf("옮길 카드의 선행 좌표 고정 실패(project=%q id=%q to=%q): %w",
+				clip(fromProject, 64), clip(itemID, 64), clip(toProject, 64), err)
+		}
+	}
 	return nil
 }
 

@@ -429,14 +429,15 @@ func moveAs(s *Store, w MoveWrite) error {
 	return err
 }
 
-// 결정 3 을 이동 뒤 전체 좌표로 다시 잰다(동명 id 와 매달린 선행): 꼴 ① 옮길 카드의 같은 프로젝트 선행이 이동 뒤 부모가 된다,
-// 꼴 ② 따라올 자식의 같은 프로젝트(아직 없는) 선행이 이동 뒤 새 부모 좌표가 된다. 둘 다 child_after_parent 409, 원장 변화 0.
+// 결정 3 을 이동 뒤 전체 좌표로 다시 잰다(동명 id 와 매달린 선행): 따라올 자식의 같은 프로젝트(아직 없는) 선행이 이동 뒤 새 부모 좌표가
+// 되면 child_after_parent 409, 원장 변화 0. 옮길 카드 자신의 같은 프로젝트 선행은 이동 뒤에도 옛 좌표를 가리키므로(judge.OwnAfterOnMove)
+// 대상 프로젝트의 동명 부모와 부딪히지 않는다 - 받는다.
 func TestMoveItemRefusesChildWaitingOnParentAfterMove(t *testing.T) {
 	s := parentLedger(t)
 	for _, at := range [][2]string{{"a", "x"}, {"a", "r"}, {"b", "r"}, {"a", "y"}, {"b", "c"}} {
 		mustItem(t, s, at[0], at[1])
 	}
-	// ① a/x 의 부모 b/r, 선행 r(같은 프로젝트 - a/r): 지금은 형제가 아닌 남이라 받는다.
+	// ① a/x 의 부모 b/r, 선행 r(같은 프로젝트 - a/r): 형제가 아닌 남이다.
 	mustParent(t, s, iref("a", "x"), iref("b", "r"))
 	if err := s.Tx(context.Background(), func(t *Tx) error { return t.AddAfter("a", "x", model.After{Item: "r"}) }); err != nil {
 		t.Fatal(err)
@@ -445,14 +446,17 @@ func TestMoveItemRefusesChildWaitingOnParentAfterMove(t *testing.T) {
 	pgExec(t, s, `INSERT INTO item_after(project, item_id, dep_item) VALUES ('b', 'c', 'y')`)
 	mustParent(t, s, iref("b", "c"), iref("a", "y"))
 	before := moveLedger(t, s)
-	if err := moveItem(s, "a", "x", "b"); !isParentCode(err, judge.CodeChildAfterParent) {
-		t.Errorf("꼴 ①(옮길 카드의 선행): %v", err)
-	}
 	if err := moveItem(s, "a", "y", "b"); !isParentCode(err, judge.CodeChildAfterParent) {
 		t.Errorf("꼴 ②(따라올 자식의 선행): %v", err)
 	}
 	if got := moveLedger(t, s); !slices.Equal(got, before) {
 		t.Fatalf("이동 거절이 원장을 바꿨다: %q → %q", before, got)
+	}
+	if err := moveItem(s, "a", "x", "b"); err != nil {
+		t.Fatalf("꼴 ①(옮길 카드의 같은 프로젝트 선행)은 받아야 한다: %v", err)
+	}
+	if n := pgCount(t, s, `SELECT COUNT(*) FROM item_after WHERE project = 'b' AND item_id = 'x' AND dep_item = 'r' AND dep_project = 'a'`); n != 1 {
+		t.Fatalf("옮긴 카드의 선행이 a/r 을 가리키는 행 %d건(1건)", n)
 	}
 	noFaults(t, s)
 }
