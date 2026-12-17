@@ -127,7 +127,7 @@ func (s *Service) itemMedia(ctx context.Context, project string, it model.Item, 
 	}
 	rows, err := s.st.AttachmentsOf(ctx, project, items, jids)
 	if err != nil {
-		d.fail(axisAttachments, err)
+		s.failQuery(ctx, d, axisAttachments, err)
 		return mediaRefs{}, false
 	}
 	return indexMediaRefs(rows), true
@@ -150,7 +150,7 @@ func (s *Service) kanbanThumbs(ctx context.Context, project string, cards []Kanb
 	}
 	rows, err := s.st.AttachmentsOf(ctx, project, ids, nil)
 	if err != nil {
-		d.fail(axisAttachments, err)
+		s.failQuery(ctx, d, axisAttachments, err)
 		return
 	}
 	refs := indexMediaRefs(rows)

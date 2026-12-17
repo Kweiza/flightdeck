@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -40,20 +42,32 @@ func TestShowCarriesFamilyFromTheSnapshot(t *testing.T) {
 	if err != nil || fb.Item.ID != "it2" || fb.Family != nil || !hasAxis(fb.Failures, store.AxisFamily) {
 		t.Fatalf("물러난 길 = %v 가족 %+v 실패 %+v - 가족은 칸 없음 + family 축 실패여야 한다", err, fb.Family, fb.Failures)
 	}
+	for _, f := range fb.Failures { // 스냅숏 질의의 드라이버 원문(숨긴 표 이름)은 응답에 없다 - 고정 문구다
+		if strings.Contains(f.Detail, "item_revision") {
+			t.Fatalf("파생 실패 %q 에 질의 원문이 실렸다: %+v", f.Axis, fb.Failures)
+		}
+	}
 	if fb.Item.Parent == nil || fb.Item.Parent.Item != "it1" {
 		t.Fatalf("물러난 길의 항목 행에 부모 좌표가 없다: %+v", fb.Item.Parent)
 	}
 }
 
-// familyOf: 그 축만 못 읽었으면 칸 없음 + family 축 실패, 읽었으면 그 값(빈 가족도 칸이 있다 - 「없음」과 「못 읽음」을 가른다).
+// familyOf: 그 축만 못 읽었으면 칸 없음 + family 축 실패(질의 원문은 응답에 없고 서버 기록에만), 읽었으면 그 값(빈 가족도 칸이 있다 -
+// 「없음」과 「못 읽음」을 가른다).
 func TestShowFamilyAxisFailure(t *testing.T) {
+	var logs bytes.Buffer
+	s := &Service{log: slog.New(slog.NewTextHandler(&logs, nil))}
+	const raw = "pq: column item_child_secret does not exist"
 	d := &derive{}
-	if got := familyOf(store.FamilyRead{Err: errors.New("자식 셈 실패")}, d); got != nil || len(d.failures) != 1 ||
-		d.failures[0].Axis != store.AxisFamily {
+	if got := s.familyOf(ctx(), store.FamilyRead{Err: errors.New(raw)}, d); got != nil || len(d.failures) != 1 ||
+		d.failures[0].Axis != store.AxisFamily || d.failures[0].Detail != derivedQueryUnreadDetail {
 		t.Fatalf("못 읽은 가족 = %+v 실패 %+v", got, d.failures)
 	}
+	if !strings.Contains(logs.String(), raw) {
+		t.Fatalf("질의 원문이 서버 기록에 없다: %q", logs.String())
+	}
 	d = &derive{}
-	if got := familyOf(store.FamilyRead{}, d); got == nil || got.Total != 0 || len(d.failures) != 0 {
+	if got := s.familyOf(ctx(), store.FamilyRead{}, d); got == nil || got.Total != 0 || len(d.failures) != 0 {
 		t.Fatalf("빈 가족 = %+v 실패 %+v", got, d.failures)
 	}
 }

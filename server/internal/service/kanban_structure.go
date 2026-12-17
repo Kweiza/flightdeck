@@ -133,12 +133,12 @@ func (s *Service) kanbanAxes() store.BoardAxes {
 
 // kanbanBranches 는 칸반 스냅숏의 갈래 재료로 카드마다의 갈래(열린 · 진행 중 · 끝남 열 모두)와 머리의 집계를 짓는다(갈래 이음매
 // cardBranches). 갈래 재료를 못 읽었으면 둘 다 nil 이고 실패 한 줄(subproject)이다.
-func kanbanBranches(project string, snap store.BoardSnapshot, d *derive) (map[string]judge.SubprojectAttach, *KanbanBranches) {
+func (s *Service) kanbanBranches(ctx context.Context, project string, snap store.BoardSnapshot, d *derive) (map[string]judge.SubprojectAttach, *KanbanBranches) {
 	if snap.Structure == nil {
 		return nil, nil
 	}
 	if snap.Structure.Branch.Err != nil {
-		d.fail(store.AxisSubproject, snap.Structure.Branch.Err)
+		s.failQuery(ctx, d, store.AxisSubproject, snap.Structure.Branch.Err)
 		return nil, nil
 	}
 	counts, attach := cardBranches(project, snap.Structure.Branch.Source, snap.Items, snap.Closed)
@@ -172,7 +172,7 @@ func (s *Service) kanbanHealth(ctx context.Context, project string, snap store.B
 		return nil
 	}
 	if err := snap.Structure.Health.Err; err != nil {
-		d.fail(axisSubprojectHealth, err)
+		s.failQuery(ctx, d, axisSubprojectHealth, err)
 		return nil
 	}
 	return healthView(s.subprojectHealth(ctx, readScreen, by, healthSource{Project: project, Branch: snap.Structure.Branch.Source,
@@ -230,7 +230,7 @@ func (s *Service) kanbanCoordinators(ctx context.Context, project string, b *Kan
 		return ctx.Err()
 	})
 	if err != nil {
-		d.fail(axisCoordinator, err)
+		s.failQuery(ctx, d, axisCoordinator, err)
 		return nil
 	}
 	b.Coordinators, b.ProjectCoordinator = lines, &share
@@ -255,7 +255,7 @@ func (s *Service) branchCoordinators(ctx context.Context, project string, b *Kan
 		return
 	}
 	if err := s.addSessions(ctx, rows, ids); err != nil {
-		d.fail(axisCoordinator, err)
+		s.failQuery(ctx, d, axisCoordinator, err)
 		b.dropCoordinators()
 		return
 	}
@@ -294,7 +294,7 @@ func (s *Service) cardRoute(ctx context.Context, project, itemID string, d *deri
 		return ctx.Err()
 	})
 	if err != nil {
-		d.fail(axisRoute, err)
+		s.failQuery(ctx, d, axisRoute, err)
 		return nil
 	}
 	return out

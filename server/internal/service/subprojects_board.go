@@ -72,7 +72,7 @@ func (s *Service) SubprojectsBoard(ctx context.Context, project string) (Subproj
 	}
 	if len(view.Branches.Branches) > 0 { // 갈래가 없으면 조정 세션 줄도 계정 읽기도 없다
 		if accts, err := s.st.BoardAccounts(ctx); err != nil {
-			d.fail(axisCoordinator, err) // 계정 축 없이 그리면 띄운 사람이 「없음」으로 보인다 - 줄을 미확인으로 둔다
+			s.failQuery(ctx, d, axisCoordinator, err) // 계정 축 없이 그리면 띄운 사람이 「없음」으로 보인다 - 줄을 미확인으로 둔다
 		} else {
 			s.branchCoordinators(ctx, page.Project, view.Branches, map[string]store.BoardSession{}, boardPersons(accts), d)
 		}

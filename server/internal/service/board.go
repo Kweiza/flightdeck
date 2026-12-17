@@ -84,7 +84,7 @@ func (s *Service) markSameOwner(ctx context.Context, self string, cards []Sessio
 	}
 	conv, err := s.st.ConversationClaims(ctx, self, store.OwnerAuthOf(principalOf(ctx)))
 	if err != nil {
-		d.fail("conversation-claims", err)
+		s.failQuery(ctx, d, "conversation-claims", err)
 		return
 	}
 	mine := map[string]bool{}
@@ -376,7 +376,7 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 	// ★ 절단은 주입 시계를 탄다(now = s.now()). time.Now() 를 직접 부르면 시험이 창을
 	//   못 움직여 이 축이 통째로 안 잠긴다.
 	if all, recent, aerr := s.st.AckReach(ctx, project, now.Add(-AckWindow)); aerr != nil {
-		d.fail("ack-reach", aerr)
+		s.failQuery(ctx, d, "ack-reach", aerr)
 	} else {
 		view.AckReach = &AckReach{
 			AllTime: AckCounts(all), Recent: AckCounts(recent), Window: AckWindow,
@@ -401,7 +401,7 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 		summarize = s.st.SummarizeOutside
 	}
 	if out, aerr := summarize(ctx, proj.ID, cut); aerr != nil {
-		d.fail("out-of-window", aerr) // 못 세면 침묵하지 않고 파생 실패로 남긴다
+		s.failQuery(ctx, d, "out-of-window", aerr) // 못 세면 침묵하지 않고 파생 실패로 남긴다
 	} else {
 		view.OutOfWindow = out.Count
 		view.OldestOutside = out.Oldest
@@ -433,7 +433,7 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 		view.OpenReceivers, view.ReceiverWaits = s.openReceivers(ctx, project, snap.Items, now, d)
 		// ★ 정의 · 명부를 못 읽은 것은 이 축만의 실패다 - 보드 전체를 500 으로 만들지 않는다.
 		if snap.Branch.Err != nil {
-			d.fail("subproject", snap.Branch.Err)
+			s.failQuery(ctx, d, "subproject", snap.Branch.Err)
 		} else {
 			counts, cards := tallyBranches(branchScope(project, snap.Branch.Source), snap.Branch.Cards)
 			view.Subprojects = &BoardSubprojects{Cards: cards, SubprojectBranches: counts}
@@ -478,7 +478,7 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 		}
 		extra, herr := s.st.ListHeld(ctx, sc)
 		if herr != nil {
-			d.fail("held:"+sc, herr)
+			s.failQuery(ctx, d, "held:"+sc, herr)
 			continue
 		}
 		view.Held = append(view.Held, extra...)
@@ -495,7 +495,7 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 	//   없으면 루트 세션은 자기가 19개 레포를 관장한다는 사실을 화면에서 못 본다.
 	//   조회 두 번이고 저장소를 안 친다 — 이 함수가 이미 하는 일에 비하면 무시할 값이다.
 	if roster, rerr := s.Roster(ctx, project); rerr != nil {
-		d.fail("workspace", rerr)
+		s.failQuery(ctx, d, "workspace", rerr)
 	} else {
 		view.Workspace = roster
 		if opt.Workspace {
@@ -1027,7 +1027,7 @@ func (s *Service) liveOverlapSessions(ctx context.Context, proj model.Project, s
 	s.attachClaimRefs(ctx, self, cards, d)
 	var sib []judge.LiveSession
 	if r, rerr := s.Roster(ctx, proj.ID); rerr != nil {
-		d.fail("workspace", rerr)
+		s.failQuery(ctx, d, "workspace", rerr)
 	} else {
 		sib = s.siblingLive(ctx, r, proj.ID, s.cut(now, 0), d)
 	}

@@ -150,28 +150,27 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	case serr == nil:
 		store.MarkItemRevisionChanges(snap.Revisions, snap.Item)
 		v := board.ViewOf(snap.Item, snap.Claimed, snap.Rev, snap.Turn)
-		fam := snap.Family
-		fam.Err = s.scopeSafe(ctx, "show 가족", fam.Err) // 범위 판정 실패의 원문(확인 못 한 프로젝트 이름)은 로그에만
 		res = ShowResult{Item: snap.Item, Revisions: snap.Revisions, Judgments: snap.Judgments, View: &v, Claim: snap.Claim,
-			Subproject: branchOfItem(snap.Item, snap.Branch), Family: familyOf(fam, d)}
+			Subproject: branchOfItem(snap.Item, snap.Branch), Family: s.familyOf(ctx, snap.Family, d)}
 		// 받을 세션 칸은 다른 읽기다. 못 읽으면 칸이 없고 receiver 축의 실패 한 줄이다(receivers 가 nil 이면 맵 읽기도 nil 이다).
 		receivers, _ := s.openReceivers(ctx, in.Project, []model.Item{snap.Item}, now, d)
 		res.Receiver = receivers[snap.Item.ID]
 		if snap.Branch.Err != nil {
-			d.fail(store.AxisSubproject, snap.Branch.Err)
+			s.failQuery(ctx, d, store.AxisSubproject, snap.Branch.Err)
 		}
 		res.Derived = d.result(now)
 		return res, nil
 	case errors.Is(serr, store.ErrNotFound):
 		return res, serr
 	}
-	serr = s.scopeSafe(ctx, "show 스냅숏", serr)
 	// 스냅숏을 못 읽었다 - 축마다 따로 읽는 길로 물러나 본문 · 이력은 내고, 쓰기용 표지는 안 낸다(못 읽은 축으로 고백한다).
+	// 원문(질의 오류 · 확인 못 한 프로젝트 이름)은 여기 기록에만, 세 축에는 같은 고정 문구다.
 	s.log.WarnContext(ctx, "항목 스냅숏을 못 읽었다 — 축마다 따로 읽고 표지는 안 낸다",
 		"project", clip(in.Project, 64), "item", clip(in.ItemID, 64), "error", serr.Error())
-	d.fail("view", serr)
-	d.fail(store.AxisSubproject, serr) // 갈래는 스냅숏의 정의 · 명부로만 짓는다 - 축마다 따로 읽은 값으로 짓지 않는다
-	d.fail(store.AxisFamily, serr)     // 가족도 스냅숏으로만 - 자식 셈과 목록이 다른 시점이면 n/m 과 목록이 어긋난다(가족 미확인)
+	snapDetail := queryFailDetail(serr)
+	d.note("view", snapDetail)
+	d.note(store.AxisSubproject, snapDetail) // 갈래는 스냅숏의 정의 · 명부로만 짓는다 - 축마다 따로 읽은 값으로 짓지 않는다
+	d.note(store.AxisFamily, snapDetail)     // 가족도 스냅숏으로만 - 자식 셈과 목록이 다른 시점이면 n/m 과 목록이 어긋난다(가족 미확인)
 
 	// ★ 항목 먼저다. 없는 항목은 여기서 store.ErrNotFound 를 단 채로 그대로 올라가
 	//   표준 not-found 가 된다(errors.Is(err, store.ErrNotFound) 가 성립한다) — 이
@@ -187,7 +186,7 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	if revs, rerr := s.st.ItemRevisions(ctx, in.Project, in.ItemID); rerr != nil {
 		s.log.WarnContext(ctx, "개정 이력을 못 읽었다 — 항목 본문은 그대로 낸다",
 			"project", clip(in.Project, 64), "item", clip(in.ItemID, 64), "error", rerr.Error())
-		d.fail("revisions", rerr)
+		d.note("revisions", queryFailDetail(rerr))
 	} else {
 		// 사슬의 마지막 칸은 **지금 값**이다(위에서 읽은 it). store 가 그 값을 또
 		// 읽지 않게 여기서 넘긴다 — 두 벌을 두면 두 읽기 사이가 창이 된다.
@@ -199,7 +198,7 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	if js, jerr := s.st.JudgmentsForItem(ctx, in.Project, in.ItemID); jerr != nil {
 		s.log.WarnContext(ctx, "걸린 판단을 못 읽었다 — 항목 본문은 그대로 낸다",
 			"project", clip(in.Project, 64), "item", clip(in.ItemID, 64), "error", jerr.Error())
-		d.fail(axisJudgments, jerr)
+		d.note(axisJudgments, queryFailDetail(jerr))
 	} else {
 		res.Judgments = js
 	}
@@ -304,24 +303,43 @@ func (s *Service) scoped(sc store.FamilyScope) store.FamilyScope {
 }
 
 // errScopeUnread 는 읽기 범위 판정의 실패(store.ScopeError)를 응답 · 원장에 싣는 겉말이다. 원문은 아직 열람을 확인하지 못한 프로젝트의
-// 이름(과 그 조회의 내부 문구)을 품으므로 서버 로그에만 남긴다(scopeSafe).
+// 이름(과 그 조회의 내부 문구)을 품으므로 서버 로그에만 남긴다(queryFailDetail · failQuery).
 var errScopeUnread = errors.New("읽기 범위를 확인하지 못했다")
 
-// scopeSafe 는 err 가 읽기 범위 판정의 실패를 품었으면 원문을 서버 로그에 남기고 겉말(errScopeUnread)을 낸다. 아니면 err 그대로다. 응답
-// (파생 실패 · 거절 사유)이나 원장(실패 계측)에 싣기 전에 지난다.
-func (s *Service) scopeSafe(ctx context.Context, what string, err error) error {
+// derivedQueryUnreadDetail 은 원장 질의가 실패한 파생 축의 상세다 - 고정 문구다. 드라이버 · 질의 오류의 원문(SQL 조각 · 칼럼 · 제약 이름 ·
+// 연결 주소)은 응답에 싣지 않고 서버 기록에만 남긴다(보드 자식 셈의 boardFamiliesUnreadDetail 과 같은 규율).
+const derivedQueryUnreadDetail = "원장을 못 읽었다 - 원인은 서버 기록에 남겼다"
+
+// queryFailDetail 은 원장 질의 실패를 응답에 싣는 상세로 옮긴다. 순수 함수다: 읽기 범위 판정 실패면 그 겉말(errScopeUnread), 아니면 고정 문구다.
+// 어느 쪽이든 err 의 원문은 싣지 않는다.
+func queryFailDetail(err error) string {
 	var se *store.ScopeError
-	if !errors.As(err, &se) {
-		return err
+	if errors.As(err, &se) || errors.Is(err, errScopeUnread) {
+		return errScopeUnread.Error()
 	}
-	s.log.WarnContext(ctx, what+": 읽기 범위를 확인하지 못했다 - 응답에는 겉말만 싣는다", "error", err.Error())
-	return errScopeUnread
+	return derivedQueryUnreadDetail
 }
 
-// familyOf 는 스냅숏의 가족 축을 show 의 칸으로 옮긴다: 읽었으면 그 값, 못 읽었으면 nil 과 family 축의 파생 실패.
-func familyOf(f store.FamilyRead, d *derive) *model.ItemFamily {
+// logQueryFail 은 원장 질의 실패의 원문을 서버 기록에 남긴다(응답에는 queryFailDetail 의 고정 문구만 간다).
+func (s *Service) logQueryFail(ctx context.Context, axis string, err error) {
+	raw := "원인 없음"
+	if err != nil {
+		raw = err.Error()
+	}
+	s.log.WarnContext(ctx, "파생 축의 원장 조회를 못 읽었다 - 응답에는 고정 문구만 싣는다", "axis", clip(axis, 64), "error", raw)
+}
+
+// failQuery 는 원장 질의(저장소 읽기)의 실패를 축 하나의 파생 실패로 남긴다 - 원문은 서버 기록에, 응답에는 고정 문구만. git 읽기의 실패는
+// 이것이 아니라 d.fail 이다(사유 전문이 처방이다).
+func (s *Service) failQuery(ctx context.Context, d *derive, axis string, err error) {
+	s.logQueryFail(ctx, axis, err)
+	d.note(axis, queryFailDetail(err))
+}
+
+// familyOf 는 스냅숏의 가족 축을 show 의 칸으로 옮긴다: 읽었으면 그 값, 못 읽었으면 nil 과 family 축의 파생 실패(고정 문구 - failQuery).
+func (s *Service) familyOf(ctx context.Context, f store.FamilyRead, d *derive) *model.ItemFamily {
 	if f.Err != nil {
-		d.fail(store.AxisFamily, f.Err)
+		s.failQuery(ctx, d, store.AxisFamily, f.Err)
 		return nil
 	}
 	fam := f.Family

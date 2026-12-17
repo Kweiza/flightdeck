@@ -61,7 +61,7 @@ func (s *Service) openReceivers(ctx context.Context, project string, items []mod
 		return nil
 	})
 	if err != nil {
-		d.fail(AxisReceiver, err)
+		s.failQuery(ctx, d, AxisReceiver, err)
 		return nil, nil
 	}
 	for _, rc := range out {

@@ -39,7 +39,7 @@ func (s *Service) kanbanSent(ctx context.Context, project string, now time.Time,
 		return err
 	})
 	if err != nil {
-		d.fail(axisSent, err)
+		s.failQuery(ctx, d, axisSent, err)
 		return nil
 	}
 	out := &KanbanSent{Cards: map[string]string{}, Clipped: got.Clipped}

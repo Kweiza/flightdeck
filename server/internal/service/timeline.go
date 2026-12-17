@@ -217,10 +217,10 @@ func (s *Service) Timeline(ctx context.Context, in TimelineInput) (TimelineView,
 		}
 	}
 	if read.SpansErr != nil {
-		q.d.fail(store.AxisTimelineSpans, read.SpansErr)
+		s.failQuery(ctx, q.d, store.AxisTimelineSpans, read.SpansErr)
 	}
 	if read.JudgmentsErr != nil {
-		q.d.fail(store.AxisTimelineJudgments, read.JudgmentsErr)
+		s.failQuery(ctx, q.d, store.AxisTimelineJudgments, read.JudgmentsErr)
 	}
 	view := timelineCompose(q.view.Cards, boardReadSet(q.snap), read, q.accounts)
 	view.Project, view.At, view.Start, view.End, view.Span, view.Live = q.view.Project, now, start, end, timelineSpanText(in.Span), live

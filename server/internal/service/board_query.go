@@ -267,22 +267,22 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 	var links store.BoardLinks
 	var turns map[string]store.HumanTurnStamps
 	if st := snap.Structure; st != nil {
-		// 범위 판정 실패의 원문(확인 못 한 프로젝트 이름)은 로그에만 - show 의 가족과 같은 겉말(scopeSafe)이다.
+		// 질의 · 범위 판정 실패의 원문은 로그에만 - show 의 가족과 같은 고정 문구(failQuery)다.
 		if st.FamilyErr != nil {
-			d.fail(store.AxisFamily, s.scopeSafe(ctx, "칸반 가족", st.FamilyErr))
+			s.failQuery(ctx, d, store.AxisFamily, st.FamilyErr)
 		}
 		if st.AfterErr != nil {
-			d.fail(store.AxisAfter, s.scopeSafe(ctx, "칸반 선행", st.AfterErr))
+			s.failQuery(ctx, d, store.AxisAfter, st.AfterErr)
 		}
 		if st.JudgmentErr != nil {
-			d.fail(store.AxisLastJudgment, st.JudgmentErr)
+			s.failQuery(ctx, d, store.AxisLastJudgment, st.JudgmentErr)
 		}
 		if st.HumanTurnsErr != nil {
-			d.fail(store.AxisHumanTurns, st.HumanTurnsErr)
+			s.failQuery(ctx, d, store.AxisHumanTurns, st.HumanTurnsErr)
 		}
 		links, turns = st.BoardLinks, st.HumanTurns
 	}
-	attach, branchView := kanbanBranches(project, snap, d)
+	attach, branchView := s.kanbanBranches(ctx, project, snap, d)
 	var receivers map[string]*board.Receiver
 	var waits *ReceiverWaits
 	if shape.receivers() {
@@ -310,7 +310,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 	bases := board.Bases{Repo: proj.RemoteURL} // 커밋 링크의 재료(원문은 응답에 안 나간다 - board.CommitURL 이 주소를 다시 짓는다)
 	decls, derr := s.closeDeclarationsOf(ctx, project, snap.Items)
 	if derr != nil {
-		d.fail(axisCloseDeclared, derr)
+		s.failQuery(ctx, d, axisCloseDeclared, derr)
 	}
 	add := func(it model.Item, decl *model.CloseDeclaration) {
 		claim, claimed := snap.Claims[it.ID]
