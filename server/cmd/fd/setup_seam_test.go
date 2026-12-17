@@ -288,8 +288,7 @@ func TestSetupSavesATokenFromAFileOrStdin(t *testing.T) {
 	stored := func() string {
 		t.Helper()
 		cfg, _, _ := LoadConfig(cfgPath)
-		o, _ := OriginOf("http://x:7420")
-		tf, found, _, _ := cfg.TokenFor(cfgPath, cfg.Servers[0].Name, o)
+		tf, found, _, _ := cfg.TokenFor(cfgPath, cfg.Servers[0].Name, "http://x:7420")
 		if !found {
 			return ""
 		}

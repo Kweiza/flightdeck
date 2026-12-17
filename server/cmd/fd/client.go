@@ -376,11 +376,20 @@ var windowCredField = []byte(`"window_cred":"` + string(auth.WindowCred))
 // 까닭: 증표를 싣는 요청 꼴(sessionReq · claimReq · takeReq)마다 부르는 자리에서 따로 고르면 새 자리가 빠질 때 조용히 샌다.
 func carriesWindowCred(buf []byte) bool { return bytes.Contains(buf, windowCredField) }
 
-// withinBaseClient 는 hc 에 기준 경로 밖 리다이렉트 거절(checkRedirectWithin - base 의 출처 + 기준 경로)을 건 사본이다. 전송(연결 · 프록시 ·
-// TLS 고정)은 hc 의 것 그대로 함께 쓴다.
+// withinBaseClient 는 hc 에 기준 경로 밖 리다이렉트 거절(checkRedirectWithin - base 의 출처 + 기준 경로)을 **더한** 사본이다. hc 가 이미 건
+// 리다이렉트 판정(첨부 · 관측의 전부 거절 refuseRedirect 등)을 먼저 지나야 한다 - 덮으면 더 엄격한 판정이 풀린다. 전송(연결 · 프록시 · TLS
+// 고정)은 hc 의 것 그대로 함께 쓴다.
 func withinBaseClient(hc *http.Client, base string) *http.Client {
 	cp := *hc
-	cp.CheckRedirect = checkRedirectWithin(base)
+	prev, within := hc.CheckRedirect, checkRedirectWithin(base)
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if prev != nil {
+			if err := prev(req, via); err != nil {
+				return err
+			}
+		}
+		return within(req, via)
+	}
 	return &cp
 }
 
@@ -418,7 +427,11 @@ func (c *Client) sendWith(ctx context.Context, hc *http.Client, method, path str
 		return nil, &TransportRefusal{Reason: why}
 	}
 	if c.Token != "" {
+		// ★ Bearer 를 실은 요청은 기준 경로 밖 리다이렉트를 따라가지 않는다(withinBaseClient). net/http 는 같은 호스트로 가는 리다이렉트에
+		// Authorization 을 그대로 다시 싣는다 - 같은 출처의 다른 기준 경로(앞단 프록시 뒤 다른 서비스)로 토큰이 간다. 토큰은 그 기준 경로에
+		// 묶였다(StoredToken.BoundTo).
 		req.Header.Set("Authorization", "Bearer "+c.Token)
+		hc = withinBaseClient(hc, c.URL)
 	}
 	if idem != "" {
 		req.Header.Set("Idempotency-Key", idem)

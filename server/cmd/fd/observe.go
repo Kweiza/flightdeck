@@ -109,13 +109,13 @@ func loadObsPlan(get func(string) (string, bool), home, commonDir string, now ti
 	}
 	e := cfg.Servers[sel]
 	u := serverURL(e)
-	origin, ok := OriginOf(u)
+	_, ok := OriginOf(u)
 	dest, dok := AttachDest(u)
 	if !ok || !dok {
 		return p
 	}
 	p.In.Server = &observe.ServerEntry{Name: e.Name, Dest: dest}
-	if tf, found, _, _ := cfg.TokenFor(path, e.Name, origin); found && isDeviceToken(tf.Token) {
+	if tf, found, _, _ := cfg.TokenFor(path, e.Name, u); found && isDeviceToken(tf.Token) {
 		p.In.Token = tf.Token
 	}
 	p.In.Hints = observe.LoadTargetHints(p.Root, dest, p.In.CommonDir)

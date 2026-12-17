@@ -428,7 +428,7 @@ func (r *agentRunner) serverSpecs() ([]serverSpec, string) {
 		if !ok {
 			continue
 		}
-		tf, found, _, _ := cfg.TokenFor(cfgPath, s.Name, origin)
+		tf, found, _, _ := cfg.TokenFor(cfgPath, s.Name, u)
 		if !found || !isDeviceToken(tf.Token) {
 			continue
 		}

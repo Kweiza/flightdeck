@@ -202,10 +202,8 @@ func (a *App) withGrant(c *Client, grant plaintextAsk) *Client {
 // 요청 자격증명(a.cli)으로 재면 A 저장소에서 B 서버를 로그아웃할 때 B 의 남은 줄을 안 보고 토큰을 철회한다.
 func (a *App) credentialClient(cfg Config, path, name, rawURL string) *Client {
 	tok := ""
-	if o, ok := OriginOf(rawURL); ok {
-		if tf, found, _, _ := cfg.TokenFor(path, name, o); found {
-			tok = tf.Token
-		}
+	if tf, found, _, _ := cfg.TokenFor(path, name, rawURL); found {
+		tok = tf.Token
 	}
 	return a.clientFor(rawURL, tok, plaintextAsk{Consent: plaintextConsentURL(cfg, rawURL)})
 }
@@ -269,7 +267,7 @@ func loginClaim(cfg Config, path, server, target, machine string, invited bool) 
 			c.Hint = strings.TrimSpace(s.DeviceID)
 		}
 	}
-	tf, found, _, _ := cfg.TokenFor(path, server, origin)
+	tf, found, _, _ := cfg.TokenFor(path, server, proofTo)
 	if !found {
 		return c
 	}
@@ -368,7 +366,9 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	}
 	// ★ 교환이 끝난 순간 서버는 그 행의 옛 토큰을 이미 갈았다 - 새 토큰을 **토큰 파일에 먼저** 쓰고 되돌리지 않는다(SaveTokenThenConfig).
 	//   기다리는 동안 다른 채널이 설정을 고쳤을 수 있다 - 설정은 같은 잠금 안에서 다시 읽고 그 위에 얹는다.
-	saved, err := SaveTokenThenConfig(path, TokenChange{Server: server, Token: &StoredToken{Origin: origin, Token: got.Token, DeviceID: got.MachineID}},
+	// 토큰은 받은 주소(claim.URL)의 origin · 기준 경로에 묶는다(StoredToken.BoundTo) - 같은 출처의 다른 기준 경로로는 안 실린다.
+	st, _ := storedTokenAt(claim.URL, got.Token, got.MachineID) // claim.URL 은 OriginOf 를 지났다(JudgeLoginServerName)
+	saved, err := SaveTokenThenConfig(path, TokenChange{Server: server, Token: &st},
 		func(cfg *Config) error {
 			if name, jerr := JudgeLoginServerName(*cfg, claim.URL, server); jerr != nil || name != server {
 				return fmt.Errorf("기다리는 동안 설정의 서버 항목이 바뀌었다(%v)", jerr)
@@ -575,13 +575,13 @@ func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 		return a.revokePlaintextConsent(path, cfg, server, out)
 	}
 	entryURL := serverURL(cfg.Servers[i])
-	origin, _ := OriginOf(entryURL)
 	if !a.credentialSwitch(ctx, out, *hold, a.credentialClient(cfg, path, server, entryURL), plaintextAsk{}) {
 		return 1
 	}
 	if kind, ok := auth.KindOf(st.Token); ok && kind == auth.DeviceToken {
-		if st.Origin != origin {
-			fmt.Fprintf(out, "로그아웃하지 않았다: 서버 %s 의 토큰은 다른 주소(%s)에서 받은 것이라 %s 에 철회를 묻지 않는다\n", server, clip(st.Origin, 120), origin)
+		if st = cfg.withLegacyBase(server, st); !st.BoundTo(entryURL) {
+			fmt.Fprintf(out, "로그아웃하지 않았다: 서버 %s 의 토큰은 다른 주소(%s)에서 받은 것이라 %s 에 철회를 묻지 않는다\n", server,
+				clip(st.Where(), 160), clip(strings.TrimRight(entryURL, "/"), 160))
 			return 1
 		}
 		if err := a.revokeOwnDevice(ctx, a.clientFor(entryURL, st.Token, plaintextAsk{Consent: plaintextConsentURL(cfg, entryURL)})); err != nil {

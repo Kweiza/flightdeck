@@ -54,7 +54,7 @@ import (
 //
 //   - servers[0] 의 주소와 공용 토큰은 config.json 의 url · token 이다(옛 판이 읽고 쓰는 그 칸 - Config.URL · Config.Token). servers.json 은
 //     servers[0] 의 주소를 적지 않는다: 옛 판 fd setup --url 이 주소를 바꾸면 새 판도 그 주소를 본다(두 자리가 갈리지 않는다). 그 항목의
-//     기기 토큰 파일은 받은 origin 에 묶였으니 바뀐 주소로는 안 실린다(TokenFor).
+//     기기 토큰 파일은 받은 주소(origin + 기준 경로)에 묶였으니 바뀐 주소로는 안 실린다(TokenFor).
 //   - servers.json 이 없으면(판 1 만 있는 머신) config.json 을 servers[0] 하나로 본다(ConvertConfigV1). **읽는 자리에서 옮기지 않는다.**
 //   - 거울의 토큰(공용 토큰)은 사람이 명시 명령(fd setup --token · --clear-token · --url)으로만 바꾸거나 지운다.
 //
@@ -249,15 +249,56 @@ type configV1 struct {
 	Token string `json:"token,omitempty"`
 }
 
-// StoredToken 은 토큰 하나다. Origin 은 그 토큰을 받은(또는 적어 넣은) 주소의 체계 · 호스트 · 포트다(OriginOf). 클라이언트는
-// 요청 주소의 origin 이 이 값과 같을 때만 이 토큰을 싣는다 - 서버 이름 · 파일 이름으로 짝짓지 않는다.
+// StoredToken 은 토큰 하나다. Origin 은 그 토큰을 받은(또는 적어 넣은) 주소의 체계 · 호스트 · 포트다(OriginOf), Base 는 그 주소의
+// 이스케이프된 기준 경로다(TokenBase 꼴 - 늘 / 로 끝난다). 클라이언트는 요청 주소의 origin 과 기준 경로가 둘 다 이 값과 같을 때만 이 토큰을
+// 싣는다(BoundTo) - 서버 이름 · 파일 이름으로 짝짓지 않는다.
+//
+// ★ 출처만 묶으면 같은 호스트 · 포트의 다른 기준 경로(앞단 프록시 뒤의 다른 서비스)로 FD_URL 덮기 · 주소 바꾸기 하나에 Bearer 가 실린다.
+// Base 가 빈 토큰은 이 칸이 생기기 전 판(또는 옛 판 fd login)이 쓴 것이다 - 읽을 때 그 서버 항목의 지금 주소의 기준 경로로 본다
+// (Config.tokensOf). 파일은 고쳐 쓰지 않는다(읽는 자리에서 옮기지 않는다). 주소를 바꾸는 fd setup --url 은 옛 꼴 토큰을 옛 주소의 기준
+// 경로로 못박아 다시 쓴다(PlanSetupSave) - 안 그러면 옛 꼴 토큰이 바뀐 기준 경로를 따라간다.
 type StoredToken struct {
 	Origin string `json:"origin"`
+	Base   string `json:"base,omitempty"`
 	Token  string `json:"token"`
 	// DeviceID 는 fd login 이 이 토큰과 함께 받은 기기 id 다(공용 토큰이면 빈 글). 다시 로그인이 내밀 힌트로 설정(servers.json)의 표시
 	// 사실보다 먼저 쓴다 - 교환 직후 토큰 파일을 설정보다 먼저 쓰므로(SaveTokenThenConfig), 설정 쓰기가 실패해도 다음 로그인이 이 행을
 	// 이 토큰으로 이어 받는다.
 	DeviceID string `json:"device_id,omitempty"`
+}
+
+// TokenBase 는 토큰을 묶는 기준 경로의 꼴이다: 주소의 이스케이프된 경로에서 끝 / 를 떼고 / 하나를 붙인 것(뿌리는 "/"). 순수 함수다. 못
+// 읽거나 호스트가 없으면 거짓이다. 경로를 정리(Clean · 디코드)하지 않는다(WithinBase · sameServerAddress 와 같은 까닭 - 정리하면 같아
+// 보이는 두 경로가 다른 서비스로 갈 수 있다). 빈 글이 아닌 꼴로 두는 까닭: 빈 Base 는 「이 칸이 없던 옛 꼴」의 표지다.
+func TokenBase(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	return strings.TrimRight(u.EscapedPath(), "/") + "/", true
+}
+
+// BoundTo 는 이 토큰을 주소 raw 로 가는 요청에 실어도 되는가다: origin 과 기준 경로(TokenBase)가 둘 다 같다. 순수 함수다. Base 가 빈
+// 토큰(옛 꼴 - 아직 기준 경로를 못 채운 것)은 아무 데도 안 묶인다 - 읽는 자리(Config.tokensOf)가 채운 뒤에 잰다.
+func (st StoredToken) BoundTo(raw string) bool {
+	o, ok := OriginOf(raw)
+	b, bok := TokenBase(raw)
+	return ok && bok && st.Base != "" && st.Origin == o && st.Base == b
+}
+
+// Where 는 이 토큰이 묶인 주소를 사람에게 보일 꼴이다(origin + 기준 경로, 뿌리면 origin 만).
+func (st StoredToken) Where() string {
+	return st.Origin + strings.TrimRight(st.Base, "/")
+}
+
+// storedTokenAt 은 주소 raw 에 묶은 토큰 tok 이다(기기 id 는 dev). 주소를 못 읽으면 거짓이다.
+func storedTokenAt(raw, tok, dev string) (StoredToken, bool) {
+	o, ok := OriginOf(raw)
+	b, bok := TokenBase(raw)
+	if !ok || !bok {
+		return StoredToken{}, false
+	}
+	return StoredToken{Origin: o, Base: b, Token: tok, DeviceID: dev}, true
 }
 
 // Server 는 이름으로 찾은 서버 항목의 자리다. 없으면 -1 이다.
@@ -402,6 +443,7 @@ func LoadToken(configPath, server string) (st StoredToken, found bool, warn stri
 		return StoredToken{}, false, fmt.Sprintf("토큰 파일을 해석하지 못했다(%s) - 이번 실행은 그 토큰 없이 간다", clip(path, 200))
 	}
 	st.Token, st.Origin, st.DeviceID = strings.TrimSpace(st.Token), strings.TrimSpace(st.Origin), strings.TrimSpace(st.DeviceID)
+	st.Base = strings.TrimSpace(st.Base)
 	return st, true, warn
 }
 
@@ -424,21 +466,25 @@ func commitToken(configPath string, c TokenChange) error {
 }
 
 // mirrorToken 은 거울 칸(Config.Token, 판 1 의 공용 토큰)을 servers[0] 의 토큰으로 본 것이다. 그 토큰은 거울 주소(Config.URL, 비면
-// 기본 주소)의 origin 에 묶는다 - 판 1 은 그 토큰을 그 주소로 보냈다.
+// 기본 주소)의 origin · 기준 경로에 묶는다 - 판 1 은 그 토큰을 그 주소로 보냈다.
 func (c *Config) mirrorToken() (StoredToken, bool) {
 	tok := strings.TrimSpace(c.Token)
 	if tok == "" {
 		return StoredToken{}, false
 	}
-	u := strings.TrimSpace(c.URL)
-	if u == "" {
-		u = DefaultURL
+	return storedTokenAt(orDefaultURL(c.URL), tok, "")
+}
+
+// withLegacyBase 는 Base 가 빈 옛 꼴 토큰 st 를 서버 항목 server 의 지금 주소의 기준 경로로 본 것이다(StoredToken 의 ★). 항목이 없으면
+// 그대로다(아무 데도 안 묶인다). Base 가 있으면 그대로다.
+func (c *Config) withLegacyBase(server string, st StoredToken) StoredToken {
+	if st.Base != "" {
+		return st
 	}
-	origin, ok := OriginOf(u)
-	if !ok {
-		return StoredToken{}, false
+	if i := c.Server(server); i >= 0 {
+		st.Base, _ = TokenBase(serverURL(c.Servers[i]))
 	}
-	return StoredToken{Origin: origin, Token: tok}, true
+	return st
 }
 
 // TokenFact 는 서버 항목 하나의 저장된 토큰 하나와 그것을 읽은 자리다.
@@ -453,7 +499,7 @@ func (c *Config) tokensOf(configPath, server string) ([]TokenFact, string) {
 	var out []TokenFact
 	st, found, warn := LoadToken(configPath, server)
 	if found {
-		out = append(out, TokenFact{st, "토큰 파일 " + TokenPath(configPath, server)})
+		out = append(out, TokenFact{c.withLegacyBase(server, st), "토큰 파일 " + TokenPath(configPath, server)})
 	}
 	if len(c.Servers) > 0 && c.Servers[0].Name == server {
 		if m, ok := c.mirrorToken(); ok {
@@ -463,17 +509,18 @@ func (c *Config) tokensOf(configPath, server string) ([]TokenFact, string) {
 	return out, warn
 }
 
-// TokenFor 는 서버 항목 하나가 그 origin 으로 실을 토큰이다. 후보(tokensOf) 중 origin 이 같은 첫 것이다. 없으면 found 거짓이고,
-// 후보가 있었는데 다른 origin 의 것뿐이면 그 사유(why)를 낸다.
-func (c *Config) TokenFor(configPath, server, origin string) (tf TokenFact, found bool, why, warn string) {
+// TokenFor 는 서버 항목 하나가 주소 rawURL(서버 기준 주소)로 실을 토큰이다. 후보(tokensOf) 중 그 주소에 묶인(BoundTo - origin 과 기준
+// 경로가 둘 다 같은) 첫 것이다. 없으면 found 거짓이고, 후보가 있었는데 다른 주소의 것뿐이면 그 사유(why)를 낸다.
+func (c *Config) TokenFor(configPath, server, rawURL string) (tf TokenFact, found bool, why, warn string) {
 	cands, warn := c.tokensOf(configPath, server)
 	for _, t := range cands {
-		if t.Origin == origin {
+		if t.BoundTo(rawURL) {
 			return t, true, "", warn
 		}
 	}
 	if len(cands) > 0 {
-		why = "서버 " + server + " 의 토큰은 다른 주소(" + clip(cands[0].Origin, 120) + ")에서 받은 것이라 " + origin + " 에는 안 싣는다"
+		why = "서버 " + server + " 의 토큰은 다른 주소(" + clip(cands[0].Where(), 160) + ")에서 받은 것이라 " +
+			clip(strings.TrimRight(strings.TrimSpace(rawURL), "/"), 160) + " 에는 안 싣는다"
 	}
 	return TokenFact{}, false, why, warn
 }
@@ -686,13 +733,16 @@ func ConvertConfigV1(v1 configV1) Config {
 // syncMirror 는 거울 칸을 servers[0] 에 맞춘다. 순수 함수다. 거울 주소는 servers[0] 의 주소이고, 그 origin 이 바뀌었으면 거울
 // 토큰을 비운다 - 옛 판 리더는 origin 을 안 가리고 거울 토큰을 거울 주소로 보내므로, 주소만 바꾸고 옛 토큰을 두면 그 토큰이 새 주소로
 // 간다. 주소를 바꾸는 것은 사람의 명시 명령(fd setup --url)뿐이다(fd login 은 있는 항목의 주소를 안 바꾼다 - JudgeLoginServerName).
+//
+// ★ 기준 경로가 바뀌어도 비운다(sameServerAddress) - 거울 토큰은 거울 주소의 origin · 기준 경로에 묶이고(mirrorToken), 옛 판 리더도 그
+// 토큰을 바뀐 주소로 보낸다. 같은 출처의 다른 기준 경로는 다른 서비스일 수 있다.
 func syncMirror(cfg Config) Config {
 	if len(cfg.Servers) == 0 {
 		return cfg
 	}
-	before, _ := OriginOf(orDefaultURL(cfg.URL))
+	before := orDefaultURL(cfg.URL)
 	cfg.URL = cfg.Servers[0].URL
-	if after, _ := OriginOf(serverURL(cfg.Servers[0])); after != before {
+	if !sameServerAddress(before, serverURL(cfg.Servers[0])) {
 		cfg.Token = ""
 	}
 	return cfg
@@ -897,7 +947,7 @@ func UpdateConfigTokens(path string, mutate func(cfg *Config) ([]TokenChange, er
 //
 // ★ UpdateConfigTokens 와 순서가 다른 이유: 교환이 끝난 순간 서버는 그 기기 행의 옛 토큰을 이미 갈았다. 설정 쓰기가 실패했다고 토큰
 // 파일까지 되돌리면 로컬에는 무효인 옛 토큰만 남고, 다시 로그인은 그 행의 소유를 증명하지 못해(proof) 새 행을 받는다. 새 토큰은 그
-// 토큰을 받은 origin 과 기기 id 를 함께 싣고(StoredToken) origin 이 같은 요청에만 실리므로, 설정이 못 따라와도 다른 곳으로 새지 않는다.
+// 토큰을 받은 origin · 기준 경로와 기기 id 를 함께 싣고(StoredToken) 그 주소가 같은 요청에만 실리므로, 설정이 못 따라와도 다른 곳으로 새지 않는다.
 func SaveTokenThenConfig(path string, tc TokenChange, mutate func(cfg *Config) error) (tokenSaved bool, err error) {
 	w, err := encodeToken(path, tc)
 	if err != nil {
@@ -1025,12 +1075,12 @@ func ResolveEndpointFor(get func(string) (string, bool), home, commonDir string)
 	name := cfg.Servers[owner].Name
 	ep.AttachServer = name
 	ep.AttachRoots, ep.AttachWhy = attachRootsIn(cfg, name, ep.URL)
-	tf, found, tWhy, twarn := cfg.TokenFor(path, name, origin)
+	tf, found, tWhy, twarn := cfg.TokenFor(path, name, ep.URL)
 	ep.Warn = joinWarn(ep.Warn, twarn)
 	switch {
 	case found:
 		ep.Token, ep.TokenServer = tf.Token, name
-		ep.TokenSource = tf.Source + " (" + origin + " 에서 받은 것)"
+		ep.TokenSource = tf.Source + " (" + tf.Where() + " 에서 받은 것)"
 		if isDeviceToken(tf.Token) {
 			ep.DeviceID = tf.DeviceID
 		}
@@ -1190,26 +1240,35 @@ func PlanSetupSave(cfg Config, path, setURL, setToken string, clear bool) (Setup
 	p := SetupSave{Config: cfg, Server: 0, setURL: setURL, setToken: setToken, clear: clear}
 	srv := &p.Config.Servers[0]
 	p.OldURL = serverURL(*srv)
-	if o, ok := OriginOf(p.OldURL); ok {
-		if tf, found, _, _ := cfg.TokenFor(path, srv.Name, o); found {
-			p.GateToken = tf.Token
-		}
+	if tf, found, _, _ := cfg.TokenFor(path, srv.Name, p.OldURL); found {
+		p.GateToken = tf.Token
 	}
 	if pc, ok := cfg.PlaintextConsentAt(p.OldURL); ok {
 		p.GateConsent = pc.URL
 	}
+	// 옛 꼴 토큰 파일(Base 없음)은 지금 항목 주소의 기준 경로로 읽힌다(withLegacyBase) - 주소를 바꾸기 **전에** 옛 주소로 못박아 둔다.
+	legacy, isLegacy, _ := LoadToken(path, srv.Name)
+	isLegacy = isLegacy && legacy.Base == ""
+	legacy = p.Config.withLegacyBase(srv.Name, legacy)
 	if v := strings.TrimRight(strings.TrimSpace(setURL), "/"); v != "" {
 		if why := ServerURLShapeRefusal(v); why != "" {
 			return SetupSave{}, errors.New(why)
 		}
 		srv.URL = v
 	}
-	origin, ok := OriginOf(serverURL(*srv))
-	if !ok {
+	_, ok := OriginOf(serverURL(*srv))
+	if _, bok := TokenBase(serverURL(*srv)); !ok || !bok {
 		return SetupSave{}, fmt.Errorf("서버 주소 %q 에서 체계 · 호스트를 못 읽었다(예: https://fd.example.internal:7420)", clip(srv.URL, 120))
 	}
 	p.Changed = serverURL(*srv) != p.OldURL
-	cur, found, _, _ := cfg.TokenFor(path, srv.Name, origin)
+	cur, found, _, _ := cfg.TokenFor(path, srv.Name, serverURL(*srv))
+	if isLegacy && p.Changed && !clear && strings.TrimSpace(setToken) == "" {
+		// ★ cfg 의 항목은 이미 새 주소라(srv 가 같은 배열을 가리킨다) TokenFor 는 옛 꼴 토큰을 새 기준 경로로 읽었다. 못박은 값으로 다시 잰다
+		// (거울 토큰은 아직 옛 거울 주소에 묶여 바뀐 주소에는 안 맞는다). 저장하면 그 못박은 토큰을 쓴다 - 다음 실행도 옛 주소에만 싣는다.
+		p.Token = &legacy
+		found = legacy.BoundTo(serverURL(*srv))
+	}
+	where := strings.TrimRight(strings.TrimSpace(serverURL(*srv)), "/")
 	switch {
 	case clear:
 		p.RemoveToken, p.TokenLabel = true, "지웠다(토큰 파일과 공용 토큰 칸 둘 다)"
@@ -1222,13 +1281,14 @@ func PlanSetupSave(cfg Config, path, setURL, setToken string, clear bool) (Setup
 		if err := JudgeSetupToken(path, srv.Name, strings.TrimSpace(setToken)); err != nil {
 			return SetupSave{}, err
 		}
-		p.Token = &StoredToken{Origin: origin, Token: strings.TrimSpace(setToken)}
+		st, _ := storedTokenAt(serverURL(*srv), strings.TrimSpace(setToken), "")
+		p.Token = &st
 		p.Changed = p.Changed || !found || cur.StoredToken != *p.Token
-		p.TokenLabel = "설정됨 (" + origin + " 에 묶음)"
+		p.TokenLabel = "설정됨 (" + where + " 에 묶음)"
 		// 거울 칸은 새 주소 · 새 토큰이다. 거울 주소를 먼저 맞춰 SaveConfig 의 origin 비교가 이 토큰을 안 지우게 한다.
 		p.Config.URL, p.Config.Token = srv.URL, p.Token.Token
 	case found:
-		p.TokenLabel = "설정됨 (" + origin + " 에 묶음)"
+		p.TokenLabel = "설정됨 (" + where + " 에 묶음)"
 	case cfg.HasStoredToken(path, srv.Name):
 		p.TokenLabel = "있지만 다른 주소에서 받은 것이라 이 서버에는 안 싣는다 - fd login 이나 --token 으로 다시 넣어라"
 	default:

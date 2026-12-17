@@ -1086,11 +1086,12 @@ list (`servers[]`) and the repo bindings (`repos[]`) live next to it in `~/.flig
 not know that file and never writes it, so while versions are mixed an old `fd setup` rewriting `config.json` does not drop the
 bindings. The first server's address is always the `url` in `config.json` (when an old `fd setup --url` changes it, the new
 version sees that address too). Each server's device token lives in `~/.flightdeck/tokens/<server name>` (0600) together with the
-address it was issued for. A request carries a stored token only when its scheme, host and port match that address - the device
-token file first, else the shared token in `config.json`. So pointing `FD_URL` at another address leaves the stored token behind;
+address it was issued for. A request carries a stored token only when its scheme, host, port and base path all match that address - the
+device token file first, else the shared token in `config.json` - and a request carrying a token does not follow a redirect outside
+that base path. So pointing `FD_URL` at another address (including another base path on the same host) leaves the stored token behind;
 to send a token there, give `FD_TOKEN` too. A machine with only the old format (no `servers.json`) is **read in place, never
 converted** — the new version reads `config.json` as a single server `default` with that token. The shared token changes only
-through `fd setup --token` or `--clear-token` (and `--url` to another origin); `fd logout` deletes only the device token file. Every config write
+through `fd setup --token` or `--clear-token` (and `--url` to another origin or base path); `fd logout` deletes only the device token file. Every config write
 re-reads and rewrites under the same file lock. A repo bound to a server missing from the config (a broken binding) is refused
 instead of falling back to the first server (`FD_URL` sends it to that address). The same holds when `servers.json` exists and either
 file cannot be read - requests are not sent to the first server in `config.json` without knowing the bindings, and `fd doctor` says which
