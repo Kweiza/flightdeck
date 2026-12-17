@@ -18,22 +18,37 @@ import (
 // 시험의 끼움 자리다(운영은 그대로).
 var rename = os.Rename
 
-// realDirs 는 root 아래 rel 마디가 모두 링크 아닌 디렉토리인가다. 없거나 링크 · 디렉토리 아님이면 ErrNotFound.
+// realDirs 는 root 아래 rel 마디가 모두 링크 아닌 디렉토리인가다. 없거나 링크 · 디렉토리 아님이면 ErrNotFound(열람에는 없는 것과 같다).
 func (v *Volume) realDirs(rel ...string) error {
+	ok, err := v.dirsUnder(rel...)
+	switch {
+	case errors.Is(err, ErrUnsafePlace):
+		return ErrNotFound
+	case err != nil:
+		return err
+	case !ok:
+		return ErrNotFound
+	}
+	return nil
+}
+
+// dirsUnder 는 realDirs 와 같은 판정을 셋으로 가른다: 마디가 모두 링크 아닌 디렉토리면 참, 어느 마디부터 없으면 거짓, 링크이거나 디렉토리
+// 아닌 마디가 있으면 ErrUnsafePlace 다. 열람(realDirs)은 뒤 둘을 「없음」으로 묶고, 지우기(purgeNames)는 마지막을 거절로 가른다.
+func (v *Volume) dirsUnder(rel ...string) (bool, error) {
 	p := v.root
 	for _, part := range rel {
 		p = filepath.Join(p, part)
 		fi, err := os.Lstat(p)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			return ErrNotFound
+			return false, nil
 		case err != nil:
-			return err
+			return false, err
 		case !fi.IsDir(): // Lstat 이라 링크는 디렉토리가 아니다
-			return ErrNotFound
+			return false, ErrUnsafePlace
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // primary 는 sha 의 제자리 경로다 - 거부 집합에 있거나 중간 디렉토리가 링크면 ErrNotFound.

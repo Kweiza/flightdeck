@@ -1943,10 +1943,19 @@ commands cannot, even for an admin account).
 2. Press "지운다" (Purge) to delete the reference and attachment rows and the bytes in all three places. This cannot be undone. The
    reason, counts and who purged are kept in the event `attachment.purged`. If the attachment was referenced or uploaded again after
    counting, nothing is deleted and you are asked again with the new counts.
+3. **The backup copy follows.** Before the rows are deleted, the sha is appended as one line to `PURGED` in the attachment place, and
+   at its next check (within an hour) `db-backup` deletes those bytes from the attachment copy under the dump place too
+   (`<FD_BACKUP_HOST>/daily/<DB>/attachments/` - "Attachment backup and restore" below). The server knows nothing about any other place -
+   older backups made with rsync by hand, copies moved to other machines or media. Delete it there yourself
+   (`find <backup place> -name <sha> -delete`). Past daily dumps hold only rows and references, not bytes (rotation deletes them past
+   the keep count).
 
 The attachment line in bodies stays (bodies and revision history are not edited) - a purged attachment answers 404 to download. If the
 rows were deleted but some bytes were not, the result is `attachment_purge_bytes_left`; purging the same sha again deletes only the bytes
-left. If the save result is unknown (`attachment_result_unknown`) the bytes are kept - count again and purge.
+left. If the save result is unknown (`attachment_result_unknown`) the bytes are kept - count again and purge. If a directory of the
+byte places (`sha256/<2>/<2>/` · `orphan/` · `held/`) is a symbolic link or not a directory, counting already stops with
+`attachment_purge_unsafe_place` (409) and nothing is deleted - links are not followed, so no file outside the volume is deleted. Fix
+the place and count again.
 
 - **Server log.** WARN "… removed from viewing" carries the number held (`held` - the count so far even if the scan stops midway) and
   the number scanned (`scanned`). When a file cannot be read or moved, a WARN carries its first 12 sha characters and the kind (`kind` -
@@ -1965,19 +1974,28 @@ left. If the save result is unknown (`attachment_result_unknown`) the bytes are 
 ### Attachment backup and restore
 
 Ledger dumps (daily dumps, pre-upgrade dumps) hold only attachment rows and references; the bytes live only in the attachment
-place. **The dump must come first, then the copy of the place** - referenced bytes are never deleted, so in this order every
-reference in the dump has its bytes in the copy.
+place. **The dump must come first, then the copy of the place** - the sweep never deletes referenced bytes, so in this order every
+reference in the dump has its bytes in the copy. The exception is the admin's "Purge attachment" (above): an attachment purged
+between the dump and the copy has a reference in the dump but no bytes in the copy (it was purged, so 404 after a restore is right).
 
 The `db-backup` service does it in that order: after each successful daily dump, under the same lock, it copies the attachment
 place (it mounts the same `~/.flightdeck` as the server, read-only) into `attachments/` under the dump place - on the host,
 `<FD_BACKUP_HOST>/daily/<DB>/attachments/`. It copies once per dump (the newest dump name goes into `fd-attachments.stamp`); the bytes
-are content-addressed, so files already there are skipped and only new ones are copied. Nothing is deleted. On failure the stamp
-stays and the next check (1 hour) copies again. When the copy grows as old as the dump limit, `db-backup` is unhealthy. Setups that
-ran rsync by hand drop that line.
+are content-addressed, so files already there are skipped and only new ones are copied. The stamp is written only when every
+reference in that dump (`attachment_ref`) has its bytes in the copy, was purged by an admin, or is in `held/`. If any is missing or
+something fails, the stamp stays and the next check (1 hour) copies again - the log carries the number missing and the first 12
+characters of the first sha. Bytes missing from the place itself (after a restore, for example) can never be filled, so purge that sha
+with "Purge attachment". When the copy grows as old as the dump limit, `db-backup` is unhealthy.
+
+The only thing deleted from the copy is an admin purge: at every check (regardless of dumps and the stamp), each sha listed in
+`PURGED` in the attachment place whose bytes are not in the place's `sha256/` is deleted from the copy too - if the same file was
+uploaded again it is in the place, so the copy keeps it. Nothing else is deleted. Setups that ran rsync by hand drop that line, and
+delete purged attachments left in those older backups themselves ("Purge attachment" step 3 above).
 
 Only `LEDGER` · `LIMITS` (limits set on the admin screen) · `sha256/` are copied. `SECRETSCAN` stays out - a copy taken before the
 move still has the old key files in `sha256/`, and restoring the marker with it would make the server serve those keys without
-scanning again. `held/` (bytes removed from viewing) · `orphan/` (quarantined bytes without a row) · `tmp/` · `.lock` stay out too.
+scanning again. `held/` (bytes removed from viewing) · `orphan/` (quarantined bytes without a row) · `tmp/` · `.lock` · `PURGED` (the
+purge marker) stay out too.
 If older hand-made rsync backups have `SECRETSCAN`, delete it.
 
 To restore, restore the ledger from the dump (the restore in "Daily dumps of a Postgres ledger"), put the attachment place back

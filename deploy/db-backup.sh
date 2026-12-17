@@ -25,7 +25,8 @@
 #                           잘 도는 동안 가장 새 덤프의 나이는 EVERY + CHECK 한 번 + 덤프 시간을 안 넘고, 남은 CHECK 한 번은
 #                           한 번 실패한 재시도까지 건강하게 본다.
 #   FD_DB_BACKUP_ATTACH_SRC 첨부 자리(서버의 FD_ATTACH_DIR 를 읽기 전용으로 붙인 자리, 비면 첨부 사본을 안 뜬다). 덤프가 성공한
-#                           뒤 같은 잠금 아래에서 그 자리의 LEDGER · LIMITS · sha256/ 을 덤프 자리 아래 attachments/ 로 옮겨 둔다.
+#                           뒤 같은 잠금 아래에서 그 자리의 LEDGER · LIMITS · sha256/ 을 덤프 자리 아래 attachments/ 로 옮겨 두고,
+#                           그 자리의 PURGED(관리자 지우기)를 사본에도 따른다.
 #   FD_DUMP_TIMEOUT         덤프 한 번의 기한(Go 시간 표기, 기본 30m, 1초 이상). fd migrate 의 판올림 전 덤프와 같은 설정
 #                           하나다 - 같은 이름 · 같은 문법(time.ParseDuration) · 같은 범위이고, 시험이 둘을 맞댄다.
 #
@@ -43,12 +44,18 @@
 #   모든 표의 ACCESS SHARE 잠금을 쥔다 - 볼륨이 멈춰 덤프가 서면 그동안 fd migrate 의 DDL 이 lock_timeout 으로 실패하고
 #   VACUUM 이 묶인다. 기한을 넘으면 pg_dump 를 끊고 실패로 친다(반쪽 파일을 안 남기고 회전하지 않는다). 서버 쪽 상한
 #   (statement_timeout 등)으로는 못 묶는다 - pg_dump 가 접속하자마자 그것들을 0 으로 끈다.
-# ★ 첨부 사본은 **덤프 뒤에** 뜬다(README 「첨부 백업 · 되살리기」). 덤프에는 첨부 행 · 참조만 있고 바이트는 첨부 자리에만 있다 - 참조된
-#   바이트는 지워지지 않으므로, 가장 새 덤프보다 늦게 시작한 사본에는 그 덤프의 참조마다 바이트가 있다. 그래서 사본은 덤프 단계가 성공한
-#   tick 에서만, 가장 새 덤프 이름이 표지(fd-attachments.stamp)와 다를 때만 뜬다 - 사본이 실패하면 표지를 안 바꾸고 다음 tick 에 다시
-#   뜬다. 바이트 파일은 내용 주소(sha256)라 이미 있는 이름은 건너뛰고, 새 파일은 임시 이름으로 복사한 뒤 이름을 바꾼다. 지우지 않는다
-#   (rsync -a 와 같다). SECRETSCAN(훑기 표지)은 싣지 않는다 - 옮기기 전의 키 파일이 든 사본과 표지를 함께 되살리면 서버가 다시 훑지
-#   않는다. held/ · orphan/ · tmp/ · .lock 도 싣지 않는다(열람에서 뺀 바이트 · 행 없는 격리본 · 올리는 중 · 잠금).
+# ★ 첨부 사본은 **덤프 뒤에** 뜬다(README 「첨부 백업 · 되살리기」). 덤프에는 첨부 행 · 참조만 있고 바이트는 첨부 자리에만 있다 - 그래서
+#   사본은 덤프 단계가 성공한 tick 에서만, 가장 새 덤프 이름이 표지(fd-attachments.stamp)와 다를 때만 뜬다. 바이트 파일은 내용 주소(sha256)라
+#   이미 있는 이름은 건너뛰고, 새 파일은 임시 이름으로 복사한 뒤 이름을 바꾼다. SECRETSCAN(훑기 표지)은 싣지 않는다 - 옮기기 전의 키 파일이
+#   든 사본과 표지를 함께 되살리면 서버가 다시 훑지 않는다. held/ · orphan/ · tmp/ · .lock · PURGED 도 싣지 않는다(열람에서 뺀 바이트 · 행
+#   없는 격리본 · 올리는 중 · 잠금 · 지우기 표지).
+# ★ **표지는 덤프가 참조하는 바이트가 다 있을 때만 적는다.** 덤프의 attachment_ref 가 가리키는 sha 마다 사본에 바이트가 있거나, 관리자
+#   지우기가 지운 것(아래)이거나, 원천의 held/ 에 있어야(열람에서 뺀 바이트 - 되살려도 안 나간다) 한다. 하나라도 없으면(덤프 뒤 사본 전에
+#   지워졌다 · 목록을 뜬 뒤 사라졌다 · 원천에 바이트가 없다) 표지를 안 바꾸고 다음 tick 에 다시 뜬다 - 사본이 계속 모자라면 check 가
+#   unhealthy 로 보인다. 참조는 pg_restore 로 덤프에서 읽는다(DB 가 아니라 그 덤프의 시점).
+# ★ **관리자 지우기를 사본도 따른다.** 서버의 관리자 첨부 지우기는 원장 행을 지우기 전에 원천 자리의 PURGED 에 sha 를 한 줄 덧붙인다. 사본은
+#   tick 마다(덤프 · 표지와 무관하게) 그 sha 중 원천 sha256/ 에 바이트가 없는 것을 사본에서도 지운다 - 같은 바이트를 다시 올렸거나 원천에서
+#   아직 못 지웠으면 원천에 있으므로 사본도 둔다. 그 밖에는 사본에서 지우지 않는다(rsync -a 와 같다).
 
 set -u
 umask 077
@@ -260,9 +267,91 @@ att_put() {
 	mv -f "$att_dst/$1.fdpart" "$att_dst/$1"
 }
 
+# att_rel 은 sha $1 의 자리 상대 이름(sha256/<2>/<2>/<64>)을 변수 rel 에 둔다(자식 셸 없이 - 참조가 많아도 fork 가 늘지 않는다).
+att_rel() {
+	rel_t=${1#??}
+	rel="sha256/${1%"$rel_t"}/${rel_t%"${rel_t#??}"}/$1"
+}
+
+# att_gone 은 관리자 지우기가 지웠고(원천 PURGED 에 있다) 원천 sha256/ 에 바이트가 없는 sha 를 한 줄씩 낸다. PURGED 가 없거나 링크면
+# 아무것도 안 낸다. 원천 sha256/ 을 못 읽으면(없음과 못 읽음을 못 가른다) 아무것도 안 낸다 - 사본을 잘못 지우지 않는 쪽이다.
+att_gone() {
+	[ -f "$att_src/PURGED" ] && [ ! -L "$att_src/PURGED" ] || return 0
+	[ -d "$att_src/sha256" ] && [ -r "$att_src/sha256" ] && [ -x "$att_src/sha256" ] || return 0
+	for g in $(grep -E '^[0-9a-f]{64}$' "$att_src/PURGED" | sort -u); do
+		att_rel "$g"
+		[ -e "$att_src/$rel" ] || [ -L "$att_src/$rel" ] || printf '%s\n' "$g"
+	done
+}
+
+# att_drop_purged 는 att_gone 의 sha 를 사본에서 지운다(위 ★). 0 = 지웠거나 지울 것이 없다, 1 = 못 지웠다.
+att_drop_purged() {
+	dropped=0
+	for g in $(att_gone); do
+		att_rel "$g"
+		[ -e "$att_dst/$rel" ] || [ -L "$att_dst/$rel" ] || continue
+		if ! rm -f "$att_dst/$rel"; then
+			log "관리자가 지운 첨부를 사본에서 못 지웠다(${g%"${g#????????????}"}) - ${interval}초 뒤에 다시 본다"
+			return 1
+		fi
+		dropped=$((dropped + 1))
+	done
+	[ "$dropped" -eq 0 ] || log "관리자가 지운 첨부 ${dropped}개를 사본에서도 지웠다"
+	return 0
+}
+
+# att_missing 은 덤프 $1 이 참조하는(attachment_ref) sha 중 사본에도, 관리자 지우기(att_gone)에도, 원천 held/ 에도 없는 것의 수를
+# 변수 missing 에, 그 첫 sha 를 first_missing 에 둔다. 덤프에서 참조를 못 읽으면 1.
+att_missing() {
+	missing=0
+	first_missing=
+	if ! refs=$(mktemp "$dir/fd-attachments.list.XXXXXX"); then
+		log "첨부 참조의 임시 목록을 못 만든다($dir)"
+		return 1
+	fi
+	# COPY 머리의 칸 이름에서 sha256 자리를 찾고, 그 블록(\. 까지)의 그 칸만 낸다.
+	if ! run pg_restore --data-only --table=attachment_ref --file=- "$1" >"$refs"; then
+		rm -f "$refs"
+		log "덤프 $(basename "$1") 의 첨부 참조를 못 읽었다(pg_restore)"
+		return 1
+	fi
+	if ! LC_ALL=C awk -F '\t' '
+	inb && $0 == "\\." { inb = 0; next }
+	inb { print $col; next }
+	/^COPY [^ ]*attachment_ref \(/ {
+		h = $0; sub(/^[^(]*\(/, "", h); sub(/\).*$/, "", h)
+		n = split(h, cols, /, /); col = 0
+		for (i = 1; i <= n; i++) { c = cols[i]; gsub(/"/, "", c); if (c == "sha256") col = i }
+		if (col == 0) { bad = 1; exit }
+		inb = 1
+	}
+	END { if (bad || inb) exit 1 }' "$refs" >"$refs.sha"; then
+		rm -f "$refs" "$refs.sha"
+		log "덤프 $(basename "$1") 의 첨부 참조를 못 읽었다(COPY 꼴)"
+		return 1
+	fi
+	gone=$(att_gone)
+	for g in $(grep -E '^[0-9a-f]{64}$' "$refs.sha" | sort -u); do
+		att_rel "$g"
+		[ -f "$att_dst/$rel" ] && [ ! -L "$att_dst/$rel" ] && continue
+		[ -f "$att_src/held/$g" ] && [ ! -L "$att_src/held/$g" ] && continue
+		case "
+$gone
+" in *"
+$g
+"*) continue ;; esac
+		missing=$((missing + 1))
+		[ -n "$first_missing" ] || first_missing=$g
+	done
+	rm -f "$refs" "$refs.sha"
+	return 0
+}
+
 # copy_attachments 는 덤프 뒤의 첨부 사본이다(위 ★). 잠금 아래에서만 부른다. 0 = 떴거나 뜰 일이 없다, 1 = 실패(다음 tick 에 다시).
 copy_attachments() {
 	att_on || return 0
+	# 관리자 지우기는 tick 마다 따른다(표지와 무관하게 - 지운 비밀이 사본에 하루 넘게 남지 않게).
+	[ ! -d "$att_dst" ] || att_drop_purged || return 1
 	newest=$(dumps | head -n 1)
 	[ -n "$newest" ] || return 0
 	[ "$(cat "$att_stamp" 2>/dev/null)" = "$newest" ] && return 0
@@ -306,6 +395,13 @@ EOF_LIST
 	fi
 	if [ "$failed" -ne 0 ]; then
 		log "첨부 사본에서 파일 $failed 개를 못 옮겼다(새로 옮긴 것 ${copied}개) - 표지를 안 바꾸고 ${interval}초 뒤에 다시 뜬다"
+		return 1
+	fi
+	# 덤프가 참조하는 바이트가 다 있어야 표지를 적는다(위 ★) - 사본 사이에 지워진 것은 관리자 지우기(PURGED)일 때만 받는다.
+	att_missing "$dir/$newest" || { log "표지를 안 바꾸고 ${interval}초 뒤에 다시 뜬다"; return 1; }
+	if [ "$missing" -ne 0 ]; then
+		log "덤프 $newest 가 참조하는 첨부 ${missing}개의 바이트가 사본에 없다(첫 sha ${first_missing%"${first_missing#????????????}"})" \
+			"- 표지를 안 바꾸고 ${interval}초 뒤에 다시 뜬다. 원천 자리에도 없는 바이트면 관리 화면의 「첨부 지우기」로 그 sha 를 지운다"
 		return 1
 	fi
 	if ! printf '%s\n' "$newest" >"$att_stamp"; then

@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/blob"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 첨부 상한의 두 근원: 기동 환경(FD_ATTACH_* - blob.ParseLimits, 못 읽으면 기동 거절)과 관리 화면이 첨부 자리에 적은 LIMITS
@@ -61,8 +63,15 @@ func (a *Attachments) loadLimits(vol *blob.Volume) {
 
 // SetLimits 는 관리 화면의 상한 저장이다. l 이 nil 이면 LIMITS 를 지우고 기동 환경값으로 되돌린다. 파일이 바뀐 뒤에만 지금 값을 바꾼다
 // (쓰기가 실패하면 그대로다). 자리가 열려 있어야 한다 - 볼륨 잠금을 쥔 서버만 그 자리의 파일을 쓴다(enter: 내려가는 중이면 503).
-// 주체 판정(관리자 화면 세션)은 부르는 쪽의 몫이다. actor 는 기록에만 쓴다.
-func (a *Attachments) SetLimits(ctx context.Context, actor string, l *blob.Limits) error {
+//
+// 판정은 첨부 지우기(Purge)와 같은 결이다: 첫머리에서 관리자 화면 세션인지 재고(auth.RequireProjectAdmin), 파일을 바꾸는 일은
+// store.SetAttachmentLimits 의 쓰기 Tx 안 - 주체를 다시 잰 뒤, 같은 전역 쓰기 잠금을 쥔 채 - 에서만 한다. 그래서 강등 · 끄기 · 로그아웃이
+// 먼저 커밋됐으면 파일이 안 바뀌고, 감사 기록(attachment.limits)은 파일을 바꾼 것과 함께 남는다.
+func (a *Attachments) SetLimits(ctx context.Context, l *blob.Limits) error {
+	p := principalOf(ctx)
+	if err := auth.RequireProjectAdmin(p); err != nil {
+		return err
+	}
 	if l != nil {
 		if err := blob.CheckLimits(*l); err != nil {
 			return attErr(http.StatusBadRequest, CodeLimitsInvalid, err.Error())
@@ -73,20 +82,39 @@ func (a *Attachments) SetLimits(ctx context.Context, actor string, l *blob.Limit
 		return err
 	}
 	defer done()
-	a.limMu.Lock()
-	defer a.limMu.Unlock()
-	if l == nil {
-		if err := vol.RemoveLimits(); err != nil {
+	a.limSetMu.Lock()
+	defer a.limSetMu.Unlock()
+	next, saved := a.envLim, false
+	payload := map[string]any{"reset": true}
+	write := vol.RemoveLimits
+	if l != nil {
+		next, saved = *l, true
+		payload = map[string]any{"reset": false, "limits": blob.FormatLimitsFile(*l)}
+		write = func() error { return vol.WriteLimits(*l) }
+	}
+	// 파일이 바뀌었는지는 write 가 성공했는가로 잰다 - 그 뒤 기록 · 커밋이 실패해도 파일은 이미 바뀌었으니 지금 값은 파일을 따른다
+	// (다음 기동이 그 파일을 읽는다). 잠금을 쥔 뒤의 일은 요청 문맥과 뗀다 - 파일을 바꾼 뒤 연결이 끊겨도 기록까지 간다.
+	wrote := false
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attachSettleBudget)
+	defer cancel()
+	uncertain, err := a.st.SetAttachmentLimits(sctx, store.Actor{Principal: p, Permit: auth.RequireProjectAdmin}, payload, func() error {
+		if err := write(); err != nil {
 			return putErr(err)
 		}
-		a.lim, a.limSaved, a.limErr = a.envLim, false, ""
-		a.log.InfoContext(ctx, "첨부 상한을 기동 환경값으로 되돌렸다", "account", actor, "limits", blob.FormatLimitsFile(a.lim))
+		wrote = true
 		return nil
+	})
+	if wrote {
+		a.limMu.Lock()
+		a.lim, a.limSaved, a.limErr = next, saved, ""
+		a.limMu.Unlock()
 	}
-	if err := vol.WriteLimits(*l); err != nil {
-		return putErr(err)
+	switch {
+	case err == nil:
+		a.log.InfoContext(ctx, "관리 화면에서 첨부 상한을 바꿨다", "account", p.AccountID, "limits", blob.FormatLimitsFile(next), "reset", l == nil)
+		return nil
+	case wrote:
+		a.log.ErrorContext(ctx, "첨부 상한 파일은 바꿨는데 감사 기록을 못 남겼다", "account", p.AccountID, "uncertain", uncertain, "error", err.Error())
 	}
-	a.lim, a.limSaved, a.limErr = *l, true, ""
-	a.log.InfoContext(ctx, "관리 화면에서 첨부 상한을 바꿨다", "account", actor, "limits", blob.FormatLimitsFile(*l))
-	return nil
+	return err
 }

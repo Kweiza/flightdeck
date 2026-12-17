@@ -82,6 +82,10 @@ func TestPurgeCountsThenDeletesRowsRefsAndBytes(t *testing.T) {
 	if f.rows(t, sha) != 0 || f.refs(t, sha) != 0 || f.onDisk(sha) {
 		t.Fatalf("지운 뒤 행 %d · 참조 %d · 바이트 %v", f.rows(t, sha), f.refs(t, sha), f.onDisk(sha))
 	}
+	// 덤프 뒤 첨부 사본(db-backup)이 이 sha 를 사본에서도 지우도록 자리의 PURGED 에 적었다.
+	if b, err := os.ReadFile(filepath.Join(f.dir, "PURGED")); err != nil || string(b) != sha+"\n" {
+		t.Fatalf("PURGED = %q %v", b, err)
+	}
 	if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = $1 AND payload::jsonb->>'sha256' = $2
 		AND payload::jsonb->>'reason' = '실수로 올렸다' AND (payload::jsonb->>'refs')::int = 2 AND payload::jsonb->>'actor' <> ''
 		AND payload::jsonb->>'`+store.TxOutcomeKey+`' = '`+store.TxCommitted+`'`, store.EventAttachmentPurged, sha); n != 1 {
@@ -224,6 +228,40 @@ func TestPurgeRefusals(t *testing.T) {
 		t.Fatal("끝난 화면 세션의 지우기가 섰다")
 	}
 	unchanged("끝난 세션")
+}
+
+// 보관 자리의 부모 마디가 링크(볼륨 밖)면 세기도 지우기도 409 attachment_purge_unsafe_place 로 서고, 원장 행 · 참조 · 바이트 · PURGED ·
+// 감사 기록이 그대로다 - 원장 행을 지우기 전에 선다.
+func TestPurgeRefusesALinkedPlaceBeforeTheLedger(t *testing.T) {
+	f := newAttFix(t, blob.DefaultLimits)
+	adm := purgeAdmin(t, f)
+	sha := sharedRef(t, f)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, sha), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held := filepath.Join(f.dir, "held")
+	if err := os.RemoveAll(held); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, held); err != nil {
+		t.Skip("이 플랫폼은 링크를 못 만든다:", err)
+	}
+	for _, seen := range []*store.AttachmentPurgeCounts{nil, {Rows: 2, Refs: 2}} {
+		_, err := f.att.Purge(adm, sha, "정리", seen)
+		if st, code := codeOf(err); st != http.StatusConflict || code != CodePurgeUnsafePlace {
+			t.Fatalf("링크 자리의 지우기(확인 %v) = %d %s (%v)", seen != nil, st, code, err)
+		}
+	}
+	if f.rows(t, sha) != 2 || f.refs(t, sha) != 2 || !f.onDisk(sha) || f.purgeEvents(t) != 0 {
+		t.Fatal("거절한 지우기가 원장 · 바이트를 바꿨다")
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "PURGED")); !os.IsNotExist(err) {
+		t.Fatalf("거절한 지우기가 PURGED 를 남겼다: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(outside, sha)); string(b) != "keep" {
+		t.Fatal("볼륨 밖 파일이 다쳤다")
+	}
 }
 
 // 내려가는 서버는 지우기를 받지 않는다(볼륨 일) - 세기는 읽기라 돈다.

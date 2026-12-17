@@ -40,10 +40,18 @@ garbage) printf 'not a dump' >"$out" ;;
 esac
 `
 
-// fakePGRestore 는 `--list <파일>` 만 안다: 덤프 머리로 시작하면 읽힌다.
+// fakePGRestore 는 두 꼴만 안다: `--list <파일>` 은 덤프 머리로 시작하면 읽힌다. `--data-only --table=attachment_ref --file=- <파일>` 은 덤프 머리를
+// 본 뒤 FAKE_REFS 파일(그 표의 COPY 블록 - 비면 아무것도 안 낸다)을 낸다. FAKE_REFS 가 없는 파일이면 실패다.
 const fakePGRestore = `#!/bin/sh
-[ "$1" = --list ] || exit 2
-[ "$(head -c 5 "$2")" = PGDMP ]
+case $1 in
+--list) [ "$(head -c 5 "$2")" = PGDMP ] ;;
+--data-only)
+	[ "$2" = --table=attachment_ref ] && [ "$3" = --file=- ] || exit 2
+	[ "$(head -c 5 "$4")" = PGDMP ] || exit 1
+	[ -z "${FAKE_REFS:-}" ] || cat "$FAKE_REFS"
+	;;
+*) exit 2 ;;
+esac
 `
 
 // shimFlock 은 util-linux 의 `flock -n <fd>` 꼴만 안다. 잠금은 셸이 연 fd 의 열린 파일 설명에 걸리므로 대역이 끝나도 셸이
@@ -93,6 +101,7 @@ type dbBackupRig struct {
 	db     string // PGDATABASE
 	log    string
 	env    []string // 시험마다 더하는 환경
+	shell  string   // 스크립트를 돌릴 셸(비면 sh)
 }
 
 func newDBBackupRig(t *testing.T) *dbBackupRig {
@@ -164,7 +173,11 @@ func (r *dbBackupRig) seedOld() {
 func twoDigits(n int) string { return string([]byte{byte('0' + n/10), byte('0' + n%10)}) }
 
 func (r *dbBackupRig) cmd(mode string, args ...string) *exec.Cmd {
-	c := exec.Command("sh", append([]string{r.script}, args...)...)
+	shell := r.shell
+	if shell == "" {
+		shell = "sh"
+	}
+	c := exec.Command(shell, append([]string{r.script}, args...)...)
 	c.Env = append([]string{
 		"PATH=" + r.bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"FD_DB_BACKUP_DIR=" + r.root,

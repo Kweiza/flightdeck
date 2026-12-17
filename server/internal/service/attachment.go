@@ -79,6 +79,9 @@ const (
 	CodePurgeReason = "attachment_purge_reason"
 	// CodePurgeBytesLeft 는 원장 행은 지웠는데 바이트를 다 못 지운 관리자 첨부 지우기다(500) - 같은 지우기를 다시 하면 남은 자리만 지운다.
 	CodePurgeBytesLeft = "attachment_purge_bytes_left"
+	// CodePurgeUnsafePlace 는 보관 자리의 부모 마디가 링크 · 디렉토리 아님이라 세지도 지우지도 않은 관리자 첨부 지우기다(409 -
+	// blob.ErrUnsafePlace). 원장 행도 안 지운다 - 운영자가 자리를 고친 뒤 다시 센다.
+	CodePurgeUnsafePlace = "attachment_purge_unsafe_place"
 	// CodeLimitsInvalid 는 관리 화면의 상한 저장이 범위 밖 값을 낸 거절이다(400 - blob.CheckLimits). 기기 표면에는 안 나온다.
 	CodeLimitsInvalid = "attachment_limits_invalid"
 )
@@ -136,6 +139,7 @@ type Attachments struct {
 	// 상한이다(attachment_limits.go). envLim 은 기동 환경이 정한 값, lim 은 지금 쓰는 값(자리의 LIMITS 가 있으면 그것)이다. limMu 아래에서만
 	// 읽고 쓴다 - 관리 화면이 도는 서버에서 바꾼다.
 	limMu    sync.Mutex
+	limSetMu sync.Mutex // 상한 저장끼리 한 줄로 세운다(파일 쓰기 · 지금 값 바꾸기의 차례) - 올리기 판정이 쥐는 limMu 는 쓰기 Tx 동안 안 쥔다
 	envLim   blob.Limits
 	lim      blob.Limits
 	limSaved bool
@@ -1143,6 +1147,14 @@ func (a *Attachments) Purge(ctx context.Context, sha, reason string, seen *store
 	if err != nil {
 		return AttachmentPurgeResult{}, err
 	}
+	// 원장 행을 지우기 전에 PURGED 에 적는다 - 덤프 뒤 첨부 사본이 이 sha 를 사본에서도 지운다(blob 의 purge.go 머리말). 못 적으면 아무것도
+	// 안 지운다. 적은 뒤 행 지우기가 서지 않아도 해가 없다: 사본은 원천 sha256/ 에 바이트가 남아 있는 sha 를 지우지 않는다.
+	if err := vol.MarkPurged(sha); err != nil {
+		if errors.Is(err, blob.ErrUnsafePlace) {
+			return AttachmentPurgeResult{}, unsafePlace()
+		}
+		return AttachmentPurgeResult{}, fmt.Errorf("첨부 지우기 표지(PURGED) 쓰기 실패: %w", err)
+	}
 	// 잠금을 잡은 뒤의 일은 요청 문맥과 뗀다 - 커밋한 뒤 연결이 끊겨도 바이트 지우기까지 간다.
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attachSettleBudget)
 	defer cancel()
@@ -1162,13 +1174,23 @@ func (a *Attachments) Purge(ctx context.Context, sha, reason string, seen *store
 		return AttachmentPurgeResult{}, err
 	}
 	out.Counts, out.Purged = purged, true
-	if err := vol.Purge(sha); err != nil {
+	if err := vol.Purge(sha); errors.Is(err, blob.ErrUnsafePlace) {
+		a.log.ErrorContext(ctx, "첨부 행은 지웠는데 보관 자리에 링크가 생겨 바이트를 안 지웠다 - 자리를 고친 뒤 같은 지우기를 다시 해라", "sha", sha[:12])
+		return AttachmentPurgeResult{}, attErr(http.StatusInternalServerError, CodePurgeBytesLeft,
+			"원장 행은 지웠는데 첨부 자리의 보관 경로에 링크가 있어 바이트를 지우지 않았다 - 자리를 고친 뒤 같은 sha 로 다시 지운다")
+	} else if err != nil {
 		a.log.ErrorContext(ctx, "첨부 행은 지웠는데 바이트를 다 못 지웠다 - 같은 지우기를 다시 해라", "sha", sha[:12], "error", err.Error())
 		return AttachmentPurgeResult{}, attErr(http.StatusInternalServerError, CodePurgeBytesLeft,
 			"원장 행은 지웠는데 첨부 바이트를 다 못 지웠다 - 같은 sha 로 다시 지우면 남은 바이트만 지운다(서버 로그에 까닭)")
 	}
 	a.log.InfoContext(ctx, "관리자가 첨부를 지웠다", "sha", sha[:12], "rows", purged.Rows, "refs", purged.Refs)
 	return out, nil
+}
+
+// unsafePlace 는 보관 자리의 부모 마디가 링크 · 디렉토리 아님이라 세기 · 지우기를 안 하는 거절이다(원장 행도 안 지운다).
+func unsafePlace() error {
+	return attErr(http.StatusConflict, CodePurgeUnsafePlace,
+		"첨부 자리의 보관 경로(sha256/ · orphan/ · held/)에 링크이거나 디렉토리 아닌 마디가 있어 세지도 지우지도 않았다 - 운영자가 자리를 고친 뒤 다시 센다")
 }
 
 // purgeCount 는 지울 원장 행과 바이트 자리를 센다. 둘 다 없으면 404 다(없는 sha 에 확인 단추를 내지 않는다).
@@ -1178,7 +1200,10 @@ func (a *Attachments) purgeCount(ctx context.Context, vol *blob.Volume, sha stri
 		return AttachmentPurgeResult{}, err
 	}
 	b, err := vol.Presence(sha)
-	if err != nil {
+	switch {
+	case errors.Is(err, blob.ErrUnsafePlace):
+		return AttachmentPurgeResult{}, unsafePlace()
+	case err != nil:
 		return AttachmentPurgeResult{}, fmt.Errorf("첨부 바이트 자리 읽기 실패: %w", err)
 	}
 	if c.Empty() && !b.Any() {

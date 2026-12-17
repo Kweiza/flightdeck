@@ -655,3 +655,24 @@ func (s *Store) PurgeAttachment(ctx context.Context, req AttachmentPurge, by Act
 	})
 	return purged, done.uncertain, err
 }
+
+// EventAttachmentLimits 는 관리 화면의 첨부 상한 저장 · 되돌리기의 감사 기록이다(상한 파일을 바꾼 Tx 안에서 넣는다).
+const EventAttachmentLimits = "attachment.limits"
+
+// SetAttachmentLimits 는 관리 화면의 첨부 상한 저장 · 되돌리기를 쓰기 주체의 재판정 아래에 둔다: 전역 쓰기 잠금을 쥔 Tx 안에서 주체를 다시
+// 재고(RequireActor - 강등 · 끄기 · 로그아웃이 먼저 커밋됐으면 거절), 그 잠금을 쥔 채 write(상한 파일 바꾸기)를 부르고 감사 기록을 넣는다.
+// 철회도 같은 잠금 아래에서 커밋하므로, 철회가 먼저면 파일이 안 바뀌고 나중이면 이 저장이 철회보다 앞선 일이다. payload 는 기록에 싣는
+// 값이다(상한 · 되돌리기 여부). write 가 실패하면 기록 없이 되감는다.
+func (s *Store) SetAttachmentLimits(ctx context.Context, by Actor, payload map[string]any, write func() error) (uncertain bool, err error) {
+	done, err := s.txRun(ctx, func(t *Tx) error {
+		now, err := t.RequireActor(by, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		if err := write(); err != nil {
+			return err
+		}
+		return t.insertCommittedEvent(EventAttachmentLimits, ActorPayload(now, "", payload))
+	})
+	return done.uncertain, err
+}

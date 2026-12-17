@@ -15,7 +15,8 @@ import (
 //
 // 값은 첨부 자리의 LIMITS 에 네 값을 함께 적고(service.Attachments.SetLimits), 그 파일이 있는 동안 기동 환경(FD_ATTACH_*)을 이긴다.
 // reset=1 이면 파일을 지워 기동 환경값으로 되돌린다. 판정 · 멱등은 다른 관리 쓰기와 같은 길이다(adminForm - /actions/admin/ 접두는
-// AccountScreenWrite 가 관리자 화면 쓰기로 다시 잰다).
+// AccountScreenWrite 가 관리자 화면 쓰기로 다시 잰다). 파일을 바꾸는 일은 SetLimits 가 쓰기 Tx 안에서 주체를 다시 잰 뒤에만 한다(첨부
+// 지우기와 같은 결 - 그사이 강등 · 로그아웃이 먼저 커밋됐으면 안 바뀐다).
 
 // adminAttachLimitsPath 는 첨부 상한 폼이 제출되는 자리다.
 const adminAttachLimitsPath = "/actions/admin/attach-limits"
@@ -79,8 +80,7 @@ func AdminAttachLimitsView(st service.LimitsState) screen.AdminAttachLimits {
 }
 
 func (s *server) handleAdminAttachLimits(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.adminForm(w, r)
-	if !ok {
+	if _, ok := s.adminForm(w, r); !ok {
 		return
 	}
 	var l *blob.Limits
@@ -92,7 +92,7 @@ func (s *server) handleAdminAttachLimits(w http.ResponseWriter, r *http.Request)
 		}
 		l = &got
 	}
-	if err := s.attachments().SetLimits(r.Context(), p.AccountID, l); err != nil {
+	if err := s.attachments().SetLimits(r.Context(), l); err != nil {
 		s.screenFail(w, r, err, AdminPath, "관리")
 		return
 	}

@@ -28,7 +28,8 @@ import (
 // 주소 · 원장 기록 자리(/ledger) · 시크릿 파일이 바뀐 렌더를 같다고 냈다.
 // ★ 맞대는 것은 늘 도는 서비스 셋(deployServices)의 게시 포트(주소 포함) · 마운트(원본 · 대상) · 원장 환경 키(deployLedgerEnv)와,
 // 서버의 기동 명령 --db(FD_DB 보다 먼저인 원장 - FD_DB 만 보면 명령으로 바꾼 원장을 같다고 낸다)다.
-// one-shot(migrate · db-roles)은 맞대지 않는다 - 매 up 에 다시 만들어진다.
+// one-shot(migrate · db-roles)은 맞대지 않는다 - 매 up 에 다시 만들어진다. 이 판들에서 처음 실린 칸(deployEnvIntroduced ·
+// deployMountIntroduced)만 정해 둔 모양일 때 옛 판에 없어도 같다고 친다.
 // ★ 구조가 같아도 새 서버가 기동 판정에서 서면 내린 뒤에 선다 - 렌더의 flightdeck 환경 · 기동 명령으로 서버와 같은 판정을 돌린다
 // (deployStartGate). 거절이면 1 이다.
 // ★ 사슬은 이 명령을 새 판의 **flightdeck 서비스 일회 컨테이너**(`compose run --no-deps flightdeck deploy-diff`)로 올리기와 같은
@@ -530,6 +531,30 @@ var deployEnvIntroduced = map[string]map[string]string{
 	"flightdeck": {"FD_ATTACH_DIR": "/data/attachments"},
 }
 
+// deployMountIntroduced 는 서비스마다 「이 판들에서 처음 붙은 마운트 대상」과 그 원천을 함께 쓰는 서비스다. 도는 컨테이너(옛 판)에 그
+// 대상이 없고, 다음 렌더가 그 대상을 **읽기 전용 bind** 로 붙이며 원천이 짝 서비스의 같은 대상과 같으면 같다고 친다 - 그 마운트를 처음
+// 싣는 갱신이 맞대기에서 서지 않게(TLS 덮개 · deployEnvIntroduced 와 같은 까닭). 짝 서비스의 그 마운트는 제 맞대기가 진다(바뀌면
+// 거기서 선다). 원천이 다르거나 쓰기 가능이거나 도는 쪽에도 있으면 그대로 맞댄다.
+//   - db-backup 의 /data: 덤프 뒤 첨부 사본(FD_DB_BACKUP_ATTACH_SRC=/data/attachments)이 서버와 같은 ~/.flightdeck 를 읽기 전용으로 붙인다.
+var deployMountIntroduced = map[string]map[string]string{
+	"db-backup": {"/data": "flightdeck"},
+}
+
+// mountIntroduced 는 도는 쪽에 없는 대상 target 을 다음 렌더 will 이 처음 붙이는 모양(위 규칙)으로 들이는가다. peer 는 짝 서비스의 다음
+// 렌더 모양이다. 순수 함수다.
+func mountIntroduced(svc, target string, inRunning bool, will deployShape, peer func(string) deployShape) bool {
+	other, ok := deployMountIntroduced[svc][target]
+	if !ok || inRunning || !will.readOnly[target] {
+		return false
+	}
+	src, ok := will.mounts[target]
+	if !ok || !strings.HasPrefix(src, "bind:") {
+		return false
+	}
+	want, ok := peer(other).mounts[target]
+	return ok && want == src
+}
+
 // envIntroduced 는 도는 쪽에 없는 키 k 를 다음 렌더가 처음 싣는 고정값(b)으로 들이는가다. 순수 함수다.
 func envIntroduced(svc, k string, inRunning bool, next string) bool {
 	want, ok := deployEnvIntroduced[svc][k]
@@ -575,9 +600,10 @@ type renderedDeploy struct {
 			Protocol  string          `json:"protocol"`
 		} `json:"ports"`
 		Volumes []struct {
-			Type   string `json:"type"`
-			Source string `json:"source"`
-			Target string `json:"target"`
+			Type     string `json:"type"`
+			Source   string `json:"source"`
+			Target   string `json:"target"`
+			ReadOnly bool   `json:"read_only"`
 		} `json:"volumes"`
 		Secrets []struct {
 			Source string `json:"source"`
@@ -593,12 +619,14 @@ type renderedDeploy struct {
 }
 
 // deployShape 는 서비스 하나의 맞댈 모양이다: 게시 포트 집합, 마운트(대상 → 원본), 원장 환경(키 → 값, 없으면 키가 없다), 그리고
-// 서버(flightdeck)면 기동 명령의 --db(FD_DB 보다 먼저인 원장, 없으면 빈 값).
+// 서버(flightdeck)면 기동 명령의 --db(FD_DB 보다 먼저인 원장, 없으면 빈 값). readOnly 는 렌더 쪽만 채운다(읽기 전용 마운트 대상 -
+// 처음 붙는 마운트의 판정 mountIntroduced 몫이다. 맞대기 자체는 원본 · 대상만 본다).
 type deployShape struct {
-	ports  map[string]bool
-	mounts map[string]string
-	env    map[string]string
-	db     string
+	ports    map[string]bool
+	mounts   map[string]string
+	readOnly map[string]bool
+	env      map[string]string
+	db       string
 }
 
 // anonVolume 은 이미지의 VOLUME 이 만든 이름 없는 볼륨이다(64자 16진). 렌더에는 없다 - 맞대지 않는다.
@@ -649,7 +677,7 @@ func runningShape(c inspectedContainer) deployShape {
 
 func renderedShape(d renderedDeploy, svc string) deployShape {
 	r := d.Services[svc]
-	s := deployShape{ports: map[string]bool{}, mounts: map[string]string{}, env: map[string]string{}}
+	s := deployShape{ports: map[string]bool{}, mounts: map[string]string{}, readOnly: map[string]bool{}, env: map[string]string{}}
 	for _, p := range r.Ports {
 		proto := p.Protocol
 		if proto == "" {
@@ -668,6 +696,9 @@ func renderedShape(d renderedDeploy, svc string) deployShape {
 			s.mounts[v.Target] = "volume:" + name
 		default:
 			s.mounts[v.Target] = v.Type + ":" + v.Source
+		}
+		if v.ReadOnly {
+			s.readOnly[v.Target] = true
 		}
 	}
 	// compose(스웜 밖)는 파일 시크릿을 /run/secrets/<대상> 에 bind 로 붙인다 - 도는 컨테이너의 inspect 에는 bind 마운트로 보인다.
@@ -712,8 +743,10 @@ func deployDiff(running []inspectedContainer, next renderedDeploy) []string {
 		if !maps.Equal(was.ports, will.ports) {
 			diffs = append(diffs, svc+": 게시 포트")
 		}
+		peer := func(other string) deployShape { return renderedShape(next, other) }
 		for _, target := range unionKeys(was.mounts, will.mounts) {
-			if was.mounts[target] != will.mounts[target] {
+			_, inA := was.mounts[target]
+			if was.mounts[target] != will.mounts[target] && !mountIntroduced(svc, target, inA, will, peer) {
 				diffs = append(diffs, svc+": 마운트 "+target)
 			}
 		}
