@@ -50,10 +50,11 @@ type TipAnswer struct {
 
 // TipPick 은 끝 고르기의 결과다. SHA 는 status 가 none 이 아니면 늘 찬다(갈렸거나 모르면 가장 늦은 후보의 값 - 잠정이다). At 은 고른 SHA 를
 // 보고한 가장 늦은 시각(서버 시계)이다. Machines 는 비교한 무리의 기기, Ask 는 그 무리에 물을 조상 쌍(unknown 일 때만, 상한 없음 - 이 기기가
-// 이미 답한 것을 거른 **뒤에** ObsWants 가 자리 상한을 건다)이다.
+// 이미 답한 것을 거른 **뒤에** ObsWants 가 자리 상한을 건다)이다. Seen 은 고른 SHA 를 실은 관측 가운데 가장 늦은 채집 시각(서버 기준 -
+// TipCand.Observed)이다 - At(그 값으로 바뀐 때)과 달리 「언제 그 끝을 읽었나」다(원격 랜딩 확인이 보고 뒤 관측인가를 이것으로 잰다).
 type TipPick struct {
 	SHA, Name, Remote, From, Status string
-	At                              time.Time
+	At, Seen                        time.Time
 	Machines                        []string
 	Ask                             []ObsKey
 }
@@ -68,7 +69,7 @@ func (p TipPick) Label() string {
 
 type tipPoint struct {
 	machine, name, remote, sha string
-	at                         time.Time
+	at, obs                    time.Time
 }
 
 // PickDefaultTip 은 기본 브랜치 끝을 고른다. 순수 함수다. 규칙(결정적):
@@ -83,6 +84,17 @@ type tipPoint struct {
 //     서로 조상이 아니어도 C 가 둘을 합친 커밋일 수 있다 - 그래서 두 값의 양방향 부정만으로 diverged 를 확정하지 않는다. 한 방향에
 //     기기들의 답이 엇갈리면 그 방향은 모름이다(다시 묻지 않는다).
 func PickDefaultTip(cands []TipCand, answers []TipAnswer) TipPick {
+	out, pts := pickDefaultTip(cands, answers)
+	for _, p := range pts {
+		if out.Status != TipNone && p.sha == out.SHA && p.name == out.Name && p.remote == out.Remote && p.obs.After(out.Seen) {
+			out.Seen = p.obs
+		}
+	}
+	return out
+}
+
+// pickDefaultTip 은 PickDefaultTip 의 본체다 - 고른 끝과 순위에 든 점들(Seen 재료)을 낸다.
+func pickDefaultTip(cands []TipCand, answers []TipAnswer) (TipPick, []tipPoint) {
 	var remote, local []tipPoint
 	for _, c := range cands {
 		if c.Remote != nil && c.RemoteSHA != nil && c.FetchedAt != nil && ObsIsSHA(*c.RemoteSHA) {
@@ -91,11 +103,11 @@ func PickDefaultTip(cands []TipCand, answers []TipAnswer) TipPick {
 				if t.After(c.Received) {
 					t = c.Received
 				}
-				remote = append(remote, tipPoint{c.Machine, c.Name, *c.Remote, *c.RemoteSHA, t})
+				remote = append(remote, tipPoint{c.Machine, c.Name, *c.Remote, *c.RemoteSHA, t, c.Observed})
 			}
 		}
 		if c.LocalSHA != nil && ObsIsSHA(*c.LocalSHA) {
-			local = append(local, tipPoint{c.Machine, c.Name, "", *c.LocalSHA, c.Received})
+			local = append(local, tipPoint{c.Machine, c.Name, "", *c.LocalSHA, c.Received, c.Observed})
 		}
 	}
 	pts, from := remote, TipFromRemote
@@ -103,7 +115,7 @@ func PickDefaultTip(cands []TipCand, answers []TipAnswer) TipPick {
 		pts, from = local, TipFromLocal
 	}
 	if len(pts) == 0 {
-		return TipPick{Status: TipNone}
+		return TipPick{Status: TipNone}, nil
 	}
 	slices.SortFunc(pts, func(a, b tipPoint) int {
 		return cmp.Or(b.at.Compare(a.at), cmp.Compare(a.sha, b.sha), cmp.Compare(a.machine, b.machine))
@@ -126,7 +138,7 @@ func PickDefaultTip(cands []TipCand, answers []TipAnswer) TipPick {
 	}
 	slices.Sort(out.Machines)
 	if len(shas) == 1 {
-		return out
+		return out, pts
 	}
 	rel := tipRelations(out.Machines, answers)
 	for _, d := range shas { // 순위 순서 - 둘이 자손이라 답해도(거짓 답) 앞 후보가 이긴다
@@ -139,7 +151,7 @@ func PickDefaultTip(cands []TipCand, answers []TipAnswer) TipPick {
 		}
 		if all {
 			out.SHA, out.At = d, latest[d]
-			return out
+			return out, pts
 		}
 	}
 	sorted := slices.Clone(shas)
@@ -154,7 +166,7 @@ func PickDefaultTip(cands []TipCand, answers []TipAnswer) TipPick {
 	}
 	if len(open) == 0 {
 		out.Status = TipDiverged
-		return out
+		return out, pts
 	}
 	out.Status = TipUnknown
 	for _, d := range open {
@@ -166,7 +178,15 @@ func PickDefaultTip(cands []TipCand, answers []TipAnswer) TipPick {
 		}
 	}
 	slices.SortFunc(out.Ask, CompareObsKey)
-	return out
+	return out, pts
+}
+
+// TipMachine 은 계정 account 의 기기 관측이 프로젝트의 기본 브랜치 끝(store.ObsProjectTip)을 정하는 데 드는가다. 순수 함수다. 계정 없는 옛
+// 머신(계정 단계 전)과 소유자 계정(owner - 확정한 기록이 없으면 빈 글)의 기기만 든다 - 소유자 밖 계정 기기는 remote_sha · 조상 답을 꾸며
+// 프로젝트 끝을 정하거나 원격 랜딩 「봤다」를 만들거나 지우지 못한다(그 기기의 관측은 제 카드에만 쓰인다). 끝은 커밋 값이라 경로 규칙(마운트
+// 기기 - service.machineMountHost)과 달리 소유자의 모든 기기가 든다: 같은 저장소의 기본 브랜치 sha 는 어느 체크아웃에서 읽어도 같은 뜻이다.
+func TipMachine(account, owner string) bool {
+	return account == "" || (owner != "" && account == owner)
 }
 
 // tipRelations 는 기기 무리 machines 의 조상 답을 물음마다 하나로 접는다: 모두 같으면 그 값, 엇갈리면 빈 글(있지만 모름).
@@ -191,6 +211,9 @@ type ObsWantInput struct {
 	Tip     TipPick
 	// Heads 는 이 기기의 주 아닌 워크트리 head_sha, Deps 는 열린 항목의 선행 dep_sha 다(꼴이 틀린 값은 버린다).
 	Heads, Deps []string
+	// Landed 는 원격에서 아직 못 본 원격 랜딩 보고의 sha 다(표시 재료 - LandRemoteSeen). 업무 물음(①~③)이 자리를 다 쓴 **뒤에** 남은
+	// 자리만 쓴다 - 표시용 물음이 선행 물음을 밀어내지 않는다.
+	Landed []string
 	// Answered 는 이 기기가 이미 답해 저장된 물음, Unstored 는 이번 관측에서 bad-ref · orphan 이라 답한 물음이다(뒤로 민다).
 	Answered, Unstored map[ObsKey]bool
 	// Scopes 는 서브 프로젝트 정의(가려진 것 포함)마다의 범위 경로다.
@@ -206,13 +229,14 @@ type ObsWantPlan struct {
 type wantSlot struct {
 	key  ObsKey
 	back bool // 이번에 bad-ref · orphan 이라 답했다
-	slot int  // 1 끝 비교 · 2 이 기기 워크트리 · 3 열린 항목 선행
+	slot int  // 1 끝 비교 · 2 이 기기 워크트리 · 3 열린 항목 선행 · 4 원격 랜딩 확인(표시)
 }
 
 // ObsWants 는 want 를 짓는다. 순수 함수다.
 //   - ancestry ≤ model.ObsAncestryMax. 자리 ① 끝 비교 쌍(이 기기가 비교 무리에 들 때만, 많아야 model.ObsWantTipSlots - **먼저 넣는다**,
 //     그래서 선행 sha 가 아무리 많아도 끝 비교가 굶지 않는다) ② 이 기기 주 아닌 워크트리 head × 끝 ③ 열린 항목 dep_sha × 끝. 이 기기가
-//     이미 답한 물음은 안 묻고, 이번에 bad-ref · orphan 이라 답한 것은 뒤로 민다. 정렬은 (뒤로, 자리, sha, tip) 명시.
+//     이미 답한 물음은 안 묻고, 이번에 bad-ref · orphan 이라 답한 것은 뒤로 민다. 정렬은 (뒤로, 자리, sha, tip) 명시. ④ 원격 랜딩 보고
+//     sha × 끝은 ①~③ 을 다 넣고 **남은 자리만** 쓴다(뒤로 민 업무 물음보다도 뒤) - 표시 재료가 업무 물음의 발급 순서를 바꾸지 않는다.
 //   - files: 끝 커밋의 워크스페이스 명부를 이 기기가 아직 답하지 않았으면 하나.
 //   - tree_paths: 정의 전부의 범위 합집합(정렬), 정의가 없으면 칸이 없다.
 func ObsWants(in ObsWantInput) ObsWantPlan {
@@ -220,7 +244,7 @@ func ObsWants(in ObsWantInput) ObsWantPlan {
 	plan.Out.Ancestry, plan.Out.Files = []model.ObsWantAncestry{}, []model.ObsWantFile{}
 	tip := in.Tip
 	label := tip.Label()
-	var tipSlots, rest []wantSlot
+	var tipSlots, rest, landed []wantSlot
 	seen := map[ObsKey]bool{}
 	push := func(list *[]wantSlot, k ObsKey, slot int) {
 		if seen[k] || in.Answered[k] || k.A == k.B || !ObsIsSHA(k.A) || !ObsIsSHA(k.B) {
@@ -241,14 +265,19 @@ func ObsWants(in ObsWantInput) ObsWantPlan {
 		for _, d := range in.Deps {
 			push(&rest, ObsKey{ObsKindAncestry, d, tip.SHA}, 3)
 		}
+		for _, l := range in.Landed {
+			push(&landed, ObsKey{ObsKindAncestry, l, tip.SHA}, 4)
+		}
 	}
 	order := func(x, y wantSlot) int {
 		return cmp.Or(compareBool(x.back, y.back), cmp.Compare(x.slot, y.slot), cmp.Compare(x.key.A, y.key.A), cmp.Compare(x.key.B, y.key.B))
 	}
 	slices.SortFunc(tipSlots, order)
 	slices.SortFunc(rest, order)
+	slices.SortFunc(landed, order)
 	tipSlots = tipSlots[:min(len(tipSlots), model.ObsWantTipSlots)]
 	all := append(tipSlots, rest[:min(len(rest), model.ObsAncestryMax-len(tipSlots))]...)
+	all = append(all, landed[:min(len(landed), model.ObsAncestryMax-len(all))]...)
 	for _, w := range all {
 		t := label
 		if w.slot == 1 {

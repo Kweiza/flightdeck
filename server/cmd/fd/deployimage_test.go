@@ -255,6 +255,65 @@ func TestUpdateSkillFollowsTheImageOverlay(t *testing.T) {
 					t.Errorf("사전 점검이 새 판 이미지로 안 돌았다(rc=%s): %q\n%s", rc, r.tagOf("selfcheck --migrate-first"), out)
 				}
 
+				// 선택 파일이 심볼릭 링크다: 가리키는 파일을 고치고 링크는 그대로 둔다.
+				start(imgSel)
+				real := filepath.Join(r.home, "compose.env.real")
+				r.write(real, imgSel)
+				if err := os.Remove(r.on()); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(real, r.on()); err != nil {
+					t.Fatal(err)
+				}
+				if rc, _, out := r.exec(r.work, script); rc != "0" {
+					t.Fatalf("링크 선택 파일에서 갱신 사슬이 %s 로 섰다:\n%s", rc, out)
+				}
+				if fi, err := os.Lstat(r.on()); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+					t.Errorf("선택 파일 링크가 일반 파일로 바뀌었다(%v)", err)
+				}
+				if got := r.read(real); got != strings.TrimSpace(raised) {
+					t.Errorf("링크가 가리키는 파일이 FD_IMAGE_TAG 줄만 새 판으로 바뀌지 않았다:\n%s", got)
+				}
+				if err := os.Remove(r.on()); err != nil {
+					t.Fatal(err)
+				}
+
+				// 선택 파일을 고쳐 적을 사본을 짓다 읽기 오류가 나면(grep 종료 2) 원본을 그대로 두고 내리기 전에 선다 - 오류 앞까지 나온
+				// 반쪽 출력으로 바꿔 넣지 않는다.
+				r.tool("grep", "#!/bin/sh\nif [ \"$1\" = -v ] && [ \"$2\" = '^FD_IMAGE_TAG=' ]; then echo COMPOSE_FILE=half; exit 2; fi\n"+
+					"PATH=/usr/bin:/bin exec grep \"$@\"\n")
+				start(imgSel)
+				rc, calls, out = r.exec(r.work, script)
+				r.tool("grep", "#!/bin/sh\nPATH=/usr/bin:/bin exec grep \"$@\"\n")
+				if rc == "0" || called(calls, "down") != "" || called(calls, "up -d --build") != "" {
+					t.Errorf("사본을 못 지었는데 사슬이 내렸다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+				}
+				if got := r.read(r.on()); got != strings.TrimSpace(imgSel) {
+					t.Errorf("사본을 못 지었는데 선택 파일이 바뀌었다:\n%s", got)
+				}
+				if left := etcLeft(); len(left) != 1 {
+					t.Errorf("사본을 못 지은 뒤 선택 파일 자리에 사본이 남았다: %q", left)
+				}
+
+				// 주석이 덮개 이름을 적었을 뿐인 소스 빌드 서버: 덮개로 읽지 않는다(받지 않고, 태그를 싣지 않고, 선택 파일을 안 건드린다).
+				commented := strings.Replace(updatePGSel, "compose.postgres.yaml\n", "compose.postgres.yaml # "+imageOverlay+" 는 안 쓴다\n", 1)
+				if commented == updatePGSel {
+					t.Fatal("주석 갈래의 선택 파일을 못 지었다 - 시험의 전제가 틀렸다")
+				}
+				start(commented)
+				rc, calls, out = r.exec(r.work, script)
+				if rc != "0" || called(calls, "pull") != "" || r.tagOf("up -d --build") != "TAG=<unset>" {
+					t.Errorf("주석에 덮개 이름이 있는 소스 빌드 서버를 덮개로 읽었다(rc=%s, 올리기 %q):\n%s\n%s", rc, r.tagOf("up -d --build"),
+						strings.Join(calls, "\n"), out)
+				}
+				if got := r.read(r.on()); got != strings.TrimSpace(commented) {
+					t.Errorf("주석 갈래의 선택 파일이 바뀌었다:\n%s", got)
+				}
+				r.write(r.on(), commented)
+				if rc, _, out := r.exec(r.work, checkScript); rc != "0" || r.tagOf("selfcheck --migrate-first") != "TAG=<unset>" {
+					t.Errorf("주석 갈래의 사전 점검이 FD_IMAGE_TAG 를 실었다(rc=%s): %q\n%s", rc, r.tagOf("selfcheck --migrate-first"), out)
+				}
+
 				// 레지스트리에 그 판이 아직 없다: 내리지 않고, 선택 파일도 옛 판 그대로다.
 				start(imgSel)
 				r.env["FDT_FAIL"] = " pull$"

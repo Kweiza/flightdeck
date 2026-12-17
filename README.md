@@ -1525,8 +1525,11 @@ say old value ≠ new value = the value the running server takes; if anything el
 
 A ledger moved through this section **after** it passed version 47 did not get its upgrade (step 047) to attribute and lock the empty
 actor columns of transition-stage writes (the marker said transition then). Once step 8 is done, run the same attribution and lock once -
-a ledger that is already locked answers "already locked" and changes nothing. It has to run as the owner role, so run it through the
-migrate service (the superuser), not the server:
+a ledger that is already locked answers "already locked" and changes nothing (it does not even take the migrator locks). When there are
+empty columns to attribute, it first takes a dump the same way as the pre-upgrade dump (dump directory `/backups`, the "pre-attribution dump"
+line of the output) and changes nothing if the dump fails - if the attribution was wrong, roll back from that dump like `fd migrate --rollback`.
+The ledger version must match this release's version. It has to run as the owner role, so run it through the migrate service (the
+superuser), not the server:
 
 ```bash
 (fdwhere && cd "$w" && fdc -p "$p" run --rm --no-deps migrate migrate lock-actors)

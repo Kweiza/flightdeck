@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"maps"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -72,12 +73,24 @@ func TestMigrateLockActorsWalksEveryOutcome(t *testing.T) {
 		VALUES ('owner', 'owner', 'owner', 'admin', '2026-03-01T00:00:00.000000Z')`); err != nil {
 		t.Fatal(err)
 	}
+	// 귀속할 빈 칸이 있으면 귀속 전에 덤프부터 뜬다 - 덤프 자리가 없으면 아무것도 안 바꾸고 선다.
+	run(1, "귀속 전 덤프를 뜨지 못했다")
+	if acc, nn := machine(); acc.Valid || nn {
+		t.Fatalf("덤프 없이 원장이 바뀌었다: 계정 %v · 잠금 %v", acc, nn)
+	}
+	env[backupDirEnv] = fakeDumpOnPath(t, dsn)
 	run(0, "잠갔다: 빈 행위자 칸 1 개를 소유자 계정(owner)에 귀속")
+	if rc, out := h.runEnv(env, "", "migrate", "lock-actors"); rc != 0 || strings.Contains(out, "귀속 전 덤프:") {
+		t.Fatalf("이미 잠긴 원장이 덤프를 떴거나 실패했다(rc=%d): %s", rc, out)
+	}
 	if acc, nn := machine(); acc.String != "owner" || !nn {
 		t.Fatalf("잠근 뒤 기기 계정 %v · 잠금 %v(기대 owner · 참)", acc, nn)
 	}
 
 	run(0, "이미 잠겼다")
+	if got, _ := filepath.Glob(filepath.Join(env[backupDirEnv], "fd-*.dump")); len(got) != 1 {
+		t.Fatalf("귀속 전 덤프가 %d 개다(기대 1): %v", len(got), got)
+	}
 	if rc, out := h.runEnv(env, "", "migrate", "lock-actors", "stray"); rc != 2 || !strings.Contains(out, "쓰는 법") {
 		t.Fatalf("남은 인자 rc=%d: %s", rc, out)
 	}

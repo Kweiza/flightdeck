@@ -545,20 +545,26 @@ func (a *App) importJudgments(ctx context.Context, dbFlag, fromDir string, apply
 //
 // ★ 이미 잠긴 원장에서는 아무것도 안 바꾸고 0 이다(멱등). 잠그지 못했으면(표지가 transition · 없음, 소유자를 확정할 기록 없음)
 // 아무것도 안 바꾸고 1 이다.
+//
+// ★ 귀속할 빈 칸이 있으면 귀속 전에 판올림 전 덤프와 같은 길로 덤프를 뜬다(store.LockActors - 덤프 자리 --backup-dir · FD_BACKUP_DIR ·
+// /backups, 기한 FD_DUMP_TIMEOUT). 귀속은 되돌릴 수 없는 칸 쓰기라 돌아갈 사본이 있어야 한다. 덤프 자리가 없거나 덤프가 실패하면 아무것도
+// 안 바꾸고 1 이다. 빈 칸이 없으면(잠그기만) 덤프를 안 뜬다.
 func (a *App) runLockActors(ctx context.Context, args []string, out io.Writer) int {
 	fs := newFlagSet("migrate lock-actors")
 	dbPath := fs.String("db", "", "원장: Postgres 접속 URL(비면 "+dbEnv+")")
+	backupDir := fs.String("backup-dir", "", "귀속 전 덤프 자리(비면 "+backupDirEnv+", 그것도 비면 있을 때 "+defaultBackupDir+")")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
-		fmt.Fprint(out, "쓰는 법: fd migrate lock-actors [--db <postgres URL>]\n")
+		fmt.Fprint(out, "쓰는 법: fd migrate lock-actors [--db <postgres URL>] [--backup-dir <덤프 자리>]\n")
 		return 2
 	}
-	st, shown, err := openDB(a.env, a.log, *dbPath, false)
+	dumpTimeout, err := resolveDumpTimeout(a.env)
 	if err != nil {
-		fmt.Fprintf(out, "원장을 못 열었다(아무것도 안 바꿨다): %s\n", err)
-		return 1
+		fmt.Fprintln(out, err)
+		return 2
 	}
-	defer st.Close()
-	rep, err := st.LockActorColumns(ctx)
+	path := resolveDBPath(a.env, *dbPath)
+	shown := store.ParseTarget(path).Shown()
+	rep, err := store.LockActors(ctx, path, store.MigrateOptions{BackupDir: resolveBackupDir(a.env, *backupDir), DumpTimeout: dumpTimeout}, a.log)
 	fmt.Fprintf(out, "fd migrate lock-actors · %s\n\n", shown)
 	if err != nil {
 		a.log.Error("행위자 칸 잠금 실패", "path", shown, "error", err.Error())
@@ -570,6 +576,9 @@ func (a *App) runLockActors(ctx context.Context, args []string, out io.Writer) i
 		fmt.Fprintln(out, "  이미 잠겼다: 행위자 칸 여섯이 NOT NULL 이다 - 아무것도 안 바꿨다")
 	case rep.Locked:
 		fmt.Fprintf(out, "  잠갔다: 빈 행위자 칸 %d 개를 소유자 계정(%s)에 귀속하고 여섯 칸을 NOT NULL 로 잠갔다\n", rep.Filled, clip(rep.Owner, 64))
+		if rep.Dump != "" {
+			fmt.Fprintf(out, "  귀속 전 덤프: %s (되돌리기는 이 덤프로 - 그 뒤의 쓰기를 잃는다)\n", clip(rep.Dump, 200))
+		}
 	case !rep.Raised():
 		fmt.Fprintf(out, "  잠그지 않았다(아무것도 안 바꿨다): 원장의 인증 단계 표지가 accounts 가 아니다(%s) - FD_AUTH=accounts 로 서버를 띄운 뒤 다시 돌려라\n",
 			lockActorsModeShown(rep.Mode))

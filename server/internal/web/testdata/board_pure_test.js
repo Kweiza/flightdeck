@@ -1756,6 +1756,29 @@ test("원격 랜딩 못 봄: 줄 행 · 세션 · 보고한 끝 · sha · 보고
   }
 });
 
+test("원격 랜딩 못 봄 접기: 같은 까닭은 한 줄(가장 늦은 보고 + 외 N건), 까닭이 둘을 넘으면 나머지 건수를 접는다(영어는 한글 없이)", () => {
+  const now = "2026-12-01T09:05:00Z";
+  const mk = (i, state) => ({ row_id: i, session_id: "s" + i, tip: "origin/main", sha: "a".repeat(40), reported_at: "2026-12-01T09:00:00Z", state: state });
+  const states = ["other-tip", "no-observation", "pending"];
+  const list = [];
+  for (let i = 0; i < 32; i++) list.push(mk(i + 1, states[i % 3]));
+  const r = P.landUnseenRows(list);
+  assert.equal(r.rows.length, 1);
+  assert.equal(r.rows[0].u.row_id, 1);
+  assert.equal(r.rows[0].more, 10);
+  assert.equal(r.folded, 21);
+  const two = P.landUnseenRows(list.filter((u) => u.state !== "pending").slice(0, 4));
+  assert.equal(two.rows.length, 2);
+  assert.equal(two.folded, 0);
+  assert.equal(two.rows[0].more, 1);
+  assert.equal(P.landUnseenRows(null).rows.length, 0);
+  assert.ok(P.landUnseenText(r.rows[0].u, now, 10).head.endsWith(" · 같은 까닭 외 10건 묶음"));
+  assert.ok(!P.landUnseenText(r.rows[0].u, now, 0).head.includes("같은 까닭"));
+  const e = E.landUnseenText(r.rows[0].u, now, 10);
+  assert.ok(!/[\uAC00-\uD7A3]/.test(e.head + e.why), e.head + " / " + e.why);
+  assert.ok(e.head.endsWith(" · same reason, 10 more grouped"), e.head);
+});
+
 test("조정 세션 줄: 받는 계정마다 칸 번호대로 말하고, 못 읽음 · 받는 계정 없음 · 그 계정 전달 대기 · 갈래 미확인을 가른다", () => {
   assert.equal(P.coordLines(null, 3, ""), null); // 못 읽음
   const none = P.coordLines({ rule: "", degraded: false, accounts: [] }, 3, "");

@@ -391,7 +391,7 @@ func AddedIndexOf(name string) (AddedIndex, bool) {
 	return ix, ok
 }
 
-// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023 · 037 · 039 · 042 · 044 · 045, NULL 칸 025 · 027 · 030, 새 표와 기존 표 색인 046)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
+// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023 · 037 · 039 · 042 · 044 · 045 · 050, NULL 칸 025 · 027 · 030, 새 표와 기존 표 색인 046)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
 var addedIndexes = map[string]AddedIndex{
 	"event_by_project_kind": {Table: "event",
 		Def: `CREATE INDEX event_by_project_kind ON public.event USING btree (project, kind, id)`},
@@ -425,6 +425,8 @@ var addedIndexes = map[string]AddedIndex{
 	"event_asker_handoff_by_item": {Table: "event",
 		Def: `CREATE INDEX event_asker_handoff_by_item ON public.event USING btree (project, (((payload)::json ->> 'item'::text)), id) ` +
 			`WHERE (kind = 'item.asker_handoff'::text)`},
+	"landing_queue_ok_by_project": {Table: "landing_queue",
+		Def: `CREATE INDEX landing_queue_ok_by_project ON public.landing_queue USING btree (project, left_at, id) WHERE (left_kind = 'ok'::text)`},
 }
 
 // columnsBefore 는 판 to 바로 아래(to-1)의 카탈로그에서 표 table 의 칸 이름이다: 옮기는 표 · 그 판보다 먼저 생긴 이관 밖 표의 칸과

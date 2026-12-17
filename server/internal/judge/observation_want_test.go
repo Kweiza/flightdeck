@@ -195,6 +195,32 @@ func TestObsWantsReservesTipSlots(t *testing.T) {
 	}
 }
 
+// 원격 랜딩 보고 물음(④ - 표시 재료)은 업무 물음(끝 비교 · head · 선행 - 뒤로 민 것까지)이 자리를 다 쓴 뒤 남은 자리만 쓴다. 사전순으로
+// 앞선 랜딩 sha 도 선행을 밀어내지 않고, 자리가 남으면 끝에 붙는다.
+func TestObsWantsLandedOnlyTakesLeftoverSlots(t *testing.T) {
+	tip := PickDefaultTip([]TipCand{remoteCand("me", shaA, 0)}, nil)
+	landed := []string{fmt.Sprintf("%040x", 1), fmt.Sprintf("%040x", 2)} // 어떤 선행보다 사전순으로 앞선다
+	var deps []string
+	for i := range model.ObsAncestryMax {
+		deps = append(deps, fmt.Sprintf("%040x", i+16))
+	}
+	back := ObsKey{ObsKindAncestry, deps[0], shaA}
+	full := ObsWants(ObsWantInput{Machine: "me", Tip: tip, Deps: deps, Landed: landed, Unstored: map[ObsKey]bool{back: true}})
+	if a := full.Out.Ancestry; len(a) != model.ObsAncestryMax || a[len(a)-1].SHA != back.A {
+		t.Fatalf("선행이 상한에 닿았는데 자리가 %d 개 · 끝 %+v", len(a), a[len(a)-1])
+	}
+	for _, w := range full.Out.Ancestry {
+		if slices.Contains(landed, w.SHA) {
+			t.Errorf("랜딩 물음이 업무 물음을 밀어냈다: %+v", w)
+		}
+	}
+	few := ObsWants(ObsWantInput{Machine: "me", Tip: tip, Deps: deps[:2], Landed: append(landed, deps[0])})
+	if a := few.Out.Ancestry; len(a) != 4 || a[0].SHA != deps[0] || a[1].SHA != deps[1] || a[2].SHA != landed[0] || a[3].SHA != landed[1] ||
+		a[3].TipSHA != shaA || a[3].Tip != "origin/main" {
+		t.Errorf("자리가 남을 때 랜딩 물음 = %+v(기대: 선행 둘 뒤에 랜딩 둘, 선행과 겹친 것은 한 번)", a)
+	}
+}
+
 // tree_paths 는 정의 전부(가려진 것 포함)의 합집합이고, 정의가 없으면 칸이 없다. 끝이 없으면 조상 · 파일 물음이 없다.
 func TestObsWantsTreePathsAndNoTip(t *testing.T) {
 	plan := ObsWants(ObsWantInput{Machine: "me", Tip: TipPick{Status: TipNone}, Heads: []string{shaC},

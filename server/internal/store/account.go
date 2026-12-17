@@ -9,6 +9,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
 )
 
 // 계정 · 행위자 칸의 저장 계층. 표와 옛 행 귀속은 증분 020(migrations/020_accounts.sql · pg/020_accounts.sql)이 만든다. 새 행의
@@ -142,6 +143,50 @@ func (s *Store) MachineAccountToken(ctx context.Context, machineID string) (stri
 		return "", false, fmt.Errorf("기기 주인 조회 실패: %w", err)
 	}
 	return account.String, token.Valid && token.String != "", nil
+}
+
+// TipHosts 는 기기들 machines 마다 그 관측이 프로젝트의 기본 브랜치 끝을 정하는 데 드는가다(judge.TipMachine - 기기 행의 계정과 소유자
+// 계정). q 가 보는 원장 한 시점에서 읽는다. 기기 행이 없거나 계정이 비면 계정 없는 옛 머신으로 읽는다. 소유자는 계정 있는 기기가 있을 때만
+// 읽는다 - 계정 없는 옛 머신뿐인 원장(전환 단계)은 소유자 기록을 안 읽는다. 기본 브랜치 끝(ObsProjectTip)이 이 하나를 쓴다.
+func TipHosts(ctx context.Context, q Reader, machines []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(machines))
+	var ids []string
+	for _, m := range machines {
+		if _, seen := out[m]; !seen {
+			out[m] = false
+			ids = append(ids, m)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	accounts := map[string]string{}
+	err := eachRow(ctx, q, `SELECT id, account_id FROM machine WHERE id IN (`+qmarks(len(ids))+`)`, anys(ids), "기기 계정",
+		func(r *rowSet) error {
+			var id string
+			var account sql.NullString
+			if err := r.Scan(&id, &account); err != nil {
+				return err
+			}
+			accounts[id] = account.String
+			return nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	owner := ""
+	for _, id := range ids {
+		if accounts[id] != "" {
+			if owner, err = ownerAccount(ctx, q); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	for _, id := range ids {
+		out[id] = judge.TipMachine(accounts[id], owner)
+	}
+	return out, nil
 }
 
 // sessionAccountSQL 은 「세션의 계정」 한 규칙이다: 세션 행의 account_id, 비었으면 그 세션 기기의 계정(별칭 s = session, m = machine 을

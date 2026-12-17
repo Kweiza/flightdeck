@@ -1901,3 +1901,40 @@ func TestRenderFinishSaysTheDecisionTurn(t *testing.T) {
 		t.Fatalf("turn 없는 마무리가 사람 차례를 말한다:\n%s", got)
 	}
 }
+
+// 원격 랜딩 못 봄 줄은 레인 절(고정분)에 붙으므로 접는다: 같은 까닭은 한 줄(가장 늦은 보고 + 외 N건), 까닭이 landUnseenCap 을 넘으면 나머지를
+// 한 줄로 접는다. 32건이 쌓여도 줄 수는 상한이고 예산을 안 뚫는다. detail=true 는 건마다 한 줄이다.
+func TestRenderBoardFoldsLandUnseen(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	var us []service.LandUnseen
+	states := []string{judge.LandUnseenOther, judge.LandUnseenNoObs, judge.LandUnseenPending}
+	for i := range 32 {
+		us = append(us, service.LandUnseen{RowID: int64(i + 1), SessionID: fmt.Sprintf("01SESSION%04d", i), Tip: "origin/main", SHA: sha,
+			ReportedAt: t0.Add(-time.Duration(i+1) * time.Minute), State: states[i%3]})
+	}
+	v := service.BoardView{Lane: &service.LaneView{Unseen: us}}
+	got := RenderBoard(v, BoardRenderOptions{Now: t0})
+	if tok := EstimateTokens(got); tok > BoardTokenBudget {
+		t.Fatalf("못 봄 32건이 예산을 뚫었다 — %d토큰:\n%s", tok, got)
+	}
+	if n := strings.Count(got, "원격에서 아직 못 봄"); n != landUnseenCap-1 {
+		t.Fatalf("못 봄 줄이 %d 개다(기대 %d + 접힘 한 줄):\n%s", n, landUnseenCap-1, got)
+	}
+	if !strings.Contains(got, "(같은 까닭 외 10건)") || !strings.Contains(got, "못 본 랜딩 21건(다른 까닭)은 접었다") {
+		t.Fatalf("같은 까닭 묶음이나 접힘 수가 틀렸다:\n%s", got)
+	}
+	var twoStates []service.LandUnseen
+	for _, u := range us[:5] {
+		if u.State != judge.LandUnseenPending {
+			twoStates = append(twoStates, u)
+		}
+	}
+	two := RenderBoard(service.BoardView{Lane: &service.LaneView{Unseen: twoStates}}, BoardRenderOptions{Now: t0})
+	if strings.Count(two, "원격에서 아직 못 봄") != 2 || strings.Contains(two, "접었다") || !strings.Contains(two, "(같은 까닭 외 1건)") {
+		t.Fatalf("까닭이 둘 이하면 까닭마다 한 줄이어야 한다:\n%s", two)
+	}
+	detail := RenderBoard(v, BoardRenderOptions{Now: t0, Detail: true})
+	if n := strings.Count(detail, "원격에서 아직 못 봄"); n != len(us) {
+		t.Fatalf("detail=true 의 못 봄 줄이 %d 개다(기대 %d)", n, len(us))
+	}
+}

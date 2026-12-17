@@ -454,16 +454,17 @@ type RemoteLanding struct {
 }
 
 // remoteLandingsSQL 은 기간 안에 ok 로 닫힌 원격 랜딩 줄 행이다(늦은 것부터). 랜딩 이력의 정본(ok 로 닫힌 줄 행 - timelineLandingsSQL 과 같은
-// 행)을 보고 머리(judge.LandPushDetailPrefix)로 좁힌다.
+// 행)을 보고 머리(judge.LandPushDetailPrefix)로 좁힌다. 증분 050 의 부분 인덱스 landing_queue_ok_by_project 를 (project, left_at 하한)
+// 범위로 탄다 - left_kind 는 그 인덱스의 술어와 같은 글자로 적는다(매개변수면 일반 계획이 부분 인덱스를 못 쓴다).
 var remoteLandingsSQL = `SELECT ` + landingCols + ` FROM landing_queue
-	WHERE project = ? AND left_kind = ? AND left_at >= ? AND left_detail LIKE ?
+	WHERE project = ? AND left_kind = '` + string(model.LandingLeftOK) + `' AND left_at >= ? AND left_detail LIKE ?
 	ORDER BY left_at DESC, id DESC LIMIT ?`
 
 // RecentRemoteLandings 는 프로젝트 project 에서 now 앞 RemoteLandingWindow 안에 ok 로 닫힌 원격 랜딩 보고다(늦은 것부터, 많아야
 // RemoteLandingRows). 머리만 맞고 꼴이 아닌 사유(손으로 친 ok 사유)는 뺀다(judge.ParseLandPushDetail).
 func RecentRemoteLandings(ctx context.Context, q Reader, project string, now time.Time) ([]RemoteLanding, error) {
 	var out []RemoteLanding
-	args := []any{project, string(model.LandingLeftOK), fmtTime(now.Add(-RemoteLandingWindow)), judge.LandPushDetailPrefix + "%", RemoteLandingRows}
+	args := []any{project, fmtTime(now.Add(-RemoteLandingWindow)), judge.LandPushDetailPrefix + "%", RemoteLandingRows}
 	err := eachRow(ctx, q, remoteLandingsSQL, args, "원격 랜딩 보고", func(r *rowSet) error {
 		row, err := scanLandingRow(r)
 		if err != nil {

@@ -31,12 +31,12 @@ type LandUnseen struct {
 // remoteLandingsUnseen 은 프로젝트 proj 의 최근 원격 랜딩 보고 가운데 관측으로 원격에서 아직 못 본 것이다(늦은 보고 먼저). 원격 랜딩 보고가
 // 없으면 관측을 안 읽는다.
 //
-// ★ 끝은 마운트 주인 길 기기의 관측으로만 고른다(machineMountHosts - 프로젝트 단위 사실의 규칙, projectObs 와 같다). 소유자 밖 계정 기기가
-// remote_sha 를 꾸며 「봤다」를 만들거나 지우지 못한다.
-func (s *Service) remoteLandingsUnseen(ctx context.Context, proj model.Project, fail func(axis string, err error)) ([]LandUnseen, error) {
+// ★ 끝은 want 발급과 같은 한 규칙(store.ObsProjectTip - 소유자 계정 기기 · 계정 없는 옛 머신의 관측)으로 고른다. 그래서 여기서 「봤다」인 보고를 want 가
+// 다시 묻지 않고, 소유자 밖 계정 기기가 remote_sha 를 꾸며 「봤다」를 만들거나 지우지 못한다.
+func (s *Service) remoteLandingsUnseen(ctx context.Context, proj model.Project) ([]LandUnseen, error) {
 	now := s.now()
 	var lands []store.RemoteLanding
-	var ti store.ObsTipInputs
+	var tip store.ObsTip
 	err := s.st.ReadTx(ctx, func(q store.Reader) error {
 		var err error
 		if lands, err = store.RecentRemoteLandings(ctx, q, proj.ID, now); err != nil || len(lands) == 0 {
@@ -46,30 +46,13 @@ func (s *Service) remoteLandingsUnseen(ctx context.Context, proj model.Project, 
 		for _, l := range lands {
 			extra = append(extra, l.Report.SHA)
 		}
-		ti, err = store.ObsTipRead(ctx, q, proj.ID, extra)
+		tip, err = store.ObsProjectTip(ctx, q, proj.ID, extra)
 		return err
 	})
 	if err != nil || len(lands) == 0 {
 		return nil, err
 	}
-	ti = ownedTipInputs(ti, s.machineMountHosts(ctx, ti.Machines(), fail))
-	return landUnseenOf(lands, judge.PickDefaultTip(ti.Cands, ti.Answers), ti.Answers), nil
-}
-
-// ownedTipInputs 는 끝 재료를 owned 가 참인 기기의 것으로 좁힌다. 순수 함수다.
-func ownedTipInputs(ti store.ObsTipInputs, owned map[string]bool) store.ObsTipInputs {
-	var out store.ObsTipInputs
-	for _, c := range ti.Cands {
-		if owned[c.Machine] {
-			out.Cands = append(out.Cands, c)
-		}
-	}
-	for _, a := range ti.Answers {
-		if owned[a.Machine] {
-			out.Answers = append(out.Answers, a)
-		}
-	}
-	return out
+	return landUnseenOf(lands, tip.Pick, tip.Answers), nil
 }
 
 // landUnseenOf 는 원격 랜딩 보고마다 판정해(judge.LandRemoteSeen) 못 본 것만 낸다. 순수 함수다. 순서는 lands 그대로다.

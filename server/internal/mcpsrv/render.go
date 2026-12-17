@@ -1345,17 +1345,60 @@ const laneResourceCap = 4
 // ★ detail=true 는 상한을 안 둔다(laneResourceCap 주석·아래 접기 문구의 "detail=true 로
 // 전부 본다" 약속을 지키려면 detail 이 실제로 전부를 내야 한다).
 func renderLane(l *service.LaneView, now time.Time, detail bool) []string {
-	// 원격에서 아직 못 본 원격 랜딩(설계 4.11 4단계)은 자원 줄 뒤에 붙고 접지 않는다 - 보고는 끝났는데 원격이 안 움직였다는 경고다.
-	return append(renderLaneResources(l, now, detail), renderLandUnseen(l.Unseen, now)...)
+	// 원격에서 아직 못 본 원격 랜딩(설계 4.11 4단계)은 자원 줄 뒤에 붙는다. 이 절은 잘리지 않는 고정분이라 자원 줄처럼 상한으로 접는다
+	// (renderLandUnseen).
+	return append(renderLaneResources(l, now, detail), renderLandUnseen(l.Unseen, now, detail)...)
 }
 
-// renderLandUnseen 은 원격에서 아직 못 본 원격 랜딩마다 한 줄이다(judge.LandUnseenLine). 순수 함수다.
-func renderLandUnseen(us []service.LandUnseen, now time.Time) []string {
-	lines := make([]string, 0, len(us))
-	for _, u := range us {
-		lines = append(lines, judge.LandUnseenLine(judge.LandUnseenView{State: u.State,
+// landUnseenCap 은 renderLandUnseen 이 brief 모드에서 내는 줄의 상한이다(laneResourceCap 과 같은 까닭 - 레인 절은 joinAll 의 foot 라
+// 예산 루프가 못 자른다). 못 봄은 24시간 · 32건까지 남고 「관측 없음」 · 「다른 끝」처럼 까닭이 오래 그대로인 것이 많아, 같은 까닭은 한 줄로
+// 묶고(가장 늦은 보고 + 외 N건) 까닭이 둘을 넘으면 나머지를 한 줄로 접는다.
+const landUnseenCap = 2
+
+// renderLandUnseen 은 원격에서 아직 못 본 원격 랜딩의 줄들이다(judge.LandUnseenLine). 순수 함수다. detail 이면 건마다 한 줄, 아니면 같은
+// 까닭(상태)끼리 묶어 많아야 landUnseenCap 줄이다. 순서는 받은 순서(늦은 보고 먼저)이고 까닭 묶음은 처음 나온 차례다.
+func renderLandUnseen(us []service.LandUnseen, now time.Time, detail bool) []string {
+	line := func(u service.LandUnseen, more int) string {
+		return judge.LandUnseenLine(judge.LandUnseenView{State: u.State,
 			Report: judge.LandPushReport{Tip: u.Tip, SHA: u.SHA, Confirmed: u.ClientConfirmed}, Row: u.RowID,
-			Session: ShortID(u.SessionID), Observed: u.Observed, ObservedSHA: u.ObservedSHA, Ago: FormatAge(now.Sub(u.ReportedAt))}))
+			Session: ShortID(u.SessionID), Observed: u.Observed, ObservedSHA: u.ObservedSHA, Ago: FormatAge(now.Sub(u.ReportedAt)), More: more})
+	}
+	if detail {
+		lines := make([]string, 0, len(us))
+		for _, u := range us {
+			lines = append(lines, line(u, 0))
+		}
+		return lines
+	}
+	type group struct {
+		first service.LandUnseen
+		more  int
+	}
+	var groups []*group
+	byState := map[string]*group{}
+	for _, u := range us {
+		if g, ok := byState[u.State]; ok {
+			g.more++
+			continue
+		}
+		g := &group{first: u}
+		byState[u.State] = g
+		groups = append(groups, g)
+	}
+	keep := groups
+	if len(groups) > landUnseenCap {
+		keep = groups[:landUnseenCap-1]
+	}
+	lines := make([]string, 0, landUnseenCap)
+	for _, g := range keep {
+		lines = append(lines, line(g.first, g.more))
+	}
+	folded := 0
+	for _, g := range groups[len(keep):] {
+		folded += 1 + g.more
+	}
+	if folded > 0 {
+		lines = append(lines, fmt.Sprintf("…원격에서 아직 못 본 랜딩 %d건(다른 까닭)은 접었다 — detail=true 로 전부 본다", folded))
 	}
 	return lines
 }

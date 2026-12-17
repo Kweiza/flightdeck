@@ -329,6 +329,7 @@ func TestObsWantAndARealDowngradeBothFinish(t *testing.T) {
 	path, s := ledgerAtVersion(t, SchemaVersion)
 	addProjectRow(t, s, "p")
 	addAccount(t, s, "a", auth.RoleMember)
+	obsOwner(t, s, "a") // 끝 후보 둘이 끝을 정하는 데 든다(judge.TipMachine)
 	pa := obsPrincipal(addDevice(t, s, "m-a", "a", true), "m-a")
 	pb := obsPrincipal(addDevice(t, s, "m-b", "a", true), "m-b")
 	for i, p := range []auth.Principal{pa, pb} {

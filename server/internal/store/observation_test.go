@@ -26,17 +26,27 @@ import (
 
 var obsT0 = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 
-// obsLedger 는 프로젝트 p, 계정 a, 기기 m-a · m-b(토큰 있음)를 심고 두 기기의 주체를 돌려준다.
+// obsLedger 는 프로젝트 p, 계정 a(원장의 소유자 - 첫 부트스트랩 기록), 기기 m-a · m-b(토큰 있음)를 심고 두 기기의 주체를 돌려준다. 두 기기
+// 모두 소유자 계정이라 프로젝트의 기본 브랜치 끝을 정하는 데 든다(judge.TipMachine).
 func obsLedger(t *testing.T) (*Store, auth.Principal, auth.Principal) {
 	t.Helper()
 	s := newStore(t)
 	addProjectRow(t, s, "p")
 	addAccount(t, s, "a", auth.RoleMember)
+	obsOwner(t, s, "a")
 	return s, obsPrincipal(addDevice(t, s, "m-a", "a", true), "m-a"), obsPrincipal(addDevice(t, s, "m-b", "a", true), "m-b")
 }
 
 func obsPrincipal(raw, machine string) auth.Principal {
 	return auth.Principal{Kind: auth.KindDevice, AccountID: "a", MachineID: machine, DeviceToken: auth.Hash(raw), Bearer: true}
+}
+
+// obsOwner 는 계정 account 를 원장의 소유자로 적는다(첫 부트스트랩 기록 - ownerAccount). 그 계정의 기기 관측이 프로젝트의 기본 브랜치 끝을
+// 정하는 데 든다(judge.TipMachine).
+func obsOwner(t *testing.T, s *Store, account string) {
+	t.Helper()
+	pgExec(t, s, `INSERT INTO event(at, kind, payload) VALUES (?, ?, ?)`, fmtTime(obsT0), EventAccountBootstrap,
+		`{"account_id":"`+account+`","tx":"committed"}`)
 }
 
 // rotateToken 은 기기의 토큰을 새로 갈고(fd login) 새 주체를 돌려준다.

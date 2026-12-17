@@ -251,11 +251,18 @@ func TestLandUnseenLinesTranslateWithoutHangul(t *testing.T) {
 	rep := judge.LandPushReport{Tip: "origin/main", SHA: strings.Repeat("a", 40)}
 	for _, st := range []string{judge.LandUnseenNoObs, judge.LandUnseenOther, judge.LandUnseenBefore, judge.LandUnseenAbsent, judge.LandUnseenPending} {
 		for _, obs := range []string{"", "origin/main"} {
-			line := judge.LandUnseenLine(judge.LandUnseenView{State: st, Report: rep, Row: 3, Session: "s1", Observed: obs,
-				ObservedSHA: strings.Repeat("b", 40), Ago: "3분"})
-			if got := English.Text(line); line == "" || HasHangul(got) || !strings.Contains(got, "not yet seen on the remote") {
-				t.Errorf("%s: 영어 = %q", st, got)
+			for _, more := range []int{0, 2} {
+				line := judge.LandUnseenLine(judge.LandUnseenView{State: st, Report: rep, Row: 3, Session: "s1", Observed: obs,
+					ObservedSHA: strings.Repeat("b", 40), Ago: "3분", More: more})
+				if got := English.Text(line); line == "" || HasHangul(got) || !strings.Contains(got, "not yet seen on the remote") ||
+					(more > 0) != strings.Contains(got, "2 more for the same reason") {
+					t.Errorf("%s · 외 %d: 영어 = %q", st, more, got)
+				}
 			}
 		}
+	}
+	fold := "…원격에서 아직 못 본 랜딩 5건(다른 까닭)은 접었다 — detail=true 로 전부 본다"
+	if got := English.Text(fold); HasHangul(got) || !strings.Contains(got, "5 more landings") {
+		t.Errorf("접힘 줄 영어 = %q", got)
 	}
 }

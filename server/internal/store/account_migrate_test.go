@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -684,8 +685,13 @@ func TestLockActorColumnsLocksALedgerRaisedAfter47(t *testing.T) {
 		}
 	}
 	before := snapshotActors(t, s)
-	rep, err := s.LockActorColumns(ctx)
-	if err != nil || rep.Locked || rep.Already || rep.Raised() {
+	var dumps []int // 귀속 전 덤프를 뜬 판
+	backup := func(_ context.Context, _ *migrateSession, from int) (string, error) {
+		dumps = append(dumps, from)
+		return "시험 덤프", nil
+	}
+	rep, err := s.lockActorColumns(ctx, backup)
+	if err != nil || rep.Locked || rep.Already || rep.Raised() || len(dumps) != 0 {
 		t.Fatalf("transition 표지에서 늦은 잠금이 %+v · %v 다(기대: 안 잠금)", rep, err)
 	}
 	if after := snapshotActors(t, s); !slices.EqualFunc(after, before, slices.Equal[[]string]) {
@@ -699,9 +705,20 @@ func TestLockActorColumnsLocksALedgerRaisedAfter47(t *testing.T) {
 	if err != nil || pending.Unattributed() == 0 {
 		t.Fatalf("빈 칸이 %d 다(%v) - 이 시험의 씨앗이 틀렸다", pending.Unattributed(), err)
 	}
-	rep, err = s.LockActorColumns(ctx)
-	if err != nil || !rep.Locked || rep.Already || rep.Owner != OwnerAccountID || rep.Filled != pending.Unattributed() {
-		t.Fatalf("늦은 잠금이 %+v · %v 다(기대: 잠금, 소유자 %s, 채움 %d)", rep, err, OwnerAccountID, pending.Unattributed())
+	// 귀속 전 덤프가 서면 아무것도 안 바꾼다.
+	if _, err := s.lockActorColumns(ctx, func(context.Context, *migrateSession, int) (string, error) {
+		return "", errors.New("덤프 자리 없음")
+	}); err == nil || !strings.Contains(err.Error(), "귀속 전 덤프") {
+		t.Fatalf("덤프가 섰는데 늦은 잠금이 %v 다", err)
+	}
+	if after := snapshotActors(t, s); !slices.EqualFunc(after, before, slices.Equal[[]string]) {
+		t.Fatalf("덤프가 섰는데 칸이 바뀌었다: %v → %v", before, after)
+	}
+	rep, err = s.lockActorColumns(ctx, backup)
+	if err != nil || !rep.Locked || rep.Already || rep.Owner != OwnerAccountID || rep.Filled != pending.Unattributed() ||
+		rep.Dump != "시험 덤프" || !slices.Equal(dumps, []int{SchemaVersion}) {
+		t.Fatalf("늦은 잠금이 %+v · %v · 덤프 %v 다(기대: 판 %d 덤프 뒤 잠금, 소유자 %s, 채움 %d)", rep, err, dumps, SchemaVersion,
+			OwnerAccountID, pending.Unattributed())
 	}
 	want := [][]string{
 		{"m0/owner/host-0", "mk/kim/kim-mac"},
@@ -722,9 +739,15 @@ func TestLockActorColumnsLocksALedgerRaisedAfter47(t *testing.T) {
 		t.Errorf("늦은 귀속 뒤 추가 전용 트리거가 안 문다: %v", err)
 	}
 
-	rep, err = s.LockActorColumns(ctx)
-	if err != nil || !rep.Already || !rep.Locked || rep.Filled != 0 {
-		t.Fatalf("두 번째 늦은 잠금이 %+v · %v 다(기대: 이미 잠김)", rep, err)
+	// 이미 잠긴 원장은 실행기 잠금 없이 읽어 끝낸다 - 다른 실행기가 잠금을 쥐고 있어도 기다리지 않고 「이미 잠겼다」다.
+	held, err := s.openMigrateSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err = s.lockActorColumns(ctx, backup)
+	held.release()
+	if err != nil || !rep.Already || !rep.Locked || rep.Filled != 0 || len(dumps) != 1 {
+		t.Fatalf("두 번째 늦은 잠금이 %+v · %v 다(기대: 잠금 없이 이미 잠김, 덤프 없음)", rep, err)
 	}
 	if got := snapshotActors(t, s); !slices.EqualFunc(got, want, slices.Equal[[]string]) {
 		t.Errorf("두 번째 늦은 잠금이 칸을 바꿨다: %v", got)
@@ -732,11 +755,23 @@ func TestLockActorColumnsLocksALedgerRaisedAfter47(t *testing.T) {
 }
 
 // 판 47 아래 원장에는 늦은 잠금을 돌지 않는다(그 판의 서버는 칸이 비는 쓰기를 한다) - 표지가 accounts 여도 거절하고 아무것도 안 바꾼다.
+// 47 이상이어도 이 바이너리의 판이 아니면 거절한다(귀속 SQL 이 그 판의 규칙이 아닐 수 있다). 거절은 덤프보다 먼저다.
 func TestLockActorColumnsRefusesBelow47(t *testing.T) {
+	noDump := func(context.Context, *migrateSession, int) (string, error) {
+		t.Fatal("거절할 원장에서 덤프를 떴다")
+		return "", nil
+	}
+	if SchemaVersion > pg.ActorLockVersion {
+		_, s := ledgerAtVersion(t, pg.ActorLockVersion)
+		lockSeed(t, s, lockOwnerRow, authMarker(`{"mode":"accounts"}`))
+		if _, err := s.lockActorColumns(context.Background(), noDump); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d판인데", pg.ActorLockVersion)) {
+			t.Fatalf("판 %d 원장(바이너리 %d)의 늦은 잠금이 거절되지 않았다: %v", pg.ActorLockVersion, SchemaVersion, err)
+		}
+	}
 	_, s := ledgerAtVersion(t, 46)
 	lockSeed(t, s, lockOwnerRow, authMarker(`{"mode":"accounts"}`))
 	before := snapshotActors(t, s)
-	if _, err := s.LockActorColumns(context.Background()); err == nil || !strings.Contains(err.Error(), "46판") {
+	if _, err := s.lockActorColumns(context.Background(), noDump); err == nil || !strings.Contains(err.Error(), "46판") {
 		t.Fatalf("판 46 원장의 늦은 잠금이 거절되지 않았다: %v", err)
 	}
 	if after := snapshotActors(t, s); !slices.EqualFunc(after, before, slices.Equal[[]string]) {

@@ -127,6 +127,9 @@ func (s *Service) obsWant(ctx context.Context, p auth.Principal, chk judge.ObsCh
 	if !issued {
 		return nil, 0, fmt.Errorf("관측 행의 세대가 이 토큰이 아니라 물음을 발급하지 않았다")
 	}
+	if res.LandErr != nil {
+		s.log.WarnContext(ctx, "원격 랜딩 보고를 못 읽어 그 물음만 빼고 want 를 냈다", "project", clip(chk.Project, 64), "error", res.LandErr.Error())
+	}
 	return &res.Plan.Out, judge.ObsNextAfter(res.LiveSession), nil
 }
 

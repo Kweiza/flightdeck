@@ -1799,13 +1799,32 @@ var FDPure = (function () {
   // LAND_UNSEEN 은 원격 랜딩 못 봄 상태(judge.LandUnseen*)의 까닭 글이다 - 서버 표(judge.landUnseenWhy)와 같은 뜻.
   var LAND_UNSEEN = { "no-observation": "원격 끝 관측이 없다", "other-tip": "관측한 끝이 보고한 원격 · 브랜치가 아니다",
     "before-report": "보고 뒤의 원격 끝 관측이 아직 없다", "absent": "보고 뒤 원격 끝에 없다", "pending": "보고 뒤 원격 끝의 조상인지 답이 아직 없다" };
-  // landUnseenText 는 레인의 원격 랜딩 못 봄 한 건(service.LandUnseen)의 글이다: {head, why}. 모르는 상태는 상태 글 그대로다.
-  function landUnseenText(u, now) {
+  // landUnseenText 는 레인의 원격 랜딩 못 봄 한 건(service.LandUnseen)의 글이다: {head, why}. more 는 이 줄에 접은 같은 까닭의 다른 보고
+  // 수다(landUnseenRows). 모르는 상태는 상태 글 그대로다.
+  function landUnseenText(u, now, more) {
     var head = "랜딩 보고했으나 원격에서 아직 못 봄 - 줄 행 " + u.row_id + " · " + u.session_id + " · " + u.tip + " ← " + String(u.sha).slice(0, 12) +
       " · 보고 " + ago(u.reported_at, now);
+    if (more > 0) head += " · 같은 까닭 외 " + more + "건 묶음";
     var why = LAND_UNSEEN[u.state] || u.state;
     if (u.observed) why += " (관측 끝 " + u.observed + "=" + String(u.observed_sha || "").slice(0, 12) + ")";
     return { head: head, why: why };
+  }
+
+  // LAND_UNSEEN_CAP 은 레인의 원격 랜딩 못 봄 줄 상한이다(MCP 보드의 landUnseenCap 과 같은 값 · 같은 규칙).
+  var LAND_UNSEEN_CAP = 2;
+  // landUnseenRows 는 못 봄 목록(늦은 보고 먼저)을 같은 까닭(state)끼리 묶어 많아야 LAND_UNSEEN_CAP 줄로 접는다: {rows: [{u, more}], folded}.
+  // 묶음마다 가장 늦은 보고 하나를 싣고, 까닭이 상한을 넘으면 처음 (상한 - 1) 묶음만 두고 나머지 건수를 folded 로 낸다.
+  function landUnseenRows(list) {
+    var groups = [], by = {};
+    (list || []).forEach(function (u) {
+      var g = by[u.state];
+      if (g) { g.more++; return; }
+      g = by[u.state] = { u: u, more: 0 };
+      groups.push(g);
+    });
+    var keep = groups.length > LAND_UNSEEN_CAP ? groups.slice(0, LAND_UNSEEN_CAP - 1) : groups, folded = 0;
+    groups.slice(keep.length).forEach(function (g) { folded += 1 + g.more; });
+    return { rows: keep, folded: folded };
   }
 
   // ladderText 는 받는 계정 하나의 초인종 사다리 첫 칸 c(서버가 정한 칸 번호 그대로 - judge.DoorbellLadder)의 문장이다. from 은 사다리를
@@ -3938,7 +3957,7 @@ var FDPure = (function () {
            sameConv: sameConv, candKey: candKey, convName: convName, handoffPeers: handoffPeers, pickedCand: pickedCand, HANDOFF_MAX: HANDOFF_MAX,
            handoffLimit: handoffLimit, handoffUnfit: handoffUnfit, unfitFor: unfitFor, unfitText: unfitText, handoffConflictText: handoffConflictText, handoffPlan: handoffPlan,
            handoffFresh: handoffFresh, REASON_MIN: REASON_MIN, REASON_MAX: REASON_MAX, reasonCheck: reasonCheck,
-           claimTarget: claimTarget, laneTarget: laneTarget, dropTarget: dropTarget, recoverBody: recoverBody, laneRows: laneRows, landUnseenText: landUnseenText,
+           claimTarget: claimTarget, laneTarget: laneTarget, dropTarget: dropTarget, recoverBody: recoverBody, laneRows: laneRows, landUnseenText: landUnseenText, landUnseenRows: landUnseenRows,
            coordLines: coordLines, coordShared: coordShared, coordSummary: coordSummary, ladderText: ladderText, launchText: launchText, branchKey: branchKey,
            branchOptions: branchOptions, branchNames: branchNames, branchChips: branchChips, childText: childText, parentText: parentText,
            familyChips: familyChips, runChips: runChips, groupOf: groupOf, groupInColumn: groupInColumn, parentChoices: parentChoices, parentBody: parentBody,
@@ -5382,10 +5401,12 @@ var FDPure = (function () {
       if (kids.firstChild) add(row, kids);
       lane.push(row);
     });
-    ((v.lane && v.lane.unseen) || []).forEach(function (u) {
-      var t = P.landUnseenText(u, now);
+    var unseen = P.landUnseenRows(v.lane && v.lane.unseen);
+    unseen.rows.forEach(function (r) {
+      var t = P.landUnseenText(r.u, now, r.more);
       lane.push(el("div", "prow", [el("div", "warn", t.head), el("div", "note", t.why)]));
     });
+    if (unseen.folded > 0) lane.push(el("div", "prow", el("div", "note", "원격에서 아직 못 본 랜딩 " + unseen.folded + "건 더(다른 까닭)")));
     if (held === "unread") lane.push(unread("쥐어진 자원"));
     else if (held === "show") lane.push(el("div", "prow", [el("div", "line", el("span", "who", "쥐어진 자원(레인 밖 점유 · 잡)"))].concat(v.held.map(function (h) {
       return el("div", "line", [el("span", "mono", h.Resource), el("span", "mono", h.SessionID || "잡 " + h.JobID), el("span", "", P.ago(h.AcquiredAt, now))]);

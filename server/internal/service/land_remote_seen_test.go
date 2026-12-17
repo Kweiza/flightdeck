@@ -92,14 +92,34 @@ func TestRemoteLandingUnseenUntilObservedOnRemote(t *testing.T) {
 	}
 }
 
-// 끝은 마운트 주인 길 기기의 관측으로만 고른다 - 그 밖 기기의 후보 · 답은 버린다.
-func TestOwnedTipInputsDropsOtherMachines(t *testing.T) {
-	ti := store.ObsTipInputs{
-		Cands:   []judge.TipCand{{Machine: "own"}, {Machine: "out"}},
-		Answers: []judge.TipAnswer{{Machine: "out"}, {Machine: "own"}},
+// 끝은 want 와 보드가 같은 한 규칙(store.ObsProjectTip - 소유자 계정 기기 · 계정 없는 옛 머신의 관측)으로 고른다: 소유자 밖 계정 기기가 원격 끝을 보고한 sha 로
+// 실어도 「봤다」가 되지 않고(관측 없음 그대로), 그 기기의 want 는 프로젝트 끝에 대한 물음(보고 sha 포함)을 받지 않는다.
+func TestRemoteLandingIgnoresNonOwnerDeviceTip(t *testing.T) {
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, nil)
+	clk := &shadowClock{}
+	clk.at.Store(time.Now().UnixNano())
+	s := New(st, nil, WithClock(clk.now))
+	repo := newRepo(t)
+	sid := openSession(t, s, "p", repo, repo, "cc-1", "원격").Session.ID
+	if r, err := s.Land(ctx(), LandInput{Project: "p", SessionID: sid}); err != nil || r.State != "turn" {
+		t.Fatalf("land: %+v %v", r, err)
 	}
-	got := ownedTipInputs(ti, map[string]bool{"own": true})
-	if len(got.Cands) != 1 || got.Cands[0].Machine != "own" || len(got.Answers) != 1 || got.Answers[0].Machine != "own" {
-		t.Fatalf("좁힌 재료 = %+v", got)
+	landed := shSHA(2)
+	if _, err := s.LandReport(ctx(), LandReportInput{Project: "p", SessionID: sid, Kind: model.LandingLeftOK,
+		Detail: judge.LandPushDetail(judge.LandPushReport{Tip: "origin/main", SHA: landed, Confirmed: true})}); err != nil {
+		t.Fatal(err)
+	}
+	accountDevice(t, st, "m1", store.OwnerAccountID, auth.RoleAdmin) // 소유자 계정의 마운트 기기 - 관측은 안 싣는다
+	if err := st.UpsertMachine(ctx(), model.Machine{ID: "m9", Hostname: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	other := accountDevice(t, st, "m9", "kim", auth.RoleMember)
+	clk.step(time.Minute)
+	res := putObservationDoc(t, s, other, remoteObs(1, clk.now(), landed))
+	if us := laneUnseen(t, s); len(us) != 1 || us[0].State != judge.LandUnseenNoObs {
+		t.Fatalf("소유자 밖 기기의 원격 끝이 못 봄을 바꿨다: %+v", us)
+	}
+	if len(res.Want.Ancestry) != 0 || len(res.Want.Files) != 0 {
+		t.Fatalf("소유자 밖 기기가 프로젝트 끝에 대한 물음을 받았다: %+v", res.Want)
 	}
 }
