@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -162,5 +163,36 @@ func TestDisplayPoolCannotStarveBusiness(t *testing.T) {
 	}
 	if failed == 0 {
 		t.Error("표시 읽기가 하나도 잠금에서 안 막혔다 - 시험이 교란을 못 만들었다")
+	}
+}
+
+// TestMigrate049DownClearsRunRows 는 표시 행이 있는 원장도 49→48 로 내려가는지 잰다 - worker_run 은 버려도 되는 표시 데이터라(생존 표)
+// 내림이 비우고 내린다. 행이 있다고 거절하면 표시 하나가 배포 되돌리기를 막는다. 다시 올리면 갓 깐 판 49 와 같다.
+func TestMigrate049DownClearsRunRows(t *testing.T) {
+	ctx := context.Background()
+	_, fresh48 := ledgerAtVersion(t, 48)
+	want48 := catalogSnapshot(t, fresh48)
+	_, fresh49 := ledgerAtVersion(t, 49)
+	want49 := catalogSnapshot(t, fresh49)
+
+	path, s := ledgerAtVersion(t, 49)
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO worker_run(machine_id, account_id, tool_use_id, project, item_id, cc_session_id, started_at)
+		VALUES ('m', 'a', 'toolu_1', 'p', 'a', 'cc', '2026-01-01T00:00:00.000000Z')`); err != nil {
+		t.Fatalf("run 행: %v", err)
+	}
+	if err := MigrateTo(ctx, path, 48, quietLog()); err != nil {
+		t.Fatalf("run 행이 있는 49→48 내림: %v", err)
+	}
+	if got := catalogSnapshot(t, s); !slices.Equal(got, want48) {
+		t.Fatalf("49→48 내린 원장이 갓 깐 판 48 과 다르다:\n받음 %v\n기대 %v", got, want48)
+	}
+	if err := raiseLedger(t, path, 49, nil); err != nil {
+		t.Fatalf("48→49 다시 올리기: %v", err)
+	}
+	if got := catalogSnapshot(t, s); !slices.Equal(got, want49) {
+		t.Fatalf("다시 올린 판 49 가 갓 깐 판 49 와 다르다:\n받음 %v\n기대 %v", got, want49)
+	}
+	if n := scalar(t, s, `SELECT count(*) FROM worker_run`); n != 0 {
+		t.Fatalf("다시 올린 worker_run 에 행 %d", n)
 	}
 }

@@ -1,8 +1,11 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -102,9 +106,56 @@ func TestDisplayRoutesStartEndRead(t *testing.T) {
 	if w = e.do(http.MethodPost, RunsEndPath, map[string]any{"tool_use_id": "t", "extra": 1}, bearer(tok)); w.Code != http.StatusBadRequest {
 		t.Errorf("모르는 칸 %d", w.Code)
 	}
-	// 다른 메서드는 표시 사슬이 아니다(업무의 응답을 받는다)
-	if JudgeDisplayPath(http.MethodGet, RunsStartPath) || JudgeDisplayPath(http.MethodPost, RunsPath) || !JudgeDisplayPath(http.MethodGet, UIRunsPath) {
+	// 다른 메서드 · 이웃 경로는 표시 사슬이 아니다(업무의 응답을 받는다)
+	if JudgeDisplayPath(http.MethodGet, RunsStartPath) || JudgeDisplayPath(http.MethodPost, RunsPath) || JudgeDisplayPath(http.MethodPost, RunsStartPath+"/") {
 		t.Error("표시 경로 판정이 틀렸다")
+	}
+	// 경로 표(displayRoutes)와 클라이언트가 쓰는 경로 상수가 같은 넷이다
+	want := map[string]bool{"POST " + RunsStartPath: true, "POST " + RunsEndPath: true, "GET " + RunsPath: true, "GET " + UIRunsPath: true}
+	if !maps.Equal(displayPatterns, want) {
+		t.Errorf("표시 경로 표 %v, want %v", displayPatterns, want)
+	}
+}
+
+// TestDisplayReadsPassViewGate 는 표시 읽기 · 시작이 업무 읽기와 같은 열람 관문(auth.CanView)을 지나고, 걸러지면 없는 프로젝트를 물은 답과
+// 같은 404 인지 잰다(run 요약 · started/unknown 이 볼 수 없는 프로젝트의 카드 있음을 알리지 않게).
+func TestDisplayReadsPassViewGate(t *testing.T) {
+	blind := auth.Principal{Kind: auth.KindBootstrap}
+	e := newDisplayEnv(t, displayWorking, func(o *Options) { o.Authenticator = fixedAuth{p: blind} })
+	missing := ClassifyError(projectNotFound(testProject))
+	for _, path := range []string{RunsPath, UIRunsPath} {
+		w := e.do(http.MethodGet, path+"?project="+testProject, nil)
+		var body ErrorBody
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusNotFound || body.Error.Code != missing.Code ||
+			body.Error.Message != missing.Message {
+			t.Errorf("%s: 볼 수 없는 주체의 읽기 %d %s(기대 404 %s %q)", path, w.Code, w.Body.String(), missing.Code, missing.Message)
+		}
+	}
+	// 시작은 기기 주체만 닿으므로, 관문 판정을 기기 주체로 직접 잰다 - 볼 수 없으면(계정 없는 기기) 기기 판정에서, 볼 수 있으면 통과다
+	for _, c := range []struct {
+		p    auth.Principal
+		code int
+	}{
+		{blind, http.StatusForbidden},
+		{auth.Principal{Kind: auth.KindDevice, MachineID: "m", AccountID: "a", Role: auth.RoleMember}, http.StatusOK},
+	} {
+		e := newDisplayEnv(t, displayWorking, func(o *Options) { o.Authenticator = fixedAuth{p: c.p} })
+		w := e.do(http.MethodPost, RunsStartPath, map[string]any{"tool_use_id": "toolu_v", "session_cc": "cc-1", "project": testProject, "items": []string{"a"}})
+		if w.Code != c.code {
+			t.Errorf("시작(%+v) %d %s(기대 %d)", c.p, w.Code, w.Body.String(), c.code)
+		}
+	}
+}
+
+// TestHealthzMarksWorkerRuns 는 표시를 배선한 서버만 healthz 에 worker_runs 를 싣는지 잰다 - 클라이언트는 이 표지를 본 서버에만 표시 보고를
+// 보낸다(옛 서버 · 표시 원장 없는 서버에는 칸이 없다).
+func TestHealthzMarksWorkerRuns(t *testing.T) {
+	for mode, want := range map[displayMode]bool{displayOff: false, displayWorking: true} {
+		e := newDisplayEnv(t, mode, nil)
+		w := e.do(http.MethodGet, "/healthz", nil)
+		if got := strings.Contains(w.Body.String(), `"worker_runs":true`); got != want || strings.Contains(w.Body.String(), `"worker_runs":false`) {
+			t.Errorf("갈래 %d: healthz 의 worker_runs %v(기대 %v) %s", mode, got, want, w.Body.String())
+		}
 	}
 }
 
@@ -186,6 +237,10 @@ func businessScript(t *testing.T, e *env, between func(step int)) []string {
 	rec(e.do(http.MethodGet, "/api/v1/judgments?project="+testProject, nil))
 	rec(e.do(http.MethodPost, RunsStartPath+"x", nil)) // 표시 경로 이웃의 모르는 경로는 업무의 404 그대로다
 	rec(e.do(http.MethodGet, RunsStartPath, nil))      // 표시 경로의 다른 메서드도 업무 사슬이다
+	// healthz 는 표시 배선 표지(worker_runs) 칸 하나만 갈래마다 다르다 - 그 칸을 빼고 맞댄다(TestHealthzMarksWorkerRuns 가 칸 자체를 잰다)
+	hz := e.do(http.MethodGet, "/healthz", nil)
+	hz.Body = bytes.NewBufferString(strings.Replace(hz.Body.String(), `,"worker_runs":true`, "", 1))
+	rec(hz)
 	var evMax string
 	evMax = e.rawCell("SELECT coalesce(max(id), 0) FROM event")
 	out = append(out, "event max "+evMax)
@@ -193,7 +248,7 @@ func businessScript(t *testing.T, e *env, between func(step int)) []string {
 }
 
 // TestDisplayLeavesBusinessBytesUnchanged 는 표시가 없음(main) · 표시가 실패함 · 표시가 정상이고 표시 보고를 업무 사이마다 끼워 넣음, 세
-// 서버에서 같은 업무 각본의 응답 상태 · 본문 · event 번호가 같은지 잰다.
+// 서버에서 같은 업무 각본의 응답 상태 · 본문 · event 번호가 같은지 잰다. 다른 것은 healthz 의 표시 배선 표지 칸 하나뿐이다.
 func TestDisplayLeavesBusinessBytesUnchanged(t *testing.T) {
 	run := func(mode displayMode) []string {
 		e := newDisplayEnv(t, mode, nil)

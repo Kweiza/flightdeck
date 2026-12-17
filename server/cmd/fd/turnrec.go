@@ -562,6 +562,8 @@ type chatCaps struct {
 	AskTool     bool      `json:"ask_tool"`
 	// SessionMarks 는 대화 표지 올리기(session_marks.go)의 표지다. 옛 판이 쓴 캐시에는 칸이 없다(거짓 - 올리지 않는다).
 	SessionMarks bool `json:"session_marks"`
+	// WorkerRuns 는 작업자 run 표시 보고(hook_worker_run.go)의 표지다. 옛 판이 쓴 캐시에는 칸이 없다(거짓 - 보내지 않는다).
+	WorkerRuns bool `json:"worker_runs"`
 }
 
 // chat 은 채팅 답 정산을 켤 표지가 다 섰나다(물음 · 결박 · 서버 몫 · 물음 지문 대조).
@@ -576,7 +578,7 @@ func (c chatCaps) delivery() bool { return c.Asks && c.Deliveries }
 // capsOf 는 /healthz 응답의 능력 표지다.
 func capsOf(h healthzResponse, at time.Time) chatCaps {
 	return chatCaps{At: at.UTC(), Asks: h.Asks, ActBinding: h.ActBinding, Deliveries: h.Deliveries, ChatAnswers: h.ChatAnswers,
-		ActAskHash: h.ActAskHash, AskTool: h.AskTool, SessionMarks: h.SessionMarks}
+		ActAskHash: h.ActAskHash, AskTool: h.AskTool, SessionMarks: h.SessionMarks, WorkerRuns: h.WorkerRuns}
 }
 
 // readCaps 는 캐시된 능력 표지다(수명 안일 때만).

@@ -739,7 +739,8 @@ The full card body convention, person actions and session notification rules: [b
 A card with a running worker launched by the coordinating conversation carries a "Workers N" chip (a run with no end heard for a day shows a
 dashed "Worker end not heard"). The chip is **display only** - a separate plugin hook (`fd hook worker-run`, async) reports run start and end to
 the server's display-only routes, which the server takes on a connection pool and request limit apart from the business ones. If the display is
-off or failing, tags, closes and responses stay the same (design: "작업자 run 은 표시다").
+off or failing, tags, closes and responses stay the same. The hook only reports to a server whose `/healthz` carries the `worker_runs` mark, so
+an older server never spends business request budget on it (design: "작업자 run 은 표시다").
 
 **The local board was retired in 0.104.** The Python board each device ran on its own before (`board/board.py`) and its install
 script (`board/install.sh`) are not in this version. An old bookmark `/index.html?project=<id>&item=<id>` on the server board's

@@ -32,6 +32,11 @@ import (
 //   - 파일은 표시 폴더(runDisplayDirName) 하나에만 쓰고 그 안만 청소한다. 업무 표식(fd-worker-once) · 띄우기 기록(fd-worker-cards) · 복구
 //     묶음(fd-worker-close.rejected)은 읽지도 쓰지도 않는다. 작업자 meta.json 은 하네스 파일이라 읽기만 한다.
 //   - 보내기는 업무 아웃박스 · 캐시를 쓰지 않는다. 서버의 표시 경로(/api/v1/runs/*)는 업무 한도 · 인증 풀과 따로다(api 의 display.go).
+//   - **표시를 배선했다고 이미 안 서버에만 보낸다**(runServerKnown): 옛 서버는 없는 경로에 404 를 내기 전에 업무 한도 · 인증을 태우므로
+//     모르는 서버에 보내면 표시 보고가 업무 몫을 먹는다. 아는 길은 다른 훅이 /healthz 로 이미 적어 두는 능력 표지 캐시(caps.json 의
+//     worker_runs)뿐이다 - 이 훅은 확인용 요청을 새로 보내지 않는다. 모르면 스풀에 남기고(보관 상한 안) 다음 훅이 다시 잰다.
+//   - 보고는 지은 때의 목적지 · 자격(토큰 지문)과 기기 id 에 묶는다(runBinding) - 다시 로그인 · 다른 서버로 바뀐 뒤의 옛 보고는 지금
+//     토큰으로 보내지 않고 버린다(남의 계정 · 기기로 적히지 않게).
 
 // runDisplayDirName 은 표시 폴더 이름이다(workerHooksDir 아래 - 업무 폴더들과 형제, 겹치지 않는다).
 const runDisplayDirName = "fd-run-display"
@@ -45,11 +50,24 @@ const (
 	runSendLockStale = time.Minute        // 이보다 오래된 보내기 잠금은 죽은 프로세스의 것으로 보고 지운다
 )
 
-// runSpoolEntry 는 스풀 파일 하나다. Server 는 보고를 지은 때의 서버 주소다 - 다른 서버로 바뀐 뒤에는 보내지 않고 지운다.
+// runBinding 은 보고를 묶는 주체 좌표다: Endpoint 는 목적지와 토큰의 지문(endpointPrint - 토큰 원값은 안 남는다), Device 는 그 토큰과 함께
+// 받은 기기 id(fd login, 공용 토큰이면 빈 글)다. 계정 · 기기는 서버가 토큰으로 정하므로 토큰 지문이 같아야 같은 주체다 - 다시 로그인하면
+// 새 토큰이라 옛 보고는 버린다(표시라 잃어도 된다).
+type runBinding struct {
+	Endpoint string `json:"endpoint"`
+	Device   string `json:"device,omitempty"`
+}
+
+// runBindingOf 는 이 실행이 실제로 보낼 주소 · 토큰 · 기기 id 의 묶음이다.
+func (a *App) runBindingOf() runBinding {
+	return runBinding{Endpoint: endpointPrint(Endpoint{URL: a.cli.URL, Token: a.cli.Token}), Device: strings.TrimSpace(a.cli.Endpoint.DeviceID)}
+}
+
+// runSpoolEntry 는 스풀 파일 하나다. 묶음(runBinding)이 지금 실행과 다르면 보내지 않고 지운다.
 type runSpoolEntry struct {
-	Server string          `json:"server"`
-	Path   string          `json:"path"`
-	Body   json.RawMessage `json:"body"`
+	runBinding
+	Path string          `json:"path"`
+	Body json.RawMessage `json:"body"`
 }
 
 // runField 는 페이로드의 칸 하나를 글로 읽는다. 없거나 글이 아니면 빈 글이다(다른 칸에 번지지 않는다).
@@ -139,7 +157,7 @@ func (a *App) hookWorkerRun(ctx context.Context, raw []byte) {
 		return a.TargetProject("")
 	})
 	if path != "" {
-		if err := runSpoolPut(dir, a.cli.URL, path, body, time.Now()); err != nil {
+		if err := runSpoolPut(dir, a.runBindingOf(), path, body, time.Now()); err != nil {
 			a.log.Warn("작업자 run 표시 보고를 못 적었다(업무와 무관)", "error", err.Error())
 		}
 	}
@@ -163,12 +181,12 @@ func (a *App) runDisplayDir() string {
 
 // runSpoolPut 은 보고 하나를 스풀 파일로 적는다(임시 파일 → 이름 바꾸기 - 반쯤 쓰인 파일을 보내지 않는다). 이름이 시각 순이라 보내기가
 // 오래된 것부터 고른다.
-func runSpoolPut(dir, server, path string, body any, now time.Time) error {
+func runSpoolPut(dir string, bind runBinding, path string, body any, now time.Time) error {
 	b, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	rec, err := json.Marshal(runSpoolEntry{Server: server, Path: path, Body: b})
+	rec, err := json.Marshal(runSpoolEntry{runBinding: bind, Path: path, Body: b})
 	if err != nil {
 		return err
 	}
@@ -214,8 +232,25 @@ func runSpoolAge(name string, now time.Time) time.Duration {
 	return now.Sub(time.Unix(0, ns))
 }
 
-// runSpoolSend 는 스풀을 보낸다. 보내기 잠금(O_EXCL)을 못 잡으면 다른 훅이 보내는 중이니 그냥 끝낸다. 2xx · 영구 거절(4xx, 429 · 408
-// 제외)은 지우고, 망 실패 · 5xx · 429 · 408 은 남긴 채 멈춘다(서버가 아픈데 계속 두드리지 않는다).
+// runServerKnown 은 지금 서버가 표시 경로를 배선했다고 이미 아는가다: 다른 훅이 /healthz 로 적어 둔 능력 표지 캐시(caps.json - 수명
+// capsTTL)에 worker_runs 가 섰다. 캐시가 없거나 낡았거나 서버 이름이 없으면 모른다 - 모르면 안 보낸다(파일 머리의 ★).
+func (a *App) runServerKnown(now time.Time) bool {
+	server := a.cli.Endpoint.Server
+	if JudgeServerName(server) != nil {
+		return false
+	}
+	root, err := turnRoot(agentRoot(a.env, homeDir(a.env)), server)
+	if err != nil {
+		return false
+	}
+	defer root.close()
+	caps, ok := readCaps(root, now)
+	return ok && caps.WorkerRuns
+}
+
+// runSpoolSend 는 스풀을 보낸다. 보내기 잠금(O_EXCL)을 못 잡으면 다른 훅이 보내는 중이니 그냥 끝낸다. 서버가 표시를 배선했다고 모르면
+// (runServerKnown) 낡은 보고만 치우고 아무것도 안 보낸다. 2xx · 영구 거절(4xx, 429 · 408 제외)은 지우고, 망 실패 · 5xx · 429 · 408 은
+// 남긴 채 멈춘다(서버가 아픈데 계속 두드리지 않는다).
 func (a *App) runSpoolSend(ctx context.Context, dir string) {
 	lock := filepath.Join(dir, "send.lock")
 	if info, err := os.Stat(lock); err == nil && time.Since(info.ModTime()) > runSendLockStale {
@@ -237,6 +272,7 @@ func (a *App) runSpoolSend(ctx context.Context, dir string) {
 		}
 		names = names[over:]
 	}
+	known, bind := a.runServerKnown(now), a.runBindingOf()
 	sent := 0
 	for _, n := range names {
 		if sent >= runSendMax || ctx.Err() != nil {
@@ -249,9 +285,12 @@ func (a *App) runSpoolSend(ctx context.Context, dir string) {
 		}
 		var e runSpoolEntry
 		b, rerr := os.ReadFile(p)
-		if rerr != nil || json.Unmarshal(b, &e) != nil || e.Server != a.cli.URL {
-			_ = os.Remove(p) // 못 읽음 · 다른 서버의 보고는 버린다(표시 - 모르는 경로 · 꼴 밖 본문은 runSendOne 이 버린다)
+		if rerr != nil || json.Unmarshal(b, &e) != nil || e.runBinding != bind {
+			_ = os.Remove(p) // 못 읽음 · 다른 서버 · 다른 자격 · 다른 기기의 보고는 버린다(표시 - 모르는 경로 · 꼴 밖 본문은 runSendOne 이 버린다)
 			continue
+		}
+		if !known {
+			continue // 표시를 배선했다고 모르는 서버 - 남겨 두고 다음 훅이 다시 잰다(보관 상한이 치운다)
 		}
 		sent++
 		keep, err := a.runSendOne(ctx, e)

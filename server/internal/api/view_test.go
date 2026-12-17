@@ -39,7 +39,7 @@ var viewGateCalls = []string{"s.viewable", "s.viewableAs", "s.viewQuery", "visib
 
 // TestReadRoutesPassViewGate 는 호출 그래프 감사다(스펙 4.6.2 「판정은 CanView 한 함수」):
 //   - api 에서 auth.CanView 를 부르는 자리는 관문 둘(viewableAs · visibleOnly)뿐이다.
-//   - routes() 의 GET 처리기는 viewExemptGets 에 사유와 함께 있지 않으면 관문에 닿는다.
+//   - routes() 와 표시 경로 표(displayRoutes)의 GET 처리기는 viewExemptGets 에 사유와 함께 있지 않으면 관문에 닿는다.
 //   - 관문 부름의 결과를 버리지 않는다(문장으로 부르거나 `_` 에만 담으면 빨강).
 func TestReadRoutesPassViewGate(t *testing.T) {
 	g := apiGraph(t)
@@ -71,6 +71,24 @@ func TestReadRoutesPassViewGate(t *testing.T) {
 	routes, err := g.RouteHandlers("s.routes")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// 표시 경로(display.go)는 mux 밖에서 갈라지므로 그 표(displayRoutes)를 합쳐 읽는다 - 표시 읽기도 같은 관문을 지나야 한다.
+	disp, err := g.RouteHandlers("s.displayRoutes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(disp) != len(displayPatterns) {
+		t.Fatalf("표시 경로 표 훑기가 %d 개를 읽었다(표 %d 개) - 무늬를 글자 그대로 적어라", len(disp), len(displayPatterns))
+	}
+	// 시작 보고(POST)도 카드마다의 started · unknown 을 내므로 같은 관문에 닿는다
+	if h := disp["POST "+RunsStartPath]; h == "" || g.Reaches(h, callsCanView) == nil {
+		t.Errorf("표시 시작(%q)이 열람 관문에 안 닿는다", h)
+	}
+	for pat, h := range disp {
+		if prev, dup := routes[pat]; dup {
+			t.Fatalf("표시 경로 %s 가 mux(%s)에도 있다", pat, prev)
+		}
+		routes[pat] = h
 	}
 	gets := 0
 	for pat, h := range routes {

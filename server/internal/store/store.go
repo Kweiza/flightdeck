@@ -1554,6 +1554,9 @@ var downVolatileTables = map[string]string{
 	"conversation_window": conversationWindowVolatile,
 	"conversation_visit":  conversationWindowVolatile,
 	"conversation_end":    conversationWindowVolatile,
+	// 작업자 run 표시(증분 049)는 보드 칩만 그리는 표시 데이터다 - 업무는 이 표를 읽지 않는다. 비우면 잃는 것은 지금 떠 있는 「작업자 N」
+	// 칩뿐이고 다음 작업자 띄움 · 끝 보고가 다시 채운다. 행이 있다고 거절하면 표시 하나가 배포 되돌리기를 막는다.
+	"worker_run": "작업자 run 표시 - 비면 보드 칩만 사라지고 다음 띄움 · 끝 보고가 다시 채운다",
 }
 
 const conversationWindowVolatile = "대화 창의 증표 · 방문 세대 - 비면 넘겨받기가 거절 쪽이고 다음 띄움이 다시 채운다"

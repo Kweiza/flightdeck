@@ -135,6 +135,10 @@ type HealthzBody struct {
 	// 세션 행의 지금 cc 와 대조)를 받아 보드 세션 줄에 그리는가다 - 능력 표지라 늘 참이다. 옛 서버는 모르는 신호 kind 를 400 으로 거절한다 -
 	// 훅의 표지 올리기는 이 표지가 있을 때만 켠다.
 	SessionMarks bool `json:"session_marks"`
+	// WorkerRuns 는 이 서버가 작업자 run 표시 경로(/api/v1/runs/* - display.go)를 배선했는가다(표시 원장이 열렸다). 판 능력이자 배선 표지라
+	// 참일 때만 싣는다(omitempty). 옛 서버는 없는 경로에도 업무 한도 · 인증을 먼저 태우므로, 표시 훅은 이 칸을 본 서버에만 보고를 보낸다 -
+	// 모르는 서버에는 확인용 요청도 보내지 않는다(훅이 이미 저장하는 능력 표지 캐시로만 안다).
+	WorkerRuns bool `json:"worker_runs,omitempty"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -337,6 +341,7 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	body.Attachments = s.attachments().Health()
 	body.GitReader = s.svc.GitReadMode().String()
 	body.CardFields = true
+	body.WorkerRuns = s.disp.on()
 	status := http.StatusOK
 	if !body.OK {
 		status = http.StatusServiceUnavailable
