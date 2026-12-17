@@ -758,3 +758,54 @@ func TestFormatAt(t *testing.T) {
 		t.Errorf("UTC 로 안 옮겼다: %q", got)
 	}
 }
+
+// TestAdminAttachLimitsForm 는 첨부 상한 절이 고칠 수 있을 때만 저장 폼(네 칸 · 지금 값)을 보이고, 화면에서 정한 값이 있을 때만 되돌리기
+// 폼을 보이며(키가 서로 다르다), 고칠 수 없으면 폼 없이 까닭만 보이는지 잰다.
+func TestAdminAttachLimitsForm(t *testing.T) {
+	v := adminFixture()
+	v.AttachLimits = screen.AdminAttachLimits{Image: "20MiB", Video: "200MiB", File: "10MiB", Total: "20GiB", Source: "근원 한 줄",
+		Saved: true, Editable: true}
+	count := map[string][]string{}
+	for _, f := range adminFormsOf(t, body(t, v)) {
+		if f.path == "../actions/admin/attach-limits" {
+			count[f.key] = append(count[f.key], f.body)
+		}
+	}
+	if len(count) != 2 {
+		t.Fatalf("상한 폼이 키 %d개다 - 저장 · 되돌리기 둘이어야 한다: %v", len(count), count)
+	}
+	var save, reset string
+	for _, b := range count {
+		if strings.Contains(b[0], `name="reset" value="1"`) {
+			reset = b[0]
+		} else {
+			save = b[0]
+		}
+	}
+	for _, want := range []string{`name="image" value="20MiB"`, `name="video" value="200MiB"`, `name="file" value="10MiB"`, `name="total" value="20GiB"`} {
+		if !strings.Contains(save, want) {
+			t.Errorf("저장 폼에 %s 가 없다:\n%s", want, save)
+		}
+	}
+	if reset == "" {
+		t.Error("되돌리기 폼이 없다")
+	}
+
+	v.AttachLimits.Saved = false
+	n := 0
+	for _, f := range adminFormsOf(t, body(t, v)) {
+		if f.path == "../actions/admin/attach-limits" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("화면에서 정한 값이 없는데 상한 폼이 %d개다 - 저장 하나여야 한다", n)
+	}
+
+	v.AttachLimits.Editable = false
+	doc := body(t, v)
+	if strings.Contains(doc, "actions/admin/attach-limits") {
+		t.Error("고칠 수 없는데 상한 폼이 있다")
+	}
+	mustContain(t, doc, "첨부 자리가 열려 있지 않아 고칠 수 없다", "고칠 수 없는 까닭이 없다")
+}

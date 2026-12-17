@@ -541,6 +541,9 @@ var adminNotices = map[string]string{
 	"unpin":             "프로젝트 고정을 풀었다",
 	"archive":           "프로젝트를 보관했다",
 	"unarchive":         "프로젝트를 되살렸다",
+	// 첨부 상한(admin_attach_limits.go)
+	"attach-limits":       "첨부 상한을 바꿨다 - 다음 올리기부터 이 값으로 잰다",
+	"attach-limits-reset": "첨부 상한을 기동 환경값으로 되돌렸다",
 }
 
 // AdminNotice 는 notice · item 쿼리를 화면 한 줄로 옮긴다. 순수 함수다.
@@ -584,7 +587,8 @@ func (s *server) handleAdminScreen(w http.ResponseWriter, r *http.Request) {
 // adminView 는 관리 화면 한 장의 값이다(읽기만).
 func (s *server) adminView(r *http.Request, p auth.Principal) (screen.Admin, error) {
 	ctx := r.Context()
-	v := screen.Admin{Base: rel(r, "/"), Key: s.adminKey(), SelfID: p.AccountID, Settings: s.adminSettings(r.Context())}
+	v := screen.Admin{Base: rel(r, "/"), Key: s.adminKey(), SelfID: p.AccountID, Settings: s.adminSettings(r.Context()),
+		AttachLimits: AdminAttachLimitsView(s.attachments().LimitsState())}
 	accounts, err := s.st.ListAccounts(ctx)
 	if err != nil {
 		return v, err
@@ -625,7 +629,7 @@ func (s *server) adminView(r *http.Request, p auth.Principal) (screen.Admin, err
 	return v, nil
 }
 
-// adminSettings 는 서버 설정의 읽기 전용 표다. 이 화면은 설정을 바꾸지 않는다 - 값은 서버를 띄운 환경이 정한다.
+// adminSettings 는 서버 설정의 읽기 전용 표다. 값은 서버를 띄운 환경이 정한다 - 첨부 상한만 표 아래 폼으로 고친다(admin_attach_limits.go).
 func (s *server) adminSettings(ctx context.Context) []screen.AdminSetting {
 	mailer := "화면에 보이기(메일을 안 보낸다 - 링크를 관리자가 직접 전한다)"
 	if _, ok := s.opt.Mailer.(mail.Screen); !ok {
@@ -645,7 +649,7 @@ func (s *server) adminSettings(ctx context.Context) []screen.AdminSetting {
 	)
 }
 
-// attachmentSetting 은 관리 화면 설정 표의 첨부 줄이다. 순수 함수다. 값은 서버를 띄운 환경이 정한다(FD_ATTACH_*) - 이 화면은 읽기만 한다.
+// attachmentSetting 은 관리 화면 설정 표의 첨부 줄이다(지금 쓰는 값 - 근원 · 고치기는 표 아래 폼). 순수 함수다.
 func attachmentSetting(l blob.Limits, h service.AttachmentHealth) screen.AdminSetting {
 	v := fmt.Sprintf("그림 %s · 영상 %s · 파일 %s · 전체 %s", sizeText(l.Image), sizeText(l.Video), sizeText(l.File), sizeText(l.Total))
 	note := "FD_ATTACH_IMAGE_MAX · FD_ATTACH_VIDEO_MAX · FD_ATTACH_FILE_MAX · FD_ATTACH_QUOTA"

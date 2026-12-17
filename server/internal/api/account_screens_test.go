@@ -760,6 +760,7 @@ func TestAccountScreenRoutesUseTheirConstants(t *testing.T) {
 		"GET " + ResetPathPrefix + "{token}", "POST " + ResetPathPrefix + "{token}", "POST " + invitePostPath, "POST " + resetPostPath,
 		"GET " + DeviceVerifyPath, "POST " + devicePreviewPath, "POST " + deviceApprovePath,
 		"GET " + AdminPath, "POST " + adminInvitePath, "POST " + adminResetLinkPath, "POST " + adminProjectRemovePath,
+		"POST " + adminAttachLimitsPath,
 	} {
 		if _, ok := routes[want]; !ok {
 			t.Errorf("라우트 %s 가 등록돼 있지 않다", want)

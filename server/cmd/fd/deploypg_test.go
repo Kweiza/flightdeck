@@ -291,7 +291,7 @@ func TestComposeRenderMatchesTheFrozenOldLayers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compose.yaml 렌더가 실패했다: %v\n%s", err, stderr)
 	}
-	if got := normalize(dropNetworkChangedSinceOldLayers(t, dropEnvAddedSinceOldLayers(t, raw), want)); !bytes.Equal(got, want) {
+	if got := normalize(dropAttachCopySinceOldLayers(t, dropNetworkChangedSinceOldLayers(t, dropEnvAddedSinceOldLayers(t, raw), want))); !bytes.Equal(got, want) {
 		var a, b any
 		_ = json.Unmarshal(want, &a)
 		_ = json.Unmarshal(got, &b)
@@ -346,6 +346,46 @@ func dropEnvAddedSinceOldLayers(t *testing.T, raw []byte) []byte {
 // (`<프로젝트>_default`)이라 판 디렉토리마다 새 망 · 새 게이트웨이였고, FD_TLS=proxy 의 신뢰 주소(게이트웨이)가 갱신마다 어긋났다
 // (compose.yaml 의 networks ★). 옛 판에서 오는 사용자는 그 망을 한 번 만든다(fd-update 3 · README 「Postgres 로 띄우기」 준비 1) - 그
 // 밖의 배치는 옛 판과 같아야 한다. 서비스마다의 망 칸(networks.default: null)은 옛 판과 같다(되돌리지 않는다).
+// dropAttachCopySinceOldLayers 는 옛 판 뒤에 db-backup 에 붙은 첨부 사본 칸(FD_DB_BACKUP_ATTACH_SRC · 서버와 같은 원천 ~/.flightdeck 의
+// 읽기 전용 /data)을 뺀다 - 의도한 모양인지 먼저 잰다. 옛 판에는 첨부 표면이 없었고 사본은 그 자리가 있을 때만 돈다(옛 동작을 바꾸지
+// 않는다).
+func dropAttachCopySinceOldLayers(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var v map[string]any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("compose config 의 JSON 을 못 읽었다: %v", err)
+	}
+	svcs, _ := v["services"].(map[string]any)
+	bak, _ := svcs["db-backup"].(map[string]any)
+	env, _ := bak["environment"].(map[string]any)
+	if got := env["FD_DB_BACKUP_ATTACH_SRC"]; got != "/data/attachments" {
+		t.Fatalf("옛 판 뒤에 붙은 db-backup 의 FD_DB_BACKUP_ATTACH_SRC 가 %v 다 - /data/attachments 여야 한다", got)
+	}
+	delete(env, "FD_DB_BACKUP_ATTACH_SRC")
+	vols, _ := bak["volumes"].([]any)
+	kept, dropped := vols[:0:0], 0
+	for _, x := range vols {
+		m, _ := x.(map[string]any)
+		if m["target"] == "/data" {
+			if m["read_only"] != true {
+				t.Fatalf("db-backup 의 /data 가 읽기 전용이 아니다: %v", m)
+			}
+			dropped++
+			continue
+		}
+		kept = append(kept, x)
+	}
+	if dropped != 1 {
+		t.Fatalf("db-backup 의 /data 마운트가 %d개다 - 하나여야 한다", dropped)
+	}
+	bak["volumes"] = kept
+	out, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func dropNetworkChangedSinceOldLayers(t *testing.T, raw, want []byte) []byte {
 	t.Helper()
 	var v, old map[string]any
@@ -560,6 +600,16 @@ func TestComposePostgresLayerWiring(t *testing.T) {
 	wantBaked(t, "db-backup", bak, "/usr/local/bin/fd-db-backup", "db-backup.sh")
 	if src, _, _ := bak.mount("/backups"); src != migBackups {
 		t.Errorf("db-backup 의 /backups(%q)가 migrate 의 것(%q)과 다르다 - 판올림 전 덤프와 매일 덤프는 한 자리의 뿌리 · 하위다", src, migBackups)
+	}
+	// 첨부 사본(덤프 뒤): 서버와 같은 원천(/data)을 읽기 전용으로 붙이고, 서버의 첨부 자리를 원천으로 읽는다.
+	fdSrv := m.Services["flightdeck"]
+	srvData, _, _ := fdSrv.mount("/data")
+	if src, ro, ok := bak.mount("/data"); !ok || !ro || src != srvData {
+		t.Errorf("db-backup 의 /data 가 (%q, ro=%v, %v) 다 - 서버의 /data(%q)를 읽기 전용으로 붙여야 첨부 사본을 뜬다", src, ro, ok, srvData)
+	}
+	attDir, _ := fdSrv.env("FD_ATTACH_DIR")
+	if v, _ := bak.env("FD_DB_BACKUP_ATTACH_SRC"); v == "" || v != attDir {
+		t.Errorf("db-backup 의 FD_DB_BACKUP_ATTACH_SRC(%q)가 서버의 FD_ATTACH_DIR(%q)와 다르다 - 같은 자리를 읽어야 한다", v, attDir)
 	}
 	// 판올림 전 덤프와 매일 덤프는 기한 설정 하나를 나눈다.
 	if v, _ := mig.env(dumpTimeoutEnv); v != "45m" {

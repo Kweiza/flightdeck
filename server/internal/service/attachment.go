@@ -79,6 +79,8 @@ const (
 	CodePurgeReason = "attachment_purge_reason"
 	// CodePurgeBytesLeft 는 원장 행은 지웠는데 바이트를 다 못 지운 관리자 첨부 지우기다(500) - 같은 지우기를 다시 하면 남은 자리만 지운다.
 	CodePurgeBytesLeft = "attachment_purge_bytes_left"
+	// CodeLimitsInvalid 는 관리 화면의 상한 저장이 범위 밖 값을 낸 거절이다(400 - blob.CheckLimits). 기기 표면에는 안 나온다.
+	CodeLimitsInvalid = "attachment_limits_invalid"
 )
 
 // AttachmentError 는 첨부 표면의 확정 거절이다. api 가 상태 · 코드 그대로 옮긴다(RetryAfter 가 있으면 머리로).
@@ -102,7 +104,6 @@ func attErr(status int, code, msg string) *AttachmentError {
 // 안 한다. 본문의 att: 줄 참조 채우기는 원장 쓰기라 볼륨과 무관하게 돈다.
 type Attachments struct {
 	st  *store.Store
-	lim blob.Limits
 	now func() time.Time
 	log *slog.Logger
 
@@ -131,6 +132,14 @@ type Attachments struct {
 	touched map[string]time.Time
 
 	lastOrphan time.Time
+
+	// 상한이다(attachment_limits.go). envLim 은 기동 환경이 정한 값, lim 은 지금 쓰는 값(자리의 LIMITS 가 있으면 그것)이다. limMu 아래에서만
+	// 읽고 쓴다 - 관리 화면이 도는 서버에서 바꾼다.
+	limMu    sync.Mutex
+	envLim   blob.Limits
+	lim      blob.Limits
+	limSaved bool
+	limErr   string
 
 	// scan 은 저장된 비밀 꼴 훑기다(운영은 blob.Volume.ScanSecrets - 시험이 디렉토리 실패 · 표지 실패를 넣는다).
 	scan func(*blob.Volume, context.Context, func(string, blob.FailKind)) (blob.SecretScan, error)
@@ -219,6 +228,7 @@ func (a *Attachments) open(ctx context.Context) {
 	if a.code != CodeAttachmentsOff {
 		a.log.Info("첨부 자리를 다시 잡아 첨부가 켜졌다", "was", a.code)
 	}
+	a.loadLimits(vol)
 	a.vol, a.code = vol, ""
 }
 
@@ -271,7 +281,7 @@ func OffAttachments(log *slog.Logger) *Attachments {
 }
 
 func newAttachments(s *Service, lim blob.Limits) *Attachments {
-	return &Attachments{st: s.st, lim: lim, now: s.now, log: s.log, code: CodeAttachmentsOff, slots: make(chan struct{}, AttachSlots),
+	return &Attachments{st: s.st, envLim: lim, lim: lim, now: s.now, log: s.log, code: CodeAttachmentsOff, slots: make(chan struct{}, AttachSlots),
 		perAcct: map[string]int{}, touched: map[string]time.Time{}, lockWait: AttachLockWait, lockRetry: attachLockRetry,
 		closeWait: attachCloseWait, scan: (*blob.Volume).ScanSecrets}
 }
@@ -365,14 +375,11 @@ func (a *Attachments) Health() AttachmentHealth {
 	if vol == nil {
 		return AttachmentHealth{Code: code}
 	}
-	if a.lim.Total == 0 {
-		return AttachmentHealth{Code: CodeAttachmentsOff} // 열람은 돌지만 새 올리기는 503 이다(FD_ATTACH_QUOTA=0)
+	if a.Limits().Total == 0 {
+		return AttachmentHealth{Code: CodeAttachmentsOff} // 열람은 돌지만 새 올리기는 503 이다(전체 상한 0)
 	}
 	return AttachmentHealth{OK: true}
 }
-
-// Limits 는 첨부 상한이다(관리 화면 · 보드 머리).
-func (a *Attachments) Limits() blob.Limits { return a.lim }
 
 // Usage 는 쓴 양(서로 다른 바이트의 합)이다 - 관리 화면의 첨부 줄. 원장이 없는 조립이면 0 이다.
 func (a *Attachments) Usage(ctx context.Context) (int64, error) {
@@ -432,7 +439,8 @@ func JudgeUploadStart(p auth.Principal, sha string, contentLength int64, lim blo
 // Upload 는 PUT /api/v1/attachments/{sha} 다. body 는 정확히 size 바이트여야 하고, 그 sha256 이 sha 일 때만 저장한다.
 func (a *Attachments) Upload(ctx context.Context, sha string, size int64, body io.Reader) (UploadResult, error) {
 	p := principalOf(ctx)
-	if e := JudgeUploadStart(p, sha, size, a.lim); e != nil {
+	lim := a.Limits() // 종류 판정은 이 요청이 시작한 때의 값 하나로 - 전체 용량은 예약 · 커밋이 그때의 값으로 다시 잰다
+	if e := JudgeUploadStart(p, sha, size, lim); e != nil {
 		return UploadResult{}, e
 	}
 	vol, done, err := a.enter()
@@ -440,8 +448,8 @@ func (a *Attachments) Upload(ctx context.Context, sha string, size int64, body i
 		return UploadResult{}, err
 	}
 	defer done()
-	if a.lim.Total == 0 {
-		return UploadResult{}, attErr(http.StatusServiceUnavailable, CodeAttachmentsOff, "이 서버는 새 첨부를 받지 않는다(FD_ATTACH_QUOTA=0)")
+	if lim.Total == 0 {
+		return UploadResult{}, attErr(http.StatusServiceUnavailable, CodeAttachmentsOff, "이 서버는 새 첨부를 받지 않는다(전체 상한 0)")
 	}
 	release, ok := a.takeSlot(p.AccountID)
 	if !ok {
@@ -483,9 +491,9 @@ func (a *Attachments) Upload(ctx context.Context, sha string, size int64, body i
 		return UploadResult{}, attErr(http.StatusUnprocessableEntity, CodeSecretContent, "본문 앞이 개인 키 · 비밀 값 꼴이라 받지 않는다")
 	}
 	class, mime := blob.Sniff(head)
-	if lim := a.lim.For(class); size > lim {
+	if max := lim.For(class); size > max {
 		return UploadResult{}, &AttachmentError{Status: http.StatusRequestEntityTooLarge, Code: CodeTooLarge,
-			Message: "이 종류의 첨부 상한을 넘는다", Current: map[string]any{"class": class, "limit": lim}}
+			Message: "이 종류의 첨부 상한을 넘는다", Current: map[string]any{"class": class, "limit": max}}
 	}
 	// 제자리에 이미 바이트가 있었는가(sha 잠금 안 - 이 프로세스가 유일한 작성자다). 행이 안 서면 이 요청이 새로 만든 파일만 지운다.
 	_, serr := vol.Stat(sha)
@@ -578,9 +586,9 @@ func (a *Attachments) reserve(ctx context.Context, mine bool, size int64) (*rese
 	if mine {
 		n = 0
 	}
-	if used+a.reserved+n > a.lim.Total {
+	if total := a.Limits().Total; used+a.reserved+n > total {
 		return nil, &AttachmentError{Status: http.StatusInsufficientStorage, Code: CodeQuota,
-			Message: "서버 전체 첨부 용량을 넘는다", Current: map[string]any{"limit": a.lim.Total}}
+			Message: "서버 전체 첨부 용량을 넘는다", Current: map[string]any{"limit": total}}
 	}
 	a.reserved += n
 	return &reservation{a: a, n: n}, nil
@@ -598,8 +606,9 @@ func (a *Attachments) settle(ctx context.Context, vol *blob.Volume, res *reserva
 	if err != nil {
 		return a.dropIfUnowned(ctx, vol, existed, row.SHA, err)
 	}
+	total := a.Limits().Total
 	uncertain, err := a.st.TxSettled(ctx, func(t *store.Tx) error {
-		_, err := t.PutAttachment(row, used, a.lim.Total)
+		_, err := t.PutAttachment(row, used, total)
 		return err
 	})
 	switch {
@@ -614,7 +623,7 @@ func (a *Attachments) settle(ctx context.Context, vol *blob.Volume, res *reserva
 			Message: "저장 결과를 확인하지 못했다 - HEAD 부터 다시 확인해라"}
 	case errors.Is(err, store.ErrAttachmentQuota):
 		return a.dropIfUnowned(ctx, vol, existed, row.SHA, &AttachmentError{Status: http.StatusInsufficientStorage, Code: CodeQuota,
-			Message: "서버 전체 첨부 용량을 넘는다", Current: map[string]any{"limit": a.lim.Total}})
+			Message: "서버 전체 첨부 용량을 넘는다", Current: map[string]any{"limit": total}})
 	}
 	return a.dropIfUnowned(ctx, vol, existed, row.SHA, err)
 }

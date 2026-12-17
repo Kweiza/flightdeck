@@ -331,6 +331,7 @@ services:
       # 없다(첨부 꺼짐) - 같은 맥의 손 기동이 운영 자리에 다른 원장의 표지를 먼저 적지 않게 여기서만 정한다.
       FD_ATTACH_DIR: /data/attachments
       # 첨부 상한. 비면 기본값(전체 20GiB · 그림 20MiB · 영상 200MiB · 파일 10MiB). 못 읽는 값은 기동 거절이다. FD_ATTACH_QUOTA=0 이면 새 올리기만 끈다.
+      # 관리 화면(/admin)에서 고친 값은 첨부 자리의 LIMITS 에 남아 이 값들보다 먼저다(화면의 「기동 환경값으로 되돌리기」가 지운다).
       FD_ATTACH_QUOTA: "${FD_ATTACH_QUOTA:-}"
       FD_ATTACH_IMAGE_MAX: "${FD_ATTACH_IMAGE_MAX:-}"
       FD_ATTACH_VIDEO_MAX: "${FD_ATTACH_VIDEO_MAX:-}"
@@ -395,6 +396,14 @@ services:
   #   돌리면 그 once 는 아무것도 안 하고 3 으로 끝난다.
   #
   # ★ 덤프는 원장 전체라 파일 권한을 0600 으로 쓴다(스크립트의 umask). 이름에는 시각만 있다.
+  #
+  # ★ **첨부 사본도 이 서비스가 덤프 뒤에 뜬다**(README 「첨부 백업 · 되살리기」). 덤프에는 첨부 행 · 참조만 있고 바이트는 서버의 첨부
+  #   자리(FD_ATTACH_DIR=/data/attachments)에만 있어, 순서가 「덤프 먼저, 그 뒤 자리 사본」이어야 덤프 안의 참조마다 바이트가 사본에
+  #   있다 - 덤프와 같은 잠금 아래에서 그 순서로 돈다. 사본은 덤프 자리 아래 attachments/ 다(/backups/daily/<DB>/attachments).
+  #   서버와 **같은 원천**(~/.flightdeck)을 읽기 전용으로 붙인다 - 하위 자리(…/attachments)만 붙이면 그 자리가 아직 없을 때 Linux 의
+  #   Docker 가 root 소유로 만들어 서버가 첨부 자리를 못 쓴다. 그래서 이 서비스는 ~/.flightdeck 의 다른 파일(옛 SQLite 원장 · 토큰
+  #   파일)도 읽을 수 있다 - 이미 원장 전체를 덤프하는 계정이라 새로 넓어지는 신뢰는 그 토큰 파일 하나다. 스크립트는 attachments/ 밖을
+  #   읽지 않는다.
   db-backup:
     build:
       context: ./deploy
@@ -411,6 +420,7 @@ services:
       db-roles:
         condition: service_completed_successfully
     volumes:
+      - ~/.flightdeck:/data:ro
       - ${FD_BACKUP_HOST:?덤프 자리 - 서버 마운트(FD_REPOS 기본 홈 전체 · ~/.flightdeck) 밖에 미리 만든다(README 「Postgres 로 띄우기」)}:/backups
     secrets:
       - fd_pg_backup_pgpass
@@ -423,7 +433,9 @@ services:
       FD_DB_BACKUP_DIR: /backups/daily
       FD_DB_BACKUP_KEEP: "14"
       FD_DUMP_TIMEOUT: "${FD_DUMP_TIMEOUT:-}"
-    # 가장 새 덤프가 간격 + 확인 두 번 + 기한(기본 26시간 30분)보다 낡으면 unhealthy 다 - 덤프가 조용히 멈춘 것이
+      # 서버의 FD_ATTACH_DIR 과 같은 자리(위 ro 마운트 안). 없으면(첨부가 꺼진 서버 · 첫 기동 전) 사본을 건너뛴다.
+      FD_DB_BACKUP_ATTACH_SRC: /data/attachments
+    # 가장 새 덤프(첨부 자리가 있으면 첨부 사본도)가 간격 + 확인 두 번 + 기한(기본 26시간 30분)보다 낡으면 unhealthy 다 - 덤프가 조용히 멈춘 것이
     # `docker compose ps` 에 보인다. 잘 도는 동안 가장 새 덤프의 나이는 간격 + 확인 한 번 + 덤프 시간을 안 넘는다.
     healthcheck:
       test: ["CMD", "sh", "/usr/local/bin/fd-db-backup", "check"]

@@ -24,6 +24,8 @@
 #   FD_DB_BACKUP_STALE_MIN  check 가 낡았다고 보는 나이(분). 기본은 EVERY + CHECK 두 번 + 기한이다(기본값으로 26시간 30분):
 #                           잘 도는 동안 가장 새 덤프의 나이는 EVERY + CHECK 한 번 + 덤프 시간을 안 넘고, 남은 CHECK 한 번은
 #                           한 번 실패한 재시도까지 건강하게 본다.
+#   FD_DB_BACKUP_ATTACH_SRC 첨부 자리(서버의 FD_ATTACH_DIR 를 읽기 전용으로 붙인 자리, 비면 첨부 사본을 안 뜬다). 덤프가 성공한
+#                           뒤 같은 잠금 아래에서 그 자리의 LEDGER · LIMITS · sha256/ 을 덤프 자리 아래 attachments/ 로 옮겨 둔다.
 #   FD_DUMP_TIMEOUT         덤프 한 번의 기한(Go 시간 표기, 기본 30m, 1초 이상). fd migrate 의 판올림 전 덤프와 같은 설정
 #                           하나다 - 같은 이름 · 같은 문법(time.ParseDuration) · 같은 범위이고, 시험이 둘을 맞댄다.
 #
@@ -41,6 +43,12 @@
 #   모든 표의 ACCESS SHARE 잠금을 쥔다 - 볼륨이 멈춰 덤프가 서면 그동안 fd migrate 의 DDL 이 lock_timeout 으로 실패하고
 #   VACUUM 이 묶인다. 기한을 넘으면 pg_dump 를 끊고 실패로 친다(반쪽 파일을 안 남기고 회전하지 않는다). 서버 쪽 상한
 #   (statement_timeout 등)으로는 못 묶는다 - pg_dump 가 접속하자마자 그것들을 0 으로 끈다.
+# ★ 첨부 사본은 **덤프 뒤에** 뜬다(README 「첨부 백업 · 되살리기」). 덤프에는 첨부 행 · 참조만 있고 바이트는 첨부 자리에만 있다 - 참조된
+#   바이트는 지워지지 않으므로, 가장 새 덤프보다 늦게 시작한 사본에는 그 덤프의 참조마다 바이트가 있다. 그래서 사본은 덤프 단계가 성공한
+#   tick 에서만, 가장 새 덤프 이름이 표지(fd-attachments.stamp)와 다를 때만 뜬다 - 사본이 실패하면 표지를 안 바꾸고 다음 tick 에 다시
+#   뜬다. 바이트 파일은 내용 주소(sha256)라 이미 있는 이름은 건너뛰고, 새 파일은 임시 이름으로 복사한 뒤 이름을 바꾼다. 지우지 않는다
+#   (rsync -a 와 같다). SECRETSCAN(훑기 표지)은 싣지 않는다 - 옮기기 전의 키 파일이 든 사본과 표지를 함께 되살리면 서버가 다시 훑지
+#   않는다. held/ · orphan/ · tmp/ · .lock 도 싣지 않는다(열람에서 뺀 바이트 · 행 없는 격리본 · 올리는 중 · 잠금).
 
 set -u
 umask 077
@@ -52,6 +60,7 @@ every=${FD_DB_BACKUP_EVERY_MIN:-1440}
 interval=${FD_DB_BACKUP_CHECK_SEC:-3600}
 stale=${FD_DB_BACKUP_STALE_MIN:-}
 db=${PGDATABASE:-}
+att_src=${FD_DB_BACKUP_ATTACH_SRC:-}
 
 # lock_wait_ms 는 pg_dump 가 덤프 첫머리에 표마다 잡는 잠금을 기다리는 상한(밀리초)이다. 서버 연결의 lock_timeout
 # (store.LockTimeout)과 같은 값이다 - 원장의 어느 연결도 잠금 하나를 그보다 오래 기다리지 않는다. 시험이 둘을 맞댄다.
@@ -140,10 +149,12 @@ dbkey() {
 }
 dir="$root/$(dbkey "$db")"
 lockfile="$dir/fd-daily.lock"
+att_dst="$dir/attachments"
+att_stamp="$dir/fd-attachments.stamp"
 
 settings() {
-	printf '자리 %s · 보존 %s · 간격 %s분 · 확인 %s초 · 기한 %s초 · 낡음 %s분\n' \
-		"$dir" "$keep" "$every" "$interval" "$deadline_s" "$stale"
+	printf '자리 %s · 보존 %s · 간격 %s분 · 확인 %s초 · 기한 %s초 · 낡음 %s분 · 첨부 %s\n' \
+		"$dir" "$keep" "$every" "$interval" "$deadline_s" "$stale" "${att_src:-끔}"
 }
 
 # dumps 는 자리의 덤프 이름을 새것부터 낸다. 이름의 UTC 시각이 사전순 = 시간순이다. 덤프를 고르는 규칙은 이 하나다.
@@ -232,6 +243,78 @@ dump_once() {
 	prune
 }
 
+# att_on 은 첨부 사본을 뜰 자리가 있는가다. 자리를 안 정했거나(끔) 아직 없으면(첨부가 꺼진 서버 · 서버가 아직 자리를 안 만들었다) 거짓.
+att_on() {
+	[ -n "$att_src" ] && [ -d "$att_src" ]
+}
+
+# att_put 은 원본 파일 하나를 사본 자리의 같은 상대 이름으로 임시 이름 → 이름 바꾸기로 둔다. 원본이 그사이 사라졌으면(쓸기가 지웠다)
+# 2 로 건너뛴다.
+att_put() {
+	mkdir -p "$(dirname "$att_dst/$1")" || return 1
+	if ! cp "$att_src/$1" "$att_dst/$1.fdpart"; then
+		rm -f "$att_dst/$1.fdpart"
+		[ -e "$att_src/$1" ] || return 2
+		return 1
+	fi
+	mv -f "$att_dst/$1.fdpart" "$att_dst/$1"
+}
+
+# copy_attachments 는 덤프 뒤의 첨부 사본이다(위 ★). 잠금 아래에서만 부른다. 0 = 떴거나 뜰 일이 없다, 1 = 실패(다음 tick 에 다시).
+copy_attachments() {
+	att_on || return 0
+	newest=$(dumps | head -n 1)
+	[ -n "$newest" ] || return 0
+	[ "$(cat "$att_stamp" 2>/dev/null)" = "$newest" ] && return 0
+	# 잠금 아래에서는 남은 임시 파일이 모두 고아다.
+	[ -d "$att_dst" ] && find "$att_dst" -type f -name '*.fdpart' -exec rm -f {} +
+	mkdir -p "$att_dst" || { log "첨부 사본 자리를 못 만든다($att_dst)"; return 1; }
+	failed=0
+	for f in LEDGER LIMITS; do
+		if [ -f "$att_src/$f" ] && [ ! -L "$att_src/$f" ]; then
+			att_put "$f" || [ $? -eq 2 ] || failed=$((failed + 1))
+		elif [ ! -e "$att_src/$f" ]; then
+			rm -f "$att_dst/$f" # 화면이 상한을 기동 환경값으로 되돌렸다 - 사본도 따른다
+		fi
+	done
+	# 바이트 목록을 먼저 뜬다 - 훑기가 실패하면(읽기 권한 등) 반쪽 사본에 표지를 적지 않는다. 이름 규칙(sha256/<2>/<2>/<64 hex>)에 맞는
+	# 일반 파일만 옮긴다 - 이름에 빈칸 · 줄바꿈이 없어 줄 단위로 읽어도 안전하다.
+	copied=0
+	if [ -d "$att_src/sha256" ]; then
+		if ! list=$(mktemp "$dir/fd-attachments.list.XXXXXX"); then
+			log "첨부 사본의 임시 목록을 못 만든다($dir)"
+			return 1
+		fi
+		if ! (cd "$att_src" && find sha256 -type f) >"$list"; then
+			rm -f "$list"
+			log "첨부 자리를 다 훑지 못했다($att_src) - 표지를 안 바꾸고 ${interval}초 뒤에 다시 뜬다"
+			return 1
+		fi
+		while read -r rel; do
+			[ -e "$att_dst/$rel" ] && continue
+			att_put "$rel"
+			putrc=$?
+			if [ "$putrc" -eq 0 ]; then
+				copied=$((copied + 1))
+			elif [ "$putrc" -ne 2 ]; then
+				failed=$((failed + 1))
+			fi
+		done <<EOF_LIST
+$(grep -E '^sha256/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{64}$' "$list")
+EOF_LIST
+		rm -f "$list"
+	fi
+	if [ "$failed" -ne 0 ]; then
+		log "첨부 사본에서 파일 $failed 개를 못 옮겼다(새로 옮긴 것 ${copied}개) - 표지를 안 바꾸고 ${interval}초 뒤에 다시 뜬다"
+		return 1
+	fi
+	if ! printf '%s\n' "$newest" >"$att_stamp"; then
+		log "첨부 사본 표지를 못 적었다($att_stamp) - 다음 tick 에 다시 뜬다"
+		return 1
+	fi
+	log "첨부 사본을 떴다: 덤프 $newest 뒤, 새로 옮긴 바이트 ${copied}개"
+}
+
 # ensure_dir 는 덤프 자리를 만들고 이 uid 가 쓸 수 있는지 잰다. 못 쓰면 호스트에서 고치는 법을 알린다.
 #
 # ★ 호스트 자리가 없으면 Linux 의 Docker 가 root 소유 0755 로 만든다. 그러면 이 컨테이너(uid FD_UID)는 하위 자리를 못 만들어
@@ -268,9 +351,11 @@ tick() {
 		return 1
 	fi
 	# 잠금 아래에서는 남은 임시 파일이 모두 고아다: 임시 파일을 쓰는 실행은 끝날 때까지 잠금을 쥔다.
-	rm -f "$dir"/fd-daily-*.dump.part.*
+	rm -f "$dir"/fd-daily-*.dump.part.* "$dir"/fd-attachments.list.*
 	tickrc=0
 	fresh "$every" || dump_once || tickrc=$?
+	# 첨부 사본은 덤프 단계가 성공한 tick 에서만(위 ★ - 덤프 뒤에).
+	[ "$tickrc" -ne 0 ] || copy_attachments || tickrc=$?
 	exec 9>&-
 	return "$tickrc"
 }
@@ -280,8 +365,12 @@ config)
 	settings
 	;;
 check)
-	fresh "$stale"
-	exit $?
+	# 첨부 사본도 같은 나이로 잰다 - 사본이 조용히 멈춘 것도 unhealthy 로 보인다(사본 표지는 사본이 성공할 때만 바뀐다).
+	fresh "$stale" || exit 1
+	if att_on && [ -z "$(find "$att_stamp" -prune -type f -mmin "-$stale" 2>/dev/null)" ]; then
+		exit 1
+	fi
+	exit 0
 	;;
 once)
 	tick

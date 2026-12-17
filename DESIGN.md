@@ -2767,10 +2767,11 @@ GET|POST /invite/{token}            (접두 밖 · 자격증명 이전: 초대 �
 GET|POST /reset/{token}             (접두 밖 · 자격증명 이전: 암호 정하기 화면. 재설정 링크를 한 번 쓰고 그 계정의 앞선 화면 세션 · 기기 토큰을 모두 끝낸다)
 POST   /invite                      POST   /reset       (접두 밖 · 자격증명 이전: 위 두 화면의 폼이 제출되는 화면 탑재 안의 한 마디 경로 - 토큰은 숨은 칸. 그 자리라야 로그인 쿠키가 탑재 경로에 앉는다. 아래 「화면 탑재 경로」)
 GET    /device                      POST /actions/device/preview  POST /actions/device/approve  (접두 밖: 기기 승인 화면 - 계정 화면 세션만)
-GET    /admin                       (접두 밖: 관리 화면 - 관리자 계정의 화면 세션만. 서버 설정은 읽기만)
+GET    /admin                       (접두 밖: 관리 화면 - 관리자 계정의 화면 세션만. 서버 설정은 읽기만, 첨부 상한만 아래 폼으로 고친다)
 POST   /actions/admin/invite        POST /actions/admin/invite-revoke  POST /actions/admin/reset-link  (관리 화면 쓰기 - 쓰기 Tx 안에서 주체를 다시 잰다)
 POST   /actions/admin/account-role  POST /actions/admin/account-disable  POST /actions/admin/device-revoke  POST /actions/admin/project-remove
 POST   /actions/admin/attachment-purge  (관리 화면의 첨부 지우기 - 세기 → 확인 두 단계, 프로젝트 지우기와 같은 관리자 브라우저 판정. 설계 「첨부」의 「관리자 지우기」)
+POST   /actions/admin/attach-limits (첨부 상한 저장 · reset=1 이면 기동 환경값으로 되돌리기 - 첨부 자리의 LIMITS 를 쓰거나 지운다. 볼륨 잠금을 쥔 서버만)
 ```
 
 ★ **machine_hint 는 요청이 스스로 적는 값이다**(store.JudgeHintAdoption). 그 id 의 행을 이어 쓰는 길마다 주인임을 따로 잰다: 행이

@@ -864,7 +864,7 @@ codex                      # 한 번은 TUI 로 띄워 "Hooks need review" 를 �
 | `FD_INSECURE_HTTP` | 세션 | 옛 탈출구. `1` 이면 루프백 밖 평문 `http` 주소 어디로든 토큰을 보낸다(범위를 재지 않고 환경 프록시를 탄다, 기본은 보내기 전에 거절). 새 길은 서버 주소별 평문 동의다 - `fd login` 이 그 주소를 묻는다(아래 「자체 구축(인증서 없이)」). 켜져 있으면 `fd doctor` 가 알린다 |
 | `FD_STATE_DIR` | 세션 | 상태 파일(아웃박스·캐시·머신 id)을 한 자리로 모은다. `fd agent` 와 훅의 받는 곳 파일(`sessions/` · `agent/`)도 여기다 - 훅과 agent 가 같은 값이어야 초인종이 간다(위 「세션 초인종」) |
 | `FD_ATTACH_DIR` | 서버 | 첨부 바이트 자리(아래 「첨부」). compose 는 `/data/attachments`(호스트 `~/.flightdeck/attachments`)로 준다. 비면 첨부가 꺼진다 - 컨테이너 밖 `fd serve` 에는 기본 자리가 없다 |
-| `FD_ATTACH_QUOTA` · `FD_ATTACH_IMAGE_MAX` · `FD_ATTACH_VIDEO_MAX` · `FD_ATTACH_FILE_MAX` | 서버 | 첨부 상한: 서버 전체 용량(서로 다른 바이트의 합) · 그림 · 영상 · 파일 하나(기본 20GiB · 20MiB · 200MiB · 10MiB, `200MiB` · `1.5G` · 바이트 수로 적는다). 못 읽는 값은 기동 거절이다. `FD_ATTACH_QUOTA=0` 이면 새 올리기만 끈다(열람은 그대로) |
+| `FD_ATTACH_QUOTA` · `FD_ATTACH_IMAGE_MAX` · `FD_ATTACH_VIDEO_MAX` · `FD_ATTACH_FILE_MAX` | 서버 | 첨부 상한: 서버 전체 용량(서로 다른 바이트의 합) · 그림 · 영상 · 파일 하나(기본 20GiB · 20MiB · 200MiB · 10MiB, `200MiB` · `1.5G` · 바이트 수로 적는다). 못 읽는 값은 기동 거절이다. `FD_ATTACH_QUOTA=0` 이면 새 올리기만 끈다(열람은 그대로). 관리 화면(`/admin` 의 「첨부 상한」)에서 고친 값은 첨부 자리의 `LIMITS` 에 남아 이 값들보다 먼저다 - 「기동 환경값으로 되돌리기」가 지운다. 그 파일을 못 읽으면 새 올리기를 끄고 화면에 까닭을 보인다(다시 저장하면 풀린다) |
 | `FD_ATTACH` · `FD_ATTACH_TIMEOUT` | 세션 | `1` · `true` · `on` · `yes` 면 쓰기 본문의 그림 · 영상 · 파일 줄을 올려 `att:` 줄로 바꾼다(기본 꺼짐 - `0` · `false` · `off` · `no` 와 모르는 값도 꺼짐, 아래 「이 기기에서 올리기」) · 한 쓰기의 올리기 전체 기한(기본 `120s`) |
 | `FD_LANG` | 서버 · 세션 | 출력 언어. `en` 이면 영어로 낸다(기본 한국어). 서버 쪽은 로그인 화면 · 서버 보드, 세션 쪽은 CLI·훅·MCP 결과다 |
 
@@ -1631,17 +1631,21 @@ fd attach --backfill --root <폴더> --item <id> --body-sha <앞자리> --apply 
 ### 첨부 백업 · 되살리기
 
 원장 덤프(매일 덤프 · 판올림 전 덤프)는 첨부 행 · 참조만 갖고, 바이트는 첨부 자리에만 있다. **덤프를 먼저 뜨고 그 뒤에 자리를
-복사한다** - 참조된 바이트는 지워지지 않으므로, 이 순서면 덤프 안의 참조마다 바이트가 사본에 있다.
+복사해야 한다** - 참조된 바이트는 지워지지 않으므로, 이 순서면 덤프 안의 참조마다 바이트가 사본에 있다.
 
-```bash
-rsync -a --exclude=/SECRETSCAN ~/.flightdeck/attachments/ /var/backups/flightdeck/attachments/   # 매일 덤프 뒤에. 같은 sha 는 같은 내용이다
-```
+`db-backup` 서비스가 이 순서로 한다: 매일 덤프가 성공하면 같은 잠금 아래에서 첨부 자리(서버와 같은 `~/.flightdeck` 를 읽기 전용으로
+붙인다)를 덤프 자리 아래 `attachments/` 로 옮겨 둔다 - 호스트에서는 `<FD_BACKUP_HOST>/daily/<DB>/attachments/` 다. 덤프마다 한 번이고
+(가장 새 덤프 이름을 `fd-attachments.stamp` 에 적는다), 바이트는 내용 주소라 이미 있는 파일은 건너뛰고 새 파일만 옮긴다. 지우지는 않는다.
+실패하면 표지를 안 바꾸고 다음 확인(1시간)에 다시 뜬다. 사본이 덤프와 같은 나이를 넘기면 `db-backup` 이 unhealthy 다. 손으로 rsync
+하던 배치는 그 줄을 지운다.
 
-`SECRETSCAN` 은 백업에 싣지 않는다 - 옮기기 전에 뜬 사본의 `sha256/` 에는 옛 키 파일이 있고, 표지까지 함께 되살리면 서버가 다시 훑지
-않고 그 키를 낸다. 이미 쌓인 백업에 `SECRETSCAN` 이 있으면 지운다(`rm -f /var/backups/flightdeck/attachments/SECRETSCAN`).
+싣는 것은 `LEDGER` · `LIMITS`(관리 화면이 정한 상한) · `sha256/` 뿐이다. `SECRETSCAN` 은 싣지 않는다 - 옮기기 전에 뜬 사본의 `sha256/`
+에는 옛 키 파일이 있고, 표지까지 함께 되살리면 서버가 다시 훑지 않고 그 키를 낸다. `held/`(열람에서 뺀 바이트) · `orphan/`(행 없는
+격리본) · `tmp/` · `.lock` 도 싣지 않는다. 손 rsync 로 쌓은 옛 백업에 `SECRETSCAN` 이 있으면 지운다.
 
-되살리기는 원장을 덤프에서 되살리고(「Postgres 원장의 매일 덤프」의 되살리기) 첨부 자리를 그 사본으로 되돌린 뒤, 띄우기 전에 자리의
-`SECRETSCAN` 을 지운다(`rm -f ~/.flightdeck/attachments/SECRETSCAN` - 첫 기동이 되살린 바이트를 다시 훑는다). 같은 클러스터 · 같은
+되살리기는 원장을 덤프에서 되살리고(「Postgres 원장의 매일 덤프」의 되살리기) 첨부 자리를 그 사본으로 되돌린 뒤(`cp -a
+<FD_BACKUP_HOST>/daily/<DB>/attachments/. ~/.flightdeck/attachments/`, 서버를 멈춘 채), 띄우기 전에 자리의 `SECRETSCAN` 을
+지운다(`rm -f ~/.flightdeck/attachments/SECRETSCAN` - 첫 기동이 되살린 바이트를 다시 훑는다). 같은 클러스터 · 같은
 DB 이름으로 되살리면 `LEDGER` 가 그대로 맞는다. 다른 클러스터 · 다른 이름이면 `attachment_store_mismatch` 로 서고, 위 표대로 고친다.
 
 한쪽만 되살리면 잃는 것:

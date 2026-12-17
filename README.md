@@ -1076,7 +1076,7 @@ The server reads environment variables through compose; sessions read `~/.flight
 | `FD_INSECURE_HTTP` | session | The old escape hatch. `1` sends the token to any plain `http` address beyond loopback (no range check, through an environment proxy; by default it is refused before sending). The new path is plaintext consent per server address - `fd login` asks for that address ("Self-hosting without a certificate" below). `fd doctor` says when it is set |
 | `FD_STATE_DIR` | session | Put the state files (outbox, caches, machine id) in one place. The receiver files of `fd agent` and the hooks (`sessions/` · `agent/`) live here too - the hooks and the agent need the same value for the doorbell to arrive (see "Session doorbell" above) |
 | `FD_ATTACH_DIR` | server | Where attachment bytes live ("Attachments" below). compose gives `/data/attachments` (host `~/.flightdeck/attachments`). Empty turns attachments off - `fd serve` outside the container has no default place |
-| `FD_ATTACH_QUOTA` · `FD_ATTACH_IMAGE_MAX` · `FD_ATTACH_VIDEO_MAX` · `FD_ATTACH_FILE_MAX` | server | Attachment limits: total server capacity (the sum of distinct bytes) · one image · one video · one file (default 20GiB · 20MiB · 200MiB · 10MiB; write `200MiB` · `1.5G` · a byte count). An unreadable value refuses to start. `FD_ATTACH_QUOTA=0` turns off new uploads only (viewing stays) |
+| `FD_ATTACH_QUOTA` · `FD_ATTACH_IMAGE_MAX` · `FD_ATTACH_VIDEO_MAX` · `FD_ATTACH_FILE_MAX` | server | Attachment limits: total server capacity (the sum of distinct bytes) · one image · one video · one file (default 20GiB · 20MiB · 200MiB · 10MiB; write `200MiB` · `1.5G` · a byte count). An unreadable value refuses to start. `FD_ATTACH_QUOTA=0` turns off new uploads only (viewing stays). Values changed on the admin screen ("첨부 상한" on `/admin`) are kept in `LIMITS` in the attachment place and win over these - "기동 환경값으로 되돌리기" (back to the startup values) deletes it. If that file cannot be read, new uploads are turned off and the screen shows why (saving again clears it) |
 | `FD_ATTACH` · `FD_ATTACH_TIMEOUT` | session | `1` · `true` · `on` · `yes` uploads the image · video · file lines of write bodies and turns them into `att:` lines (off by default - `0` · `false` · `off` · `no` and unknown values are off too, "Uploading from this device" below) · the time limit for all uploads of one write (default `120s`) |
 | `FD_LANG` | server · session | Output language. `en` for English (default Korean). The server side covers the login page and the server board; the session side covers the CLI, hooks and MCP replies |
 
@@ -1965,20 +1965,25 @@ left. If the save result is unknown (`attachment_result_unknown`) the bytes are 
 ### Attachment backup and restore
 
 Ledger dumps (daily dumps, pre-upgrade dumps) hold only attachment rows and references; the bytes live only in the attachment
-place. **Take the dump first, then copy the place** - referenced bytes are never deleted, so in this order every reference in
-the dump has its bytes in the copy.
+place. **The dump must come first, then the copy of the place** - referenced bytes are never deleted, so in this order every
+reference in the dump has its bytes in the copy.
 
-```bash
-rsync -a --exclude=/SECRETSCAN ~/.flightdeck/attachments/ /var/backups/flightdeck/attachments/   # after the daily dump. The same sha is the same content
-```
+The `db-backup` service does it in that order: after each successful daily dump, under the same lock, it copies the attachment
+place (it mounts the same `~/.flightdeck` as the server, read-only) into `attachments/` under the dump place - on the host,
+`<FD_BACKUP_HOST>/daily/<DB>/attachments/`. It copies once per dump (the newest dump name goes into `fd-attachments.stamp`); the bytes
+are content-addressed, so files already there are skipped and only new ones are copied. Nothing is deleted. On failure the stamp
+stays and the next check (1 hour) copies again. When the copy grows as old as the dump limit, `db-backup` is unhealthy. Setups that
+ran rsync by hand drop that line.
 
-`SECRETSCAN` stays out of the backup - a copy taken before the move still has the old key files in `sha256/`, and restoring the marker
-with it would make the server serve those keys without scanning again. If existing backups already have `SECRETSCAN`, delete it
-(`rm -f /var/backups/flightdeck/attachments/SECRETSCAN`).
+Only `LEDGER` · `LIMITS` (limits set on the admin screen) · `sha256/` are copied. `SECRETSCAN` stays out - a copy taken before the
+move still has the old key files in `sha256/`, and restoring the marker with it would make the server serve those keys without
+scanning again. `held/` (bytes removed from viewing) · `orphan/` (quarantined bytes without a row) · `tmp/` · `.lock` stay out too.
+If older hand-made rsync backups have `SECRETSCAN`, delete it.
 
 To restore, restore the ledger from the dump (the restore in "Daily dumps of a Postgres ledger"), put the attachment place back
-from that copy, and delete `SECRETSCAN` in the place before starting (`rm -f ~/.flightdeck/attachments/SECRETSCAN` - the first start
-scans the restored bytes again). Restoring to the same cluster and the same database name keeps `LEDGER` matching. Another cluster or another name
+from that copy (`cp -a <FD_BACKUP_HOST>/daily/<DB>/attachments/. ~/.flightdeck/attachments/`, with the server stopped), and delete
+`SECRETSCAN` in the place before starting (`rm -f ~/.flightdeck/attachments/SECRETSCAN` - the first start scans the restored bytes
+again). Restoring to the same cluster and the same database name keeps `LEDGER` matching. Another cluster or another name
 stops with `attachment_store_mismatch`; fix it per the table above.
 
 What restoring only one side loses:

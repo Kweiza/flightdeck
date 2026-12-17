@@ -172,7 +172,7 @@
 
   <section id="settings">
   <h2>서버 설정</h2>
-  <p class="hint">읽기 전용이다 - 이 화면은 설정을 바꾸지 않는다.</p>
+  <p class="hint">읽기 전용이다 - 값은 서버를 띄운 환경이 정한다. 첨부 상한만 아래 폼으로 고친다.</p>
   {{if .Settings}}
   <table>
     <tr><th>이름</th><th>값</th><th>설명</th></tr>
@@ -181,6 +181,38 @@
     {{end}}
   </table>
   {{else}}<p class="empty">보일 설정이 없다.</p>{{end}}
+  </section>
+
+  <section id="attach-limits">
+  <h2>첨부 상한</h2>
+  {{with .AttachLimits}}
+  <p class="hint">{{.Source}}</p>
+  {{template "error" .Error}}
+  {{if .Editable}}
+  <form class="write" method="post" action="{{$.Base}}actions/admin/attach-limits?key={{$.Key}}-attach-limits">
+    <label>그림
+      <input type="text" name="image" value="{{.Image}}" required autocomplete="off">
+    </label>
+    <label>영상
+      <input type="text" name="video" value="{{.Video}}" required autocomplete="off">
+    </label>
+    <label>파일
+      <input type="text" name="file" value="{{.File}}" required autocomplete="off">
+    </label>
+    <label>전체(0 이면 새 올리기 끔)
+      <input type="text" name="total" value="{{.Total}}" required autocomplete="off">
+    </label>
+    <button type="submit">상한 저장</button>
+  </form>
+  <p class="hint">20GiB · 200MiB · 1048576 꼴이다. 낮춰도 이미 올린 첨부는 지우지 않는다 - 다음 올리기부터 이 값으로 잰다.</p>
+  {{if .Saved}}
+  <form class="inline" method="post" action="{{$.Base}}actions/admin/attach-limits?key={{$.Key}}-attach-limits-reset">
+    <input type="hidden" name="reset" value="1">
+    <button type="submit">기동 환경값으로 되돌리기</button>
+  </form>
+  {{end}}
+  {{else}}<p class="empty">첨부 자리가 열려 있지 않아 고칠 수 없다(위 설정 표의 첨부 상한 줄이 까닭이다).</p>{{end}}
+  {{end}}
   </section>
 </main>
 {{end}}

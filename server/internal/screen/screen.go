@@ -186,6 +186,17 @@ type Admin struct {
 	Devices  []AdminDevice
 	Projects []AdminProject
 	Settings []AdminSetting
+	// AttachLimits 는 첨부 상한 고치기 폼이다(설정 표 아래).
+	AttachLimits AdminAttachLimits
+}
+
+// AdminAttachLimits 는 관리 화면의 첨부 상한 폼이다. 칸 값은 그대로 다시 보내도 읽히는 꼴(「20GiB」 · 「1234」)이다.
+type AdminAttachLimits struct {
+	Image, Video, File, Total string
+	// Source 는 지금 값의 근원 한 줄이다(화면에서 정함 · 기동 환경). Error 는 화면이 정한 값을 못 읽은 까닭이다(그동안 새 올리기는 꺼진다).
+	Source, Error string
+	// Saved 면 「기동 환경값으로 되돌리기」 단추가 보인다. Editable 이 거짓이면(첨부 자리가 멈췄거나 없다) 폼 대신 까닭만 보인다.
+	Saved, Editable bool
 }
 
 // AdminAccount 는 계정 목록 한 행이다.
@@ -219,7 +230,7 @@ type AdminProject struct {
 	Subprojects string
 }
 
-// AdminSetting 은 서버 설정 한 줄이다(읽기 전용 - 이 화면은 설정을 바꾸지 않는다).
+// AdminSetting 은 서버 설정 한 줄이다(읽기 전용 - 고칠 수 있는 설정은 따로 폼이 있다: AdminAttachLimits).
 type AdminSetting struct {
 	Name, Value, Note string
 }
