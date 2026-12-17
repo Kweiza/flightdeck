@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -76,6 +77,8 @@ type FinishInput struct {
 	// 없음). 다시 태우기만 싣는다 - 어긋나면 409 receiver_changed(ReceiverChangedError, 쓰기 0): 넘기기 앞에 막혔던 옛 보고로 넘겨진 카드를
 	// 닫지 않는다.
 	ExpectMark int64
+	// Idem 은 REST 의 멱등 몫이다 - 마무리와 같은 Tx 에 그 키의 기록을 남긴다(sealCommitted). 비면 안 남긴다.
+	Idem TxIdem
 }
 
 // FinishResult 는 마무리 결과다.
@@ -859,7 +862,12 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			}
 		}
 
-		return nil
+		// 멱등 기록을 마무리와 한 Tx 에 남긴다(sealCommitted). 커밋 뒤에 재는 칸(남은 선점 · 같은 대화의 선점 · 큐 수지 · 선행 후보 ·
+		// 낡음 꼬리)은 비어 「못 읽었다」로 읽히고, 항목은 이 Tx 가 커밋하는 사실(id · 상태 · 폐기 사유)이다 - 되읽기 실패와 같은 꼴.
+		sealed := out
+		sealed.Item = model.Item{Project: in.Project, ID: in.ItemID, State: in.Outcome, CloseReason: in.CloseReason}
+		sealed.Derived = sealedDerived(now, "item")
+		return sealCommitted(t, in.Idem, http.StatusOK, sealed)
 	})
 	if err != nil {
 		if finishLeavesNoTrace(err) {
@@ -999,6 +1007,9 @@ type NoteInput struct {
 	// 그 id 가 여러 프로젝트에 있어 서버가 고를 근거가 없을 때뿐이고, 그때는 거절이
 	// 이 인자를 가리킨다. 접두 없는 동명 id 가 이 원장에 실제로 여럿 있다.
 	ItemProject string
+
+	// Idem 은 REST 의 멱등 몫이다 - 판단과 같은 Tx 에 그 키의 기록을 남긴다(sealCommitted). 비면 안 남긴다.
+	Idem TxIdem
 }
 
 // NoteResult 는 저장 확인과 이 노트를 받을 세션이다.
@@ -1168,6 +1179,11 @@ func (s *Service) Note(ctx context.Context, in NoteInput) (NoteResult, error) {
 		var err error
 		j, _, err = s.addNoteTx(t, principalOf(ctx).AccountID, in.ItemID, draft)
 		if err != nil {
+			return err
+		}
+		// 멱등 기록을 판단과 한 Tx 에 남긴다(sealCommitted) - 받을 세션은 커밋 뒤에 재므로 이 기록에서는 「못 쟀다」다.
+		if err := sealCommitted(t, in.Idem, http.StatusCreated,
+			NoteResult{Judgment: j, CrossProject: crossProject, Derived: sealedDerived(now, "recipients")}); err != nil {
 			return err
 		}
 		// 여기 있던 Beat(SignalMCP) 는 지웠다 — 판단 저장은 도구 호출이 아니다.
@@ -1443,23 +1459,43 @@ func refuseDroppingAnsweredAsk(t *store.Tx, in FinishInput) error {
 // 두 세션이 각자 "지금 값"을 읽고 각자 +1 하면 둘 다 같은 번호를 쓴다.
 // 그래서 이 계층은 값을 읽어 더하지 않고 store 의 원자 발번을 그대로 부른다.
 func (s *Service) Alloc(ctx context.Context, project, counter string) (int64, error) {
+	res, err := s.AllocSealed(ctx, project, counter, TxIdem{})
+	return res.Value, err
+}
+
+// AllocResult 는 발번 한 번의 응답이다(REST POST /api/v1/counters/{name}/next 의 본문).
+type AllocResult struct {
+	Project string `json:"project"`
+	Counter string `json:"counter"`
+	Value   int64  `json:"value"`
+}
+
+// AllocSealed 는 Alloc 에 REST 의 멱등 몫(idem)을 싣는다 - 번호와 같은 Tx 에 그 키의 기록(이 응답)을 남긴다(sealCommitted). 번호는
+// 되돌릴 수 없어, 커밋 뒤의 미들웨어 기록만으로는 그 사이 재기동이 낀 같은 키의 재시도가 번호를 하나 더 태운다.
+func (s *Service) AllocSealed(ctx context.Context, project, counter string, idem TxIdem) (AllocResult, error) {
 	if strings.TrimSpace(project) == "" {
-		return 0, &RefusedError{What: "alloc", Reason: "project 가 비었다"}
+		return AllocResult{}, &RefusedError{What: "alloc", Reason: "project 가 비었다"}
 	}
 	if strings.TrimSpace(counter) == "" {
-		return 0, &RefusedError{What: "alloc", Reason: "카운터 이름이 비었다"}
+		return AllocResult{}, &RefusedError{What: "alloc", Reason: "카운터 이름이 비었다"}
 	}
-	n, err := s.st.NextCounter(ctx, project, counter)
+	res := AllocResult{Project: project, Counter: counter}
+	err := s.st.Tx(ctx, func(t *store.Tx) error {
+		n, err := t.NextCounter(project, counter)
+		if err != nil {
+			return err
+		}
+		res.Value = n
+		t.LogEvent("counter.alloc", project, "", map[string]any{"mode": clip(counter, 64), "count": n})
+		return sealCommitted(t, idem, http.StatusOK, res)
+	})
 	if err != nil {
 		s.log.ErrorContext(ctx, "발번 실패",
 			"project", clip(project, 64), "mode", clip(counter, 64), "error", err.Error())
-		return 0, err
+		return AllocResult{}, err
 	}
-	s.st.LogEvent(ctx, "counter.alloc", project, "", map[string]any{
-		"mode": clip(counter, 64), "count": n,
-	})
-	s.log.InfoContext(ctx, "발번", "project", project, "mode", clip(counter, 64), "count", n)
-	return n, nil
+	s.log.InfoContext(ctx, "발번", "project", project, "mode", clip(counter, 64), "count", res.Value)
+	return res, nil
 }
 
 // orphanedFollowup 은 선행 후속을 잃어 함께 건너뛴 후속이다. After 는 잃은 선행의 좌표(프로젝트/id)다.

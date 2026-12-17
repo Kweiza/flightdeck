@@ -123,7 +123,8 @@ func finishRoute(seg []string) bool {
 // 정확히 설계 §7 이 겨냥한 시나리오다 — 서버가 죽어 아웃박스가 쌓이고, 살아나서
 // 재생이 돈다. 그때 서버는 방금 재기동해 기억이 비어 있다.
 //
-// 그래서 **중복이 안 지워지는 쓰기만** DB 로 내린다. 나머지(신호·발자국·세션 열기·
+// 그래서 **중복이 안 지워지는 쓰기만** DB 로 내린다. 그 기록이 커밋 뒤의 따로 커밋만이면 두 커밋 사이에 죽었을 때 업무만 남으므로,
+// Persist 라우트는 서비스가 업무와 같은 Tx 에 같은 키의 기록을 먼저 남긴다(api 의 sealIdem → service 의 sealCommitted). 나머지(신호·발자국·세션 열기·
 // 워크스페이스·스냅숏)는 전부 upsert 라 두 번 들어와도 같은 한 행이고, 남기면
 // 이득 없이 초당 오는 쓰기가 표를 채운다. 선점은 정반대 이유로 안 남긴다 —
 // 응답이 **지금 상태**라 재생하면 남이 반납한 뒤에도 옛 거절이 나간다.
@@ -148,7 +149,8 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 	// 카드 칸 마무리(…/finish/card)는 같은 쓰기의 다른 입구다 - 같은 영속 정책(finishRoute 한 자리).
 	case post && finishRoute(seg):
 		return PersistVerdict{Persist: true,
-			Reason: "종료는 판단 저장과 후속 항목 등록을 함께 한다 — 판단은 추가 전용이라 중복이 안 지워진다"}
+			Reason: "종료는 판단 저장과 후속 항목 등록을 함께 한다 — 판단은 추가 전용이라 중복이 안 지워진다. 서비스가 같은 키의 " +
+				"기록을 업무 Tx 에 먼저 남기고(sealCommitted) 커밋 뒤 이 기록이 그것을 다 지은 응답으로 갈아 끼운다"}
 
 	// 사람 동작(REST /act · 서버 보드의 /ui/act)과 보드의 새 카드(/ui/add)도 미들웨어는 **안 남긴다** - 업무 트랜잭션이 멱등 정본이다
 	// (service.HumanAct · AddAsk - 카드 부모와 같은 TxIdem). 판단은 추가 전용이고 새 카드의 id 는 서버가 요청마다 지어 PK 가 두 번째
@@ -207,11 +209,13 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 
 	case post && len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "judgments":
 		return PersistVerdict{Persist: true,
-			Reason: "판단은 추가 전용이다(UPDATE·DELETE 를 트리거가 막는다) — 중복이 들어가면 되돌릴 방법이 없다"}
+			Reason: "판단은 추가 전용이다(UPDATE·DELETE 를 트리거가 막는다) — 중복이 들어가면 되돌릴 방법이 없다. 서비스가 같은 " +
+				"키의 기록을 업무 Tx 에 먼저 남기고(sealCommitted) 커밋 뒤 이 기록이 그것을 다 지은 응답으로 갈아 끼운다"}
 
 	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "counters" && seg[4] == "next":
 		return PersistVerdict{Persist: true,
-			Reason: "발번은 되돌릴 수 없다 — 재생을 놓치면 같은 요청이 번호를 하나 더 태운다"}
+			Reason: "발번은 되돌릴 수 없다 — 재생을 놓치면 같은 요청이 번호를 하나 더 태운다. 서비스가 같은 키의 기록을 업무 Tx 에 " +
+				"먼저 남기고(sealCommitted) 커밋 뒤 이 기록이 그것을 갈아 끼운다"}
 
 	// ── 랜딩 레인 둘은 **일부러 안 남긴다.** 기본 가지로 떨어뜨려도 결과는 같지만,
 	//    둘 다 "왜 안 남기나"가 기본 문구와 다른 사유라 여기에 적는다. 특히 회수는

@@ -70,8 +70,7 @@ func sealTxIdem[R any](s *Service, t *store.Tx, idem TxIdem, attempt, status int
 	if s.beforeIdemPut != nil {
 		s.beforeIdemPut(attempt)
 	}
-	err = t.PutIdemRecordOnce(store.IdemRecord{Key: idem.Key, Fingerprint: idem.FP, Status: out.Status,
-		ContentType: idem.ContentType, Body: out.Body}, idem.TTL, idem.Max)
+	err = t.PutIdemRecordOnce(idem.record(out.Status, out.Body), idem.TTL, idem.Max)
 	if errors.Is(err, store.ErrIdemKeyTaken) {
 		t.DiscardReserved()
 	}
@@ -90,4 +89,46 @@ func retakeTxIdem[R any](once func(attempt int) (TxOutcome[R], error)) (TxOutcom
 		return TxOutcome[R]{}, err
 	}
 	return out, nil
+}
+
+// record 는 이 멱등 몫의 기록 한 줄(상태 status · 응답 바이트 body)이다. 두 저장 길(sealTxIdem · sealCommitted)이 이 하나로 짓는다.
+func (idem TxIdem) record(status int, body []byte) store.IdemRecord {
+	return store.IdemRecord{Key: idem.Key, Fingerprint: idem.FP, Status: status, ContentType: idem.ContentType, Body: body}
+}
+
+// sealCommitted 는 미들웨어가 커밋 뒤에 응답을 남기는 쓰기(마무리 · 판단 · 발번 - api 의 JudgePersistIdempotency 가 Persist 로 고른
+// 라우트)가 업무 트랜잭션 **안에서** 같은 키의 기록을 먼저 남기는 자리다. res 는 그 Tx 가 커밋 때 아는 응답(상태 status)이다. 키가
+// 비면(서버 안 호출 · 미들웨어를 안 지난 호출) 아무것도 안 쓴다.
+//
+// ★ 왜 두 번 남기나: 미들웨어의 기록은 업무 커밋 **뒤의** 따로 커밋이라, 두 커밋 사이에 서버가 죽으면 업무(추가 전용 판단 · 되돌릴
+// 수 없는 발번)는 남고 멱등 기록은 없다 - 재기동 뒤 같은 키의 재시도(아웃박스 재생)가 같은 판단을 하나 더 남기고 번호를 하나 더
+// 태운다. 이 기록이 업무와 한 Tx 라 그 틈이 없다. 커밋 뒤 미들웨어는 지문이 같은 이 행을 다 지은 응답으로 갈아 끼운다
+// (store.PutIdemRecord) - 이 행이 재생되는 것은 그 사이에 죽었을 때뿐이고, 그때 커밋 뒤에 재는 축은 Derived 가 「못 쟀다」로
+// 말한다(sealedDerived).
+//
+// ★ 재생 판정은 이 자리가 아니라 미들웨어다(begin 이 영속 기록을 핸들러 앞에서 재생한다 - 지금 판과 같은 관문). 그래서 이미 있는
+// 같은 지문의 기록(지금 판정이 재생하지 않는 옛 거절 - KeepIdemResponse)은 덮고, 다른 지문이면 덮지 않고 ErrIdemKeyTaken 으로
+// 되감는다(store.Tx.PutIdemRecord) - 그 5xx 는 남지 않고, 같은 키의 재시도는 승자 기록으로 재생 · 충돌을 받는다.
+func sealCommitted(t *store.Tx, idem TxIdem, status int, res any) error {
+	if idem.Key == "" {
+		return nil
+	}
+	body, err := json.Marshal(res)
+	if err != nil {
+		return fmt.Errorf("응답 직렬화 실패: %w", err)
+	}
+	return t.PutIdemRecord(idem.record(status, body), idem.TTL, idem.Max)
+}
+
+// sealedDetail 은 sealCommitted 의 기록이 못 잰 축의 사유다.
+const sealedDetail = "이 응답은 업무 트랜잭션이 커밋 때 남긴 멱등 기록이다 - 커밋 직후 서버가 멈춰 커밋 뒤에 재는 이 축은 재지 못했다"
+
+// sealedDerived 는 sealCommitted 로 남길 응답의 신선도다 - 커밋 뒤에 재는 축(axes)마다 「못 쟀다」를 싣는다. 빈 칸이 「0건 · 없음」으로
+// 읽히지 않게.
+func sealedDerived(now time.Time, axes ...string) Derived {
+	d := &derive{}
+	for _, a := range axes {
+		d.note(a, sealedDetail)
+	}
+	return d.result(now)
 }

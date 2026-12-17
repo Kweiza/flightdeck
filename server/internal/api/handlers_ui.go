@@ -282,6 +282,11 @@ const (
 	refrainViewPrefs  = "탭 순서를 바꾸지 않는다"
 )
 
+// sealIdem 은 미들웨어가 커밋 뒤에 응답을 남기는 쓰기(마무리 · 판단 · 발번 - JudgePersistIdempotency 의 Persist)의 업무 Tx 멱등
+// 입력이다 - 서비스가 업무와 같은 Tx 에 그 키의 기록을 먼저 남긴다(service 의 sealCommitted). 키는 주체 범위 키 그대로다(미들웨어가
+// 커밋 뒤 같은 지문으로 갈아 끼운다).
+func (s *server) sealIdem(r *http.Request) service.TxIdem { return s.uiTxIdem(r, nil) }
+
 // uiTxIdem 은 보드의 새 카드 · 회수 셋 · 부모 묶기의 업무 트랜잭션 멱등 입력이다(미들웨어가 ctx 에 실은 키 · 지문). ns 가 있으면 키를 그
 // 이름 공간에 둔다(회수 셋 · 부모 묶기 - BoardIdemKey), nil 이면 주체 범위 키 그대로다(새 카드). 미들웨어를 안 지난 호출(키 없음)은 빈 키 그대로다.
 func (s *server) uiTxIdem(r *http.Request, ns func(string) string) service.TxIdem {

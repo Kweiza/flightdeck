@@ -65,29 +65,34 @@ func ValidateIdemRecord(r IdemRecord) error {
 // 덮지 않고 ErrIdemKeyTaken 을 감싼 오류로 낸다 - 다른 요청(다른 라우트가 업무 트랜잭션에서 남긴 첫 응답 포함)이 이미 그 키를 썼다는
 // 뜻이고, 덮으면 그 요청의 재전송이 재생 대신 충돌을 받는다. 말없이 성공하지 않는다(부른 쪽이 로그에 남긴다).
 func (s *Store) PutIdemRecord(ctx context.Context, r IdemRecord, ttl time.Duration, max int) error {
+	return s.Tx(ctx, func(t *Tx) error { return t.PutIdemRecord(r, ttl, max) })
+}
+
+// PutIdemRecord 는 Store.PutIdemRecord 와 같은 저장(같은 지문이면 갈아 끼우고, 다른 지문이면 덮지 않고 ErrIdemKeyTaken)을 이 트랜잭션
+// 안에서 한다. 미들웨어가 커밋 뒤에 응답을 남기는 쓰기가 업무 Tx 에서 같은 키의 기록을 먼저 남길 때 쓴다(service 의 sealCommitted) -
+// 그 행을 커밋 뒤 미들웨어의 저장이 같은 지문으로 갈아 끼운다.
+func (t *Tx) PutIdemRecord(r IdemRecord, ttl time.Duration, max int) error {
 	if err := ValidateIdemRecord(r); err != nil {
 		return fmt.Errorf("멱등 기록 저장 거절(key=%q): %w", clip(r.Key, 64), err)
 	}
 	if r.At.IsZero() {
 		r.At = nowStamp()
 	}
-	return s.Tx(ctx, func(t *Tx) error {
-		res, err := t.tx.ExecContext(t.ctx, `
-			INSERT INTO idempotency(key, fingerprint, status, ctype, body, at)
-			VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT(key) DO UPDATE SET
-			  status = excluded.status, ctype = excluded.ctype, body = excluded.body, at = excluded.at
-			WHERE idempotency.fingerprint = excluded.fingerprint`,
-			r.Key, r.Fingerprint, r.Status, r.ContentType, idemBody(r.Body), fmtTime(r.At))
-		if err != nil {
-			return writeErr(err, writeTarget{Target: TargetIdempotency, ID: r.Key},
-				"멱등 기록 저장 실패(key=%q status=%d)", clip(r.Key, 64), r.Status)
-		}
-		if err := idemStored(res, r.Key, "지문이 다른 기존 기록을 덮지 않는다"); err != nil {
-			return err
-		}
-		return t.sweepIdemRecords(r.At, ttl, max)
-	})
+	res, err := t.tx.ExecContext(t.ctx, `
+		INSERT INTO idempotency(key, fingerprint, status, ctype, body, at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET
+		  status = excluded.status, ctype = excluded.ctype, body = excluded.body, at = excluded.at
+		WHERE idempotency.fingerprint = excluded.fingerprint`,
+		r.Key, r.Fingerprint, r.Status, r.ContentType, idemBody(r.Body), fmtTime(r.At))
+	if err != nil {
+		return writeErr(err, writeTarget{Target: TargetIdempotency, ID: r.Key},
+			"멱등 기록 저장 실패(key=%q status=%d)", clip(r.Key, 64), r.Status)
+	}
+	if err := idemStored(res, r.Key, "지문이 다른 기존 기록을 덮지 않는다"); err != nil {
+		return err
+	}
+	return t.sweepIdemRecords(r.At, ttl, max)
 }
 
 // idemStored 는 멱등 기록 INSERT 가 한 행에 닿았는가다. 0 행이면 같은 키의 기록이 이미 있어 그 문장이 아무것도 안 바꿨다는 뜻이다

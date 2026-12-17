@@ -41,7 +41,7 @@ func (s *server) handleAddJudgment(w http.ResponseWriter, r *http.Request) {
 		Project: req.Project, SessionID: req.SessionID, Kind: model.JudgmentKind(req.Kind),
 		Title: req.Title, Body: req.Body, ItemID: req.ItemID,
 		ItemProject: req.ItemProject,
-		Supersedes:  req.Supersedes, Links: toLinks(req.Links),
+		Supersedes:  req.Supersedes, Links: toLinks(req.Links), Idem: s.sealIdem(r),
 	})
 	if err != nil {
 		s.fail(w, r, err)
@@ -95,17 +95,15 @@ func (s *server) handleCounter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	n, err := s.svc.Alloc(r.Context(), req.Project, name)
+	res, err := s.svc.AllocSealed(r.Context(), req.Project, name, s.sealIdem(r))
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	s.publish(r, "counter.alloc", req.Project, "", map[string]any{
-		"mode": clip(name, 64), "count": n,
+		"mode": clip(name, 64), "count": res.Value,
 	})
-	s.writeJSON(w, r, http.StatusOK, map[string]any{
-		"project": req.Project, "counter": name, "value": n,
-	})
+	s.writeJSON(w, r, http.StatusOK, res)
 }
 
 // handleGetSnapshot 은 보관된 수치 하나를 읽는다.

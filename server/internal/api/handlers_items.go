@@ -547,6 +547,7 @@ func (s *server) finishItemOn(w http.ResponseWriter, r *http.Request, req finish
 		Project: req.Project, SessionID: req.SessionID, SessionCC: req.SessionCC, ItemID: r.PathValue("id"),
 		Outcome: model.ItemState(req.Outcome), Title: req.Title, Body: req.Body,
 		CloseReason: req.CloseReason, Links: toLinks(req.Links), ExpectTurn: req.ExpectTurn, ExpectMark: req.ExpectMark,
+		Idem: s.sealIdem(r),
 	}
 	for _, f := range req.Followups {
 		in.Followups = append(in.Followups, service.FollowupInput{
