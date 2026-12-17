@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -206,8 +207,9 @@ func (c *onceClock) now() time.Time {
 	return time.Now()
 }
 
-// 재인가는 **요청에** 후속이 있으면 한다 - 거른 뒤가 아니다. 이을 후속이 분류 뒤 닫히고 같은 사이 기기가 철회되면, 거른 뒤 남은 것이
-// 0 이어도 마무리는 ErrActorGone 으로 서고 판단 · 종료 · 부모 · 후속 · 이벤트 모두 그대로다.
+// 재인가는 후속 유무 · 거른 결과와 상관없이 늘 한다. 이을 후속이 분류 뒤 닫히고 같은 사이 기기가 철회되면, 거른 뒤 남은 것이 0 이어도
+// 마무리는 ErrActorGone 으로 서고 판단 · 종료 · 부모 · 후속 · 이벤트 모두 그대로다(후속 없는 마무리는
+// TestFinishWithoutFollowupsRechecksTheWriterInTheTx).
 func TestFinishRechecksTheWriterEvenWhenTheOnlyLinkClosedMeanwhile(t *testing.T) {
 	c := &onceClock{}
 	f := newHumanFixture(t, true, WithClock(c.now))
@@ -232,10 +234,79 @@ func TestFinishRechecksTheWriterEvenWhenTheOnlyLinkClosedMeanwhile(t *testing.T)
 		t.Fatal("시계 후크가 안 불렸다 - 창이 안 벌어졌다")
 	}
 	if !errors.Is(err, auth.ErrActorGone) {
-		t.Fatalf("err = %v, want ErrActorGone(이을 것이 걸러졌어도 요청에 후속이 있으면 재인가)", err)
+		t.Fatalf("err = %v, want ErrActorGone(이을 것이 걸러졌어도 재인가는 늘 한다)", err)
 	}
 	if after := ledgerShape(t, f.st); after != before {
 		t.Fatalf("철회된 주체의 마무리가 원장을 바꿨다(판단 · 이벤트 전체 · 항목 · 부모/닫힘): %v → %v", before, after)
+	}
+}
+
+// 후속 없는 마무리도 쓰기 Tx 안에서 주체 · 세션을 다시 잰다(requireWriterAs(finish)). 잠금 밖 관문(actOnSession · probeWriter)을 지난
+// 뒤 · 쓰기 Tx 앞 틈(afterGate)에 기기가 철회되거나, 세션이 다른 기기의 것이 되거나, 세션이 지워지면 마무리는 그 거절로 서고 판단 · 종료
+// · 선점 반납 · 이벤트(종류 불문 - item.finish 예약 · item.finish.fail 도)가 모두 그대로다. 앞 검사만 믿으면 철회된 주체가 항목을 닫는다.
+func TestFinishWithoutFollowupsRechecksTheWriterInTheTx(t *testing.T) {
+	cases := []struct {
+		name   string
+		finish func() context.Context // 마무리를 부르는 주체
+		race   func(t *testing.T, f humanFixture)
+		want   func(err error) bool
+	}{
+		{"기기 철회", aliceDevice,
+			func(t *testing.T, f humanFixture) {
+				rawExec(t, f.st, `UPDATE machine SET revoked_at = '2026-01-02T00:00:00.000000Z' WHERE id = 'm'`)
+			},
+			func(err error) bool { return errors.Is(err, auth.ErrActorGone) }},
+		{"기기 토큰 교체", aliceDevice,
+			func(t *testing.T, f humanFixture) {
+				rawExec(t, f.st, `UPDATE machine SET token_hash = 'th-rotated' WHERE id = 'm'`)
+			},
+			func(err error) bool { return errors.Is(err, auth.ErrActorGone) }},
+		{"세션이 남의 기기로", aliceDevice,
+			func(t *testing.T, f humanFixture) {
+				rawExec(t, f.st, `UPDATE session SET machine_id = 'm2' WHERE id = '`+f.sess+`'`)
+			},
+			func(err error) bool {
+				var forbidden *SessionForbiddenError
+				return errors.As(err, &forbidden) && forbidden.What == "finish" && strings.HasPrefix(err.Error(), "finish 거절: ")
+			}},
+		{"세션 지워짐(전환 단계 주체)", sharedCtx,
+			func(t *testing.T, f humanFixture) {
+				rawExec(t, f.st, `DELETE FROM session WHERE id = '`+f.sess+`'`)
+			},
+			func(err error) bool {
+				var nf *store.NotFoundError
+				return errors.As(err, &nf) && nf.Kind == store.NFSession
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHumanFixture(t, true)
+			if err := f.st.UpsertMachine(ctx(), model.Machine{ID: "m2", Hostname: "h2"}); err != nil {
+				t.Fatal(err)
+			}
+			var before [4]int
+			fired := false
+			f.s.afterGate = func() {
+				f.s.afterGate = nil
+				fired = true
+				tc.race(t, f)
+				before = ledgerShape(t, f.st)
+			}
+			_, err := f.s.Finish(tc.finish(), FinishInput{Project: "p", SessionID: f.sess, ItemID: "x", Outcome: model.ItemDone,
+				Title: "끝", Body: "본문"})
+			if !fired {
+				t.Fatal("끼움 자리가 안 불렸다 - 앞 관문에서 끊겨 틈이 안 벌어졌다")
+			}
+			if !tc.want(err) {
+				t.Fatalf("err = %v, want 쓰기 Tx 안 재인가 거절", err)
+			}
+			if after := ledgerShape(t, f.st); after != before {
+				t.Fatalf("재인가에 선 마무리가 원장을 바꿨다(판단 · 이벤트 전체 · 항목 · 부모/닫힘): %v → %v", before, after)
+			}
+			if it := f.item(t, "x"); it.State != model.ItemOpen {
+				t.Fatalf("항목 상태 = %s, want open(닫히지 않음)", it.State)
+			}
+		})
 	}
 }
 

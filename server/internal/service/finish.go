@@ -238,8 +238,8 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		return FinishResult{}, err
 	}
 	begin := time.Now() // 응답 기한의 시작(driftTail) - 실시계다
-	// 세션의 있음은 처음 볼 때 한 번 잰다(labelwrite.go 의 probeWriter, add · label 과 같은 자리) - 후속을 만들 때만 쓰기 Tx 안에서
-	// 다시 잰다(requireWriter). 관문 뒤에 재면 그 사이에 지워진 세션을 「처음부터 미등록」으로 오인한다.
+	// 세션의 있음은 처음 볼 때 한 번 잰다(labelwrite.go 의 probeWriter, add · label 과 같은 자리) - 후속 유무와 상관없이 모든 마무리가
+	// 쓰기 Tx 머리에서 다시 잰다(requireWriterAs). 관문 뒤에 재면 그 사이에 지워진 세션을 「처음부터 미등록」으로 오인한다.
 	pr, err := s.probeWriter(ctx, in.SessionID)
 	if err != nil {
 		return FinishResult{}, err
