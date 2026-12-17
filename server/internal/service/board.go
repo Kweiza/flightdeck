@@ -74,6 +74,9 @@ type SessionCard struct {
 	// 세션의 열람 범위(readScope)를 건다 - 범위 밖이거나 범위를 못 잰 선점은 싣지 않고, 세션 없는 요청에는 칸이 없다. 옛 서버 응답에도
 	// 없다 - 그때 표지만 빠지고 겹침은 같다.
 	ClaimRefs []model.ClaimRef `json:"claim_refs,omitempty"`
+	// Obs 는 이 카드의 git 몫을 관측 리더가 답했을 때 그 기기 몫 상태다(신선 · 조용함 · 미확인 - obs_reader.go). 마운트가 답한 카드 ·
+	// 옛 서버 응답에는 없다.
+	Obs *model.ObsFreshness `json:"obs,omitempty"`
 }
 
 // markSameOwner 는 부른 카드 self 와 같은 대화의 다른 카드 가운데 그 선점의 주인이 부른 주체인 카드에 SameOwner 를 단다(배너의 같은 대화
@@ -668,6 +671,16 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 		defer cancel()
 	}
 	cutBy := judgeCut(ctx, gctx)
+	// 기기마다 읽는 길(obs_reader.go 의 JudgeGitRoute): 마운트 · 그 기기의 관측 · 없음. 소유자 밖 기기는 마운트로 안 간다.
+	machines := make([]string, 0, len(live))
+	for _, v := range live {
+		machines = append(machines, v.Session.MachineID)
+	}
+	routes := s.routeMachines(ctx, proj, machines, d)
+	var hub *judge.HubStreams
+	if len(routes.obs) > 0 {
+		hub = s.hubNow()
+	}
 
 	var g GitReader
 	var wts map[string]string // 워크트리 경로 → 브랜치
@@ -703,8 +716,9 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 
 	s.dc.evict(s.now())
 
-	// ── 1. 카드 뼈대, 서버에서 사라진 워크트리를 표시하고, 브랜치를 붙인다(git 호출 0) ──
+	// ── 1. 카드 뼈대, 서버에서 사라진 워크트리를 표시하고, 브랜치를 붙인다(git 호출 0 - 관측 카드는 메모리 안 스냅숏에서 몫을 다 읽는다) ──
 	cards := make([]SessionCard, 0, len(live))
+	obsCards := map[string]obsCard{}
 	for _, v := range live {
 		card := SessionCard{View: v, IsSelf: v.Session.ID == self}
 		if sc != nil {
@@ -716,7 +730,11 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 				}
 			}
 		}
-		if g != nil {
+		switch routes.of(v.Session.MachineID) {
+		case RouteMount:
+			if g == nil {
+				break
+			}
 			if why, gone := worktreeGoneOnServer(v, wl); gone {
 				card.WorktreeGoneOnServer = why
 			}
@@ -725,6 +743,15 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 				card.View.Branch, card.BranchKnown = br, true
 				card.View.BranchSHA = heads[wt]
 			}
+		case RouteObserved:
+			oc := readObsCard(ctx, routes.obs[v.Session.MachineID], v.Session.Worktree, signalActive(v.Signals, s.now()), hub)
+			obsCards[v.Session.ID] = oc
+			if oc.known {
+				card.View.Branch, card.BranchKnown, card.View.BranchSHA = oc.branch, true, oc.head
+			}
+			fresh := oc.fresh
+			card.Obs = &fresh
+			d.obsDevice(fresh)
 		}
 		cards = append(cards, card)
 	}
@@ -739,6 +766,9 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 		var bks []branchKey
 		var wtsToRead []string
 		for _, c := range cards {
+			if routes.of(c.View.Session.MachineID) != RouteMount {
+				continue
+			}
 			if bk := (branchKey{c.View.Branch, c.View.BranchSHA}); branchOf(c) && !hasKey(facts, bk) {
 				facts[bk] = branchFacts{}
 				bks = append(bks, bk)
@@ -774,7 +804,20 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 			}
 		}
 
-		if g != nil {
+		// 카드의 git 몫은 그 기기의 읽는 길에서 온다 - 마운트면 위 묶음 읽기, 관측이면 뼈대에서 읽은 관측 몫. 조립은 하나다.
+		rt := routes.of(card.View.Session.MachineID)
+		var f branchFacts
+		var sn wtSnap
+		read := false
+		switch {
+		case rt == RouteMount && g != nil:
+			f, sn, read = facts[branchKey{card.View.Branch, card.View.BranchSHA}], states[filepath.Clean(card.View.Session.Worktree)], true
+		case rt == RouteObserved:
+			oc := obsCards[card.View.Session.ID]
+			f, sn, read = oc.f, oc.sn, true
+		}
+		mountShadow := sc != nil && rt == RouteMount
+		if read {
 			// 변경집합 — 착수 직후 구간은 브랜치 diff 가 정의상 비어 있어 footprint 가 덮는다.
 			if branchOf(*card) {
 				// ★ base 는 기본 브랜치의 tip 이 아니라 **갈래 지점**이다.
@@ -787,8 +830,7 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 				//
 				//   갈래 지점을 못 구하면 이 축을 **비운 채** 못 읽었다고 말한다. 두 점으로
 				//   되돌아가지 않는다 — 그것이 없애려는 바로 그 오탐이다. 발자국·미커밋이 덮는다.
-				f := facts[branchKey{card.View.Branch, card.View.BranchSHA}]
-				if sc != nil {
+				if mountShadow {
 					pc := sc.card(card.View.Session.ID)
 					pc.branchAdded = f.forkErr == nil && f.pathsErr == nil
 					pc.mountPartial = pc.mountPartial || !pc.branchAdded
@@ -796,6 +838,10 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 				if f.forkErr != nil {
 					failed("merge-base:"+clip(card.View.Branch, 120), f.forkErr, "갈래 지점을 못 읽었다")
 				} else if f.pathsErr != nil {
+					// 잘린 관측 축: 잘린 목록 안의 겹침은 사실이라 싣고, 축은 미확인으로 센다(설계 「겹침 미확인」).
+					if obsTruncated(f.pathsErr) {
+						card.View.Paths = UnionPaths(card.View.Paths, f.paths)
+					}
 					failed("changed-paths:"+clip(card.View.Branch, 120), f.pathsErr, "변경 경로를 못 읽었다")
 				} else {
 					d.ok()
@@ -811,10 +857,10 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 					card.View.AheadMain, card.AheadKnown = f.ahead, true
 				}
 			}
-			if sc != nil {
+			if mountShadow {
 				pc := sc.card(card.View.Session.ID)
 				pc.gone = card.WorktreeGoneOnServer != ""
-				pc.mountPartial = pc.mountPartial || (!pc.gone && states[filepath.Clean(card.View.Session.Worktree)].pathsErr != nil)
+				pc.mountPartial = pc.mountPartial || (!pc.gone && sn.pathsErr != nil)
 			}
 			if card.WorktreeGoneOnServer != "" {
 				// 서버에서 사라진 워크트리의 미커밋 축은 안 읽었다(위 목록에서 뺐다 - status 는 반드시 실패한다). 그래도 **못 읽은 파생
@@ -825,10 +871,14 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 					"워크트리가 서버에서 안 보여 미커밋 경로를 못 읽었다 - 그 기기의 미커밋 편집은 겹침 판정에 안 들어간다: "+card.WorktreeGoneOnServer)
 				fails = append(fails, "워크트리가 서버에서 안 보여 미커밋 경로를 못 읽었다(서버는 닫지 않는다 - 끝났으면 fd close)")
 			} else {
-				sn := states[filepath.Clean(card.View.Session.Worktree)]
-				d.observed(sn.at)
+				if rt == RouteMount {
+					d.observed(sn.at) // 관측 카드의 나이는 기기 몫 상태(ObsDevices)가 말한다 - 화면 보관본의 30초 낡음 문턱과 재는 것이 다르다
+				}
 				// 미커밋 — 커밋 전 의도를 나르는 유일한 축이라 조용히 짧아지면 안 된다.
 				if sn.pathsErr != nil {
+					if obsTruncated(sn.pathsErr) {
+						card.View.Paths = UnionPaths(card.View.Paths, sn.paths)
+					}
 					failed("uncommitted:"+clip(card.View.Session.ID, 64), sn.pathsErr, "미커밋 경로를 못 읽었다")
 				} else {
 					d.ok()
@@ -854,6 +904,10 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 					card.View.PathDelta = MergeDelta(card.View.PathDelta, sn.delta)
 				}
 			}
+		} else if why := routes.noneWhy[card.View.Session.MachineID]; rt == RouteNone && why != "" {
+			// 읽을 곳이 없는 기기의 카드 - 미커밋 · 변경 축을 못 읽었다(경로 축 미확인으로 센다, cardPathsUnread).
+			d.note("uncommitted:"+clip(card.View.Session.ID, 64), why)
+			fails = append(fails, why)
 		} else {
 			fails = append(fails, "git 파생을 시도하지 않았다(프로젝트 경로 없음)")
 		}

@@ -826,7 +826,10 @@ var FDPure = (function () {
   }
   // since 는 at 에서 now 까지 지난 길이다(「40분」 - 못 재면 빈 글). ago 와 workLine 의 「신호 끊김 · 40분」이 같이 쓴다.
   function since(at, now) {
-    var s = Math.max(0, Math.round((Date.parse(now) - Date.parse(at)) / 1000));
+    return ageText(Math.max(0, Math.round((Date.parse(now) - Date.parse(at)) / 1000)));
+  }
+  // ageText 는 초 s 의 나이 글이다(「40분」 - 못 재면 빈 글). since 와 관측 나이(obsText - 서버가 잰 초)가 같이 쓴다.
+  function ageText(s) {
     if (!isFinite(s)) return "";
     if (s < 60) return s + UNIT.s;
     if (s < 3600) return Math.floor(s / 60) + UNIT.m;
@@ -2041,7 +2044,21 @@ var FDPure = (function () {
     var out = [d.branch === null || d.branch === undefined ? { t: "브랜치 " + UNKNOWN, bad: true } : { t: d.branch || "(브랜치 없음)", bad: false }];
     if (d.ahead !== null && d.ahead !== undefined) out.push({ t: "앞섬 " + d.ahead, bad: false });
     out.push(d.has_footprint ? { t: "발자국 " + d.paths, bad: false } : { t: "발자국 없음", bad: true });
+    var o = obsText(d.obs);
+    if (o) out.push(o);
     return out;
+  }
+  // obsText 는 관측 리더가 답한 세션의 기기 몫 상태 조각이다(서버 model.ObsFreshness - 마운트가 답했으면 칸이 없어 null). 신선하면 관측
+  // 나이, 조용하면 그 나이를 기준으로 썼다는 것, 미확인이면 왜인지(설계 「신선도와 낡음」의 카드 표시).
+  function obsText(o) {
+    if (!o) return null;
+    var age = o.age_s === null || o.age_s === undefined ? null : ageText(o.age_s) + UNIT.ago;
+    if (o.state === "fresh") return { t: "관측 " + age, bad: false };
+    if (o.state === "quiet") return { t: "조용함: 관측 " + age + " 기준, 그 뒤 기기 활동 없음", bad: false };
+    var why = age === null ? "관측 없음" : "관측 " + age;
+    if (o.why === "truncated") why = "경로가 잘림";
+    if (o.why === "axis_error") why = "축 오류 · 워크트리가 관측에 없음";
+    return { t: "미확인: " + why, bad: true };
   }
 
   // SIGNAL_ORDER 는 신호를 찍는 순서다(고정 - MCP 보드의 신호 줄과 같다). ACTIVITY 는 「이 세션이 일하고 있나」에 답하는 종류다 - mcp 는

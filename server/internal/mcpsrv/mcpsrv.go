@@ -966,6 +966,7 @@ func (s *Server) toolBoard(ctx context.Context, call callIdent, raw json.RawMess
 			Overlaps: judge.OverlapsWithLive(mine, service.LiveSessionsOf(view.Sessions, view.SiblingLive), sessionID, self.CCSessionID, nil),
 			Observed: true,
 			Unread:   cardPathsUnread(view.Failures),
+			Basis:    CardsObsBasis(view.Sessions),
 		},
 		notes:    notes,
 		haveNote: true,

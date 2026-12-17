@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/kweiza/flightdeck/internal/model"
 )
 
 // 서버 보드의 진행 현황(스펙 「서버 보드」 화면 4): 사람 → 세션 → 그 세션이 선점한 카드 · 그 세션이 띄운 작업자 카드(dispatched_by) 묶음.
@@ -26,6 +28,8 @@ type ProgressDerive struct {
 	HasFootprint bool    `json:"has_footprint"`
 	Observing    bool    `json:"observing"` // 첫 읽기 중 - 비어 있는 것은 「없음」이 아니라 「아직 모름」
 	Error        string  `json:"error,omitempty"`
+	// Obs 는 관측 리더가 답한 세션의 기기 몫 상태다(신선 · 조용함 · 미확인). 마운트가 답했으면 없다.
+	Obs *model.ObsFreshness `json:"obs,omitempty"`
 }
 
 // ProgressNote 는 세션의 최근 판단 한 줄이다.

@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
@@ -21,12 +22,15 @@ type OverlapTail struct {
 	// Unread 는 판정에 넣은 카드 중 경로 축을 못 읽은 카드가 있다는 것이다(cardPathsUnread - TailInput.OverlapsUnread). 겹침을 실제로
 	// 잰 셋(board · pick · amend)이 같은 판정 함수로 채운다.
 	Unread bool
+
+	// Basis 는 관측 리더가 답한 기기마다의 상태다(TailInput.OverlapsBasis).
+	Basis []model.ObsFreshness
 }
 
 // Apply 는 겹침 몫을 꼬리 입력에 싣는다.
 func (o OverlapTail) Apply(in *TailInput) {
 	in.Overlaps, in.OverlapsObserved, in.OverlapsNote = o.Overlaps, o.Observed, o.Note
-	in.OverlapsPartial, in.OverlapsUnread = o.Partial, o.Unread
+	in.OverlapsPartial, in.OverlapsUnread, in.OverlapsBasis = o.Partial, o.Unread, o.Basis
 }
 
 // PickOverlapTail 은 pick(선점 · 재개 · 추천) 응답의 겹침 몫이다.
@@ -36,7 +40,7 @@ func (o OverlapTail) Apply(in *TailInput) {
 // AmendOverlapTail 의 같은 갈래와 같은 이유다.
 func PickOverlapTail(res service.PickResult) OverlapTail {
 	return OverlapTail{Overlaps: res.Overlaps, Observed: true, Partial: hasFailureAxis(res.Derived, "workspace"),
-		Unread: cardPathsUnread(res.Derived.Failures)}
+		Unread: cardPathsUnread(res.Derived.Failures), Basis: res.Derived.ObsDevices}
 }
 
 // AmendOverlapTail 은 amend 응답의 겹침 몫이다.
@@ -71,6 +75,29 @@ func AmendOverlapTail(res service.AmendResult) OverlapTail {
 	default:
 		// ② 새 경로가 비어 계산을 안 돌린 경우(res.Overlaps == nil), ④ 계산이 성공한 경우, ⑤ 덜 쟀다(Partial) - 셋 다 "읽었다"가 참이다.
 		return OverlapTail{Overlaps: res.Overlaps, Observed: true, Partial: hasFailureAxis(res.Derived, "workspace"),
-			Unread: cardPathsUnread(res.Derived.Failures)}
+			Unread: cardPathsUnread(res.Derived.Failures), Basis: res.Derived.ObsDevices}
 	}
+}
+
+// CardsObsBasis 는 보드 카드들이 실은 기기 몫 상태다(부른 세션 자신의 카드는 겹침 판정 밖이라 뺀다). board 꼬리가 pick · amend 의
+// Derived.ObsDevices 와 같은 칸을 이것으로 채운다.
+func CardsObsBasis(cards []service.SessionCard) []model.ObsFreshness {
+	var out []model.ObsFreshness
+	at := map[string]int{}
+	for _, c := range cards {
+		if c.Obs == nil || c.IsSelf {
+			continue
+		}
+		i, ok := at[c.Obs.Machine]
+		if !ok {
+			at[c.Obs.Machine] = len(out)
+			out = append(out, *c.Obs)
+			continue
+		}
+		// 같은 기기의 카드가 여럿이면 나쁜 쪽 하나(서버 derive.obsDevice 와 같은 접기).
+		if st, why := judge.WorseDeviceState(out[i].State, out[i].Why, c.Obs.State, c.Obs.Why); st != out[i].State || why != out[i].Why {
+			out[i] = *c.Obs
+		}
+	}
+	return out
 }

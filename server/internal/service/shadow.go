@@ -64,10 +64,14 @@ func WithObsShadow(machine string, git ShadowReaderFactory, streamSnap ShadowStr
 	}
 }
 
-// AttachObsShadowStream 은 기기 스트림 허브의 스냅숏 함수를 그림자에 건다(api 가 허브를 만든 뒤 부른다 - 서비스가 허브보다 먼저 선다).
-// 그림자가 꺼져 있으면 아무것도 안 한다.
+// AttachObsShadowStream 은 기기 스트림 허브의 스냅숏 함수를 관측 리더와 그림자에 건다(api 가 허브를 만든 뒤 부른다 - 서비스가 허브보다
+// 먼저 선다). 그림자가 꺼져 있으면 관측 리더에만 건다.
 func (s *Service) AttachObsShadowStream(f ShadowStreamSnap) {
-	if s.shadow == nil || f == nil {
+	if f == nil {
+		return
+	}
+	s.streams.Store(&f) // 관측 리더의 「조용함」 확인도 같은 허브를 본다(obs_reader.go)
+	if s.shadow == nil {
 		return
 	}
 	s.shadow.mu.Lock()

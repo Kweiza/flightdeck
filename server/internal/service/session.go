@@ -242,20 +242,25 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	//    조정(누가 살아 있나)이 파생 실패로 죽으면 이 도구의 존재 이유가 사라진다.
 	//    ★ 클라이언트가 실은 project_path 는 마운트 주인 길의 열기만 읽는다. 소유자 밖 기기의 경로를 서버 git 이 읽으면 그 기기가 소유자 홈
 	//      마운트 안의 아무 저장소나 읽힌다 - 그 기기는 원장에 등록된 프로젝트의 경로만 쓴다.
+	//    ★ 소유자 밖 기기는 소유자 마운트(p.Path)로도 안 읽는다 - 그 기기의 관측만 읽는다(obs_reader.go 의 sessionReader · JudgeGitRoute).
+	//      마운트로 물러나면 소유자의 워크트리 목록 · HEAD 가 그 기기 세션의 브랜치 · HEAD 로 실린다.
 	repo := ""
 	if opener.OwnerPath {
 		repo = strings.TrimSpace(in.ProjectPath)
 	}
-	if repo == "" {
-		if p, err := s.st.GetProject(ctx, in.Project); err == nil {
-			repo = p.Path
-		}
+	known, _ := s.st.GetProject(ctx, in.Project)
+	if repo == "" && opener.OwnerPath {
+		repo = known.Path
+	}
+	if known.ID == "" {
+		known.ID = in.Project
 	}
 	branch, head := "", ""
 	var refs []model.RefState
-	if repo != "" {
-		// 훅마다 오는 읽기라 세션 자리에 선다(sessionParallel, gitIn).
-		g := s.gitIn(repo, readSession)
+	// 훅마다 오는 읽기라 세션 자리에 선다(sessionParallel, gitIn - 관측 리더는 git 을 안 부른다).
+	sessGit := s.sessionReader(ctx, known, in.MachineID, repo, opener.OwnerPath, d)
+	if sessGit != nil {
+		g := sessGit
 		if rs, err := g.Refs(ctx); err != nil {
 			d.fail("refs", err)
 		} else {
@@ -538,7 +543,13 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	// ★ **오류를 올리지 않고 사유를 싣는다.** 명부를 못 읽은 것은 배너가 말할 사실이지
 	//   세션을 막을 사실이 아니다. 그 판정이 뒤집히면 `.flightdeck.yaml` 오타 하나가
 	//   그 레포의 전 세션을 못 열게 만든다.
-	_, wsDetail := s.refreshWorkspace(ctx, proj, s.gitIn(proj.Path, readSession), refSHA(refs, proj.DefaultBranch))
+	// 명부는 마운트 주인 길이면 지금처럼 프로젝트 마운트에서, 소유자 밖 기기면 그 기기의 리더(관측 - 커밋된 파일은 아직 관측 없음이라 명부를
+	// 안 바꾼다)에서 읽는다 - 소유자 밖 열기가 소유자 마운트를 읽지 않게. 소유자 밖 기기의 sessionReader 는 nil 을 안 낸다.
+	wsGit := sessGit
+	if opener.OwnerPath {
+		wsGit = s.gitIn(proj.Path, readSession)
+	}
+	_, wsDetail := s.refreshWorkspace(ctx, proj, wsGit, refSHA(refs, proj.DefaultBranch))
 	roster, rerr := s.Roster(ctx, proj.ID)
 	if rerr != nil {
 		s.log.WarnContext(ctx, "워크스페이스 명부 조회 실패 — 없는 것으로 진행한다",

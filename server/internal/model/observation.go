@@ -198,3 +198,15 @@ type ObsWantFile struct {
 	Commit string `json:"commit"`
 	Path   string `json:"path"`
 }
+
+// ObsFreshness 는 기기 하나의 관측이 판정 · 화면에 쓰인 상태다(설계 「관측 리더」 - 신선 · 조용함 · 미확인). 관측 리더가 답한 카드와 그
+// 파생(Derived.ObsDevices)에만 실린다 - 마운트 리더가 답한 카드에는 없다(omitempty, 옛 클라이언트는 칸을 모르고 지나간다).
+type ObsFreshness struct {
+	Machine string `json:"machine"`
+	// State 는 fresh(관측 120초 안) · quiet(낡았지만 그 뒤 그 기기 활동 0 - 마지막 관측을 기준으로 쓴다) · unknown(그 밖) 하나다.
+	State string `json:"state"`
+	// Why 는 unknown 의 사유 코드다(none 관측 없음 · unseen · stale · slow_cadence · truncated 잘림 · axis_error 축 오류).
+	Why string `json:"why,omitempty"`
+	// AgeS 는 마지막 관측의 나이(초, 서버 시계 기준)다. nil 이면 관측이 없다 - 0 과 가른다.
+	AgeS *int64 `json:"age_s"`
+}

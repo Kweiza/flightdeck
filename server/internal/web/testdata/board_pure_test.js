@@ -1775,6 +1775,17 @@ test("세션 관측: 창 밖은 안 읽음, 첫 읽기는 관측 중, 못 읽은
   assert.deepEqual(T({ found: true, in_span: true, derive: { branch: "", ahead: 0, paths: 0, has_footprint: false } }), ["(브랜치 없음)", "앞섬 0", "!발자국 없음"]);
 });
 
+test("세션 관측: 관측 리더가 답한 세션은 신선 · 조용함 · 미확인을 그 나이와 함께 말한다", () => {
+  const T = (obs) => J(P.observeText({ found: true, in_span: true, derive: { branch: "feat", paths: 1, has_footprint: true, obs: obs } }))
+    .map((o) => (o.bad ? "!" : "") + o.t);
+  assert.deepEqual(T(undefined), ["feat", "발자국 1"]); // 마운트가 답했다 - 칸 없음
+  assert.deepEqual(T({ machine: "m", state: "fresh", age_s: 12 }), ["feat", "발자국 1", "관측 12초 전"]);
+  assert.deepEqual(T({ machine: "m", state: "quiet", age_s: 6 * 3600 }), ["feat", "발자국 1", "조용함: 관측 6시간 전 기준, 그 뒤 기기 활동 없음"]);
+  assert.deepEqual(T({ machine: "m", state: "unknown", why: "stale", age_s: 360 }), ["feat", "발자국 1", "!미확인: 관측 6분 전"]);
+  assert.deepEqual(T({ machine: "m", state: "unknown", why: "none", age_s: null }), ["feat", "발자국 1", "!미확인: 관측 없음"]);
+  assert.deepEqual(T({ machine: "m", state: "unknown", why: "truncated", age_s: 3 }), ["feat", "발자국 1", "!미확인: 경로가 잘림"]);
+});
+
 test("세션 신호: 종류를 접지 않고, 활동은 prompt · tool · commit 만이다(mcp · push 는 활동이 아니다)", () => {
   const now = "2026-12-04T01:10:00Z";
   // 읽기 전용 MCP 호출 · push 만 한 세션은 방금 신호가 있어도 활동 없음이다.

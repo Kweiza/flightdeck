@@ -195,6 +195,12 @@ type Service struct {
 	// 클라이언트(`fd project register`)가 나가기 전의 옛 클라이언트가 새 저장소에서 세션을 열 수 있게. 켜져 있어도 자동 등록은 마운트
 	// 주인 길(JudgeSessionOpener 의 OwnerPath)의 열기만 한다.
 	noAutoRegister bool
+	// observedReader 는 마운트 주인 길의 기기도 관측이 있으면 관측으로 읽는 서버다(WithObservedReader - fd serve 의 FD_GIT_READER=observed).
+	// 소유자 밖 기기는 이 값과 무관하게 관측만 읽는다(obs_reader.go 의 JudgeGitRoute).
+	observedReader bool
+	// streams 는 기기 스트림 허브의 스냅숏 함수다(AttachObsShadowStream - api 가 허브를 만든 뒤 건다). 관측 리더가 「조용함」을 확인하는
+	// 재료다(없으면 모름 - 조용함을 확인 못 해 낡은 관측은 미확인이다).
+	streams atomic.Pointer[ShadowStreamSnap]
 
 	// seen 은 아직 원장에 안 쓴 자격증명 마지막 본 시각 모음이다(credential_hygiene.go).
 	seen *seenLog
@@ -454,6 +460,8 @@ type DerivedFailure struct {
 type Derived struct {
 	Freshness model.Freshness  `json:"freshness"`
 	Failures  []DerivedFailure `json:"failures,omitempty"`
+	// ObsDevices 는 이 파생이 관측 리더로 읽은 기기마다의 상태다(신선 · 조용함 · 미확인 - obs_reader.go). 마운트만 읽었으면 없다.
+	ObsDevices []model.ObsFreshness `json:"obs_devices,omitempty"`
 }
 
 // derive 는 파생 시도를 세는 누산기다. 결과 타입에 실리는 것은 Derived 뿐이다.
@@ -469,6 +477,8 @@ type derive struct {
 	// gitBy 는 판정 자리(readNow) 카드 파생 git 의 기한이다(judgeGitBy - 0값이면 기한 없음, 옛 동작). 넘긴 읽기는 끊고 그 축을
 	// errJudgeBudget 으로 고백한다 - 본 응답이 클라이언트 기한 안에 돌아가게(sessionCardsAndRoots).
 	gitBy time.Time
+	// obs 는 관측 리더로 읽은 기기 몫 상태다(derive.obsDevice - 기기마다 나쁜 쪽 하나).
+	obs []model.ObsFreshness
 }
 
 // observed 는 보관본 하나의 관측 시각을 센다.
@@ -504,7 +514,7 @@ func (d *derive) result(now time.Time) Derived {
 			f.Stale = true
 		}
 	}
-	return Derived{Freshness: f, Failures: d.failures}
+	return Derived{Freshness: f, Failures: d.failures, ObsDevices: d.obs}
 }
 
 // FreshnessOf 는 파생 시도 결과를 신선도로 옮긴다. 순수 함수다.

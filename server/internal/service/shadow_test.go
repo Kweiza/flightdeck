@@ -206,7 +206,9 @@ func (f *shadowFix) logText() string {
 	return f.logs.String()
 }
 
-const shadowAccount = "acc-shadow"
+// shadowAccount 는 그림자 기기의 계정이다 - 운영에서 그림자 기기는 마운트 주인(소유자 계정)의 기기라 소유자 계정으로 둔다(관측 리더의
+// JudgeGitRoute 가 소유자 밖 기기를 마운트로 안 읽는다).
+const shadowAccount = store.OwnerAccountID
 
 // newShadowFix 는 그림자 기기 m1 · 프로젝트 p(repo) 한 벌이다. repo 가 비면 git 이 아닌 빈 디렉토리다. 기기 m1 은 계정에 묶인 토큰을 가진다.
 func newShadowFix(t *testing.T, machine string, repo string, factory ShadowReaderFactory, opts ...Option) *shadowFix {
@@ -234,15 +236,21 @@ func newShadowFix(t *testing.T, machine string, repo string, factory ShadowReade
 // shadowDevice 는 기기 행을 계정에 묶고 토큰 지문을 달아 그 기기 주체의 ctx 를 낸다.
 func shadowDevice(t *testing.T, st *store.Store, machine string) context.Context {
 	t.Helper()
+	return accountDevice(t, st, machine, shadowAccount, auth.RoleAdmin)
+}
+
+// accountDevice 는 기기 행 machine 을 계정 account(없으면 만든다)에 묶고 토큰 지문을 달아 그 기기 주체의 ctx 를 낸다.
+func accountDevice(t *testing.T, st *store.Store, machine, account, role string) context.Context {
+	t.Helper()
 	tok, err := auth.NewToken(auth.DeviceToken)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawExec(t, st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('`+shadowAccount+`', 'shadow', 's', 'admin',
+	rawExec(t, st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('`+account+`', '`+account+`', 's', '`+role+`',
 		'2026-11-01T00:00:00.000000Z') ON CONFLICT DO NOTHING`,
-		`UPDATE machine SET account_id = '`+shadowAccount+`', token_hash = '`+auth.Hash(tok)+`', token_prefix = '`+auth.Prefix(tok)+
+		`UPDATE machine SET account_id = '`+account+`', token_hash = '`+auth.Hash(tok)+`', token_prefix = '`+auth.Prefix(tok)+
 			`' WHERE id = '`+machine+`'`)
-	return auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindDevice, AccountID: shadowAccount, Role: auth.RoleAdmin,
+	return auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindDevice, AccountID: account, Role: role,
 		MachineID: machine, DeviceToken: auth.Hash(tok), Bearer: true})
 }
 
@@ -264,6 +272,12 @@ func (f *shadowFix) put(t *testing.T, dev context.Context, seq int, ageMS int64,
 
 func (f *shadowFix) putNoWait(t *testing.T, dev context.Context, seq int, ageMS int64, local string, wts ...map[string]any) {
 	t.Helper()
+	putObservation(t, f.s, dev, seq, ageMS, local, wts...)
+}
+
+// putObservation 은 기기 ctx 로 프로젝트 p 의 관측 한 건을 올린다(새 행이어야 한다).
+func putObservation(t *testing.T, s *Service, dev context.Context, seq int, ageMS int64, local string, wts ...map[string]any) {
+	t.Helper()
 	if wts == nil {
 		wts = []map[string]any{}
 	}
@@ -277,7 +291,7 @@ func (f *shadowFix) putNoWait(t *testing.T, dev context.Context, seq int, ageMS 
 	if err != nil {
 		t.Fatalf("관측 본문 해석 실패: %v", err)
 	}
-	res, _, err := f.s.PutObservation(dev, req, f.s.Now())
+	res, _, err := s.PutObservation(dev, req, s.Now())
 	if err != nil || !res.Accepted || res.Unchanged {
 		t.Fatalf("관측 적재가 새 행이 아니다: %+v err=%v", res, err)
 	}

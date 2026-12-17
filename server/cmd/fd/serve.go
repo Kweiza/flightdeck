@@ -578,7 +578,7 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	liveSvc, livePlan := service.LiveTestSeams(env)
 	svcOpts := append([]service.Option{service.WithScreenSnapshots(service.ScreenRefreshAfter, service.ScreenMaxAge,
 		service.ScreenWait)}, liveSvc...)
-	svcOpts = append(svcOpts, autoRegisterOption(env, log))
+	svcOpts = append(svcOpts, autoRegisterOption(env, log), gitReaderOption(env, log))
 	svc := service.New(st, log, append(svcOpts, obsShadowOptions(env, log)...)...)
 	// ★ 원장 초인종 계획기 - 커밋 뒤 계정 계획 신호를 받아 (알림, 계정) 쌍마다 다음 시도를 고른다. 신호는 리스너를 열기 전부터 받고(쌓인
 	// 계정은 Run 이 처음 돌 때 비운다), 도는 것은 서버 잠금 아래뿐이다(아래 serveUnderLock).
@@ -869,6 +869,22 @@ func autoRegisterOption(env func(string) (string, bool), log *slog.Logger) servi
 	}
 	log.Warn("FD_AUTO_REGISTER 를 못 읽어 세션 열기의 자동 등록을 끈다(on · off 만 받는다)", "reason", "bad_auto_register")
 	return service.WithAutoRegister(false)
+}
+
+// gitReaderOption 은 관측 리더 깃발(FD_GIT_READER)을 읽는다. 비거나 mount 면 끔(기본 - 마운트 주인 길의 기기는 지금처럼 서버 마운트로
+// 읽는다), observed 면 켬(그 기기의 관측이 있으면 관측, 없으면 마운트). 그 밖의 값은 끔 + 경고다 - 틀린 글자가 지금 운영의 읽는 길을
+// 바꾸지 않게. 소유자 밖 계정의 기기는 깃발과 무관하게 그 기기의 관측만 읽는다(service.JudgeGitRoute).
+func gitReaderOption(env func(string) (string, bool), log *slog.Logger) service.Option {
+	v, _ := env("FD_GIT_READER")
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "mount":
+		return service.WithObservedReader(false)
+	case "observed":
+		log.Info("관측 리더를 켰다 - 마운트 주인 길의 기기도 관측이 있으면 관측으로 읽는다", "reason", "git_reader_observed")
+		return service.WithObservedReader(true)
+	}
+	log.Warn("FD_GIT_READER 를 못 읽어 마운트 리더로 둔다(mount · observed 만 받는다)", "reason", "bad_git_reader")
+	return service.WithObservedReader(false)
 }
 
 // obsShadowOptions 는 관측 그림자 설정(FD_OBS_SHADOW = 마운트와 같은 저장소를 보는 기기의 id, 인증된 fd whoami 값)을 읽는다. 비면 꺼짐이다.

@@ -371,7 +371,7 @@ func spanOf(in bool) *bool { return &in }
 
 // deriveOf 는 창 안 세션 카드의 git 파생 축이다.
 func deriveOf(c SessionCard) *board.ProgressDerive {
-	d := &board.ProgressDerive{Paths: len(c.View.Paths), HasFootprint: c.View.HasFootprint, Observing: c.Observing, Error: c.DeriveError}
+	d := &board.ProgressDerive{Paths: len(c.View.Paths), HasFootprint: c.View.HasFootprint, Observing: c.Observing, Error: c.DeriveError, Obs: c.Obs}
 	if c.BranchKnown {
 		b := c.View.Branch
 		d.Branch = &b

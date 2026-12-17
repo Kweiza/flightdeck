@@ -2780,6 +2780,11 @@ type TailInput struct {
 	// 「없음」 줄 대신 낡음 경고를 내고, 1건 이상이면 목록 아래 같은 경고를 덧붙인다(목록 자체는 거짓이 아니다).
 	OverlapsUnread bool
 
+	// OverlapsBasis 는 겹침 판정의 git 몫을 관측 리더가 답한 기기마다의 상태다(service.Derived.ObsDevices · 카드의 Obs). 미확인 기기는
+	// 「겹침 미확인(기기 X, …)」 줄을 내고 0건을 「없음」으로 말하지 않는다. 조용한 기기만 있으면 「없음」 · 「N건」에 기준(관측 나이)을
+	// 붙인다. 기준 없는 「겹침: 없음」은 모든 기기가 신선하거나 관측 리더를 안 탔을 때만이다(설계 「겹침 미확인」).
+	OverlapsBasis []model.ObsFreshness
+
 	// Notify 는 주체 계정의 미확인 알림 셈이다(알림 원장 - /notices · board 응답의 notify 칸). nil 은 칸이 없다(옛 서버 · 무계정) - 줄도
 	// 없다. Unread 면 셈을 못 읽었다.
 	Notify *service.NotifyTail
@@ -2834,6 +2839,38 @@ const overlapsPartialNote = "형제 프로젝트는 못 봤다(명부 조회 실
 // 쥐고 있다 — 같은 판정을 두 자리에 두면 반드시 표류한다(이 패키지가 워크트리·머신·프로젝트
 // 축에서 세 번 겪고 세 번 다 주입으로 고친 그 사고다).
 const tailOverlapLimit = 5
+
+// obsBasisPhrases 는 기기 몫 상태들을 미확인 · 조용함 문구로 가른다. 순수 함수다. 신선한 기기는 말하지 않는다(기준 없는 판정 그대로).
+// 같은 기기가 둘 이상 오면 앞의 것만 쓴다(부르는 쪽이 기기마다 나쁜 쪽 하나로 접어 보낸다 - derive.obsDevice).
+func obsBasisPhrases(basis []model.ObsFreshness) (unknown, quiet []string) {
+	seen := map[string]bool{}
+	for _, b := range basis {
+		if seen[b.Machine] {
+			continue
+		}
+		seen[b.Machine] = true
+		dev := "기기 " + clip(b.Machine, 40)
+		age := "관측 없음"
+		if b.AgeS != nil {
+			age = "관측 " + FormatAge(time.Duration(*b.AgeS)*time.Second) + " 전"
+		}
+		switch b.State {
+		case judge.DevFresh:
+		case judge.DevQuiet:
+			quiet = append(quiet, dev+" 는 "+strings.TrimPrefix(age, "관측 ")+" 관측 기준, 그 뒤 활동 없음")
+		default:
+			why := age
+			switch b.Why {
+			case judge.WhyTruncated:
+				why = fmt.Sprintf("경로 %d개에서 잘림", model.ObsAxisPathsMax)
+			case judge.WhyAxisError:
+				why = "축 오류 · 워크트리가 관측에 없음"
+			}
+			unknown = append(unknown, dev+", "+why)
+		}
+	}
+	return unknown, quiet
+}
 
 // renderDelta 는 상대 경로 하나의 증감 표기다. 순수 함수다.
 //
@@ -2890,6 +2927,8 @@ func RenderTail(in TailInput) string {
 		}
 	}
 
+	unknownBasis, quietBasis := obsBasisPhrases(in.OverlapsBasis)
+	unread := in.OverlapsUnread || len(unknownBasis) > 0
 	switch {
 	case !in.OverlapsObserved:
 		note := in.OverlapsNote
@@ -2897,8 +2936,10 @@ func RenderTail(in TailInput) string {
 			note = "이 도구는 경로 축을 읽지 않았다 — board 나 pick 이 그 축을 읽는다"
 		}
 		lines = append(lines, "겹침: "+note)
-	case len(in.Overlaps) == 0 && in.OverlapsUnread:
+	case len(in.Overlaps) == 0 && unread:
 		lines = append(lines, "겹침: 0건이지만 없음이 아니다 — "+overlapsUnreadNote)
+	case len(in.Overlaps) == 0 && len(quietBasis) > 0:
+		lines = append(lines, "겹침: 없음("+strings.Join(quietBasis, " · ")+") — 살아 있는 세션 어느 것과도 경로가 안 겹친다.")
 	case len(in.Overlaps) == 0:
 		lines = append(lines, "겹침: 없음 — 살아 있는 세션 어느 것과도 경로가 안 겹친다.")
 	default:
@@ -2943,6 +2984,14 @@ func RenderTail(in TailInput) string {
 	}
 	if in.OverlapsObserved && in.OverlapsUnread && len(in.Overlaps) > 0 {
 		lines = append(lines, "겹침: "+overlapsUnreadNote)
+	}
+	if in.OverlapsObserved {
+		for _, u := range unknownBasis {
+			lines = append(lines, "겹침 미확인("+u+") — 그 기기 몫은 판정에 안 들어갔다, 나머지 기기의 판정은 위 그대로다")
+		}
+		if len(in.Overlaps) > 0 && len(quietBasis) > 0 {
+			lines = append(lines, "겹침 기준: "+strings.Join(quietBasis, " · "))
+		}
 	}
 
 	if strings.TrimSpace(in.Banner) != "" {

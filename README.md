@@ -1528,6 +1528,12 @@ Devices of accounts other than the owner's open sessions only in projects **regi
 `project_unregistered` (registration is `POST /api/v1/projects`; its CLI comes in the next release). Auto-registration on session open is done
 only for owner devices and the shared token, and the server environment `FD_AUTO_REGISTER=off` turns it off (on by default).
 
+Sessions of devices outside the owner's account are not read from the server's repository mount: their branch, changes and uncommitted paths
+come only from **that device's own observations** (`fd agent`) - without one, the card and the `pick` tail say "not observed · overlap
+unconfirmed". Owner devices are read from the mount as before; with the server environment `FD_GIT_READER=observed` they use the observation
+when there is one and the mount otherwise (default `mount`). Sessions read from observations show `observed 12s ago`, `quiet: … as the basis`
+or `unconfirmed: …` on their board row.
+
 **Rolling back.** accounts → transition is explicit only: change the line in the selection file to `FD_AUTH=transition` (deleting it
 leaves an empty value, and start-up stops) and restart with the same line as in step 6. Outside a container, pass `FD_AUTH=transition`
 to the start command. That start writes the marker back to `transition`, after which an empty `FD_AUTH` starts in the transition stage
