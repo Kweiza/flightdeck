@@ -2722,9 +2722,6 @@ GET    /sessions?id=<카드>             (카드 id 로 지목 — 좌표 해석
 POST   /sessions/{id}/signals       POST   /sessions/{id}/workspaces  ← 클라이언트 0건(아래)
 POST   /sessions/{id}/rekey         (옛 훅 호환 — 아무것도 안 든 카드의 cc 만 옮긴다. 선점 · 레인 · 줄 행을 든 카드는 409 rekey_holds_work)
 POST   /sessions/{id}/close-idle    (훅 전용 — /clear 로 끝난 대화의 카드를 아무것도 안 들었을 때만 닫는다 {why, session_cc}. 셈 · 인가 재검과 닫기가 한 쓰기 잠금. 그 카드를 연 기기만. 카드가 session_cc 아닌 대화로 옮겨졌으면 409 session_conversation_moved. 선점 409 session_holds_claims · 레인 · 줄 행 409 session_holds_work. 옛 서버는 404 라 훅이 PATCH 닫기로 떨어진다)
-POST   /runs/start                  (훅 전용 — 작업자 run 시작 {tool_use_id, session_cc, project, items}. 기기 토큰만(그 밖 403 run_forbidden). 카드마다 started · duplicate · unknown. 표시 전용 - 업무 사슬 밖, 위 「작업자 run 은 표시다」)
-POST   /runs/end                    (훅 전용 — 그 기기의 그 호출 run 끝 {tool_use_id, agent_id?}. 응답 {ended})
-GET    /runs?project=               (프로젝트의 카드별 run 요약 {cards:[{item, open, stale, last_start, last_end}]}. 화면은 /ui/runs.json)
 POST   /conversations/ended         (훅 · fd agent 전용 — 기기가 본 대화 방문의 끝을 적는다 {session_cc, window, window_cred, visit, how(session_end|process_gone), reason}. 기기 토큰만(그 밖 403 conversation_end_forbidden). 그 기기의 창 · 방문으로 증명 못 하면 404 conversation_unknown. 표지는 그 방문에, 최신 방문이 아니면 사건에 stale. 응답 {marked, duplicate, stale, no_visit}. 표시 · 계측 전용 - 위 「끝은 표시다」)
 GET    /inbox?project[&view=notifications][&for_cc][&queue=hide]  (계정 기기 토큰만: 내 계정의 미확인 알림 · 사람 차례에서 돌아온 카드 · 최근 사람 노트 한 장 - `fd inbox`. view 는 없어도 notifications 와 같은 응답. for_cc(부른 대화의 cc, 원값 하나)를 실으면 그 대화의 몫으로 가르고 scope 를 싣는다. queue=hide 를 함께 실으면 대기열(받을 세션 없음) 몫도 숨기고 scope.queued 로 센다. 위에서 먼저 걸린 것: 알림 표면 인가 403 notification_forbidden(모든 /inbox 요청에 질의 해석보다 먼저) → 깨진 질의 400 bad_query → item · machine · legacy 키가 하나라도 있으면 410 inbox_gone → view 가 notifications 하나가 아니면 400 bad_view → project 가 앞뒤 공백 없는 값 하나가 아니면 400 bad_project → for_cc 두 번 · 빈 값 · 앞뒤 공백 400 bad_query → queue 가 hide 하나가 아니거나 for_cc 없이 실림 400 bad_query → 이 기계에 없는 대화 404 not_found. 옛 받는 곳 적기 · 지우기(/sessions/{id}/inbox 의 PUT · DELETE - 라우트 없음 404 no_route)와 카드별 받는 세션 조회는 0.104 에서 걷었다. 아래 「알림 원장」 · 「처리 자격 관문」)
 GET    /notifications?project&state&limit&before  GET /notifications/{id}  POST /notifications/{id}/ack {session_id?}  (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 내 계정이 받는 알림 목록(state=unacked · all) · 하나 · 손 확인. 남의 알림은 404. 손 확인의 session_id 는 그 세션을 연 기기만(403 session_not_yours, 없는 세션 404). 아래 「알림 원장」)
@@ -2803,6 +2800,15 @@ POST   /actions/admin/invite        POST /actions/admin/invite-revoke  POST /act
 POST   /actions/admin/account-role  POST /actions/admin/account-disable  POST /actions/admin/device-revoke  POST /actions/admin/project-remove
 POST   /actions/admin/attachment-purge  (관리 화면의 첨부 지우기 - 세기 → 확인 두 단계, 프로젝트 지우기와 같은 관리자 브라우저 판정. 설계 「첨부」의 「관리자 지우기」)
 POST   /actions/admin/attach-limits (첨부 상한 저장 · reset=1 이면 기동 환경값으로 되돌리기 - 첨부 자리의 LIMITS 를 쓰거나 지운다. 볼륨 잠금을 쥔 서버만)
+```
+
+**표시 경로는 위 표 밖이다.** 작업자 run 표시(위 「작업자 run 은 표시다」)는 mux 에 등록하지 않고 api 의 `withDisplay` 가 업무 한도 앞에서
+경로로 갈라 표시 처리기로 보낸다. 위 표의 시험은 mux 등록만 대조하므로 이 셋은 따로 적는다(화면 몫 `GET /ui/runs.json` 도 같은 갈래다):
+
+```
+POST   /runs/start                  (훅 전용 — 작업자 run 시작 {tool_use_id, session_cc, project, items}. 기기 토큰만(그 밖 403 run_forbidden). 카드마다 started · duplicate · unknown. 표시 전용 - 업무 사슬 밖, 위 「작업자 run 은 표시다」)
+POST   /runs/end                    (훅 전용 — 그 기기의 그 호출 run 끝 {tool_use_id, agent_id?}. 응답 {ended})
+GET    /runs?project=               (프로젝트의 카드별 run 요약 {cards:[{item, open, stale, last_start, last_end}]}. 화면은 /ui/runs.json)
 ```
 
 ★ **machine_hint 는 요청이 스스로 적는 값이다**(store.JudgeHintAdoption). 그 id 의 행을 이어 쓰는 길마다 주인임을 따로 잰다: 행이
