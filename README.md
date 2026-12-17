@@ -1078,7 +1078,7 @@ The server reads environment variables through compose; sessions read `~/.flight
 | `FD_ATTACH_DIR` | server | Where attachment bytes live ("Attachments" below). compose gives `/data/attachments` (host `~/.flightdeck/attachments`). Empty turns attachments off - `fd serve` outside the container has no default place |
 | `FD_ATTACH_QUOTA` · `FD_ATTACH_IMAGE_MAX` · `FD_ATTACH_VIDEO_MAX` · `FD_ATTACH_FILE_MAX` | server | Attachment limits: total server capacity (the sum of distinct bytes) · one image · one video · one file (default 20GiB · 20MiB · 200MiB · 10MiB; write `200MiB` · `1.5G` · a byte count). An unreadable value refuses to start. `FD_ATTACH_QUOTA=0` turns off new uploads only (viewing stays). Values changed on the admin screen ("첨부 상한" on `/admin`) are kept in `LIMITS` in the attachment place and win over these - "기동 환경값으로 되돌리기" (back to the startup values) deletes it. If that file cannot be read, new uploads are turned off and the screen shows why (saving again clears it) |
 | `FD_ATTACH` · `FD_ATTACH_TIMEOUT` | session | `1` · `true` · `on` · `yes` uploads the image · video · file lines of write bodies and turns them into `att:` lines (off by default - `0` · `false` · `off` · `no` and unknown values are off too, "Uploading from this device" below) · the time limit for all uploads of one write (default `120s`) |
-| `FD_LANG` | server · session | Output language. `en` for English (default Korean). The server side covers the login page and the server board; the session side covers the CLI, hooks and MCP replies |
+| `FD_LANG` | server · session | Output language. `en` for English (default Korean). The server side covers the account pages and the server board; the session side covers the CLI, hooks and MCP replies |
 
 The traps behind each one are in [Running the server](docs/server.md).
 
@@ -1173,8 +1173,10 @@ a minute.
 `FD_LANG=en` translates **at the output boundary**: the board (`fd status`), add · next · pick · note ·
 finish · show, land, the tail and Stop prescriptions are covered first. A line the table
 (`server/internal/lang/catalog.go`) does not cover stays in Korean as a whole — no half-translated
-lines. The login page translates only its heading, guidance and field names. The server board translates both its document text and its script text. `fd doctor`, the account pages (sign-up, setting a password,
-device approval, admin) and rarer diagnostics are still Korean.
+lines. The server board translates both its document text and its script text. The account pages (sign-in, sign-up, setting a
+password, device approval, results, admin, project removal, board address notice) translate their page text and the fixed sentences the
+server puts on them (results, notices, the settings table); a refusal reason from the ledger stays a Korean line. `fd doctor` and rarer
+diagnostics are still Korean.
 
 ## Moving to the accounts stage
 

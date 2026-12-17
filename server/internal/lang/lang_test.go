@@ -172,27 +172,30 @@ func TestLineWriterTranslatesCompleteLinesAndFlushesTheRest(t *testing.T) {
 	}
 }
 
-// TestBoardWordsStayOnBoard 는 보드 문서 전용 표(boardCatalog)가 보드 밖 출력에 닿지 않는지다(board-rd-13 리뷰). 보드 밖 출력 - 계정 화면의 표
-// 머리 · 링크, 레인 회수 판단 본문(service 의 laneReleaseBody), MCP show 의 갈래 줄, CLI 의 낱말 줄 - 의 영어는 이 표가 생기기 전(그 커밋의
-// 부모 판)의 출력과 같아야 한다: 아래 want 는 그 판에서 잰 값이다. 같은 낱말이 보드 문서(BoardHTML)에서는 옮겨진다.
+// TestBoardWordsStayOnBoard 는 보드 문서 전용 표(boardCatalog)와 계정 화면 전용 표(screenCatalog · screenWords)가 제 문서 밖 출력에 닿지 않는지다
+// (board-rd-13 리뷰). 문서 밖 출력 - 레인 회수 판단 본문(service 의 laneReleaseBody), MCP show 의 갈래 줄, CLI 의 낱말 줄 - 의 영어는 보드 표가
+// 생기기 전(그 커밋의 부모 판)의 출력과 같아야 한다: 아래 want 는 그 판에서 잰 값이다. 계정 화면(HTML)은 제 표의 뜻으로 옮겨지고(갈래 = 서브
+// 프로젝트, 표 · 행 = 원장의 표 · 행 수) 보드의 뜻(「Branches」)을 타지 않는다. 같은 낱말이 보드 문서(BoardHTML)에서는 보드의 뜻으로 옮겨진다.
 func TestBoardWordsStayOnBoard(t *testing.T) {
 	for in, want := range map[string]string{
 		"줄 행: 7 · 세션 s-1 (대기 시작 2026-01-02T03:04:05Z · 경과 1m0s)": "줄 행: 7 · 세션 s-1 (대기 시작 2026-01-02T03:04:05Z · 경과 1m0s)", // laneReleaseBody
 		"갈래: web": "갈래: web", // mcpsrv 의 갈래 줄
 		"프로젝트":    "프로젝트", "표": "표", "갈래": "갈래", "시작": "시작", "끝": "끝", "다음": "다음", "지금": "지금", "닫기": "닫기", "결정": "결정", "진행": "진행",
-		"보관": "Archive", // 부모 판부터 일반 표에 있던 낱말은 그대로 옮겨진다
+		"보관": "Archive",                                    // 부모 판부터 일반 표에 있던 낱말은 그대로 옮겨진다
+		"역할": "역할", "회원": "회원", "셈": "셈", "쓴 사람": "Author", // 계정 화면 낱말은 CLI 에 안 샌다(「쓴 사람」은 일반 표의 결정 기록 뜻 그대로)
 	} {
 		if got := English.Text(in); got != want {
 			t.Errorf("보드 밖 글 %q 의 영어가 %q 다 - 보드 문서 표가 생기기 전과 같아야 한다(%q)", in, got, want)
 		}
 	}
 	for in, want := range map[string]string{
-		`<tr><th>프로젝트</th><th>표시</th><th>갈래</th><th>보관</th><th>지우기</th></tr>`: `<tr><th>프로젝트</th><th>표시</th><th>갈래</th><th>Archive</th><th>지우기</th></tr>`, // admin.gohtml
-		`<td><a href="x">갈래 관리</a></td>`:                                      `<td><a href="x">갈래 관리</a></td>`,
-		`<tr><th>표</th><th>행</th></tr>`:                                       `<tr><th>표</th><th>행</th></tr>`, // remove_project.gohtml
+		`<tr><th>프로젝트</th><th>표시</th><th>갈래</th><th>보관</th><th>지우기</th></tr>`: `<tr><th>Project</th><th>Display</th><th>Subprojects</th><th>Archive</th><th>Remove</th></tr>`, // admin.gohtml
+		`<td><a href="x">갈래 관리</a></td>`:                                      `<td><a href="x">Manage subprojects</a></td>`,
+		`<tr><th>표</th><th>행</th></tr>`:                                       `<tr><th>Table</th><th>Rows</th></tr>`, // remove_project.gohtml
+		`<th>쓴 사람</th>`:                                                       `<th>Used by</th>`,                     // admin.gohtml 초대 표 - 일반 표의 「Author」가 아니다
 	} {
 		if got := string(English.HTML([]byte(in))); got != want {
-			t.Errorf("계정 화면 조각 %q 의 영어가 %q 다 - 보드 문서 표가 생기기 전과 같아야 한다(%q)", in, got, want)
+			t.Errorf("계정 화면 조각 %q 의 영어가 %q 다 - 계정 화면 표의 뜻이어야 한다(%q)", in, got, want)
 		}
 	}
 	board := string(English.BoardHTML([]byte(`<h2>결정 <span></span></h2><label>시작 <input></label><label>끝 <input></label><button>닫기</button><span aria-label="갈래">표</span>`)))

@@ -13,6 +13,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -378,8 +379,15 @@ func TestUIAssetsAreCachedOnlyWhenServed(t *testing.T) {
 		if again.Code != http.StatusNotModified || again.Header().Get("Cache-Control") != "private, max-age=86400" {
 			t.Errorf("%s 같은 ETag = %d %q - 304 · 하루 캐시여야 한다", a.path, again.Code, again.Header().Get("Cache-Control"))
 		}
+		// 화면 글꼴은 세션 전 화면(로그인 · 가입)도 부르므로 자격증명 없이 받는다(JudgeScreenFont) - 같은 하루 캐시다. 다른 자산은 401 · no-store.
+		if anon := u.do(http.MethodGet, a.path, nil); a.path == screen.FontPath {
+			if anon.Code != http.StatusOK || anon.Header().Get("Cache-Control") != "private, max-age=86400" {
+				t.Errorf("무인증 %s = %d %q - 화면 글꼴은 200 · 하루 캐시여야 한다", a.path, anon.Code, anon.Header().Get("Cache-Control"))
+			}
+		} else {
+			misses = append(misses, miss{"무인증 " + a.path, anon, http.StatusUnauthorized})
+		}
 		misses = append(misses,
-			miss{"무인증 " + a.path, u.do(http.MethodGet, a.path, nil), http.StatusUnauthorized},
 			miss{"없는 파일 " + a.missing, u.do(http.MethodGet, a.missing, nil, u.aliceWeb), http.StatusNotFound},
 			miss{"If-Match 불일치 " + a.path, u.do(http.MethodGet, a.path, nil, u.aliceWeb, withHeader("If-Match", `"0000"`)), http.StatusPreconditionFailed},
 			miss{"못 맞추는 Range " + a.path, u.do(http.MethodGet, a.path, nil, u.aliceWeb, withHeader("Range", "bytes=99999999-")),

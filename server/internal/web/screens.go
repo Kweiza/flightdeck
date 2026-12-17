@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/screen"
 )
 
@@ -46,12 +47,21 @@ func (h *handler) renderScreen(w http.ResponseWriter, r *http.Request, status in
 	}
 	// ★ 계정 화면의 스크립트는 결과 화면과 탑재 밖 안내 화면의 인라인 한 줄씩뿐이다 - 그 해시만 허용해 주입된 스크립트가 돌지 못하게 한다. api 가 단
 	//   정책(frame-ancestors)에 덧붙인다. 해시는 이 패키지의 템플릿이 정하므로 여기서 싣는다(api 가 템플릿을 모른다).
-	csp := "script-src " + resultScriptCSP + " " + landingScriptCSP + "; object-src 'none'; base-uri 'none'; form-action 'self'"
+	//   글꼴은 이 서버의 화면 글꼴(screen.FontPath)뿐이다 - 보드와 같은 font-src 'self'.
+	csp := "script-src " + resultScriptCSP + " " + landingScriptCSP + "; object-src 'none'; base-uri 'none'; form-action 'self'; font-src 'self'"
 	if prev := w.Header().Get("Content-Security-Policy"); prev != "" {
 		csp = prev + "; " + csp
 	}
 	w.Header().Set("Content-Security-Policy", csp)
-	h.writePage(r, w, page.tpl, v, status, route, page.what)
+	h.writePage(r, w, page.tpl, screenDoc{View: v, Font: judge.RelativeFrom(r.URL, screen.FontPath)}, status, route, page.what)
+}
+
+// screenDoc 은 계정 화면 틀(screen_base.gohtml)이 받는 값이다: 화면 값(View - 화면마다의 title · body 가 받는다)과 이 문서에서 화면 글꼴로 가는
+// 상대경로(Font). 글꼴 자리는 문서 깊이(/login · /invite/<토큰> · 뿌리 아닌 자리의 401 폼)마다 달라 요청에서 센다 - 화면 값 꼴(internal/screen)에
+// 칸을 더하면 api 가 화면마다 같은 셈을 다시 진다.
+type screenDoc struct {
+	View screen.View
+	Font string
 }
 
 // RouteLabel 은 계정 화면 로그의 route 값이다. 순수 함수다.

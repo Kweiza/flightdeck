@@ -3412,8 +3412,13 @@ Python 보드(`board/`)를 서버 안으로 들이는 판이다. **로컬 Python
   입력칸)는 같은 바탕(호박 면 빼고) 위에서 3:1. 선(`--line`)은 장식이라 바탕으로 깔지 않는다 - 표 행 · 메뉴 항목 올림은 `--hover`(밝은 판은 홈과 같은 값). 상태 셋(내 차례 호박 ·
   진행 · 막힘)은 적록 색각 흉내(Machado 2009 제1 · 제2색맹)에서 짝마다 ΔE76 15 이상이다(`TestBoardStatusColorsApartForRedGreen` - 밝은 판 막힘이
   주홍이 아니라 자줏빛 빨강인 까닭: 주홍은 짙은 호박과 같아진다).
-  계정 화면은 `data-board` 가 없어 palette 를 그대로 쓰고 시스템 설정을 따른다. 글꼴은 Wanted Sans(SIL OFL 1.1) 가변 woff2 서브셋을
+  토큰 덩이는 `palette.gohtml` 의 `boardTokens` 한 벌이고 계정 화면(board-rd-15)도 그것을 부른다(html 의 `data-board`). 계정 화면은 스크립트로
+  판을 고르지 않아 `data-theme` 이 없고, 밝은 판 값 한 벌(`board-light`)을 시스템 설정 덩이(`:root[data-board]:not([data-theme])`)도 부른다 -
+  보드는 늘 `data-theme` 이 있어 그 덩이를 안 탄다. 계정 화면 스타일도 덩이 밖은 토큰만 쓴다(`TestScreenRulesUseTokens`). 글꼴은 Wanted Sans(SIL OFL 1.1) 가변 woff2 서브셋을
   `GET /ui/font/{name}`(실린 이름만 `font/woff2` · ETag · 하루 캐시, 그 밖 404 - 그림 `/ui/img/{name}` 과 같은 `serveAsset`)으로 낸다.
+  계정 화면은 그 자리(`screen.FontPath`)를 문서 깊이에 맞춘 상대경로로 부르고(`/invite/<토큰>` 은 `../ui/font/…`), 인증 게이트는 GET · HEAD 의
+  그 한 경로만 자격증명 앞에서 통과시킨다(`JudgeScreenFont`) - 로그인 · 가입 · 암호 정하기는 세션 전에 뜨므로 게이트 뒤면 글꼴이 401 로 접히고
+  unauthorized 지표가 화면을 열 때마다 는다. 글꼴은 공개 파일이라 무인증으로 내도 알리는 상태가 없다.
   바깥 CDN 은 부르지 않는다(사설망 · 오프라인에서 첫 그리기를 붙잡고, 열 때마다 바깥에 접속 흔적을 남긴다).
 - **영어 화면 · 접근성**(board-rd-13): `FD_LANG=en` 이면 문서 글 · 보이는 속성은 일반 표(`catalog`), 스크립트는 문자열 리터럴 **통째**의 표
   (`jsCatalog`)로 옮긴다 - 화면 글의 원천이 리터럴과 서버 값뿐이라, 영어 화면의 주석 밖 리터럴 전부 · 문서의 보이는 글 전부에 한글이 0 인지를
@@ -3422,7 +3427,10 @@ Python 보드(`board/`)를 서버 안으로 들이는 판이다. **로컬 Python
   남는 한글은 사용자 값(카드 제목 · 판단)과 서버가 지어 싣는 글(갈래 머리의 건강 줄 `h.line`, 서랍 갈래 절의 `sp.text`, API 오류 `e.message`,
   첨부의 「그림이 서버에 없다」, 고르기 판단의 「소유자 선택」 등)이다. 보드 문서의 고정 글 · 짧은 낱말은 보드 문서 표(`lang.BoardHTML` -
   `boardCatalog` 가 일반 표 앞, `boardWords` 가 뒤)만 탄다: 일반 표에 두면 계정 화면 표 머리 · 레인 회수 판단 본문 · MCP 갈래 줄처럼 낱말 하나로 된
-  칸이 보드의 뜻으로 옮겨진다(`TestBoardWordsStayOnBoard` · `TestAccountScreensKeepBoardWordsOff` 가 그 출력을 보드 표가 생기기 전과 맞댄다).
+  칸이 보드의 뜻으로 옮겨진다(`TestBoardWordsStayOnBoard` · `TestAccountScreensKeepBoardWordsOff` 가 맞댄다). 계정 화면(board-rd-15)도 같은 꼴로
+  제 표만 탄다(`lang.HTML` - `screenCatalog` 가 일반 표 앞): 화면 틀의 글과 api 가 싣는 고정 문장이고, 칸 이름 · 단추 같은 짧은 낱말은 **줄
+  통째** 규칙(원문 머리 `^`)이라 일반 표의 문장(로그인 거절 사유 · 평문 알림) 조각을 먼저 깨지 않는다. 한글 0 은 `TestAccountScreensAreEnglish`(화면
+  꼴 전부 · 평문 두 벌) · api 의 `TestAccountScreenSentencesAreEnglish`(api 문장)가 잰다. 원장이 낸 거절 사유 줄은 한국어로 남는다.
   같은 한국어 낱말이 자리마다 영어가 다르면 리터럴을 나눈다(화면 이름 「결정 기록」 · 「갈래 정의」와 판단 종류 · 서랍 절의 「결정」 · 「갈래」 -
   Decision · Branch 단수, git 브랜치는 Git branch). 스크립트 리터럴은 큰따옴표 · 홑따옴표 · 백틱을 다 옮기고 다 잰다. 제목 단계는
   h1(숨김 - 보드 이름) → h2(열 · 판 · 차트 · 서랍 제목) → h3(서랍 절)로 건너뛰지 않는다. 움직임(transition · animation)은 없다 - 서랍도 바로 뜬다.
@@ -7187,7 +7195,7 @@ NULL 로 실으면 서버가 옛 등록 호환으로 읽어 로컬 판정과 갈
 
 ## 15. 언어 축 — 출력 경계에서 옮긴다 (2026-09-25)
 
-기본 출력은 한국어다. `FD_LANG=en` 이면 영어로 낸다. 서버 프로세스의 값은 화면(로그인 · 서버 보드 문서)에, 세션 쪽
+기본 출력은 한국어다. `FD_LANG=en` 이면 영어로 낸다. 서버 프로세스의 값은 화면(계정 화면 · 서버 보드 문서)에, 세션 쪽
 프로세스(CLI·훅·MCP)의 값은 그 출력에 걸린다 — 둘은 따로 읽는다. 모르는 값은 한국어다.
 
 **문장을 만드는 자리를 고치지 않는다.** 한국어 문장 수천 줄이 그 자리마다 판정의 근거를 주석으로

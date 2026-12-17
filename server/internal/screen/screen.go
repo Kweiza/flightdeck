@@ -30,6 +30,12 @@ const DashboardPath = "/dashboard"
 // 감사가 리터럴만 읽으므로 같은 글자를 적어 걸고, web 의 시험이 이 상수로 그 라우트를 친다.
 const BoardBookmarkPath = "/index.html"
 
+// FontPath 는 화면 글꼴(Wanted Sans 가변 서브셋, SIL OFL 1.1)의 자리다. web 이 GET /ui/font/{name} 으로 내고 계정 화면 틀이 이 자리를 문서
+// 깊이에 맞춘 상대경로로 부른다. api 의 인증 관문은 이 한 자리만 자격증명 앞에서 통과시킨다(JudgeScreenFont) - 로그인 · 가입 · 암호 정하기
+// 화면은 세션이 생기기 전에 뜨므로 관문 뒤에 두면 그 화면의 글꼴 요청이 401 로 접힌다(unauthorized 지표도 화면을 열 때마다 는다).
+// 글꼴은 공개 파일이라 무인증으로 내도 알리는 상태가 없다.
+const FontPath = "/ui/font/WantedSansVariable.woff2"
+
 // 갈래 관리 화면의 주소 꼴이다: `/projects/{key}/subprojects`(스펙 「서버 보드」 4.12.7). web 이 그 경로를 보드의 갈래 화면
 // (`/?page=subprojects&project=key`)으로 넘기고, api 의 화면 경로 판정(JudgeScreenPath - 쿠키 인정)이 같은 술어(IsSubprojectsPath)를 본다.
 // web 은 라우트 감사가 리터럴만 읽으므로 같은 꼴을 적어 걸고, web 의 시험이 SubprojectsPath 로 그 라우트를 친다.

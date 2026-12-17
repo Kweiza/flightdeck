@@ -421,8 +421,8 @@ func TestServeAPIOptionsLoginScreenFollowsLang(t *testing.T) {
 		opts []web.Option
 		want string
 	}{
-		{[]web.Option{web.WithLang(lang.English)}, `<html lang="en">`},
-		{nil, `<html lang="ko">`},
+		{[]web.Option{web.WithLang(lang.English)}, `<html lang="en" data-board>`},
+		{nil, `<html lang="ko" data-board>`},
 	} {
 		opt := serveAPIOptions("tok", 60, slog.Default(), authConfig{}, nil, nil, tc.opts, testBoardMount)
 		rec := httptest.NewRecorder()

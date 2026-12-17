@@ -7,50 +7,10 @@
 <link rel="preload" href="ui/font/WantedSansVariable.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 {{template "palette"}}
-/* 출발표 토큰 - 보드 색 · 글꼴 · 글자 · 여백은 이 덩이에서만 정한다(덩이 밖 규칙은 var(--…) 만 쓴다 - TestBoardRulesUseTokens). 판은 둘이다: 이 덩이가
-   어두운 판이고, 아래 밝은 판 덩이([data-theme="light"])가 같은 색 토큰 이름 집합만 다시 정한다(글자 · 여백은 한 벌). html 의 data-theme 은 정적으로
-   "dark" 이고 스크립트가 맨 먼저 실제 판으로 갈아 단다(P.themeOf - 고른 판 fd-board-theme, 없으면 시스템 설정). 계정 화면은 data-board 가 없어
-   palette 그대로고, 차트 계열 슬롯(--s0~--s4 · --so)은 palette 가 data-theme 을 따라 낸다. 호박은 둘이다: --amber 는 글 · 선(초점 · 눌림 · 내 차례 글),
-   --amber-fill 은 면(강조 단추 · 글 고름 - 경계는 테두리 --amber 가 진다). 대비(두 판 모두 - TestBoardThemeContrast): 규칙이 바탕으로 까는 토큰
-   모두 × 글 색 토큰 모두가 4.5:1(시험이 규칙에서 뽑는다 - 짝을 좁히는 것은 까닭을 단 예외뿐), --amber · --edge 경계는 3:1(WCAG 1.4.11), 선(--line ·
-   --line-2)은 장식이라 바탕으로 깔지 않는다(표 행 · 메뉴 항목 올림은 --hover). 상태 셋(--amber · --run · --stop)은 적록 색각에서도 갈린다. 그림 주소(--img-*)도
-   판마다 이 덩이에 있다(.dimg) */
-:root[data-board] {
-  color-scheme: dark;
-  --ground:#0E1216; --panel:#151A20; --raise:#1B2129; --slot:#090C0F; --hover:#232A33;
-  --line:#232A33; --line-2:#2E3640; --edge:#687482;
-  --ink:#ECEFF3; --ink-2:#A4AFBB; --ink-3:#8592A0;
-  --amber:#FFB81C; --amber-fill:#FFB81C; --amber-ink:#1A1300; --amber-dim:#3A2C08; --amber-bg:#1E1C14; --amber-why:#E8D3A0;
-  --run:#4FD1A5; --stop:#FF5F52;
-  --scrim:rgba(9,12,15,.62); --shadow:rgba(9,12,15,.6);
-  --img-tile-open:url("ui/img/tile-open.png"); --img-tile-running:url("ui/img/tile-running.png");
-  --img-tile-human:url("ui/img/tile-human.png"); --img-tile-blocked:url("ui/img/tile-blocked.png"); --img-empty:url("ui/img/empty.png");
-  --sans:"Wanted Sans","Apple SD Gothic Neo","Noto Sans KR",sans-serif;
-  --mono:ui-monospace,"SF Mono",Menlo,monospace;
-  --fs-strip:24px; --fs-h1:23px; --fs-wait:20px; --fs-q:17px; --fs-opt:16.5px;
-  --fs-title:16px; --fs-body:15px; --fs-act:14.5px; --fs-sub:13.5px; --fs-th:12.5px;
-  --fs-dense:11px; /* 계획 단계 밖 하나: 칸 폭에 묶인 그림 글(타임라인 칸 · 차트 축 · 값) - 읽는 글이 아니라 그림의 눈금이다 */
-  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:20px; --sp-6:24px; --sp-8:32px; --sp-10:40px;
-  --row:64px; --row-mini:48px; --edge-x:24px; --col-gap:20px;
-  --drawer:620px;
-  --r-slot:4px; --r-btn:6px; --r-card:8px;
-}
-/* 밝은 판(낮 화면): 바탕 < 판 < 올림 순서로 위로 올수록 밝다(어두운 판과 같은 층). 홈(--slot)은 바탕보다 한 단 짙은 눌린 칸이다. 글 호박은 흰 바탕에서도
-   4.5:1 인 짙은 호박(#975A00), 면 호박은 한 단 깊은 밝은 호박(#F5AC12)이다. 막힘(--stop)은 호박 쪽 주홍이 아니라 자줏빛 빨강이다 - 적록 색각에서
-   주홍은 짙은 호박과 같아진다. 표 행 올림(--hover)은 홈과 같은 값이다 - 선(--line) 위에서는 흐린 글이 4.5:1 이 안 된다. 서랍 뒤 깔개 · 그림자는
-   바탕을 섞으면 밝게 깔려서 따로 정한다 */
-:root[data-board][data-theme="light"] {
-  color-scheme: light;
-  --ground:#F2F4F6; --panel:#F9FAFB; --raise:#FFFFFF; --slot:#E7EBEF; --hover:#E7EBEF;
-  --line:#DCE1E6; --line-2:#C9D0D7; --edge:#76818D;
-  --ink:#12171D; --ink-2:#47525E; --ink-3:#5B6774;
-  --amber:#975A00; --amber-fill:#F5AC12; --amber-ink:#1A1300; --amber-dim:#E3BC6A; --amber-bg:#FFF5DE; --amber-why:#6B4800;
-  --run:#08734F; --stop:#B3123A;
-  --scrim:rgba(18,23,29,.38); --shadow:rgba(18,23,29,.16);
-  --img-tile-open:url("ui/img/tile-open.light.png"); --img-tile-running:url("ui/img/tile-running.light.png");
-  --img-tile-human:url("ui/img/tile-human.light.png"); --img-tile-blocked:url("ui/img/tile-blocked.light.png"); --img-empty:url("ui/img/empty.light.png");
-}
-@media (max-width: 640px) { :root[data-board] { --edge-x:16px; --fs-h1:21px; --fs-title:17px; } }
+{{template "boardTokens"}}
+/* 출발표 토큰은 palette.gohtml 의 boardTokens 한 벌이다(계정 화면과 함께 쓴다 - 색 · 글꼴 · 글자 · 여백은 그 덩이에서만 정하고 이 스타일은 var(--…) 만
+   쓴다, TestBoardRulesUseTokens). html 의 data-theme 은 정적으로 "dark" 이고 스크립트가 맨 먼저 실제 판으로 갈아 단다(P.themeOf - 고른 판
+   fd-board-theme, 없으면 시스템 설정). 차트 계열 슬롯(--s0~--s4 · --so)은 palette 가 data-theme 을 따라 낸다 */
 /* Wanted Sans(SIL OFL 1.1, 곁의 OFL.txt) - KS X 1001 한글 · 라틴 · 문장부호로 자른 가변(400~800) 서브셋을 이 서버의 ui/font 에서만 낸다.
    서브셋 밖 글자는 --sans 의 다음 글꼴로 떨어진다 */
 @font-face { font-family: "Wanted Sans"; src: url("ui/font/WantedSansVariable.woff2") format("woff2"); font-weight: 400 800; font-display: swap; }

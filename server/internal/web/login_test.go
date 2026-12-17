@@ -5,8 +5,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/kweiza/flightdeck/internal/lang"
 )
 
 // renderLogin 은 로그인 화면 한 장을 401 로 그린다(api 가 게이트에서 그리는 모양 그대로).
@@ -145,22 +143,6 @@ func TestLoginTokenModeIsTheOldScreen(t *testing.T) {
 	for _, want := range []string{"이 서버는 토큰이 켜져 있다.", "<title>flightdeck — 토큰</title>", `name="token"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("옛 화면의 %q 가 없다", want)
-		}
-	}
-}
-
-// TestLoginScreenIsEnglishInBothModes 는 FD_LANG=en 에서 로그인 화면의 보이는 글에 한글이 안 남는지 본다(두 모드 다).
-// ★ 사유(Error)는 api 가 싣는 문장이라 그 전수는 cmd/fd 의 영어 표면 시험이 잰다. 여기는 화면 틀의 글이다.
-func TestLoginScreenIsEnglishInBothModes(t *testing.T) {
-	for _, password := range []bool{false, true} {
-		body := renderLogin(LoginView{Next: "/", Action: "./login", Password: password}, WithLang(lang.English)).Body.String()
-		if !strings.Contains(body, `<html lang="en">`) {
-			t.Fatalf("Password=%v: 영어 문서가 아니다", password)
-		}
-		for _, line := range visibleLines(body) {
-			if lang.HasHangul(line) {
-				t.Errorf("Password=%v: 한글이 남았다 - internal/lang/catalog.go 에 넣어라: %q", password, line)
-			}
 		}
 	}
 }

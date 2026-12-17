@@ -122,7 +122,7 @@ func TestEnglishSurfacesHaveNoHangul(t *testing.T) {
 	if !strings.Contains(all, "■ this machine") {
 		t.Errorf("doctor 가 영어로 안 나왔다:\n%s", all)
 	}
-	if b := loginBodies[0]; !strings.Contains(b, `<html lang="en">`) || !strings.Contains(b, "Sign in") {
+	if b := loginBodies[0]; !strings.Contains(b, `<html lang="en" data-board>`) || !strings.Contains(b, "Sign in") {
 		t.Errorf("로그인 화면이 영어로 안 나왔다:\n%s", b)
 	}
 	if b := loginBodies[len(loginBodies)-1]; !strings.Contains(b, "Unencrypted connection") || !strings.Contains(b, "This password crosses the network unencrypted.") {

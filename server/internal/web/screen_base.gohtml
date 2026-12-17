@@ -1,55 +1,86 @@
 <!doctype html>
-<html lang="ko">
+<html lang="ko" data-board>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{template "title" .}}</title>
+<title>{{template "title" .View}}</title>
+<link rel="preload" href="{{.Font}}" as="font" type="font/woff2" crossorigin>
 <style>
 {{template "palette"}}
+{{template "boardTokens"}}
+/* 계정 화면은 보드와 같은 출발표 토큰(palette.gohtml 의 boardTokens)을 쓴다 - 이 스타일은 var(--…) 만 쓴다(TestScreenRulesUseTokens). 스크립트로
+   판을 고르지 않으니 html 에 data-theme 이 없고 시스템 설정(prefers-color-scheme)이 판을 고른다. 글꼴 주소는 문서 깊이마다 달라 렌더러가 센다
+   (screenDoc.Font - screen.FontPath 를 이 문서에서 본 상대경로) */
+@font-face { font-family: "Wanted Sans"; src: url("{{.Font}}") format("woff2"); font-weight: 400 800; font-display: swap; }
 * { box-sizing: border-box; }
-body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.55 ui-sans-serif,system-ui,
-       "Noto Sans KR","Apple SD Gothic Neo",sans-serif;
-       min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; }
-main { width:100%; max-width:380px; background:var(--card); border:1px solid var(--line);
-       border-radius:6px; padding:20px 22px; }
-main.wide { max-width:1200px; align-self:flex-start; }
-h1 { font-size:16px; margin:0 0 2px; letter-spacing:.02em; }
-h2 { font-size:14px; margin:22px 0 8px; }
-a { color:var(--accent); }
-p.sub { color:var(--dim); font-size:12px; margin:0 0 16px; }
-p.hint { color:var(--dim); font-size:12px; margin:6px 0; }
-p.err { color:var(--crit); font-size:13px; margin:0 0 12px; }
-p.notice { color:var(--ok); font-size:13px; margin:0 0 12px; }
-p.warn { color:var(--warn); font-size:13px; margin:6px 0 12px; }
-p.plain { color:var(--warn); border:1px solid var(--warn); border-radius:4px; font-size:12px; margin:8px 0 14px; padding:6px 9px; }
-p.plain-hint { color:var(--warn); font-size:12px; margin:4px 0 10px; }
-.empty { color:var(--dim); font-size:13px; margin:6px 0; }
-.dim { color:var(--dim); }
-.off { color:var(--crit); }
-.mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; }
-label { display:block; font-size:13px; margin:0 0 10px; }
-input, select, button { font:inherit; padding:6px 8px; background:var(--bg); color:var(--fg);
-                        border:1px solid var(--line); border-radius:4px; }
-button { cursor:pointer; border-color:var(--accent); color:var(--accent); }
-button.danger { border-color:var(--crit); color:var(--crit); }
-form.stack input:not([type=radio]), input.full { width:100%; margin-top:4px; }
-form.stack button { width:100%; margin-top:4px; }
-fieldset { border:1px solid var(--line); border-radius:4px; margin:0 0 12px; padding:8px 10px; }
-legend { font-size:12px; color:var(--dim); padding:0 4px; }
-label.choice { display:flex; gap:8px; align-items:baseline; margin:4px 0; }
-details.alt { margin-top:16px; }
-details.alt > summary { cursor:pointer; color:var(--dim); font-size:12px; margin-bottom:10px; }
-table { border-collapse:collapse; width:100%; font-size:13px; margin:0 0 8px; }
-th, td { text-align:left; border-bottom:1px solid var(--line); padding:5px 8px; vertical-align:top; }
-th { color:var(--dim); font-weight:600; font-size:12px; }
-form.write { display:flex; flex-wrap:wrap; gap:8px; align-items:end; margin:0 0 10px; }
-form.write label { margin:0; font-size:12px; color:var(--dim); display:flex; flex-direction:column; gap:3px; }
-form.inline { display:inline-flex; gap:6px; align-items:center; margin:0 4px 2px 0; }
-form.inline select, form.inline input, form.inline button { padding:2px 6px; font-size:12px; }
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: var(--sp-6) var(--edge-x);
+       font: 500 var(--fs-body)/1.5 var(--sans); background: var(--ground); color: var(--ink);
+       font-variant-numeric: tabular-nums; word-break: keep-all; -webkit-font-smoothing: antialiased; }
+::selection { background: var(--amber-fill); color: var(--amber-ink); }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+/* 판 하나(--panel): 좁은 폼 화면은 가운데 한 장, 관리 화면(.wide)은 위에 붙은 넓은 판 */
+main { width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card);
+       padding: var(--sp-8) var(--sp-8) var(--sp-6); }
+main.wide { max-width: 1200px; align-self: flex-start; padding: var(--sp-6) var(--edge-x) var(--sp-8); }
+h1 { font-size: var(--fs-h1); font-weight: 800; letter-spacing: -0.01em; margin: 0 0 var(--sp-2); }
+h2 { font-size: var(--fs-title); font-weight: 800; margin: var(--sp-8) 0 var(--sp-3); }
+section:first-of-type h2 { margin-top: var(--sp-6); }
+p { margin: 0 0 var(--sp-3); }
+/* 글 링크: 밑줄 보조 글(보드의 글 링크와 같은 규칙 - 밑줄 색은 글 색, WCAG 1.4.1) */
+a { color: var(--ink-2); text-decoration: underline; text-decoration-color: currentColor; text-underline-offset: 4px; overflow-wrap: anywhere; }
+a:hover { color: var(--ink); }
+p.sub { color: var(--ink-2); font-size: var(--fs-sub); margin: 0 0 var(--sp-5); }
+p.hint { color: var(--ink-2); font-size: var(--fs-sub); margin: var(--sp-2) 0; }
+p.err { color: var(--stop); font-size: var(--fs-sub); font-weight: 600; border: 1px solid var(--stop); border-radius: var(--r-btn);
+        padding: var(--sp-2) var(--sp-3); margin: 0 0 var(--sp-4); }
+p.notice { color: var(--run); font-size: var(--fs-sub); font-weight: 600; margin: 0 0 var(--sp-4); }
+p.warn { color: var(--amber); font-size: var(--fs-sub); margin: var(--sp-2) 0 var(--sp-4); }
+/* 평문 전송 띠 · 자리 문장(transport.gohtml) - 보드 머리 표지와 같은 호박 글 · 테두리 */
+p.plain { color: var(--amber); border: 1px solid var(--amber); border-radius: var(--r-btn); font-size: var(--fs-sub);
+          margin: var(--sp-2) 0 var(--sp-4); padding: var(--sp-2) var(--sp-3); }
+p.plain-hint { color: var(--amber); font-size: var(--fs-sub); margin: var(--sp-1) 0 var(--sp-3); }
+.empty, .dim { color: var(--ink-3); }
+.empty { font-size: var(--fs-sub); margin: var(--sp-2) 0; }
+.off { color: var(--stop); font-weight: 600; }
+.mono { font-family: var(--mono); font-size: var(--fs-th); }
+/* 칸: 이름은 흐린 굵은 글, 입력은 홈 바탕(--slot) · 경계 테두리(--edge) - 보드의 입력칸과 같다 */
+label { display: block; font-size: var(--fs-sub); font-weight: 600; color: var(--ink-2); margin: 0 0 var(--sp-4); }
+input, select, button { font: inherit; color: var(--ink); background: var(--slot); border: 1px solid var(--edge);
+                        border-radius: var(--r-btn); padding: var(--sp-1) var(--sp-2); }
+input::placeholder { color: var(--ink-3); }
+/* 단추 무게: 보조(기본) = 판 바탕 + 경계 테두리 · 굵게, 강조 = 호박 꽉 찬 하나(폼 한 장의 제출 단추), 지우기 · 끄기는 막힘 색 글 · 테두리 */
+button { cursor: pointer; background: var(--panel); font-weight: 700; }
+button:hover { background: var(--hover); }
+button.danger { color: var(--stop); border-color: var(--stop); }
+form.stack button:not(.danger) { background: var(--amber-fill); border-color: var(--amber); color: var(--amber-ink); }
+form.stack input:not([type=radio]), input.full { display: block; width: 100%; height: 44px; margin-top: var(--sp-2); padding: 0 var(--sp-3);
+                                                 font-weight: 500; color: var(--ink); }
+form.stack button { display: block; width: 100%; height: 48px; margin-top: var(--sp-2); font-size: var(--fs-act); }
+fieldset { border: 1px solid var(--line-2); border-radius: var(--r-btn); margin: 0 0 var(--sp-4); padding: var(--sp-2) var(--sp-3) var(--sp-3); }
+legend { font-size: var(--fs-th); font-weight: 600; color: var(--ink-3); padding: 0 var(--sp-1); }
+label.choice { display: flex; gap: var(--sp-2); align-items: baseline; margin: var(--sp-2) 0; color: var(--ink); font-weight: 500; }
+details.alt { margin-top: var(--sp-5); border-top: 1px solid var(--line); padding-top: var(--sp-4); }
+details.alt > summary { cursor: pointer; color: var(--ink-2); font-size: var(--fs-sub); font-weight: 600; margin-bottom: var(--sp-3); }
+details.alt > summary:hover { color: var(--ink); }
+/* 표: 보드 표(?page=table)의 출발표 행 꼴 - 올림 판(--raise) 위 흐린 머리 · 선 구분 행 */
+table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: var(--fs-sub); margin: 0 0 var(--sp-3);
+        background: var(--raise); border-radius: var(--r-card); }
+th, td { text-align: left; border-bottom: 1px solid var(--line); padding: var(--sp-2) var(--sp-3); vertical-align: middle; }
+tr:last-child > * { border-bottom: 0; }
+th { color: var(--ink-3); font-weight: 600; font-size: var(--fs-th); white-space: nowrap; }
+main:not(.wide) th { width: 7em; }
+main.wide { overflow-x: auto; }
+form.write { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); align-items: end; margin: 0 0 var(--sp-3); }
+form.write label { margin: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
+form.write input, form.write select { height: 36px; }
+form.write button { height: 36px; padding: 0 var(--sp-4); }
+form.inline { display: inline-flex; gap: var(--sp-1); align-items: center; margin: 0 var(--sp-1) 2px 0; }
+form.inline select, form.inline input, form.inline button { padding: 2px var(--sp-2); font-size: var(--fs-th); }
+@media (max-width: 640px) { main { padding: var(--sp-6) var(--sp-5) var(--sp-5); } }
 </style>
 </head>
 <body>
-{{template "body" .}}
+{{template "body" .View}}
 </body>
 </html>
 {{- /* ── 공통 조각 ── 화면마다 같은 사실을 같은 말로 쓴다. 조각 사이의 줄바꿈은 </html> 뒤로 새지 않게 다듬는다(-). */ -}}

@@ -16,6 +16,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -188,6 +189,11 @@ func (s *server) withAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// 화면 글꼴은 게이트 앞이다 - 세션 전 화면(로그인 · 가입 · 암호 정하기)도 같은 글꼴로 뜬다(JudgeScreenFont).
+		if JudgeScreenFont(r.Method, r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		// 로그인·로그아웃은 게이트 앞이다. 판정은 핸들러가 스스로 한다(login.go).
 		if JudgePreSessionPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
@@ -218,6 +224,18 @@ const HealthPath = "/healthz"
 // "/" 로 떨어져 Fallback(화면)에 주체 없이 닿는다 - 면제가 헬스체크가 아닌 표면을 연다.
 func JudgeHealthProbe(method, path string) bool {
 	return (method == http.MethodGet || method == http.MethodHead) && path == HealthPath
+}
+
+// JudgeScreenFont 는 이 요청이 화면 글꼴(screen.FontPath) 읽기인가다. 순수 함수다. GET · HEAD 의 정확한 그 경로 하나다.
+//
+// ★ 세션 전 화면(로그인 · 가입 · 암호 정하기)이 그 글꼴을 부르므로 인증 게이트 앞이다. 게이트 뒤면 그 요청이 401 로 접혀 화면은 대체
+// 글꼴로 뜨고 unauthorized 지표가 화면을 열 때마다 는다. 글꼴은 이 서버가 싣고 다니는 공개 파일(SIL OFL 1.1)이라 무인증으로 내도 알리는
+// 상태가 없다 - 원장을 안 읽고, 응답은 누구에게나 같다.
+// ★ 접두(/ui/font/)가 아니라 한 경로다. 접두로 열면 정규화 안 된 꼴(`/ui/font/../board.json`)이나 다른 /ui/ 처리기에 닿는 길을 이 면제가
+// 떠안는다. 메서드도 본다(JudgeHealthProbe 와 같은 까닭 - 다른 메서드가 Fallback 에 주체 없이 닿지 않게).
+// ★ 전송 관문(withTransport) · 요청자 한도(withRateLimit)는 이 면제보다 앞이라 그대로 걸린다.
+func JudgeScreenFont(method, path string) bool {
+	return (method == http.MethodGet || method == http.MethodHead) && path == screen.FontPath
 }
 
 // refuseAuth 는 통과 못 한 판정을 응답으로 옮긴다. 게이트와 스트림의 재확인(handleEvents)이 같은 자리를 쓴다 - 같은 판정이

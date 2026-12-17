@@ -18,6 +18,7 @@ import (
 	"html"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -102,10 +103,11 @@ type rule struct {
 }
 
 var (
-	compileOnce   sync.Once
-	compiled      []rule
-	compiledJS    []rule
-	compiledBoard []rule
+	compileOnce    sync.Once
+	compiled       []rule
+	compiledJS     []rule
+	compiledBoard  []rule
+	compiledScreen []rule
 )
 
 // 패턴 문법(catalog.go 의 원문 쪽):
@@ -157,6 +159,26 @@ func compileRule(src, dst string) rule {
 	return rule{src: src, re: regexp.MustCompile(b.String()), repl: repl, anchor: anchor}
 }
 
+// compileScreenRule 은 계정 화면 표의 규칙 하나다. 원문이 `^` 로 시작하면 **줄 통째** 규칙이다 - 줄 앞뒤 공백만 남기고 나머지가 그 원문과
+// 같아야 맞는다. 칸 이름 · 단추 같은 짧은 낱말은 다른 문장의 조각으로도 들어 있어(「관리자」 ⊂ 로그인 거절 사유 「관리자에게 …」, 「재설정 링크」 ⊂
+// 평문 알림 문장) 앵커 없는 규칙이면 그 문장을 일반 표보다 먼저 반쪽으로 깬다. 그 밖은 compileRule 그대로다.
+func compileScreenRule(src, dst string) rule {
+	body, whole := strings.CutPrefix(src, "^")
+	r := compileRule(body, dst)
+	if !whole {
+		return r
+	}
+	// 원문 캡처 앞에 앞 공백 캡처 하나가 서므로 번역 쪽 ${n} 을 하나씩 민다.
+	shift := regexp.MustCompile(`\$\{(\d+)\}`).ReplaceAllStringFunc(r.repl, func(m string) string {
+		n, _ := strconv.Atoi(m[2 : len(m)-1])
+		return "${" + strconv.Itoa(n+1) + "}"
+	})
+	tail := strconv.Itoa(r.re.NumSubexp() + 2)
+	r.re = regexp.MustCompile(`^(\s*)` + r.re.String() + `(\s*)$`)
+	r.repl = "${1}" + shift + "${" + tail + "}"
+	return r
+}
+
 func compileAll() {
 	compileOnce.Do(func() {
 		for _, p := range catalog {
@@ -172,6 +194,10 @@ func compileAll() {
 		for _, p := range boardWords {
 			compiledBoard = append(compiledBoard, compileRule(p[0], p[1]))
 		}
+		for _, p := range screenCatalog {
+			compiledScreen = append(compiledScreen, compileScreenRule(p[0], p[1]))
+		}
+		compiledScreen = append(compiledScreen, compiled...)
 	})
 }
 
@@ -182,6 +208,10 @@ func jsRules() []rule { compileAll(); return compiledJS }
 // boardRules 는 보드 문서의 글 · 보이는 속성 표다: 보드 고정 글(boardCatalog) → 일반 표 → 보드 낱말(boardWords). 고정 글은 일반 표의 낱말 규칙보다
 // 먼저 통째로 맞고, 보드 낱말은 일반 표의 긴 이름보다 늦게 맞는다.
 func boardRules() []rule { compileAll(); return compiledBoard }
+
+// screenRules 는 계정 화면의 글 · 보이는 속성 표다: 화면 고정 글(screenCatalog) → 일반 표. 화면의 짧은 칸 이름은 그 화면에서만 그 뜻이라 일반
+// 표에 두지 않는다(보드 문서 표와 같은 까닭).
+func screenRules() []rule { compileAll(); return compiledScreen }
 
 // translate 는 **줄마다 전부 아니면 원문**이다. 규칙을 다 돌고도 한글이 남은 줄은
 // 원래 한국어 줄로 되돌린다.
@@ -293,9 +323,9 @@ func jsLiteral(lit string) string {
 // 번역하는 속성. 화면에 보이는 것만 — 값(value)·data-* 는 폼과 스크립트가 읽는 것이라 안 건드린다.
 var visibleAttrRe = regexp.MustCompile(`(\s(?:placeholder|title|aria-label|alt)=")([^"]*)(")`)
 
-// HTML 은 렌더된 문서의 텍스트 노드와 보이는 속성을 옮긴다. <script>·<style> 안은 건드리지 않는다.
-// 한국어면 그대로다.
-func (l Lang) HTML(doc []byte) []byte { return l.html(doc, rules) }
+// HTML 은 렌더된 계정 화면(web 의 *.gohtml)의 텍스트 노드와 보이는 속성을 계정 화면 표(screenRules)로 옮긴다. <script>·<style> 안은 건드리지
+// 않는다. 한국어면 그대로다.
+func (l Lang) HTML(doc []byte) []byte { return l.html(doc, screenRules) }
 
 // BoardHTML 은 보드 문서(web 의 assets/board)의 HTML 이다 - 글 · 보이는 속성을 보드 문서 표(boardRules - 보드 고정 글 · 일반 표 · 보드 낱말)로 옮긴다.
 //

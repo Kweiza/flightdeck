@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"html/template"
 	"image/png"
 	"maps"
 	"math"
@@ -71,7 +72,8 @@ func TestBoardPageAtRootAndDashboardRedirects(t *testing.T) {
 	mustContain(t, doc, `data-page="kanban"`, "머리에 칸반 화면 단추가 없다")
 	mustContain(t, doc, `data-page="progress"`, "머리에 진행 화면 단추가 없다")
 	mustNotContain(t, doc, `href="dashboard"`, "보드가 지운 옛 대시보드로 링크한다")
-	mustContain(t, doc, `--bg:#16181c`, "보드가 공용 팔레트를 안 부른다")
+	mustContain(t, doc, `--s0:#338ced`, "보드가 공용 팔레트를 안 부른다")
+	mustContain(t, doc, `--ground:#0E1216`, "보드가 출발표 토큰(boardTokens)을 안 부른다")
 
 	f := newFixture(t)
 	for _, c := range []struct{ path, want string }{
@@ -1001,47 +1003,9 @@ func TestBoardFontsAreServed(t *testing.T) {
 // boardTokensForLaterCards 에 그 카드와 함께 이름을 적는다. 밝은 판 · 글자 단계를 바꾸는 날 토큰 덩이 하나만 갈아 끼우면 되게 하는 약속이다.
 // 문서 원본(템플릿)을 잰다 - 공용 palette 는 계정 화면 몫이라 템플릿 호출 한 줄로만 들어온다.
 func TestBoardRulesUseTokens(t *testing.T) {
-	src, err := files.ReadFile(BoardFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	style, ok := inlineBlock(string(src), "style")
-	if !ok {
-		t.Fatal("보드 원본에 <style> 덩이가 없다")
-	}
-	style = regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(style, "")
-	tok := regexp.MustCompile(`:root\[data-board\](?:\[data-theme="light"\])? \{[^}]*\}`)
-	if n := len(tok.FindAllString(style, -1)); n < 2 || !strings.Contains(tok.FindString(style), "--ground:") {
-		t.Fatalf("토큰 덩이(:root[data-board] {…} - --ground 를 품은 · 밝은 판 덩이)가 없다(%d)", n)
-	}
-	rest := tok.ReplaceAllString(style, "")
-	color := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(|\burl\(`)
-	decls := regexp.MustCompile(`\{[^{}]*\}`).FindAllString(rest, -1)
-	if len(decls) < 100 {
-		t.Fatalf("선언 덩이 %d개 - 스타일을 못 읽었다", len(decls))
-	}
-	fontPx := regexp.MustCompile(`\bfont(?:-size)?\s*:[^;}]*?\d+(?:\.\d+)?px`)
-	spaceDecl := regexp.MustCompile(`\b(?:margin|padding|gap|row-gap|column-gap|scroll-padding)(?:-[a-z]+)?\s*:\s*([^;}]*)`)
-	px := regexp.MustCompile(`(?:^|[^\w.-])-?(\d+(?:\.\d+)?)px`)
-	for _, d := range decls {
-		if strings.Contains(d, "font-family:") && strings.Contains(d, "src:") {
-			continue // @font-face 는 규칙이 아니라 글꼴 선언이다
-		}
-		if c := color.FindString(d); c != "" {
-			t.Errorf("토큰 덩이 밖 선언에 색 · 그림 주소 값 %q 가 있다: %.120s", c, d)
-		}
-		if f := fontPx.FindString(d); f != "" {
-			t.Errorf("토큰 덩이 밖 선언에 글자 크기 px %q 가 있다 - var(--fs-…) 를 쓴다: %.120s", f, d)
-		}
-		for _, m := range spaceDecl.FindAllStringSubmatch(d, -1) {
-			for _, v := range px.FindAllStringSubmatch(m[1], -1) {
-				if n, _ := strconv.ParseFloat(v[1], 64); n > boardHairlineMaxPx {
-					t.Errorf("토큰 덩이 밖 여백 %q 에 %spx 가 있다 - var(--sp-…) · --edge-x · --col-gap 을 쓴다(가는 맞춤 %vpx 이하만 예외): %.120s",
-						m[0], v[1], boardHairlineMaxPx, d)
-				}
-			}
-		}
-	}
+	style := tokenStyle(t, BoardFile)
+	tok := boardTokenBlock
+	rest := rulesOutsideTokens(t, style, 100)
 	declared := regexp.MustCompile(`(--[a-z0-9-]+)\s*:`).FindAllStringSubmatch(tok.FindString(style), -1)
 	if len(declared) < 40 {
 		t.Fatalf("토큰 덩이의 선언 %d개 - 덩이를 못 읽었다", len(declared))
@@ -1062,12 +1026,7 @@ func TestBoardRulesUseTokens(t *testing.T) {
 // (--ink-2)과 둘레 본문(--ink)은 색만으로 3:1 이 안 되므로(WCAG 1.4.1) 밑줄이 링크를 가른다 - 장식 선 색이면 어두운 판에서 밑줄이 안 보인다.
 // 그리고 다른 규칙이 그 링크의 밑줄을 걷거나(text-decoration: none) 밑줄 색을 덮지 않는다.
 func TestBoardTextLinksAreUnderlined(t *testing.T) {
-	src, err := files.ReadFile(BoardFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	style, _ := inlineBlock(string(src), "style")
-	style = regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(style, "")
+	style := tokenStyle(t, BoardFile)
 	links := []string{"nav.links a", ".notice a", ".md a", ".qa a", ".quick a", ".pv a"}
 	var main int
 	for _, m := range regexp.MustCompile(`([^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(style, -1) {
@@ -1100,6 +1059,76 @@ func TestBoardTextLinksAreUnderlined(t *testing.T) {
 	}
 }
 
+// rulesOutsideTokens 는 펼친 스타일(tokenStyle)에서 토큰 덩이(boardTokenBlock)를 걷은 나머지이고, 그 나머지의 선언이 토큰만 쓰는지 잰다: #색 ·
+// rgb() · hsl() · url( 값이 0이고(@font-face 의 글꼴 주소는 빼고), 글자 크기(font-size · font 줄임)의 px 가 0이며, 여백(margin · padding · gap ·
+// scroll-padding)의 px 는 가는 맞춤(boardHairlineMaxPx 이하)만 남는다. minDecls 는 「스타일을 읽었다」의 아래끝이다. 보드 원본과 계정 화면 틀이 같은
+// 잣대를 쓴다.
+func rulesOutsideTokens(t *testing.T, style string, minDecls int) string {
+	t.Helper()
+	tok := boardTokenBlock
+	if n := len(tok.FindAllString(style, -1)); n < 3 || !strings.Contains(tok.FindString(style), "--ground:") {
+		t.Fatalf("토큰 덩이(:root[data-board] {…} - --ground 를 품은 · 밝은 판 덩이 둘)가 없다(%d)", n)
+	}
+	rest := tok.ReplaceAllString(style, "")
+	color := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(|\burl\(`)
+	decls := regexp.MustCompile(`\{[^{}]*\}`).FindAllString(rest, -1)
+	if len(decls) < minDecls {
+		t.Fatalf("선언 덩이 %d개 - 스타일을 못 읽었다", len(decls))
+	}
+	fontPx := regexp.MustCompile(`\bfont(?:-size)?\s*:[^;}]*?\d+(?:\.\d+)?px`)
+	spaceDecl := regexp.MustCompile(`\b(?:margin|padding|gap|row-gap|column-gap|scroll-padding)(?:-[a-z]+)?\s*:\s*([^;}]*)`)
+	px := regexp.MustCompile(`(?:^|[^\w.-])-?(\d+(?:\.\d+)?)px`)
+	for _, d := range decls {
+		if strings.Contains(d, "font-family:") && strings.Contains(d, "src:") {
+			continue // @font-face 는 규칙이 아니라 글꼴 선언이다
+		}
+		if c := color.FindString(d); c != "" {
+			t.Errorf("토큰 덩이 밖 선언에 색 · 그림 주소 값 %q 가 있다: %.120s", c, d)
+		}
+		if f := fontPx.FindString(d); f != "" {
+			t.Errorf("토큰 덩이 밖 선언에 글자 크기 px %q 가 있다 - var(--fs-…) 를 쓴다: %.120s", f, d)
+		}
+		for _, m := range spaceDecl.FindAllStringSubmatch(d, -1) {
+			for _, v := range px.FindAllStringSubmatch(m[1], -1) {
+				if n, _ := strconv.ParseFloat(v[1], 64); n > boardHairlineMaxPx {
+					t.Errorf("토큰 덩이 밖 여백 %q 에 %spx 가 있다 - var(--sp-…) · --edge-x · --col-gap 을 쓴다(가는 맞춤 %vpx 이하만 예외): %.120s",
+						m[0], v[1], boardHairlineMaxPx, d)
+				}
+			}
+		}
+	}
+	return rest
+}
+
+// tokenStyle 은 문서 원본(file - 보드 원본 · 계정 화면 틀)의 <style> 덩이에서 주석을 걷고, 출발표 토큰 호출({{template "boardTokens"}})을 그 덩이의
+// 렌더 결과(palette.gohtml)로 편 것이다 - 토큰 값은 두 문서가 함께 부르는 한 벌이라 원본에는 호출 한 줄로만 있다. 차트 슬롯(palette 호출)은 펴지
+// 않는다(계정 화면 · 보드 공용이고 바탕과의 대비는 palette 쪽 몫이다).
+func tokenStyle(t *testing.T, file string) string {
+	t.Helper()
+	src, err := files.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	style, ok := inlineBlock(string(src), "style")
+	if !ok {
+		t.Fatalf("%s 에 <style> 덩이가 없다", file)
+	}
+	const call = `{{template "boardTokens"}}`
+	if strings.Count(style, call) != 1 {
+		t.Fatalf("%s 의 스타일이 출발표 토큰(%s)을 한 번 부르지 않는다", file, call)
+	}
+	var b strings.Builder
+	if err := template.Must(template.New("").ParseFS(files, "palette.gohtml")).ExecuteTemplate(&b, "boardTokens", nil); err != nil {
+		t.Fatal(err)
+	}
+	style = strings.Replace(style, call, b.String(), 1)
+	return regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(style, "")
+}
+
+// boardTokenBlock 은 토큰 덩이 셋이다: 어두운 판 :root[data-board] {…}, 고른 밝은 판 :root[data-board][data-theme="light"] {…}, data-theme 이 없는
+// 문서의 시스템 밝은 판 :root[data-board]:not([data-theme]) {…}(앞 둘과 같은 board-light 한 벌).
+var boardTokenBlock = regexp.MustCompile(`:root\[data-board\](?:\[data-theme="light"\]|:not\(\[data-theme\]\))? \{[^}]*\}`)
+
 // boardHairlineMaxPx 는 토큰 덩이 밖 여백에 남아도 되는 px 의 위끝이다: 1 · 2 · 3px 은 4 단위 여백이 아니라 테두리 두께 · 겹침 · 기준선 보정(칩 안
 // 위아래, 타임라인 칸, 숨김 글의 -1px)이다.
 const boardHairlineMaxPx = 3
@@ -1112,15 +1141,7 @@ var boardTokensForLaterCards = map[string]string{}
 // light = 밝은 판 덩이 :root[data-board][data-theme="light"] {…}(하나뿐이어야 한다). style 은 주석을 걷은 원본 스타일이다.
 func boardThemeTokens(t *testing.T) (dark, light map[string]string, style string) {
 	t.Helper()
-	src, err := files.ReadFile(BoardFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	style, ok := inlineBlock(string(src), "style")
-	if !ok {
-		t.Fatal("보드 원본에 <style> 덩이가 없다")
-	}
-	style = regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(style, "")
+	style = tokenStyle(t, BoardFile)
 	decl := regexp.MustCompile(`(--[a-z0-9-]+)\s*:\s*([^;]*);`)
 	read := func(body string) map[string]string {
 		out := map[string]string{}
@@ -2213,13 +2234,12 @@ func TestBoardHeadIsEnglish(t *testing.T) {
 	}
 }
 
-// TestAccountScreensKeepBoardWordsOff 는 계정 화면 원본(관리 · 프로젝트 지우기)의 영어가 보드 낱말 표(lang 의 boardCatalog)를 타지 않는지다
-// (board-rd-13 리뷰): 낱말 하나로 된 표 머리가 보드의 뜻(「Branches」 · 「Table」)으로 옮겨져 한 줄이 반쪽 영어가 되지 않는다. want 는 그 표가
-// 생기기 전의 출력이다(계정 화면은 아직 한국어가 기본이고 일반 표의 낱말만 옮겨진다).
+// TestAccountScreensKeepBoardWordsOff 는 계정 화면 원본(관리 · 프로젝트 지우기)의 영어가 보드 낱말 표(lang 의 boardCatalog)를 타지 않고 계정 화면 표
+// (screenCatalog)의 뜻으로 옮겨지는지다(board-rd-13 리뷰): 관리 화면의 「갈래」는 서브 프로젝트이고 보드의 「Branches」가 아니다.
 func TestAccountScreensKeepBoardWordsOff(t *testing.T) {
 	for file, want := range map[string][]string{
-		"admin.gohtml":          {`<tr><th>프로젝트</th><th>표시</th><th>갈래</th><th>Archive</th><th>지우기</th></tr>`, `">갈래 관리</a></td>`},
-		"remove_project.gohtml": {`<tr><th>표</th><th>행</th></tr>`},
+		"admin.gohtml":          {`<tr><th>Project</th><th>Display</th><th>Subprojects</th><th>Archive</th><th>Remove</th></tr>`, `">Manage subprojects</a></td>`},
+		"remove_project.gohtml": {`<tr><th>Table</th><th>Rows</th></tr>`},
 	} {
 		raw, err := files.ReadFile(file)
 		if err != nil {
@@ -2228,8 +2248,11 @@ func TestAccountScreensKeepBoardWordsOff(t *testing.T) {
 		en := string(lang.English.HTML(raw))
 		for _, w := range want {
 			if !strings.Contains(en, w) {
-				t.Errorf("영어 %s 에 %s 가 없다 - 보드 낱말이 계정 화면에 샜다", file, w)
+				t.Errorf("영어 %s 에 %s 가 없다 - 계정 화면 표의 뜻으로 안 옮겨졌다", file, w)
 			}
+		}
+		if strings.Contains(en, "Branches") {
+			t.Errorf("영어 %s 에 보드 낱말 「Branches」가 샜다", file)
 		}
 	}
 }
