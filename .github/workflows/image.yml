@@ -22,12 +22,15 @@ on:
 permissions:
   contents: read
 
+# 판 태그는 하나뿐이라 모든 실행이 한 줄로 선다 - 「있는지 재기」와 「올리기」 사이에 다른 실행이 같은 태그를 올리지 못한다.
 concurrency:
-  group: image-${{ github.ref }}
+  group: image
   cancel-in-progress: false
 
 jobs:
   publish:
+    # 수동 실행도 main 에서만 올린다 - 리뷰 안 된 갈래가 판 태그를 먼저 차지하면 다시 올리지 않으므로 영영 남는다.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
