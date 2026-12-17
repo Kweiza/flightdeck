@@ -137,16 +137,16 @@ func (s *server) handlePutObservation(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.obs.rate.allow(p.MachineID) {
 		s.met.obsPut(obsRateLimited)
-		s.obsRefuse(w, r, rc, obsReply{Classified: Classified{Status: http.StatusTooManyRequests, Code: "obs_rate_limited",
-			Message: "이 기기의 관측이 분당 한도를 넘었다", Guidance: "버리고 다음 계기에 새로 채집한다(아웃박스에 쌓지 않는다)."},
+		s.obsRefuse(w, r, rc, Classified{Status: http.StatusTooManyRequests, Code: "obs_rate_limited",
+			Message: "이 기기의 관측이 분당 한도를 넘었다", Guidance: "버리고 다음 계기에 새로 채집한다(아웃박스에 쌓지 않는다).",
 			RetryAfter: obsRetryAfterS}, false)
 		return
 	}
 	release, ok := s.obs.take(p.MachineID)
 	if !ok {
 		s.met.obsPut(obsBusy)
-		s.obsRefuse(w, r, rc, obsReply{Classified: Classified{Status: http.StatusTooManyRequests, Code: "obs_busy",
-			Message: "관측 적재 자리가 다 찼다", Guidance: "Retry-After 뒤 새로 채집해 보낸다."}, RetryAfter: obsRetryAfterS}, false)
+		s.obsRefuse(w, r, rc, Classified{Status: http.StatusTooManyRequests, Code: "obs_busy",
+			Message: "관측 적재 자리가 다 찼다", Guidance: "Retry-After 뒤 새로 채집해 보낸다.", RetryAfter: obsRetryAfterS}, false)
 		return
 	}
 	defer release()
@@ -172,34 +172,28 @@ func (s *server) handlePutObservation(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, out)
 }
 
-// obsReply 는 관측 거절 하나다 - 응답 분류와 Retry-After(초, 0 이면 안 싣는다).
-type obsReply struct {
-	Classified
-	RetryAfter int
-}
-
 // ClassifyObsError 는 관측 적재(서비스)의 오류를 응답으로 옮긴다. 순수 함수다. budgetOut 은 적재 기한(obsLoadBudget)이 다 됐는가다(요청 문맥은
 // 살아 있다). 적재 전 확정 실패는 다시 보내면 설 수 있는 503 + Retry-After 다: 판이 다르다(판올림 · 내림 중) · 잠금 대기가 lock_timeout 을
 // 넘었다(55P03) · 적재 기한을 넘었다. 교착(40P01)은 다시 보내라는 처방이 아니라 잠금 순서의 결함이다 - 따로 코드를 붙인 500(내부, 로그에
 // 원문)이다. 그 밖은 공통 분류(ClassifyError) 그대로다. 커밋 뒤 want 실패는 여기 안 온다(서비스가 200 want_unknown 으로 접는다).
-func ClassifyObsError(err error, budgetOut bool) obsReply {
+func ClassifyObsError(err error, budgetOut bool) Classified {
 	var schema *store.ObsSchemaError
 	var fault *store.TxFault
 	switch {
 	case errors.As(err, &schema):
-		return obsReply{Classified: Classified{Status: http.StatusServiceUnavailable, Code: "obs_schema_mismatch",
-			Message: "원장 판이 이 서버의 판과 달라 관측을 적재하지 않았다(판올림 · 내림 중)", Guidance: "Retry-After 뒤 새로 채집해 보낸다."},
+		return Classified{Status: http.StatusServiceUnavailable, Code: "obs_schema_mismatch",
+			Message: "원장 판이 이 서버의 판과 달라 관측을 적재하지 않았다(판올림 · 내림 중)", Guidance: "Retry-After 뒤 새로 채집해 보낸다.",
 			RetryAfter: obsRetryAfterS}
 	case errors.As(err, &fault) && fault.Kind == store.FaultDeadlock:
-		return obsReply{Classified: Classified{Status: http.StatusInternalServerError, Code: "obs_deadlock",
+		return Classified{Status: http.StatusInternalServerError, Code: "obs_deadlock",
 			Message: "관측 적재가 교착으로 버려졌다 - 잠금 순서의 결함이다(아무것도 안 적었다)", Guidance: "request_id 로 서버 로그를 봐라.",
-			Internal: true}}
+			Internal: true}
 	case errors.As(err, &fault) && fault.Kind == store.FaultLockUnavailable, budgetOut:
-		return obsReply{Classified: Classified{Status: http.StatusServiceUnavailable, Code: "obs_ledger_busy",
-			Message: "원장 잠금을 기한 안에 못 받아 관측을 적재하지 않았다", Guidance: "Retry-After 뒤 새로 채집해 보낸다."},
+		return Classified{Status: http.StatusServiceUnavailable, Code: "obs_ledger_busy",
+			Message: "원장 잠금을 기한 안에 못 받아 관측을 적재하지 않았다", Guidance: "Retry-After 뒤 새로 채집해 보낸다.",
 			RetryAfter: obsRetryAfterS}
 	}
-	return obsReply{Classified: ClassifyError(err)}
+	return ClassifyError(err)
 }
 
 // obsWriteBudget 은 관측 응답 쓰기의 기한이다 - 읽지 않는 클라이언트가 응답 쓰기에서 동시 자리를 쥐지 못하게.
@@ -215,15 +209,12 @@ func (s *server) obsWriteDeadline(r *http.Request, rc *http.ResponseController) 
 // obsRefuse 는 관측 거절을 쓴다(Retry-After 가 있으면 머리로, 쓰기 기한을 건 뒤). bodyDone 이 거짓이면 본문을 끝까지 안 읽고 답하는
 // 것이다 - endUnread(첨부와 같은 처리)로 연결을 닫는 쪽에 둔다: 그러지 않으면 서버가 응답 앞에서 남은 본문을 버리려 읽어, 멈춘 · 느린
 // 송신이 거절 응답과 연결을 붙든다.
-func (s *server) obsRefuse(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, c obsReply, bodyDone bool) {
+func (s *server) obsRefuse(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, c Classified, bodyDone bool) {
 	if !bodyDone {
 		endUnread(w, rc, false)
 	}
-	if c.RetryAfter > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(c.RetryAfter))
-	}
 	s.obsWriteDeadline(r, rc)
-	s.writeError(w, r, c.Classified)
+	s.writeError(w, r, c)
 }
 
 // readObservation 은 본문을 기한 · 상한 안에서 읽고 엄격히 푼다. 실패하면 응답까지 내고 그 상태 숫자를 낸다(성공은 0 - 계측 라벨은
@@ -235,28 +226,28 @@ func (s *server) obsRefuse(w http.ResponseWriter, r *http.Request, rc *http.Resp
 //     기한(408) · 읽기 오류는 endUnread 로 연결을 닫는다.
 func (s *server) readObservation(w http.ResponseWriter, r *http.Request, rc *http.ResponseController) (model.ObservationPut, int) {
 	var req model.ObservationPut
-	tooBig := obsReply{Classified: Classified{Status: http.StatusRequestEntityTooLarge, Code: "body_too_large",
-		Message: "관측 본문이 상한(8 MiB)을 넘었다", Guidance: "경로 축을 잘라 truncated 를 달고 보낸다."}}
+	tooBig := Classified{Status: http.StatusRequestEntityTooLarge, Code: "body_too_large",
+		Message: "관측 본문이 상한(8 MiB)을 넘었다", Guidance: "경로 축을 잘라 truncated 를 달고 보낸다."}
 	if r.ContentLength > model.ObsBodyMax {
 		s.obsRefuse(w, r, rc, tooBig, false)
 		return req, tooBig.Status
 	}
 	if err := rc.SetReadDeadline(time.Now().Add(s.obs.readBudget)); err != nil {
 		c := ClassifyError(fmt.Errorf("관측 본문 읽기 기한을 못 걸었다: %w", err))
-		s.obsRefuse(w, r, rc, obsReply{Classified: c}, false)
+		s.obsRefuse(w, r, rc, c, false)
 		s.logInternal(r, "관측 본문 읽기 기한을 못 걸었다", err)
 		return req, c.Status
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, model.ObsBodyMax))
 	var over *http.MaxBytesError
-	var c obsReply
+	var c Classified
 	switch {
 	case errors.As(err, &over):
 		c = tooBig
 	case errors.Is(err, os.ErrDeadlineExceeded):
-		c = obsReply{Classified: Classified{Status: http.StatusRequestTimeout, Code: "body_timeout", Message: "관측 본문을 기한 안에 다 받지 못했다"}}
+		c = Classified{Status: http.StatusRequestTimeout, Code: "body_timeout", Message: "관측 본문을 기한 안에 다 받지 못했다"}
 	case err != nil:
-		c = obsReply{Classified: badRequest("body_read", "관측 본문을 끝까지 읽지 못했다", "다음 계기에 새로 채집해 보낸다.")}
+		c = badRequest("body_read", "관측 본문을 끝까지 읽지 못했다", "다음 계기에 새로 채집해 보낸다.")
 	}
 	if err != nil {
 		s.obsRefuse(w, r, rc, c, false)
@@ -272,7 +263,7 @@ func (s *server) readObservation(w http.ResponseWriter, r *http.Request, rc *htt
 		if c.Internal {
 			s.logInternal(r, "관측 본문 입력 검사 실패", err)
 		}
-		s.obsRefuse(w, r, rc, obsReply{Classified: c}, true)
+		s.obsRefuse(w, r, rc, c, true)
 		return req, c.Status
 	}
 	return req, 0

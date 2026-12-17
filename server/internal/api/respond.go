@@ -56,9 +56,12 @@ func (s *server) writeBody(w http.ResponseWriter, r *http.Request, status int, c
 	}
 }
 
-// writeError 는 분류된 오류를 낸다. request_id 를 반드시 싣는다.
+// writeError 는 분류된 오류를 낸다. request_id 를 반드시 싣고, RetryAfter 가 있으면 Retry-After 머리를 단다.
 func (s *server) writeError(w http.ResponseWriter, r *http.Request, c Classified) {
 	id := infoFrom(r.Context()).id()
+	if c.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(c.RetryAfter))
+	}
 	body, err := json.Marshal(ErrorBody{Error: ErrorDetail{
 		Code: c.Code, Message: c.Message, Guidance: c.Guidance, RequestID: id, Current: c.Current, Problems: c.Problems,
 	}})

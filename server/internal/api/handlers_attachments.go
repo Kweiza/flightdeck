@@ -134,13 +134,10 @@ func (w *refsWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // 코드 허용 목록으로만 문구를 짓는다(서버 글을 안 싣는다).
 const HeaderAttachmentError = "Fd-Attachment-Error"
 
-// attachFail 은 첨부 거절을 쓴다(Retry-After 가 있으면 머리로, 오류 코드는 늘 머리로).
+// attachFail 은 첨부 거절을 쓴다(오류 코드는 늘 머리로, Retry-After 는 분류가 실어 writeError 가 단다).
 func (s *server) attachFail(w http.ResponseWriter, r *http.Request, err error) {
 	var ae *service.AttachmentError
 	if errors.As(err, &ae) {
-		if ae.RetryAfter > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(ae.RetryAfter))
-		}
 		if ae.Code != "" {
 			w.Header().Set(HeaderAttachmentError, ae.Code)
 		}

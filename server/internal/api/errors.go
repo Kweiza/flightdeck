@@ -61,6 +61,37 @@ type Classified struct {
 	Current any
 	// Problems 는 응답 본문의 problems 다(ErrorDetail.Problems - 카드 규약 거절).
 	Problems []board.Problem
+	// RetryAfter 는 Retry-After 머리(초)다. 0 이면 안 싣는다. 다시 보내면 설 수 있는 일시 거절(503 · 429)이 싣고, 머리는 writeError 한
+	// 자리가 단다 - 거절을 짓는 쪽마다 머리를 따로 달지 않는다.
+	RetryAfter int
+}
+
+// ledgerRetryAfterS 는 원장 트랜잭션의 일시 실패(잠금 못 얻음 · 직렬화 실패) 503 의 Retry-After(초)다.
+const ledgerRetryAfterS = 2
+
+// classifyTxFault 는 트랜잭션 결함(*store.TxFault) 하나를 응답으로 옮긴다. 순수 함수다.
+//
+// 다시 보내면 풀리는 둘만 503 + Retry-After 다 - 잠금을 lock_timeout 안에 못 얻었다(55P03 · SQLite BUSY), 본 스냅숏이 그새 낡았다
+// (40001). 그 요청의 트랜잭션은 롤백됐고 5xx 는 멱등 기록에 안 남으므로, 같은 요청(같은 멱등 키)을 다시 보내면 처음부터 다시 판정된다.
+// 교착(40P01)은 잠금 순서의 결함이고 버려진 트랜잭션(25P02)은 서버 결함이라 다시 보내라는 처방이 아니다 - 공통 500 으로 남긴다.
+//
+// 둘 다 Internal 이다: 문구는 고정이라 새는 것이 없고, 원인(SQLSTATE)은 로그로 남아 잦은 몰림을 운영이 본다.
+func classifyTxFault(err error) (Classified, bool) {
+	var fault *store.TxFault
+	if !errors.As(err, &fault) {
+		return Classified{}, false
+	}
+	switch fault.Kind {
+	case store.FaultLockUnavailable:
+		return Classified{Status: http.StatusServiceUnavailable, Code: "ledger_busy",
+			Message:  "원장 잠금을 기한 안에 못 받았다(다른 쓰기가 몰렸다)",
+			Guidance: "Retry-After 뒤 같은 요청(같은 멱등 키)을 다시 보낸다.", Internal: true, RetryAfter: ledgerRetryAfterS}, true
+	case store.FaultSerialization:
+		return Classified{Status: http.StatusServiceUnavailable, Code: "ledger_serialization",
+			Message:  "원장의 다른 트랜잭션과 엇갈려 이 요청의 트랜잭션을 끝내지 못했다",
+			Guidance: "Retry-After 뒤 같은 요청(같은 멱등 키)을 다시 보낸다.", Internal: true, RetryAfter: ledgerRetryAfterS}, true
+	}
+	return Classified{}, false
 }
 
 // PeriodGuidance 는 400 bad_period(기간 from · to 를 못 읽음 · 원장 단위로 못 옮김)의 처방이다. 질의 문자열의 `+` 는 공백으로 읽히므로
@@ -78,10 +109,15 @@ func ClassifyError(err error) Classified {
 		return Classified{Status: http.StatusOK, Code: "ok", Message: "오류가 없다"}
 	}
 
-	// 첨부 표면의 확정 거절(service.AttachmentError) - 상태 · 코드를 그대로 옮긴다.
+	// 트랜잭션 결함 - 다른 타입이 감쌌어도 그 요청의 트랜잭션은 커밋되지 않았다. 다시 보내면 풀리는 것은 503 + Retry-After.
+	if c, ok := classifyTxFault(err); ok {
+		return c
+	}
+
+	// 첨부 표면의 확정 거절(service.AttachmentError) - 상태 · 코드 · Retry-After 를 그대로 옮긴다.
 	var att *service.AttachmentError
 	if errors.As(err, &att) {
-		return Classified{Status: att.Status, Code: att.Code, Message: att.Message, Current: att.Current}
+		return Classified{Status: att.Status, Code: att.Code, Message: att.Message, Current: att.Current, RetryAfter: att.RetryAfter}
 	}
 
 	// 관측 올리기(PUT /api/v1/observations)의 거절. 꼴 · 답 묶음 거절은 코드와 칸 이름 · 사유만 싣는다(경로 원문 · 자격 지문을 안 싣는다).

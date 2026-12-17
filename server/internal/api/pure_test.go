@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -866,5 +869,63 @@ func TestClassifyRefusedCarriesTheResponseOnlyNote(t *testing.T) {
 	}
 	if got := ClassifyError(&service.RefusedError{What: "w", Reason: "r"}); got.Message != "w 거절: r" {
 		t.Fatalf("덧말 없는 refused 응답: %q", got.Message)
+	}
+}
+
+// 트랜잭션 결함(store.TxFault)의 종류마다 상태 코드: 다시 보내면 풀리는 잠금 못 얻음 · 직렬화 실패는 503 + Retry-After, 결함인 교착 ·
+// 버려진 트랜잭션은 공통 500 이다. 다른 오류가 감싸도 같다. 문구에 원인(SQLSTATE · 드라이버 원문)이 새지 않고 원인은 로그로 간다(Internal).
+func TestClassifyTxFaultByKind(t *testing.T) {
+	cause := errors.New("ERROR: canceling statement due to lock timeout (SQLSTATE 55P03) /data/secret")
+	for _, c := range []struct {
+		kind   store.FaultKind
+		status int
+		code   string
+		retry  bool
+	}{
+		{store.FaultLockUnavailable, http.StatusServiceUnavailable, "ledger_busy", true},
+		{store.FaultSerialization, http.StatusServiceUnavailable, "ledger_serialization", true},
+		{store.FaultDeadlock, http.StatusInternalServerError, "internal", false},
+		{store.FaultAborted, http.StatusInternalServerError, "internal", false},
+	} {
+		for _, err := range []error{
+			&store.TxFault{Kind: c.kind, Code: "55P03", Reason: "r", Err: cause},
+			fmt.Errorf("finish: %w", &store.TxFault{Kind: c.kind, Code: "55P03", Reason: "r", Err: cause}),
+		} {
+			got := ClassifyError(err)
+			if got.Status != c.status || got.Code != c.code || (got.RetryAfter > 0) != c.retry {
+				t.Errorf("%s (%v): status=%d code=%q retry_after=%d, 기대 %d %q retry=%v", c.kind, err, got.Status, got.Code, got.RetryAfter,
+					c.status, c.code, c.retry)
+			}
+			if !got.Internal {
+				t.Errorf("%s: 원인이 로그로 안 간다(Internal=false)", c.kind)
+			}
+			if strings.Contains(got.Message+got.Guidance, "55P03") || strings.Contains(got.Message+got.Guidance, "secret") {
+				t.Errorf("%s: 응답 문구에 원인이 샜다: %q %q", c.kind, got.Message, got.Guidance)
+			}
+		}
+	}
+}
+
+// Retry-After 머리는 writeError 한 자리가 단다: 분류가 실은 RetryAfter 가 fail 의 응답 머리로 나가고, 없으면 안 단다.
+func TestFailWritesRetryAfterFromClassification(t *testing.T) {
+	s := &server{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for _, c := range []struct {
+		name   string
+		err    error
+		status int
+		header string
+	}{
+		{"잠금 못 얻음", &store.TxFault{Kind: store.FaultLockUnavailable, Err: errors.New("x")}, http.StatusServiceUnavailable, "2"},
+		{"직렬화 실패", &store.TxFault{Kind: store.FaultSerialization, Err: errors.New("x")}, http.StatusServiceUnavailable, "2"},
+		{"첨부 일시 거절", &service.AttachmentError{Status: http.StatusServiceUnavailable, Code: service.CodeBusy, RetryAfter: 5},
+			http.StatusServiceUnavailable, "5"},
+		{"교착", &store.TxFault{Kind: store.FaultDeadlock, Err: errors.New("x")}, http.StatusInternalServerError, ""},
+		{"모르는 오류", errors.New("boom"), http.StatusInternalServerError, ""},
+	} {
+		w := httptest.NewRecorder()
+		s.fail(w, httptest.NewRequest(http.MethodPost, "/api/v1/items", nil), c.err)
+		if w.Code != c.status || w.Header().Get("Retry-After") != c.header {
+			t.Errorf("%s: %d Retry-After=%q, 기대 %d %q", c.name, w.Code, w.Header().Get("Retry-After"), c.status, c.header)
+		}
 	}
 }
