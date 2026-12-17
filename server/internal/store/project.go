@@ -847,13 +847,20 @@ func (t *Tx) UpsertMachine(m model.Machine) error {
 	if first.IsZero() {
 		first = now
 	}
+	// 새 행의 계정은 다른 행위자 칸처럼 이 Tx 의 주체에서 읽는다(Tx.author 와 같은 출처 - 계정이 없는 주체면 NULL, 지금까지와 같다). 계정이 있으면
+	// 이름은 hostname 이다(증분 020 · 047 이 귀속한 기기와 같은 규칙). 이미 있는 행의 계정 · 이름은 안 건드린다 - 남의 기기를 이 쓰기가
+	// 가져가지 않는다.
+	var acc, name any
+	if id := t.principal().AccountID; id != "" {
+		acc, name = id, m.Hostname
+	}
 	_, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO machine(id, hostname, first_seen, last_seen)
-		VALUES (?, ?, ?, ?)
+		INSERT INTO machine(id, hostname, first_seen, last_seen, account_id, name)
+		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 		  hostname  = excluded.hostname,
 		  last_seen = excluded.last_seen`,
-		m.ID, m.Hostname, fmtTime(first), fmtTime(now))
+		m.ID, m.Hostname, fmtTime(first), fmtTime(now), acc, name)
 	if err != nil {
 		return fmt.Errorf("머신 upsert 실패(id=%q): %w", clip(m.ID, 64), err)
 	}

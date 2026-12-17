@@ -29,9 +29,12 @@ const LegacyMachineID = "legacy-import"
 //
 // 전부 한 트랜잭션이다. 반쯤 들어간 DB 는 원본과 대조할 기준이 없어 롤백 판단조차 못 한다 —
 // "DB 파일 삭제 + 재실행"이라는 되돌리기가 성립하려면 상태가 둘(전혀 없음 · 전부 있음)뿐이어야 한다.
+//
+// 인증 관문을 안 지난 서버 안 쓰기라 store.ServerTx 로 연다: 행위자 칸이 잠긴 원장(증분 047)이면 기기 · 세션 · 항목 · 판단을 모두
+// 소유자에게 귀속하고(소유자가 없으면 아무것도 안 쓰고 선다), 잠기지 않은 원장이면 지금까지처럼 칸을 비운다.
 func Apply(ctx context.Context, st *store.Store, p ImportPlan, projectPath string) (Applied, error) {
 	var out Applied
-	err := st.Tx(ctx, func(tx *store.Tx) error {
+	err := st.ServerTx(ctx, func(tx *store.Tx) error {
 		now := time.Now().UTC()
 		if err := tx.UpsertProject(model.Project{
 			ID: p.Project, Path: projectPath, DefaultBranch: "main", CreatedAt: now,

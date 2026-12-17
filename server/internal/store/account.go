@@ -225,6 +225,66 @@ func (t *Tx) principal() auth.Principal {
 	return p
 }
 
+// ErrNoOwnerForServerWrite 는 행위자 칸이 잠긴 원장에서 서버 안 쓰기(ServerTx)가 귀속할 소유자를 확정할 기록이 없어 아무것도 안 쓰고
+// 선 것이다. 첫 관리자를 만든(부트스트랩) 뒤 다시 하면 그 계정이 소유자다.
+var ErrNoOwnerForServerWrite = errors.New("행위자 칸이 잠긴 원장인데 귀속할 소유자 계정을 확정할 기록이 없다 - 첫 관리자를 만든(부트스트랩) 뒤 다시 하라")
+
+// ServerTx 는 인증 관문을 안 지난 서버 안 쓰기(레거시 가져오기 `fd import --apply`)의 쓰기 트랜잭션이다. Tx 와 같고, 클로저 앞에서
+// 같은 트랜잭션의 스냅숏으로 그 쓰기의 주체를 정한다:
+//   - ctx 에 관문이 실은 주체가 있으면 그대로 둔다(덮지 않는다).
+//   - 행위자 칸이 잠긴 원장(증분 047 이 NOT NULL 로 잠근 칸이 하나라도 있다 - actorColumnsLocked)이면 소유자(ownerAccount - 047 · 022 와
+//     같은 규칙)를 주체로 싣는다. 행 작성자 칸(Tx.author)과 기기 행의 계정(UpsertMachine)이 모두 그 하나에서 읽는다 - 가져오기가 쓰는
+//     기기 · 세션 · 항목 · 판단 · 개정이 한 계정으로 귀속된다. 소유자를 확정할 기록이 없으면 ErrNoOwnerForServerWrite 로 아무것도 안 쓴다.
+//   - 잠기지 않은 원장(전환 단계)이면 주체 없이 쓴다 - 지금까지처럼 칸이 비고 귀속 축이 그 수를 센다(뒤의 047 이 소유자에게 귀속한다).
+//
+// ★ 잠금을 판정 축으로 삼는 까닭: 쓰기가 서는지는 칸의 NOT NULL 이 정한다. 인증 단계 표지(LastAuthMode)로 재면 잠근 뒤 transition 으로
+// 되돌린 원장(047 머리말)에서 빈 칸을 써 23502 로 선다.
+func (s *Store) ServerTx(ctx context.Context, fn func(*Tx) error) error {
+	return s.Tx(ctx, func(t *Tx) error {
+		if err := t.actAsOwnerWhenLocked(); err != nil {
+			return err
+		}
+		return fn(t)
+	})
+}
+
+// actAsOwnerWhenLocked 는 ServerTx 의 주체 판정이다(위 세 갈래). 정한 주체는 이 Tx 의 ctx 에 싣는다 - 계정 칸만 채우고 종류(Kind)는
+// 비운다: 관문을 지난 자격증명이 아니므로 기기 · 화면 세션 · 공용 토큰 어느 것도 아니다(행위자 이름은 account:<소유자>).
+func (t *Tx) actAsOwnerWhenLocked() error {
+	if _, ok := auth.FromContext(t.ctx); ok {
+		return nil
+	}
+	locked, err := actorColumnsLocked(t.ctx, t.tx)
+	if err != nil || !locked {
+		return err
+	}
+	owner, err := ownerAccount(t.ctx, t.tx)
+	if err != nil {
+		return err
+	}
+	if owner == "" {
+		return ErrNoOwnerForServerWrite
+	}
+	t.ctx = auth.WithPrincipal(t.ctx, auth.Principal{AccountID: owner})
+	return nil
+}
+
+// actorColumnsLocked 는 actorColumns 가운데 NOT NULL 인 칸이 하나라도 있는가다(증분 047 은 여섯을 함께 잠그고 내림이 함께 푼다).
+func actorColumnsLocked(ctx context.Context, q Reader) (bool, error) {
+	for _, c := range actorColumns {
+		var nn bool
+		err := q.QueryRowContext(ctx, `SELECT attnotnull FROM pg_attribute
+			WHERE attrelid = to_regclass(?) AND attname = ? AND NOT attisdropped`, c.table, c.column).Scan(&nn)
+		if err != nil {
+			return false, fmt.Errorf("행위자 칸 %s.%s 의 잠금 읽기 실패: %w", c.table, c.column, err)
+		}
+		if nn {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // author 는 이 트랜잭션이 쓰는 행의 작성자 계정이다(칸 값 - 없으면 NULL). 인증 관문이 ctx 에 실은 주체에서만 읽는다.
 func (t *Tx) author() any {
 	return nullStr(t.principal().AccountID)
