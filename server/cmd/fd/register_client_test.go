@@ -465,13 +465,13 @@ func TestSessionOpenCarriesTheRepoRoots(t *testing.T) {
 	app := newApp(envOf(env), quietLogger(), repo, strings.NewReader(""))
 	_, _, _ = app.OpenSession(context.Background(), "11111111-1111-4111-8111-111111111111", "")
 	var sent struct {
-		Roots []string `json:"roots"`
+		Roots []string `json:"fingerprint"`
 	}
 	if err := json.Unmarshal(rs.bodies["POST /api/v1/sessions"], &sent); err != nil {
 		t.Fatal(err)
 	}
 	if len(sent.Roots) != 1 || sent.Roots[0] != want[0] {
-		t.Fatalf("세션 열기의 roots %v - 등록이 재는 뿌리 %v 여야 한다", sent.Roots, want)
+		t.Fatalf("세션 열기의 fingerprint %v - 등록이 재는 뿌리 %v 여야 한다", sent.Roots, want)
 	}
 	if ents, err := os.ReadDir(app.sd.sub("roots")); err != nil || len(ents) != 1 {
 		t.Fatalf("잰 뿌리를 roots/ 에 두지 않았다: %v %d", err, len(ents))
