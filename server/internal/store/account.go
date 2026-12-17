@@ -310,18 +310,26 @@ func (t *Tx) actAsOwnerWhenLocked() error {
 
 // actorColumnsLocked 는 actorColumns 가운데 NOT NULL 인 칸이 하나라도 있는가다(증분 047 은 여섯을 함께 잠그고 내림이 함께 푼다).
 func actorColumnsLocked(ctx context.Context, q Reader) (bool, error) {
+	n, err := actorColumnLocks(ctx, q)
+	return n > 0, err
+}
+
+// actorColumnLocks 는 actorColumns 가운데 NOT NULL 인 칸의 수다. 늦은 잠금(LockActorColumns)은 이것이 len(actorColumns) 일 때만
+// 「이미 잠겼다」로 읽는다 - 일부만 잠긴 원장(손 SQL)은 다시 돌아 나머지를 잠근다.
+func actorColumnLocks(ctx context.Context, q Reader) (int, error) {
+	n := 0
 	for _, c := range actorColumns {
 		var nn bool
 		err := q.QueryRowContext(ctx, `SELECT attnotnull FROM pg_attribute
 			WHERE attrelid = to_regclass(?) AND attname = ? AND NOT attisdropped`, c.table, c.column).Scan(&nn)
 		if err != nil {
-			return false, fmt.Errorf("행위자 칸 %s.%s 의 잠금 읽기 실패: %w", c.table, c.column, err)
+			return 0, fmt.Errorf("행위자 칸 %s.%s 의 잠금 읽기 실패: %w", c.table, c.column, err)
 		}
 		if nn {
-			return true, nil
+			n++
 		}
 	}
-	return false, nil
+	return n, nil
 }
 
 // author 는 이 트랜잭션이 쓰는 행의 작성자 계정이다(칸 값 - 없으면 NULL). 인증 관문이 ctx 에 실은 주체에서만 읽는다.

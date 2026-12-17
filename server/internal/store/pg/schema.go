@@ -144,8 +144,15 @@ var stepSessionMarksAnswerConflict string
 //go:embed 046_conversation_window.sql
 var stepConversationWindow string
 
+// ActorLock 은 행위자 칸 귀속 · 잠금 하나다(047_actor_not_null.sql). 판올림의 증분 47(Steps)과 판올림 밖의 늦은 잠금(store 의
+// LockActorColumns - `fd migrate lock-actors`)이 **이 글 하나를** 돈다. 판정(원장의 마지막 인증 단계 표지 · 소유자 · 빈 칸 수)도 이 SQL
+// 안에 있어, 두 길이 다른 규칙으로 귀속하거나 잠그지 못한다.
+//
 //go:embed 047_actor_not_null.sql
-var stepActorNotNull string
+var ActorLock string
+
+// ActorLockVersion 은 ActorLock 을 싣는 증분의 판이다 - 이 판 아래 원장에는 늦은 잠금을 돌지 않는다(그 판의 서버는 칸이 비는 쓰기를 한다).
+const ActorLockVersion = 47
 
 //go:embed 048_project_repo.sql
 var stepProjectRepo string
@@ -190,7 +197,7 @@ var Steps = []Step{
 	{To: 44, Name: "채팅 답 재확인 기록을 항목으로 찾는다", SQL: stepAnswerReaffirmByItem},
 	{To: 45, Name: "세션 카드의 대화 표지를 세션으로, 채팅 답 엇갈림을 항목으로 찾는다", SQL: stepSessionMarksAnswerConflict},
 	{To: 46, Name: "대화 창의 증표 · 방문 세대 · 끝 표지, 살아 있는 선점을 세션으로 찾는다", SQL: stepConversationWindow},
-	{To: 47, Name: "계정 단계 원장의 빈 행위자 칸을 소유자에게 귀속하고 NOT NULL 로 잠근다", SQL: stepActorNotNull},
+	{To: ActorLockVersion, Name: "계정 단계 원장의 빈 행위자 칸을 소유자에게 귀속하고 NOT NULL 로 잠근다", SQL: ActorLock},
 	{To: 48, Name: "프로젝트 저장소 지문", SQL: stepProjectRepo},
 	{To: 49, Name: "작업자 run 표시(시작 · 끝)", SQL: stepWorkerRun},
 }
@@ -519,7 +526,7 @@ var locks = []struct {
 	To      int
 	Columns []LockedColumn
 }{
-	{47, []LockedColumn{{"machine", "account_id"}, {"session", "account_id"}, {"item", "created_by"},
+	{ActorLockVersion, []LockedColumn{{"machine", "account_id"}, {"session", "account_id"}, {"item", "created_by"},
 		{"judgment", "author"}, {"judgment", "via"}, {"item_revision", "author"}}},
 }
 

@@ -25,6 +25,9 @@
 -- ★ 이관(SQLite → Postgres)의 대상은 빈 원장이라(표지가 없다) 이 증분이 아무것도 안 바꾼 판이다 - 판 범위의 위쪽(pg.ImportCeiling)이 이
 --   판을 건넌다. 옮긴 뒤 오른 원장(README 업그레이드 덩이 7)은 원본 사본이 올린 표지와 빈 행위자 칸을 함께 지녔을 때만 이 증분이 그 칸을
 --   채워 사본과 어긋나고, 대조가 그 행을 어긋남으로 보인다.
+-- ★ 판올림 밖에서도 이 SQL 그대로 돈다(pg.ActorLock - store 의 LockActorColumns, `fd migrate lock-actors`). 판 47 을 지난 뒤에
+--   accounts 로 옮긴 원장은 판올림이 다시 오지 않아 이 블록이 돌 자리가 없다 - 같은 판정 · 같은 귀속을 그 명령이 소유 역할로 한 번 더
+--   돈다. 그래서 이 블록은 몇 번 돌아도 같다: 빈 칸이 0 이면 귀속 없이 잠그기만 하고, 이미 잠긴 칸의 SET NOT NULL 은 아무것도 안 바꾼다.
 -- ★ 문장 꼴: 잠금은 칸마다 `ALTER TABLE <표> ALTER COLUMN <칸> SET NOT NULL;` 한 줄이다(pg.LockOf 가 그 줄을 찾는다).
 
 DO $lock$

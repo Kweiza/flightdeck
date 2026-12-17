@@ -1523,6 +1523,18 @@ say old value ≠ new value = the value the running server takes; if anything el
 
 `printf` (a shell builtin) hands the token to curl through its config on standard input (`-K -`), so it never sits on a command line.
 
+A ledger moved through this section **after** it passed version 47 did not get its upgrade (step 047) to attribute and lock the empty
+actor columns of transition-stage writes (the marker said transition then). Once step 8 is done, run the same attribution and lock once -
+a ledger that is already locked answers "already locked" and changes nothing. It has to run as the owner role, so run it through the
+migrate service (the superuser), not the server:
+
+```bash
+(fdwhere && cd "$w" && fdc -p "$p" run --rm --no-deps migrate migrate lock-actors)
+```
+
+After the lock, shared-token writes from "Rolling back" are refused because they carry no account (the same as a ledger locked by
+going to version 47 or later).
+
 **9. A second person.** Issue an invitation link on `/admin` and hand it over yourself (it shows only once). The board is the
 server board, so the account sign-in decides what can be read - the old local board's tailnet lock-out check was retired with that
 board. The recipient, on their own device:

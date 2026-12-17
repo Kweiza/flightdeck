@@ -25,8 +25,14 @@ const eventServerAuthMode = "server.auth_mode"
 // 오류가 아니라 읽은 글(빈 글이 아닌 모르는 값 "?")로 낸다 - 판정이 그것을 「올렸다」 쪽으로 읽는다(모르는 것을 transition 으로
 // 접으면 표지가 깨진 원장이 무인증으로 뜬다).
 func (s *Store) LastAuthMode(ctx context.Context) (string, error) {
+	return lastAuthMode(ctx, s.db)
+}
+
+// lastAuthMode 는 LastAuthMode 의 본체다 - q 가 보는 원장에서 읽는다. 늦은 잠금(LockActorColumns)이 같은 판정을 그 트랜잭션의
+// 스냅숏으로 읽는다.
+func lastAuthMode(ctx context.Context, q Reader) (string, error) {
 	var payload string
-	row := s.db.QueryRowContext(ctx,
+	row := q.QueryRowContext(ctx,
 		`SELECT payload FROM event WHERE kind=? ORDER BY id DESC LIMIT 1`, eventServerAuthMode)
 	switch err := row.Scan(&payload); {
 	case errors.Is(err, sql.ErrNoRows):

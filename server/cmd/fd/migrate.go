@@ -534,3 +534,57 @@ func (a *App) importJudgments(ctx context.Context, dbFlag, fromDir string, apply
 		"route", clip(fromDir, 200), "count", c.Judgments)
 	return 0
 }
+
+// runLockActors 는 `fd migrate lock-actors` 다: 판 47 을 지난 뒤 FD_AUTH=accounts 로 옮긴 원장에서 증분 047 의 귀속 · 잠금을 한 번 더 돈다
+// (store.LockActorColumns - 판정 · 귀속 SQL 은 증분과 같은 pg.ActorLock 하나다). backfill-parents 와 같은 자리다: 원장을 직접 연다(판올림
+// 없이 - 판이 다른 원장은 열지 않는다). 귀속 · 잠금은 표 주인만 하므로 소유 역할에 드는 접속(migrate 서비스의 초사용자)으로 돈다.
+//
+// ★ 서버 기동이 아니라 이 동사인 까닭: 서버 계정은 앱 역할이라 표를 못 바꾼다(ALTER TABLE · 트리거 끄기는 주인의 몫) - 기동 때
+// 자동으로 돌 수 없다. 그리고 표지가 accounts 로 적히는 것은 서버가 뜬 **뒤**라, 기동 앞의 one-shot `fd migrate` 에 얹으면 옮긴 그
+// 배포에서는 늘 transition 을 읽고 지나간다. 옮긴 뒤 확인(README 「계정 단계로 옮기기」 8)이 끝난 다음 사람이 한 번 친다.
+//
+// ★ 이미 잠긴 원장에서는 아무것도 안 바꾸고 0 이다(멱등). 잠그지 못했으면(표지가 transition · 없음, 소유자를 확정할 기록 없음)
+// 아무것도 안 바꾸고 1 이다.
+func (a *App) runLockActors(ctx context.Context, args []string, out io.Writer) int {
+	fs := newFlagSet("migrate lock-actors")
+	dbPath := fs.String("db", "", "원장: Postgres 접속 URL(비면 "+dbEnv+")")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		fmt.Fprint(out, "쓰는 법: fd migrate lock-actors [--db <postgres URL>]\n")
+		return 2
+	}
+	st, shown, err := openDB(a.env, a.log, *dbPath, false)
+	if err != nil {
+		fmt.Fprintf(out, "원장을 못 열었다(아무것도 안 바꿨다): %s\n", err)
+		return 1
+	}
+	defer st.Close()
+	rep, err := st.LockActorColumns(ctx)
+	fmt.Fprintf(out, "fd migrate lock-actors · %s\n\n", shown)
+	if err != nil {
+		a.log.Error("행위자 칸 잠금 실패", "path", shown, "error", err.Error())
+		fmt.Fprintf(out, "  실패(되감았다 - 아무것도 안 바꿨다): %s\n", err)
+		return 1
+	}
+	switch {
+	case rep.Already:
+		fmt.Fprintln(out, "  이미 잠겼다: 행위자 칸 여섯이 NOT NULL 이다 - 아무것도 안 바꿨다")
+	case rep.Locked:
+		fmt.Fprintf(out, "  잠갔다: 빈 행위자 칸 %d 개를 소유자 계정(%s)에 귀속하고 여섯 칸을 NOT NULL 로 잠갔다\n", rep.Filled, clip(rep.Owner, 64))
+	case !rep.Raised():
+		fmt.Fprintf(out, "  잠그지 않았다(아무것도 안 바꿨다): 원장의 인증 단계 표지가 accounts 가 아니다(%s) - FD_AUTH=accounts 로 서버를 띄운 뒤 다시 돌려라\n",
+			lockActorsModeShown(rep.Mode))
+		return 1
+	default:
+		fmt.Fprintln(out, "  잠그지 않았다(아무것도 안 바꿨다): 빈 행위자 칸을 귀속할 소유자 계정을 확정할 기록이 없다 - 첫 관리자를 만든(부트스트랩) 뒤 다시 돌려라")
+		return 1
+	}
+	return 0
+}
+
+// lockActorsModeShown 은 표지를 사람 말로 낸다(없음 · 값).
+func lockActorsModeShown(mode string) string {
+	if mode == "" {
+		return "표지 없음"
+	}
+	return "표지 " + clip(mode, 40)
+}

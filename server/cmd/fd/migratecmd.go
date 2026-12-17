@@ -65,6 +65,7 @@ var migrateSubcommands = map[string]func(a *App, ctx context.Context, args []str
 	"import-sqlite":    (*App).runImportSQLite,
 	"verify":           (*App).runVerifySQLite,
 	"backfill-parents": (*App).runBackfillParents,
+	"lock-actors":      (*App).runLockActors,
 }
 
 // `fd migrate` — 설계 §7 처방 ①·③(적용을 기동에서 분리 · 롤백 명령).
@@ -77,7 +78,7 @@ var migrateSubcommands = map[string]func(a *App, ctx context.Context, args []str
 // 이 파일이 더하는 것은 "누가 언제 부르는가" 와 그 결과를 사람에게 말하는 것뿐이다 —
 // 판정을 여기 복제하면 두 벌이 되고, 두 벌은 반드시 표류한다.
 //
-// 첫 인자가 하위 동사(migrateSubcommands - import-sqlite · verify · backfill-parents)면 판올림 대신 그 동사를 돈다. 플래그 뒤에 남은 위치
+// 첫 인자가 하위 동사(migrateSubcommands - import-sqlite · verify · backfill-parents · lock-actors)면 판올림 대신 그 동사를 돈다. 플래그 뒤에 남은 위치
 // 인자(모르는 동사 · 오타)는 판을 재기 전에 종료 2 로 거절한다 - 남은 인자를 안 보면 `fd migrate backfil-parents` 같은 오타가 판올림을
 // 돈다(이 동사를 모르는 옛 판이 그렇게 받는다).
 func (a *App) runMigrate(ctx context.Context, args []string, out io.Writer) int {
