@@ -317,6 +317,13 @@ var catalog = [][2]string{
 	{"land · 보고하고 레인을 반납했다 (줄 행 {n})", "land · reported and released the lane (row {1})"},
 	{"다 쓰면 result 로 보고하고 반납해라. 줄 서 놓고 그만두려면 leave 를 써라.", "When you are done, report with result to release it. To give up your place in line, use leave."},
 	{"이 셸에서는: fd land --ok · fd land --fail \"<사유>\" · fd land --leave \"<사유>\"", "From this shell: fd land --ok · fd land --fail \"<reason>\" · fd land --leave \"<reason>\""},
+	// 보드 레인 절의 원격 랜딩 못 봄 줄(judge.LandUnseenLine) - 머리를 먼저, 까닭 글(고정 다섯)을 그다음에 옮긴다.
+	{"⚠ 랜딩 보고했으나 원격에서 아직 못 봄 — 줄 행 {n} · 세션 {w} · {w} ← {w} · 보고 {} 전 · 관측 끝 {w} · {$}", "⚠ Landing reported but not yet seen on the remote — row {1} · session {2} · {3} ← {4} · reported {5} ago · observed tip {6} · {7}"},
+	{"원격 끝 관측이 없다", "no observation of the remote tip"},
+	{"관측한 끝이 보고한 원격 · 브랜치가 아니다", "the observed tip is not the reported remote and branch"},
+	{"보고 뒤의 원격 끝 관측이 아직 없다", "no remote tip observed since the report yet"},
+	{"보고 뒤 원격 끝에 없다", "not in the remote tip observed after the report"},
+	{"보고 뒤 원격 끝의 조상인지 답이 아직 없다", "no answer yet whether it is an ancestor of the remote tip observed after the report"},
 	// land 차례의 원격 랜딩 절차(mcpsrv.writeLandProcedure) - 까닭(judge.LandProcedureRemote)마다 머리 한 줄, 단계 넷, 셸 손잡이.
 	{"원격 랜딩 절차다 - 서버에 이 저장소의 마운트가 없다.", "Remote landing procedure - the server has no mount of this repository."},
 	{"원격 랜딩 절차다 - 서버가 이 저장소의 마운트를 못 읽었다.", "Remote landing procedure - the server could not read its mount of this repository."},
@@ -1002,6 +1009,15 @@ var boardWords = [][2]string{
 // jsCatalog 은 화면(보드) <script> 안의 **문자열 리터럴**에만 쓰는 표다. 숫자를 사이에 둔
 // 조각("… " + n + "초 뒤 …")이라 일반 표에 두면 다른 문장을 깨뜨린다.
 var jsCatalog = [][2]string{
+	// 레인의 원격 랜딩 못 봄 줄(landUnseenText · LAND_UNSEEN).
+	{`"랜딩 보고했으나 원격에서 아직 못 봄 - 줄 행 "`, `"Landing reported but not yet seen on the remote - row "`},
+	{`" · 보고 "`, `" · reported "`},
+	{`" (관측 끝 "`, `" (observed tip "`},
+	{`"원격 끝 관측이 없다"`, `"no observation of the remote tip"`},
+	{`"관측한 끝이 보고한 원격 · 브랜치가 아니다"`, `"the observed tip is not the reported remote and branch"`},
+	{`"보고 뒤의 원격 끝 관측이 아직 없다"`, `"no remote tip observed since the report yet"`},
+	{`"보고 뒤 원격 끝에 없다"`, `"not in the remote tip observed after the report"`},
+	{`"보고 뒤 원격 끝의 조상인지 답이 아직 없다"`, `"no answer yet whether it is an ancestor of the remote tip observed after the report"`},
 	// 물은 차례의 받는 대화 · 넘기기(서버 보드의 receiver 칸 · 머리 답 대기열 · 넘기기 칸 · 확인 창).
 	{`" (앞 카드만 셈)"`, `" (first cards only)"`},
 	{`" - 넘기면 이 쥠도 푼다(선점 회수)"`, `" - handing off also releases this hold (reclaim)"`},

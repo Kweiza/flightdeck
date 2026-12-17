@@ -434,7 +434,7 @@ func (o *ObsTx) Want(p auth.Principal, unstored map[judge.ObsKey]bool, now, expi
 	var res ObsWantResult
 	ok, err := o.issue(p, now, expires, func() ([]judge.ObsKey, error) {
 		var err error
-		res, err = obsWantRead(o.ctx, o.tx, o.project, o.device, unstored)
+		res, err = obsWantRead(o.ctx, o.tx, o.project, o.device, unstored, now)
 		return res.Plan.Keys, err
 	})
 	return res, ok, err
@@ -493,19 +493,27 @@ const obsAnswerKeep = 30 * 24 * time.Hour
 // model.ObsAncestryMax 개(답 묶음 상한)라 남은 자리가 want.ancestry 상한보다 늘 많다.
 const obsDepsMax = 256
 
-// obsWantRead 는 기기 machine · 프로젝트 project 의 want 를 짓는 데 **필요한 칸만** 읽어 짓는다 - 발급 전용 투영이다. 파일 본문(content_b64) ·
-// 축(changed · uncommitted · tree)은 안 읽고, 읽는 행 수가 답 이력이 아니라 지금 상태(기기 수 · 이 기기 워크트리 · 열린 선행)로 묶인다:
-//
-//  1. 끝 후보: 지금 자격 관측 행마다 기본 브랜치 칸과 시계 차 재료(기기 하나에 한 행).
-//  2. 끝 비교 답: 후보 SHA 끼리의 조상 답(결과만). 그 둘로 끝을 고른다(judge.PickDefaultTip).
-//  3. 이 기기 주 아닌 워크트리 head, 열린 항목 선행(이 기기가 고른 끝에 대해 이미 답한 것을 뺀 뒤 상한 obsDepsMax).
-//  4. 이 기기가 이미 답한 물음: 이번에 물을 수 있는 열쇠(끝 후보 · head · 선행 × 끝 후보, 끝 커밋의 명부 파일)로 좁혀 열쇠만.
-//
-// 관측 표를 읽는 질의는 모두 자격 세대 대조(obsLiveJoin)를 지난다(observation_test.go 가 소스로 잰다).
-func obsWantRead(ctx context.Context, q Reader, project, machine string, unstored map[judge.ObsKey]bool) (ObsWantResult, error) {
-	var res ObsWantResult
-	var cands []judge.TipCand
-	var shas []string
+// ObsTipInputs 는 기본 브랜치 끝 고르기(judge.PickDefaultTip)의 재료다: 지금 자격 관측 행마다의 끝 후보, 후보 SHA 들(정렬), 조상 답(결과만 -
+// a 는 후보 SHA 와 extra, b 는 후보 SHA).
+type ObsTipInputs struct {
+	Cands   []judge.TipCand
+	SHAs    []string
+	Answers []judge.TipAnswer
+}
+
+// Machines 는 후보를 낸 기기들이다(후보 순서).
+func (t ObsTipInputs) Machines() []string {
+	out := make([]string, 0, len(t.Cands))
+	for _, c := range t.Cands {
+		out = append(out, c.Machine)
+	}
+	return out
+}
+
+// ObsTipRead 는 프로젝트 project 의 끝 고르기 재료를 읽는다. extra 는 끝에 대해 조상 답을 함께 읽을 sha 다(원격 랜딩 확인 - 꼴이 틀린 값은
+// 버린다). want 발급(obsWantRead)과 원격 랜딩 확인(service)이 이 하나로 같은 끝을 고른다. 여러 질의가 같은 시점을 보도록 ReadTx 안에서 부른다.
+func ObsTipRead(ctx context.Context, q Reader, project string, extra []string) (ObsTipInputs, error) {
+	var res ObsTipInputs
 	err := eachRow(ctx, q, `SELECT r.machine_id, r.default_name, r.default_local_sha, r.default_remote, r.default_remote_sha,
 			r.default_fetched_at, r.received_at, r.observed_at, r.device_at
 		FROM observation_repo r`+obsLiveJoin+`WHERE r.project = ? ORDER BY r.machine_id`, []any{project}, "관측 끝 후보", func(rs *rowSet) error {
@@ -527,38 +535,72 @@ func obsWantRead(ctx context.Context, q Reader, project, machine string, unstore
 			return err
 		}
 		for _, v := range []*string{c.LocalSHA, c.RemoteSHA} {
-			if v != nil && judge.ObsIsSHA(*v) && !slices.Contains(shas, *v) {
-				shas = append(shas, *v)
+			if v != nil && judge.ObsIsSHA(*v) && !slices.Contains(res.SHAs, *v) {
+				res.SHAs = append(res.SHAs, *v)
 			}
 		}
-		cands = append(cands, c)
+		res.Cands = append(res.Cands, c)
 		return nil
 	})
 	if err != nil {
 		return res, err
 	}
-	slices.Sort(shas)
-	var answers []judge.TipAnswer
-	if len(shas) >= 2 {
-		args := slices.Concat([]any{project, judge.ObsKindAncestry}, anys(shas), anys(shas))
-		err = eachRow(ctx, q, `SELECT x.machine_id, x.a, x.b, x.result
-			FROM observation_repo r`+obsLiveJoin+`JOIN observation_answer x ON x.machine_id = r.machine_id AND x.project = r.project
-				AND x.cred = r.cred
-			WHERE r.project = ? AND x.kind = ? AND x.result IS NOT NULL AND x.a IN (`+qmarks(len(shas))+`) AND x.b IN (`+qmarks(len(shas))+`)
-			ORDER BY x.machine_id, x.a, x.b`, args, "관측 끝 비교 답", func(rs *rowSet) error {
-			a := judge.TipAnswer{Key: judge.ObsKey{Kind: judge.ObsKindAncestry}}
-			if err := rs.Scan(&a.Machine, &a.Key.A, &a.Key.B, &a.Result); err != nil {
-				return err
-			}
-			answers = append(answers, a)
-			return nil
-		})
-		if err != nil {
-			return res, err
+	slices.Sort(res.SHAs)
+	as := slices.Clone(res.SHAs)
+	for _, x := range extra {
+		if judge.ObsIsSHA(x) && !slices.Contains(as, x) {
+			as = append(as, x)
 		}
 	}
+	if len(res.SHAs) == 0 || len(as) < 2 {
+		return res, nil
+	}
+	args := slices.Concat([]any{project, judge.ObsKindAncestry}, anys(as), anys(res.SHAs))
+	err = eachRow(ctx, q, `SELECT x.machine_id, x.a, x.b, x.result
+		FROM observation_repo r`+obsLiveJoin+`JOIN observation_answer x ON x.machine_id = r.machine_id AND x.project = r.project
+			AND x.cred = r.cred
+		WHERE r.project = ? AND x.kind = ? AND x.result IS NOT NULL AND x.a IN (`+qmarks(len(as))+`) AND x.b IN (`+qmarks(len(res.SHAs))+`)
+		ORDER BY x.machine_id, x.a, x.b`, args, "관측 끝 비교 답", func(rs *rowSet) error {
+		a := judge.TipAnswer{Key: judge.ObsKey{Kind: judge.ObsKindAncestry}}
+		if err := rs.Scan(&a.Machine, &a.Key.A, &a.Key.B, &a.Result); err != nil {
+			return err
+		}
+		res.Answers = append(res.Answers, a)
+		return nil
+	})
+	return res, err
+}
+
+// obsWantRead 는 기기 machine · 프로젝트 project 의 want 를 짓는 데 **필요한 칸만** 읽어 짓는다 - 발급 전용 투영이다. 파일 본문(content_b64) ·
+// 축(changed · uncommitted · tree)은 안 읽고, 읽는 행 수가 답 이력이 아니라 지금 상태(기기 수 · 이 기기 워크트리 · 열린 선행)로 묶인다:
+//
+//  1. 끝 후보: 지금 자격 관측 행마다 기본 브랜치 칸과 시계 차 재료(기기 하나에 한 행).
+//  2. 끝 비교 답: 후보 SHA 끼리의 조상 답(결과만). 그 둘로 끝을 고른다(judge.PickDefaultTip).
+//  3. 이 기기 주 아닌 워크트리 head, 열린 항목 선행(이 기기가 고른 끝에 대해 이미 답한 것을 뺀 뒤 상한 obsDepsMax).
+//     원격 랜딩 보고의 sha(RecentRemoteLandings - 서버의 원격 확인 재료)도 선행 자리에 함께 싣는다.
+//  4. 이 기기가 이미 답한 물음: 이번에 물을 수 있는 열쇠(끝 후보 · head · 선행 × 끝 후보, 끝 커밋의 명부 파일)로 좁혀 열쇠만.
+//
+// 관측 표를 읽는 질의는 모두 자격 세대 대조(obsLiveJoin)를 지난다(observation_test.go 가 소스로 잰다).
+func obsWantRead(ctx context.Context, q Reader, project, machine string, unstored map[judge.ObsKey]bool, now time.Time) (ObsWantResult, error) {
+	var res ObsWantResult
+	// 원격 랜딩 보고의 sha 도 끝에 대해 묻는다(선행 자리) - 서버가 그 sha 가 원격에 실렸나를 조상 답으로 잰다(judge.LandRemoteSeen).
+	lands, err := RecentRemoteLandings(ctx, q, project, now)
+	if err != nil {
+		return res, err
+	}
+	var landed []string
+	for _, l := range lands {
+		if !slices.Contains(landed, l.Report.SHA) {
+			landed = append(landed, l.Report.SHA)
+		}
+	}
+	ti, err := ObsTipRead(ctx, q, project, landed)
+	if err != nil {
+		return res, err
+	}
+	shas := ti.SHAs
 	in := judge.ObsWantInput{Machine: machine, Answered: map[judge.ObsKey]bool{}, Unstored: unstored,
-		Tip: judge.PickDefaultTip(cands, answers)}
+		Tip: judge.PickDefaultTip(ti.Cands, ti.Answers)}
 	err = eachRow(ctx, q, `SELECT w.head_sha
 		FROM observation_repo r`+obsLiveJoin+`JOIN observation_worktree w ON w.machine_id = r.machine_id AND w.project = r.project
 		WHERE r.project = ? AND r.machine_id = ? AND NOT w.is_main AND w.head_sha IS NOT NULL ORDER BY w.path_sha`,
@@ -594,6 +636,11 @@ func obsWantRead(ctx context.Context, q Reader, project, machine string, unstore
 			})
 		if err != nil {
 			return res, err
+		}
+		for _, sha := range landed {
+			if !slices.Contains(in.Deps, sha) {
+				in.Deps = append(in.Deps, sha)
+			}
 		}
 	}
 	if len(shas) > 0 {

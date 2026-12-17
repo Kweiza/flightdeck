@@ -1741,6 +1741,21 @@ test("레인 줄 행: 점유는 줄 행 단위(자원 하나라도)이고, 점�
   assert.equal(rows[1].astray, true); // c 가 쥐었는데 줄에 없다
 });
 
+test("원격 랜딩 못 봄: 줄 행 · 세션 · 보고한 끝 · sha · 보고 나이와 상태 까닭을 말하고, 관측 끝이 있으면 붙인다(영어는 한글 없이)", () => {
+  const now = "2026-12-01T09:05:00Z";
+  const u = { row_id: 7, session_id: "s1", tip: "origin/main", sha: "a".repeat(40), reported_at: "2026-12-01T09:00:00Z", state: "pending",
+    observed: "origin/main", observed_sha: "b".repeat(40) };
+  const t = J(P.landUnseenText(u, now));
+  assert.equal(t.head, "랜딩 보고했으나 원격에서 아직 못 봄 - 줄 행 7 · s1 · origin/main ← aaaaaaaaaaaa · 보고 5분 전");
+  assert.equal(t.why, "보고 뒤 원격 끝의 조상인지 답이 아직 없다 (관측 끝 origin/main=bbbbbbbbbbbb)");
+  assert.equal(P.landUnseenText({ ...u, state: "no-observation", observed: "" }, now).why, "원격 끝 관측이 없다");
+  assert.equal(P.landUnseenText({ ...u, state: "새 상태", observed: "" }, now).why, "새 상태"); // 모르는 상태는 그대로
+  for (const st of ["no-observation", "other-tip", "before-report", "absent", "pending"]) {
+    const e = E.landUnseenText({ ...u, state: st }, now);
+    assert.ok(!/[\uAC00-\uD7A3]/.test(e.head + e.why), st + ": " + e.head + " / " + e.why);
+  }
+});
+
 test("조정 세션 줄: 받는 계정마다 칸 번호대로 말하고, 못 읽음 · 받는 계정 없음 · 그 계정 전달 대기 · 갈래 미확인을 가른다", () => {
   assert.equal(P.coordLines(null, 3, ""), null); // 못 읽음
   const none = P.coordLines({ rule: "", degraded: false, accounts: [] }, 3, "");

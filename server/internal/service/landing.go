@@ -121,6 +121,9 @@ type LaneHolder struct {
 // len(Resources)==0 하나로 표현된다).
 type LaneView struct {
 	Resources []ResourceLane `json:"resources"`
+	// Unseen 은 ok 로 보고했으나 관측으로 원격에서 아직 못 본 원격 랜딩이다(설계 4.11 4단계 - remoteLandingsUnseen). 보드가 채운다. 칸이
+	// 없으면 못 본 것이 없거나 안 쟀다(못 읽었으면 보드의 파생 실패 land-unseen 이 말한다).
+	Unseen []LandUnseen `json:"unseen,omitempty"`
 }
 
 // ResourceLane 은 자원 하나의 레인이다 — 옛 LaneView 의 Holder·Entries 가 그대로 여기로

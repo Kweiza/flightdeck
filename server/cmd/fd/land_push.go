@@ -256,13 +256,10 @@ func landPushLine(r landPushResult, tip string) string {
 	return s + " · " + r.MainTree
 }
 
-// landPushDetail 은 ok 보고에 싣는 한 줄이다(줄 행 left_detail). 순수 함수다.
+// landPushDetail 은 ok 보고에 싣는 한 줄이다(줄 행 left_detail). 순수 함수다. 꼴은 서버가 원격 확인에 다시 읽으므로 judge 한 곳에 있다
+// (judge.LandPushDetail · judge.ParseLandPushDetail).
 func landPushDetail(r landPushResult, tip string) string {
-	seen := "원격 확인"
-	if !r.Confirmed {
-		seen = "원격 미확인"
-	}
-	return fmt.Sprintf("원격 랜딩 %s %s · %s", tip, r.Head, seen)
+	return judge.LandPushDetail(judge.LandPushReport{Tip: tip, SHA: r.Head, Confirmed: r.Confirmed})
 }
 
 // landPushRepoLeave 는 대상이 지금 저장소와 달라 줄에서 빠질 때의 고정 사유다.

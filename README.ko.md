@@ -180,7 +180,7 @@ fd pick <item-id>                 # 선점
 fd pick <item-id> --take          # /clear 전 같은 창의 앞 대화가 쥔 선점을 넘겨받는다(항목 하나만)
 fd finish <item-id> --outcome done --body "왜 · 기각한 것 · 안 한 것 · 확인한 것"
 fd land && git merge --ff-only "$BRANCH"
-fd land --push                    # 원격 랜딩: 차례를 쥐고 fetch · ff 확인 · push HEAD:<기본> · 원격 확인 · 주 트리 ff 뒤 보고(rebase · 검증은 먼저)
+fd land --push                    # 원격 랜딩: 차례를 쥐고 fetch · ff 확인 · push HEAD:<기본> · 원격 확인 · 주 트리 ff 뒤 보고(rebase · 검증은 먼저). 서버가 관측의 원격 끝에서 그 sha 를 볼 때까지 보드 레인 절에 「원격에서 아직 못 봄」
 fd inbox                          # 내 계정의 보드 알림(아래 「보드 알림」)
 fd agent install                  # 보드 알림을 이 기기의 세션에 울리는 fd agent 를 사용자 서비스로 건다(한 번, 아래 「세션 초인종」)
 fd agent status                   # fd agent 가 도는지 · 서비스 · 판 · 서버마다 연결

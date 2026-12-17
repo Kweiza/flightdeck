@@ -244,3 +244,18 @@ func TestHolderEndLinesTranslateWithoutHangul(t *testing.T) {
 		}
 	}
 }
+
+// ★ 보드 레인 절의 원격 랜딩 못 봄 줄(judge.LandUnseenLine)은 상태마다 영어로 한글 없이 옮겨진다 - 머리의 {$} 가 까닭 글을 삼킨 뒤 까닭
+// 규칙이 그것을 옮긴다(catalog 의 규칙 순서).
+func TestLandUnseenLinesTranslateWithoutHangul(t *testing.T) {
+	rep := judge.LandPushReport{Tip: "origin/main", SHA: strings.Repeat("a", 40)}
+	for _, st := range []string{judge.LandUnseenNoObs, judge.LandUnseenOther, judge.LandUnseenBefore, judge.LandUnseenAbsent, judge.LandUnseenPending} {
+		for _, obs := range []string{"", "origin/main"} {
+			line := judge.LandUnseenLine(judge.LandUnseenView{State: st, Report: rep, Row: 3, Session: "s1", Observed: obs,
+				ObservedSHA: strings.Repeat("b", 40), Ago: "3분"})
+			if got := English.Text(line); line == "" || HasHangul(got) || !strings.Contains(got, "not yet seen on the remote") {
+				t.Errorf("%s: 영어 = %q", st, got)
+			}
+		}
+	}
+}

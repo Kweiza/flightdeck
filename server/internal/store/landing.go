@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -437,4 +438,41 @@ func (s *Store) ListLandingQueue(ctx context.Context, project string) ([]model.L
 // 내 행이 아직 커밋 전이라 안 보이고**, 그러면 자기 자신이 빠진 줄에서 순번을 세게 된다.
 func (t *Tx) ListLandingQueue(project string) ([]model.LandingRow, error) {
 	return listLandingQueue(t.ctx, t.tx, project)
+}
+
+// RemoteLandingWindow 는 원격 랜딩 보고를 원격 확인 대상으로 보는 기한이다(ok 로 닫힌 때부터). 관측은 몇 분마다 오므로 하루 안에 못 보면
+// 그 뒤로는 사람이 원격을 직접 본다 - 보드가 오래된 보고를 끝없이 들고 있지 않는다.
+const RemoteLandingWindow = 24 * time.Hour
+
+// RemoteLandingRows 는 한 번에 읽는 원격 랜딩 보고 행의 상한이다(늦은 것부터).
+const RemoteLandingRows = 32
+
+// RemoteLanding 은 ok 로 닫힌 원격 랜딩 줄 행 하나와 그 보고다.
+type RemoteLanding struct {
+	Row    model.LandingRow
+	Report judge.LandPushReport
+}
+
+// remoteLandingsSQL 은 기간 안에 ok 로 닫힌 원격 랜딩 줄 행이다(늦은 것부터). 랜딩 이력의 정본(ok 로 닫힌 줄 행 - timelineLandingsSQL 과 같은
+// 행)을 보고 머리(judge.LandPushDetailPrefix)로 좁힌다.
+var remoteLandingsSQL = `SELECT ` + landingCols + ` FROM landing_queue
+	WHERE project = ? AND left_kind = ? AND left_at >= ? AND left_detail LIKE ?
+	ORDER BY left_at DESC, id DESC LIMIT ?`
+
+// RecentRemoteLandings 는 프로젝트 project 에서 now 앞 RemoteLandingWindow 안에 ok 로 닫힌 원격 랜딩 보고다(늦은 것부터, 많아야
+// RemoteLandingRows). 머리만 맞고 꼴이 아닌 사유(손으로 친 ok 사유)는 뺀다(judge.ParseLandPushDetail).
+func RecentRemoteLandings(ctx context.Context, q Reader, project string, now time.Time) ([]RemoteLanding, error) {
+	var out []RemoteLanding
+	args := []any{project, string(model.LandingLeftOK), fmtTime(now.Add(-RemoteLandingWindow)), judge.LandPushDetailPrefix + "%", RemoteLandingRows}
+	err := eachRow(ctx, q, remoteLandingsSQL, args, "원격 랜딩 보고", func(r *rowSet) error {
+		row, err := scanLandingRow(r)
+		if err != nil {
+			return err
+		}
+		if rep, ok := judge.ParseLandPushDetail(row.LeftDetail); ok && row.LeftAt != nil {
+			out = append(out, RemoteLanding{Row: row, Report: rep})
+		}
+		return nil
+	})
+	return out, err
 }

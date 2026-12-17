@@ -281,8 +281,14 @@ func putObservation(t *testing.T, s *Service, dev context.Context, seq int, ageM
 	if wts == nil {
 		wts = []map[string]any{}
 	}
-	doc := map[string]any{"project": "p", "repo_fingerprint": []string{shSHA(1)}, "seq": seq, "observed_at": "2026-12-01T09:00:00Z",
-		"age_ms": ageMS, "trigger": "agent:tick", "default_branch": map[string]any{"name": "main", "local_sha": local}, "worktrees": wts}
+	putObservationDoc(t, s, dev, map[string]any{"project": "p", "repo_fingerprint": []string{shSHA(1)}, "seq": seq,
+		"observed_at": "2026-12-01T09:00:00Z", "age_ms": ageMS, "trigger": "agent:tick",
+		"default_branch": map[string]any{"name": "main", "local_sha": local}, "worktrees": wts})
+}
+
+// putObservationDoc 는 기기 ctx 로 관측 본문 doc 한 건을 올리고 결과를 낸다(새 행이어야 한다).
+func putObservationDoc(t *testing.T, s *Service, dev context.Context, doc map[string]any) model.ObservationResult {
+	t.Helper()
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
@@ -295,6 +301,7 @@ func putObservation(t *testing.T, s *Service, dev context.Context, seq int, ageM
 	if err != nil || !res.Accepted || res.Unchanged {
 		t.Fatalf("관측 적재가 새 행이 아니다: %+v err=%v", res, err)
 	}
+	return res
 }
 
 func (f *shadowFix) metrics(t *testing.T) *judge.ShadowTally {

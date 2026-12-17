@@ -436,7 +436,7 @@ func TestObsWantReadBytesDoNotGrowWithHistory(t *testing.T) {
 		if err := s.ReadTx(ctx, func(q Reader) error {
 			c.q = q
 			var err error
-			res, err = obsWantRead(ctx, c, "p", "m-a", nil)
+			res, err = obsWantRead(ctx, c, "p", "m-a", nil, time.Now())
 			return err
 		}); err != nil {
 			t.Fatalf("want 읽기: %v", err)

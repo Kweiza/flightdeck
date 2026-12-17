@@ -202,7 +202,7 @@ fd pick <item-id>                 # claim
 fd pick <item-id> --take          # take over a claim held by this window's earlier conversation before /clear (one item only)
 fd finish <item-id> --outcome done --body "why · rejected · not done · verified"
 fd land && git merge --ff-only "$BRANCH"
-fd land --push                    # remote landing: take the turn, fetch · fast-forward check · push HEAD:<default> · remote check · main tree fast-forward, then report (rebase · verify first)
+fd land --push                    # remote landing: take the turn, fetch · fast-forward check · push HEAD:<default> · remote check · main tree fast-forward, then report (rebase · verify first). Until observations show that sha on the remote tip, the board lane section says "not yet seen on the remote"
 fd inbox                          # board notifications for your account (see "Board notifications" below)
 fd agent install                  # set up fd agent, which rings board notifications to this device's sessions, as a user service (once, see "Session doorbell" below)
 fd agent status                   # whether fd agent runs · service · version · connection per server

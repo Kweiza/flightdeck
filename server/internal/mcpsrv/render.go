@@ -1345,6 +1345,23 @@ const laneResourceCap = 4
 // ★ detail=true 는 상한을 안 둔다(laneResourceCap 주석·아래 접기 문구의 "detail=true 로
 // 전부 본다" 약속을 지키려면 detail 이 실제로 전부를 내야 한다).
 func renderLane(l *service.LaneView, now time.Time, detail bool) []string {
+	// 원격에서 아직 못 본 원격 랜딩(설계 4.11 4단계)은 자원 줄 뒤에 붙고 접지 않는다 - 보고는 끝났는데 원격이 안 움직였다는 경고다.
+	return append(renderLaneResources(l, now, detail), renderLandUnseen(l.Unseen, now)...)
+}
+
+// renderLandUnseen 은 원격에서 아직 못 본 원격 랜딩마다 한 줄이다(judge.LandUnseenLine). 순수 함수다.
+func renderLandUnseen(us []service.LandUnseen, now time.Time) []string {
+	lines := make([]string, 0, len(us))
+	for _, u := range us {
+		lines = append(lines, judge.LandUnseenLine(judge.LandUnseenView{State: u.State,
+			Report: judge.LandPushReport{Tip: u.Tip, SHA: u.SHA, Confirmed: u.ClientConfirmed}, Row: u.RowID,
+			Session: ShortID(u.SessionID), Observed: u.Observed, ObservedSHA: u.ObservedSHA, Ago: FormatAge(now.Sub(u.ReportedAt))}))
+	}
+	return lines
+}
+
+// renderLaneResources 는 레인 절의 자원 줄들이다. 순수 함수다.
+func renderLaneResources(l *service.LaneView, now time.Time, detail bool) []string {
 	if len(l.Resources) == 0 {
 		// ★ 짧게 쓴다. 이 줄은 레인이 비어 있어도 **매 보드마다** 나가고 잘리지 않는
 		//   고정분이라(joinAll 의 foot), 한 낱말이 세션 카드 하나를 접는 값이 된다.

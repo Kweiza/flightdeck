@@ -491,6 +491,10 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 	if lane, err := s.LandingLane(ctx, project); err != nil {
 		return BoardView{}, err
 	} else {
+		fail := func(axis string, err error) { s.failQuery(ctx, d, axis, err) }
+		if lane.Unseen, err = s.remoteLandingsUnseen(ctx, proj, fail); err != nil {
+			fail("land-unseen", err)
+		}
 		view.Lane = &lane
 	}
 

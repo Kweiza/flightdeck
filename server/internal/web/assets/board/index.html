@@ -1796,6 +1796,18 @@ var FDPure = (function () {
     });
   }
 
+  // LAND_UNSEEN 은 원격 랜딩 못 봄 상태(judge.LandUnseen*)의 까닭 글이다 - 서버 표(judge.landUnseenWhy)와 같은 뜻.
+  var LAND_UNSEEN = { "no-observation": "원격 끝 관측이 없다", "other-tip": "관측한 끝이 보고한 원격 · 브랜치가 아니다",
+    "before-report": "보고 뒤의 원격 끝 관측이 아직 없다", "absent": "보고 뒤 원격 끝에 없다", "pending": "보고 뒤 원격 끝의 조상인지 답이 아직 없다" };
+  // landUnseenText 는 레인의 원격 랜딩 못 봄 한 건(service.LandUnseen)의 글이다: {head, why}. 모르는 상태는 상태 글 그대로다.
+  function landUnseenText(u, now) {
+    var head = "랜딩 보고했으나 원격에서 아직 못 봄 - 줄 행 " + u.row_id + " · " + u.session_id + " · " + u.tip + " ← " + String(u.sha).slice(0, 12) +
+      " · 보고 " + ago(u.reported_at, now);
+    var why = LAND_UNSEEN[u.state] || u.state;
+    if (u.observed) why += " (관측 끝 " + u.observed + "=" + String(u.observed_sha || "").slice(0, 12) + ")";
+    return { head: head, why: why };
+  }
+
   // ladderText 는 받는 계정 하나의 초인종 사다리 첫 칸 c(서버가 정한 칸 번호 그대로 - judge.DoorbellLadder)의 문장이다. from 은 사다리를
   // 읽기 시작한 칸이다: 1 = 카드(카드 상세의 「알림이 갈 칸」), 2 = 서브 프로젝트 sub 에 고정한 빈 카드(칸반 갈래 머리), 3 = 프로젝트 몫 빈
   // 카드(진행 화면 · 갈래 머리의 프로젝트 몫 · 멤버 갈래). 첫 칸이 from 이면 그 칸 이름, 아니면 「from 없음 → 그 칸으로 올림」, 0 이면 올릴
@@ -3926,7 +3938,7 @@ var FDPure = (function () {
            sameConv: sameConv, candKey: candKey, convName: convName, handoffPeers: handoffPeers, pickedCand: pickedCand, HANDOFF_MAX: HANDOFF_MAX,
            handoffLimit: handoffLimit, handoffUnfit: handoffUnfit, unfitFor: unfitFor, unfitText: unfitText, handoffConflictText: handoffConflictText, handoffPlan: handoffPlan,
            handoffFresh: handoffFresh, REASON_MIN: REASON_MIN, REASON_MAX: REASON_MAX, reasonCheck: reasonCheck,
-           claimTarget: claimTarget, laneTarget: laneTarget, dropTarget: dropTarget, recoverBody: recoverBody, laneRows: laneRows,
+           claimTarget: claimTarget, laneTarget: laneTarget, dropTarget: dropTarget, recoverBody: recoverBody, laneRows: laneRows, landUnseenText: landUnseenText,
            coordLines: coordLines, coordShared: coordShared, coordSummary: coordSummary, ladderText: ladderText, launchText: launchText, branchKey: branchKey,
            branchOptions: branchOptions, branchNames: branchNames, branchChips: branchChips, childText: childText, parentText: parentText,
            familyChips: familyChips, runChips: runChips, groupOf: groupOf, groupInColumn: groupInColumn, parentChoices: parentChoices, parentBody: parentBody,
@@ -5369,6 +5381,10 @@ var FDPure = (function () {
       });
       if (kids.firstChild) add(row, kids);
       lane.push(row);
+    });
+    ((v.lane && v.lane.unseen) || []).forEach(function (u) {
+      var t = P.landUnseenText(u, now);
+      lane.push(el("div", "prow", [el("div", "warn", t.head), el("div", "note", t.why)]));
     });
     if (held === "unread") lane.push(unread("쥐어진 자원"));
     else if (held === "show") lane.push(el("div", "prow", [el("div", "line", el("span", "who", "쥐어진 자원(레인 밖 점유 · 잡)"))].concat(v.held.map(function (h) {
